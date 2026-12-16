@@ -5937,3 +5937,93 @@ TEST_CASE(Navigation_MeshColliderReloadRebuildsTiles)
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
+
+// PCSS: the penumbra widens with the distance between receiver and blocker (sun angle for the
+// cascades, source radius for local lights); without a source size the edge stays as sharp as PCF.
+TEST_CASE(Render_SoftShadowsContactHardening)
+{
+    const ModelHandle box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+
+    Scene     scene;
+    Registry& r   = scene.GetRegistry();
+    const auto add = [&](glm::vec3 position, glm::vec3 scale) {
+        const Entity e = scene.CreateEntity("E");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    };
+    add({0.0f, -0.5f, 0.0f}, {40.0f, 1.0f, 40.0f}); // ground
+    add({0.0f, 2.0f, 0.0f}, {0.2f, 4.0f, 3.0f});    // wall: its shadow falls along +x, edges at z = +-1.5
+    scene.UpdateTransforms();
+
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled             = false;
+    renderer.post.autoExposure       = false;
+    renderer.ao.enabled              = false;
+    renderer.shadows.resolution      = 1024;
+    renderer.shadows.maxDistance     = 20.0f;
+    renderer.shadows.maxSoftness     = 32.0f;
+    renderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(1.0f, -1.0f, 0.0f));
+    const glm::vec3  eye{2.0f, 7.0f, -1.5f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(2.0f, 0.0f, -1.5f), glm::vec3(0.0f, 0.0f, -1.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    // Width (world units) of the transition across the shadow edge z = -1.5 at distance x from the wall.
+    const auto edgeWidth = [&](const std::vector<std::uint8_t>& image, float x) {
+        std::vector<float> lum;
+        for (float z = -3.4f; z <= -0.4f; z += 0.02f) {
+            const glm::vec4 clip = camera.projection * camera.view * glm::vec4(x, 0.0f, z, 1.0f);
+            const glm::vec2 ndc  = glm::vec2(clip) / clip.w;
+            const glm::ivec3 p   = PixelAt(image, std::clamp(static_cast<int>((ndc.x * 0.5f + 0.5f) * 160.0f), 0, 159),
+                                           std::clamp(static_cast<int>((0.5f - ndc.y * 0.5f) * 120.0f), 0, 119));
+            lum.push_back(static_cast<float>(p.r + p.g + p.b));
+        }
+        const auto [lo, hi] = std::minmax_element(lum.begin(), lum.end());
+        const float span    = *hi - *lo;
+        float       width   = 0.0f;
+        for (const float l : lum)
+            width += l > *lo + 0.15f * span && l < *hi - 0.15f * span ? 0.02f : 0.0f;
+        return std::pair{width, span};
+    };
+
+    const std::vector<std::uint8_t> hard = RenderImage(renderer, scene, camera, 3);
+    const auto [hardNear, hardSpan] = edgeWidth(hard, 0.6f);
+    const auto [hardFar, hardFarSpan] = edgeWidth(hard, 3.4f);
+    CHECK(hardSpan > 60.0f && hardFarSpan > 60.0f); // lit ground next to the wall's shadow
+    CHECK(hardFar < 0.2f);
+
+    renderer.shadows.sunAngle = 4.0f;
+    const std::vector<std::uint8_t> soft = RenderImage(renderer, scene, camera, 3);
+    const auto [softNear, softSpan] = edgeWidth(soft, 0.6f);
+    const auto [softFar, softFarSpan] = edgeWidth(soft, 3.4f);
+    std::printf("  PCSS edge widths: hard %.2f/%.2f, soft %.2f/%.2f\n", hardNear, hardFar, softNear, softFar);
+    CHECK(softSpan > 60.0f);
+    CHECK(softFar > softNear + 0.15f); // contact hardening
+    CHECK(softFar > hardFar + 0.15f);
+    CHECK(softNear < 0.25f);           // still sharp close to the wall
+
+    // Local light: a point light with a source radius softens its shadow the same way.
+    renderer.shadows.enabled            = false;
+    renderer.lighting.sky.sunIntensity  = 0.0f;
+    renderer.localShadows.maxSoftness   = 32.0f;
+    const Entity lamp = scene.CreateEntity("Lamp");
+    r.Emplace<Light>(lamp, Light{.type = LightType::Point, .intensity = 400.0f, .range = 30.0f});
+    scene.EditTransform(lamp).position = {-4.0f, 8.0f, 0.0f}; // shadow of the wall top ends at x = 4
+    scene.UpdateTransforms();
+    const std::vector<std::uint8_t> pointHard = RenderImage(renderer, scene, camera, 3);
+    r.Get<Light>(lamp).sourceRadius = 0.6f;
+    scene.MarkChanged(lamp);
+    const std::vector<std::uint8_t> pointSoft = RenderImage(renderer, scene, camera, 3);
+    const float pointHardFar = edgeWidth(pointHard, 2.0f).first, pointSoftFar = edgeWidth(pointSoft, 2.0f).first;
+    std::printf("  PCSS point light edge: hard %.2f, soft %.2f\n", pointHardFar, pointSoftFar);
+    CHECK(edgeWidth(pointHard, 2.0f).second > 60.0f);
+    CHECK(pointSoftFar > pointHardFar + 0.15f);
+
+    // The settings travel with the scene's renderer settings.
+    SceneRenderer copy(*F().renderer, *F().context, *F().assets);
+    ApplyRendererSettingsText(copy, RendererSettingsText(renderer));
+    CHECK(copy.shadows.sunAngle == 4.0f && copy.shadows.maxSoftness == 32.0f && copy.localShadows.maxSoftness == 32.0f);
+    F().assets->Release(box);
+}

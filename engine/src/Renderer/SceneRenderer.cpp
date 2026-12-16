@@ -50,6 +50,8 @@ struct FrameUniforms { // mirrors FrameData in frame.glsl
     glm::uvec4 shadowMaps;
     glm::vec4  shadowParams;
     glm::uvec4 shadowInfo;
+    glm::vec4  softShadow;   // x: sun penumbra per unit of depth (0 = fixed PCF), y: sun max radius, z: local max radius (texels)
+    glm::vec4  cascadeDepth; // world units of each cascade's depth range
     glm::uvec4 aoInfo;
     glm::vec4  clusterParams; // x: slice scale, y: slice bias, zw: clusters per pixel
     glm::vec4  clusterDepth;  // x: near, y: far
@@ -87,6 +89,13 @@ struct FrameUniforms { // mirrors FrameData in frame.glsl
     VkDeviceAddress morphWeights;   // GPU scene: per-instance weights (GpuInstance::morphWeightOffset)
     VkDeviceAddress prevMorphWeights;
 };
+
+// PCSS filter radius limit (texels): at least the PCF radius, at most 64 (tile borders grow with it).
+float PcssMaxRadius(float maxSoftness, float filterRadius)
+{
+    const float r = std::max(maxSoftness, filterRadius);
+    return std::isfinite(r) ? std::clamp(r, 0.0f, 64.0f) : 0.0f;
+}
 
 struct MeshPush { // mirrors MeshPush in mesh_common.glsl
     VkDeviceAddress frame;
@@ -1368,6 +1377,10 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
           .shadowParams    = glm::vec4(static_cast<float>(cascadeCount), shadows.normalBias, shadows.filterRadius,
                                        shadows.cascadeBlend),
           .shadowInfo      = glm::uvec4(m_ShadowMap.Extent().width, shadows.debugCascades ? 1u : 0u, 0u, 0u),
+          .softShadow      = glm::vec4(2.0f * std::tan(0.5f * glm::radians(std::clamp(shadows.sunAngle, 0.0f, 10.0f))),
+                                       PcssMaxRadius(shadows.maxSoftness, shadows.filterRadius),
+                                       PcssMaxRadius(localShadows.maxSoftness, localShadows.filterRadius), 0.0f),
+          .cascadeDepth    = glm::vec4(0.0f),
           .aoInfo          = glm::uvec4(m_AoSampled, ao.enabled ? 1u : 0u, 0u, 0u),
           .clusterParams   = glm::vec4(sliceScale, sliceBias, static_cast<float>(kClusterGridX) / static_cast<float>(extent.width),
                                        static_cast<float>(kClusterGridY) / static_cast<float>(extent.height)),
@@ -1417,6 +1430,7 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
         uniforms.cascadeViewProj[c] = cascades[c].viewProj;
         uniforms.cascadeSplits[c]   = cascades[c].splitFar;
         uniforms.cascadeTexel[c]    = cascades[c].texelWorldSize;
+        uniforms.cascadeDepth[c]    = cascades[c].depthRange;
     }
     const VkDeviceAddress frameAddress = m_Renderer.PushTransient(uniforms);
 
@@ -1700,7 +1714,8 @@ void SceneRenderer::AssignLocalShadows(const CameraData& camera)
     }
 
     // Views of every light with tiles; unchanged matrices keep the cached map.
-    const float border = std::ceil(localShadows.filterRadius) + 2.0f; // PCF taps stay in the tile
+    const float pcfBorder  = std::ceil(localShadows.filterRadius) + 2.0f; // PCF taps stay in the tile
+    const float pcssBorder = std::ceil(PcssMaxRadius(localShadows.maxSoftness, localShadows.filterRadius)) + 2.0f;
     for (const Want& w : wants) {
         const auto it = entryOf(m_LightEntities[w.light]);
         if (it == m_ShadowCache.end())
@@ -1710,6 +1725,8 @@ void SceneRenderer::AssignLocalShadows(const CameraData& camera)
         entry.position          = l.position;
         entry.range             = l.range;
         l.shadow                = static_cast<std::uint32_t>(m_ShadowTiles.size());
+        const float sourceRadius = m_LightSourceRadius[w.light];
+        const float border       = sourceRadius > 0.0f ? pcssBorder : pcfBorder;
 
         // Reverse-Z perspective with an infinite far plane; the range bounds the casters instead.
         const float nearPlane = std::max(l.range * 0.005f, 1e-4f);
@@ -1725,6 +1742,8 @@ void SceneRenderer::AssignLocalShadows(const CameraData& camera)
                                      .lightPosition = l.position,
                                      .lightRange    = l.range,
                                      .texelScale    = 2.0f * tanHalf / static_cast<float>(entry.size),
+                                     .sourceRadius  = sourceRadius,
+                                     .nearPlane     = nearPlane,
                                      .render        = !entry.valid[face],
                                      .cacheEntry    = static_cast<std::uint32_t>(it - m_ShadowCache.begin()),
                                      .face          = face});
@@ -1748,7 +1767,7 @@ void SceneRenderer::AssignLocalShadows(const CameraData& camera)
         m_ShadowViewData.push_back({.viewProj = tile.viewProj,
                                     .rect     = glm::vec4(glm::vec2(tile.offset) * invAtlas,
                                                           glm::vec2(static_cast<float>(tile.size) * invAtlas)),
-                                    .params   = glm::vec4(tile.texelScale, 0.0f, 0.0f, 0.0f)});
+                                    .params   = glm::vec4(tile.texelScale, tile.sourceRadius, tile.nearPlane, 0.0f)});
         m_Stats.shadowTilesRendered += tile.render ? 1u : 0u;
     }
     m_Stats.shadowTiles = static_cast<std::uint32_t>(m_ShadowTiles.size());
@@ -1827,6 +1846,7 @@ void SceneRenderer::CollectLights(Scene& scene, const Frustum& frustum)
     m_Lights.clear();
     m_LightCastsShadows.clear();
     m_LightEntities.clear();
+    m_LightSourceRadius.clear();
     m_Stats.lightsTotal      = static_cast<std::uint32_t>(m_Spatial.LightCount());
     const Registry& registry = scene.GetRegistry();
     m_Spatial.QueryLights(frustum, [&](Entity entity) { // light BVH: only candidates near the view
@@ -1848,6 +1868,7 @@ void SceneRenderer::CollectLights(Scene& scene, const Frustum& frustum)
 
         m_LightCastsShadows.push_back(light.castShadows);
         m_LightEntities.push_back(entity);
+        m_LightSourceRadius.push_back(std::isfinite(light.sourceRadius) ? std::clamp(light.sourceRadius, 0.0f, range) : 0.0f);
         GpuLight& gpu = m_Lights.emplace_back();
         gpu.position  = position;
         gpu.range     = range;

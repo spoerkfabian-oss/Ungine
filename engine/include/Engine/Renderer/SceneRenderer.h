@@ -143,6 +143,7 @@ struct LocalShadowSettings {
     float         slopeBias    = 2.0f; // rasterizer slope-scaled bias
     float         normalBias   = 1.5f; // receiver offset along its normal, in shadow texels
     float         filterRadius = 1.5f; // PCF radius, in shadow texels
+    float         maxSoftness  = 12.0f; // PCSS (lights with a source radius): largest filter radius, in texels
 };
 
 // Visibility determination and draw submission.
@@ -206,7 +207,7 @@ static_assert(sizeof(GpuFogVolume) == 128);
 struct GpuShadowView {
     glm::mat4 viewProj{1.0f};
     glm::vec4 rect{0.0f};   // atlas UV offset + size
-    glm::vec4 params{0.0f}; // x: texel world size per unit distance
+    glm::vec4 params{0.0f}; // x: texel world size per unit distance, y: PCSS source radius, z: near plane
 };
 static_assert(sizeof(GpuShadowView) == 96);
 
@@ -543,6 +544,7 @@ private:
     std::vector<GpuLight> m_Lights; // this frame's visible lights
     std::vector<bool>     m_LightCastsShadows; // parallel to m_Lights
     std::vector<Entity>   m_LightEntities;     // parallel to m_Lights
+    std::vector<float>    m_LightSourceRadius; // parallel to m_Lights (PCSS)
 
     // Local light shadow atlas. Views are chosen and packed every frame.
     struct ShadowTile {
@@ -552,6 +554,8 @@ private:
         glm::vec3     lightPosition{0.0f};
         float         lightRange = 0.0f;
         float         texelScale = 0.0f; // texel world size per unit distance
+        float         sourceRadius = 0.0f; // PCSS light size (0 = fixed PCF)
+        float         nearPlane    = 0.0f;
         bool          render     = true; // not cached: draw this frame
         std::uint32_t cacheEntry = 0;
         std::uint32_t face       = 0;

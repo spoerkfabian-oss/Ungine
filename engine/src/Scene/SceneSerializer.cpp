@@ -124,7 +124,8 @@ json LightToJson(const Light& l)
             {"range", l.range},
             {"innerCone", l.innerConeAngle},
             {"outerCone", l.outerConeAngle},
-            {"castShadows", l.castShadows}};
+            {"castShadows", l.castShadows},
+            {"sourceRadius", l.sourceRadius}};
 }
 
 Light LightFromJson(const json& j)
@@ -139,6 +140,7 @@ Light LightFromJson(const json& j)
     Read(j, "innerCone", l.innerConeAngle);
     Read(j, "outerCone", l.outerConeAngle);
     Read(j, "castShadows", l.castShadows);
+    Read(j, "sourceRadius", l.sourceRadius);
     return l;
 }
 
@@ -1292,7 +1294,7 @@ json RendererToJson(const SceneRenderer& sr)
          {{"enabled", s.enabled}, {"cascadeCount", s.cascadeCount}, {"resolution", s.resolution},
           {"maxDistance", s.maxDistance}, {"splitLambda", s.splitLambda}, {"depthBias", s.depthBias},
           {"slopeBias", s.slopeBias}, {"normalBias", s.normalBias}, {"filterRadius", s.filterRadius},
-          {"cascadeBlend", s.cascadeBlend}}},
+          {"cascadeBlend", s.cascadeBlend}, {"sunAngle", s.sunAngle}, {"maxSoftness", s.maxSoftness}}},
         {"ao",
          {{"enabled", ao.enabled}, {"radius", ao.radius}, {"falloff", ao.falloff}, {"power", ao.power},
           {"sliceCount", ao.sliceCount}, {"stepsPerSide", ao.stepsPerSide}, {"sharpness", ao.sharpness}}},
@@ -1300,7 +1302,8 @@ json RendererToJson(const SceneRenderer& sr)
         {"localShadows",
          {{"enabled", ls.enabled}, {"atlasSize", ls.atlasSize}, {"maxLights", ls.maxLights},
           {"maxTileSize", ls.maxTileSize}, {"minTileSize", ls.minTileSize}, {"depthBias", ls.depthBias},
-          {"slopeBias", ls.slopeBias}, {"normalBias", ls.normalBias}, {"filterRadius", ls.filterRadius}}},
+          {"slopeBias", ls.slopeBias}, {"normalBias", ls.normalBias}, {"filterRadius", ls.filterRadius},
+          {"maxSoftness", ls.maxSoftness}}},
         {"culling", {{"gpuDriven", sr.culling.gpuDriven}, {"occlusion", sr.culling.occlusion}, {"lod", sr.culling.lod},
                      {"lodPixelError", sr.culling.lodPixelError}}}, // no debug state
         {"taa", {{"enabled", sr.taa.enabled}, {"feedback", sr.taa.feedback}, {"sharpness", sr.taa.sharpness}}},
@@ -1352,6 +1355,8 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "normalBias", s.normalBias);
         Read(*it, "filterRadius", s.filterRadius);
         Read(*it, "cascadeBlend", s.cascadeBlend);
+        Read(*it, "sunAngle", s.sunAngle);
+        Read(*it, "maxSoftness", s.maxSoftness);
     }
     if (const auto it = j.find("ao"); it != j.end()) {
         AoSettings& ao = sr.ao;
@@ -1378,6 +1383,7 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "slopeBias", ls.slopeBias);
         Read(*it, "normalBias", ls.normalBias);
         Read(*it, "filterRadius", ls.filterRadius);
+        Read(*it, "maxSoftness", ls.maxSoftness);
     }
     if (const auto it = j.find("culling"); it != j.end()) {
         Read(*it, "gpuDriven", sr.culling.gpuDriven);

@@ -166,6 +166,7 @@ struct Light {
     float     innerConeAngle = 0.0f; // spot, radians from the axis: full intensity inside
     float     outerConeAngle = glm::quarter_pi<float>(); // spot: zero outside
     bool      castShadows    = true; // candidate for the shadow atlas (the renderer picks the most important)
+    float     sourceRadius   = 0.0f; // world units of the emitting sphere: > 0 = contact-hardening (PCSS) shadows
 };
 
 // --- Physics (simulated by PhysicsWorld; a body needs RigidBody + Collider) ---

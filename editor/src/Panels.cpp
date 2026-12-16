@@ -754,6 +754,9 @@ void Editor::DrawInspector()
             ImGui::SetTooltip("0 = derived from the intensity (illuminance cutoff %.3f)", kLightCutoffIlluminance);
         ImGui::PopID();
         CheckboxRow("Cast shadows", &light->castShadows);
+        DragFloatRow("Source radius", &light->sourceRadius, 0.005f, 0.0f, 10.0f, "%.3f");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Size of the emitter: > 0 gives contact-hardening soft shadows (PCSS)");
         if (light->type == LightType::Spot) {
             PropertyRow("Outer cone");
             ImGui::SliderAngle("##v", &light->outerConeAngle, 1.0f, 90.0f);
@@ -1981,6 +1984,7 @@ void Editor::DrawRendererSettings()
         SliderFloatRow("Slope bias", &s.slopeBias, 0.0f, 10.0f, "%.2f");
         SliderFloatRow("Normal bias", &s.normalBias, 0.0f, 5.0f, "%.2f");
         SliderFloatRow("Filter radius", &s.filterRadius, 0.0f, 5.0f, "%.2f");
+        SliderFloatRow("Max softness", &s.maxSoftness, 0.0f, 32.0f, "%.1f");
         PropertyRow("This frame");
         ImGui::Text("%u lights, %u tiles, %u draws", sr.Stats().shadowedLights, sr.Stats().shadowTiles,
                     sr.Stats().localShadowDraws);
@@ -2014,6 +2018,10 @@ void Editor::DrawRendererSettings()
         SliderFloatRow("Normal bias", &s.normalBias, 0.0f, 5.0f, "%.2f");
         SliderFloatRow("Filter radius", &s.filterRadius, 0.0f, 5.0f, "%.2f");
         SliderFloatRow("Cascade blend", &s.cascadeBlend, 0.0f, 0.5f, "%.2f");
+        SliderFloatRow("Sun angle", &s.sunAngle, 0.0f, 5.0f, "%.2f deg");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Angular diameter of the sun (real: 0.53): > 0 gives contact-hardening soft shadows");
+        SliderFloatRow("Max softness", &s.maxSoftness, 0.0f, 32.0f, "%.1f");
         CheckboxRow("Debug cascades", &s.debugCascades);
         ImGui::EndTable();
     }

@@ -66,6 +66,18 @@ rotation, cross-fade to the next cascade, geometric normal for the offset.
 - Sampling: face by major axis, normal offset scaled by texel size × distance, 16 rotated Poisson taps
   × hardware PCF, clamped to the tile.
 
+### Soft shadows (PCSS)
+
+Contact-hardening shadows (Fernando 2005), off by default: `ShadowSettings::sunAngle` (degrees,
+angular diameter; real sun 0.53) for the cascades, `Light::sourceRadius` (world units) per local
+light; `maxSoftness` (texels, ≤ 64) limits the filter in both. A 16-tap blocker search (raw depth,
+nearest sampler) over `maxSoftness` averages the occluders' depth; no occluder = lit without PCF.
+Penumbra: cascades `(blocker − receiver) × depth range × 2 tan(angle / 2)` (`Cascade::depthRange`),
+local lights `sourceRadius × (receiver − blocker) / blocker` with distances from reverse-Z depth
+(`near / depth`, `GpuShadowView::params.yz`); converted to texels and clamped to
+[`filterRadius`, `maxSoftness`]. Tiles of lights with a source radius get a border of `maxSoftness`
+texels. glTF lights have no source size (cooked model lights keep 0).
+
 ## Ambient occlusion, exposure, bloom
 
 - **Prepass + GTAO:** `depth_normal.frag` (alpha test, normal mapping, view-space normals RGBA16F);
