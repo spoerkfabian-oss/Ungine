@@ -86,6 +86,12 @@ texels. glTF lights have no source size (cooked model lights keep 0).
   formula, 2 slices × 4 steps per side, quadratic step distribution, falloff, IGN noise) → 5×5
   bilateral denoise. `AoSettings` (radius in world units, falloff, power, slices, steps, sharpness).
   Material AO and GTAO are combined with `min`; specular occlusion after Lagarde.
+- **Temporal AO** (`AoSettings::temporal`, default on, only with TAA): the GTAO noise rotates every
+  frame (golden ratio offset) and each frame traces half the slices, but at least 2 (one slice per
+  pixel is biased dark: its estimate clamps at 1 far more often). `gtao_temporal.comp` reprojects
+  last frame's result with the motion vectors, clamps it to the 3×3 range of this frame's raw AO
+  (no ghosting after disocclusion) and blends 85 % history; the bilateral denoise filters the
+  accumulation (ping-pong history at scene resolution, reset with `ResetHistory()` and resizes).
 - **Auto exposure:** 256-bin luminance histogram (log2 −10…+6, shared-memory atomics) → average pass
   (geometric mean without the black bin, exponential adaptation) → `ExposureState` (BDA) → tonemap.
   Key 0.3; `post.exposure` is compensation. Readback per frame slot → `Stats().exposure`.

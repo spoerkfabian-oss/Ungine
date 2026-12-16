@@ -6090,3 +6090,75 @@ TEST_CASE(Render_TaaUpscaling)
     renderer.overlay.picking = false;
     F().assets->Release(box);
 }
+
+// Temporal AO (with TAA): half the slices per frame, accumulated over frames. The converged AO
+// matches the per-frame AO on average, is less noisy, the lit image holds still, and a moved box leaves no
+// ghost (history clamped to this frame's range).
+TEST_CASE(Render_TemporalAmbientOcclusion)
+{
+    const ModelHandle box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    Scene     scene;
+    Registry& r = scene.GetRegistry();
+    const auto add = [&](glm::vec3 position, glm::vec3 scale) {
+        const Entity e = scene.CreateEntity("E");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    };
+    add({0.0f, -0.5f, 0.0f}, {20.0f, 1.0f, 20.0f});
+    const Entity cube = add({0.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f});
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.post.autoExposure = false;
+    renderer.post.debugView    = DebugView::AmbientOcclusion;
+    renderer.taa.sharpness     = 0.0f;
+    const glm::vec3  eye{2.0f, 2.5f, 3.0f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f, 0.3f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    const auto stats = [](const std::vector<std::uint8_t>& image) { // mean AO, gradient energy (noise)
+        double mean = 0.0, energy = 0.0;
+        for (int y = 0; y < 120; ++y)
+            for (int x = 0; x < 160; ++x) {
+                const int v = image[(static_cast<std::size_t>(y) * 160 + static_cast<std::size_t>(x)) * 4];
+                mean += v;
+                if (x + 1 < 160)
+                    energy += std::abs(v - int{image[(static_cast<std::size_t>(y) * 160 + static_cast<std::size_t>(x) + 1) * 4]});
+            }
+        return std::pair{mean / (160.0 * 120.0), energy / (160.0 * 120.0)};
+    };
+
+    renderer.ao.temporal = false;
+    const auto perFrame = RenderImage(renderer, scene, camera, 8);
+    renderer.ao.temporal = true;
+    const auto accumulated = RenderImage(renderer, scene, camera, 16);
+    const auto [frameMean, frameNoise] = stats(perFrame);
+    const auto [tMean, tNoise]         = stats(accumulated);
+    std::printf("    AO mean %.1f/%.1f, noise %.2f/%.2f (per frame/temporal)\n", frameMean, tMean, frameNoise, tNoise);
+    CHECK(frameMean < 250.0 && std::abs(frameMean - tMean) < 4.0); // occlusion present, same on average
+    CHECK(tNoise <= frameNoise * 0.8);
+    // The rotating noise is visible in the raw AO view only: the lit, TAA-resolved image holds still.
+    // (Compared with the same TAA image without temporal AO: edges always shimmer a little.)
+    renderer.post.debugView = DebugView::None;
+    renderer.ao.temporal    = false;
+    const auto        base         = RenderImage(renderer, scene, camera, 16);
+    const std::size_t baseUnstable = DifferentPixels(base, RenderImage(renderer, scene, camera, 1));
+    renderer.ao.temporal = true;
+    const auto        lit          = RenderImage(renderer, scene, camera, 16);
+    const std::size_t litUnstable  = DifferentPixels(lit, RenderImage(renderer, scene, camera, 1));
+    std::printf("    lit image unstable pixels: %zu (without temporal AO %zu)\n", litUnstable, baseUnstable);
+    CHECK(litUnstable <= baseUnstable + 10);
+    renderer.post.debugView = DebugView::AmbientOcclusion;
+
+    // Move the cube away: its old contact shadow must not linger.
+    scene.EditTransform(cube).position.x = 3.0f;
+    scene.UpdateTransforms();
+    const auto moved = RenderImage(renderer, scene, camera, 3);
+    renderer.ao.temporal = false;
+    const auto reference = RenderImage(renderer, scene, camera, 3);
+    std::printf("    after the move: mean %.1f vs %.1f\n", stats(moved).first, stats(reference).first);
+    CHECK(std::abs(stats(moved).first - stats(reference).first) < 3.0);
+    F().assets->Release(box);
+}

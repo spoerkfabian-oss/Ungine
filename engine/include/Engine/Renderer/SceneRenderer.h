@@ -120,6 +120,9 @@ struct AoSettings {
     std::uint32_t sliceCount   = 2;     // directions per pixel
     std::uint32_t stepsPerSide = 4;     // horizon samples per direction and side
     float         sharpness    = 20.0f; // denoise edge stopping (relative depth difference)
+    // With TAA: accumulate over frames (reprojected, clamped to the current range) with the noise
+    // rotating every frame; each frame then traces half the slices (at least 2: one slice is biased).
+    bool          temporal     = true;
 };
 
 // Clustered forward shading of punctual lights (Light components).
@@ -351,6 +354,7 @@ public:
     {
         m_HistoryValid    = false;
         m_FogHistoryValid = false;
+        m_AoHistoryValid  = false;
     }
     // Bounds of the rendered scene (BVH), synced at the start of every Render: queries and raycasts.
     [[nodiscard]] const SpatialIndex&     Spatial() const { return m_Spatial; }
@@ -444,7 +448,7 @@ private:
     std::vector<std::pair<VkFormat, Pipeline>> m_Tonemap; // one per output format, built on demand
     Pipeline            m_Shadow, m_ShadowMasked; // depth only / alpha-tested
     Pipeline            m_BloomDown, m_BloomUp;
-    Pipeline            m_Prepass, m_Gtao, m_GtaoDenoise, m_Histogram, m_ExposureAverage;
+    Pipeline            m_Prepass, m_Gtao, m_GtaoDenoise, m_GtaoTemporal, m_Histogram, m_ExposureAverage;
     Pipeline            m_LightCull;
     Pipeline            m_Taa;
     Pipeline            m_SsrHiZ, m_SsrTrace, m_SsrResolve, m_SsrBlur;
@@ -502,6 +506,11 @@ private:
     Image                      m_AoRaw, m_Ao;
     std::uint32_t              m_NormalSlot = 0;
     std::uint32_t              m_AoRawSampled = 0, m_AoRawStorage = 0, m_AoSampled = 0, m_AoStorage = 0;
+    Image                      m_AoHistory[2];  // temporal AO accumulation (ping-pong, GENERAL)
+    std::uint32_t              m_AoHistorySampled[2]{}, m_AoHistoryStorage[2]{};
+    std::uint32_t              m_AoHistoryIndex       = 0; // written this frame
+    bool                       m_AoHistoryValid       = false;
+    bool                       m_AoHistoryLayoutReady = false;
 
     // Auto exposure: histogram + adapted state (GPU), per-frame-slot readback for the stats.
     Buffer                                    m_LuminanceHistogram, m_ExposureState;

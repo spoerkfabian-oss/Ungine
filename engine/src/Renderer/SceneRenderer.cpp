@@ -230,6 +230,19 @@ struct GtaoPush { // mirrors GtaoPush in gtao.comp
     float         falloff;
     float         power;
     std::uint32_t stepsPerSide;
+    float         noiseOffset; // temporal AO: rotates the noise every frame (0 = fixed)
+};
+
+struct AoTemporalPush { // mirrors AoTemporalPush in gtao_temporal.comp
+    std::uint32_t current;
+    std::uint32_t history;
+    std::uint32_t target;
+    std::uint32_t velocity;
+    std::uint32_t depth;
+    std::uint32_t valid;
+    float         feedback;
+    std::uint32_t pad;
+    glm::uvec2    size;
 };
 
 struct DenoisePush { // mirrors DenoisePush in gtao_denoise.comp
@@ -390,7 +403,7 @@ void SceneRenderer::CreatePipelines()
     // Built completely before anything is replaced: a failure keeps the old pipelines.
     struct {
         Pipeline Prepass, PrepassPicking, Mesh, Sky, Shadow, ShadowMasked, LocalShadow, LocalShadowMasked, BloomDown,
-            BloomUp, Gtao, GtaoDenoise, Histogram, ExposureAverage, LightCull, MeshBlend, Taa, SsrHiZ, SsrTrace, SsrResolve,
+            BloomUp, Gtao, GtaoDenoise, GtaoTemporal, Histogram, ExposureAverage, LightCull, MeshBlend, Taa, SsrHiZ, SsrTrace, SsrResolve,
             SsrBlur, FogInject, FogIntegrate;
     } built;
     const VkDevice         device = m_Renderer.GetContext().Device();
@@ -486,6 +499,7 @@ void SceneRenderer::CreatePipelines()
     built.BloomUp         = compute("bloom_upsample.comp.spv", "BloomUpsample");
     built.Gtao            = compute("gtao.comp.spv", "Gtao");
     built.GtaoDenoise     = compute("gtao_denoise.comp.spv", "GtaoDenoise");
+    built.GtaoTemporal    = compute("gtao_temporal.comp.spv", "GtaoTemporal");
     built.Histogram       = compute("luminance_histogram.comp.spv", "LuminanceHistogram");
     built.ExposureAverage = compute("exposure_average.comp.spv", "ExposureAverage");
     built.LightCull       = compute("light_cull.comp.spv", "LightCull");
@@ -515,6 +529,7 @@ void SceneRenderer::CreatePipelines()
     replace(m_BloomUp, built.BloomUp);
     replace(m_Gtao, built.Gtao);
     replace(m_GtaoDenoise, built.GtaoDenoise);
+    replace(m_GtaoTemporal, built.GtaoTemporal);
     replace(m_Histogram, built.Histogram);
     replace(m_ExposureAverage, built.ExposureAverage);
     replace(m_LightCull, built.LightCull);
@@ -560,7 +575,7 @@ SceneRenderer::~SceneRenderer()
     for (auto& [format, pipeline] : m_Tonemap)
         m_Renderer.DeferRelease(std::move(pipeline));
     for (Pipeline* p : {&m_Mesh, &m_Sky, &m_Shadow, &m_ShadowMasked, &m_BloomDown, &m_BloomUp,
-                        &m_Prepass, &m_Gtao, &m_GtaoDenoise, &m_Histogram, &m_ExposureAverage, &m_LightCull,
+                        &m_Prepass, &m_Gtao, &m_GtaoDenoise, &m_GtaoTemporal, &m_Histogram, &m_ExposureAverage, &m_LightCull,
                         &m_LocalShadow, &m_LocalShadowMasked, &m_PrepassPicking, &m_MeshBlend, &m_Taa, &m_SsrHiZ,
                         &m_SsrTrace, &m_SsrResolve, &m_SsrBlur, &m_FogInject, &m_FogIntegrate})
         m_Renderer.DeferRelease(std::move(*p));
@@ -593,9 +608,10 @@ void SceneRenderer::ReleaseTargets()
     std::vector<std::uint32_t> storage = m_BloomStorage;
     sampled.insert(sampled.end(), {m_DepthSlot, m_HdrSlot, m_NormalSlot, m_AoRawSampled, m_AoSampled, m_VelocitySlot,
                                    m_HistorySampled[0], m_HistorySampled[1], m_SsrRawSampled, m_SsrTempSampled,
-                                   m_SsrHistorySampled[0], m_SsrHistorySampled[1]});
+                                   m_SsrHistorySampled[0], m_SsrHistorySampled[1], m_AoHistorySampled[0], m_AoHistorySampled[1]});
     storage.insert(storage.end(), {m_AoRawStorage, m_AoStorage, m_HistoryStorage[0], m_HistoryStorage[1], m_SsrRawStorage,
-                                   m_SsrTempStorage, m_SsrHistoryStorage[0], m_SsrHistoryStorage[1]});
+                                   m_SsrTempStorage, m_SsrHistoryStorage[0], m_SsrHistoryStorage[1], m_AoHistoryStorage[0],
+                                   m_AoHistoryStorage[1]});
     r->DeferCall([r, sampled = std::move(sampled), storage = std::move(storage)] {
         BindlessRegistry& b = r->GetBindless();
         for (std::uint32_t s : sampled)
@@ -605,8 +621,10 @@ void SceneRenderer::ReleaseTargets()
     });
     r->DeferRelease(std::move(m_BloomViews));
     for (Image* image : {&m_Depth, &m_Bloom, &m_Hdr, &m_Normals, &m_AoRaw, &m_Ao, &m_Velocity, &m_History[0], &m_History[1],
-                         &m_SsrRaw, &m_SsrTemp, &m_SsrHistory[0], &m_SsrHistory[1]})
+                         &m_SsrRaw, &m_SsrTemp, &m_SsrHistory[0], &m_SsrHistory[1], &m_AoHistory[0], &m_AoHistory[1]})
         r->DeferRelease(std::move(*image));
+    m_AoHistoryValid       = false;
+    m_AoHistoryLayoutReady = false;
     m_HistoryValid       = false;
     m_HistoryLayoutReady = false;
     m_PrevHdrValid       = false;
@@ -702,6 +720,11 @@ void SceneRenderer::EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent)
     m_AoRawStorage = bindless.AddStorageImage(m_AoRaw.View());
     m_AoSampled    = bindless.AddSampledImage(m_Ao.View(), VK_IMAGE_LAYOUT_GENERAL);
     m_AoStorage    = bindless.AddStorageImage(m_Ao.View());
+    for (std::uint32_t i = 0; i < 2; ++i) {
+        m_AoHistory[i]        = makeAo("AmbientOcclusionHistory");
+        m_AoHistorySampled[i] = bindless.AddSampledImage(m_AoHistory[i].View(), VK_IMAGE_LAYOUT_GENERAL);
+        m_AoHistoryStorage[i] = bindless.AddStorageImage(m_AoHistory[i].View());
+    }
 
     // Bloom chain at half the output resolution (it reads the TAA resolve), down to at least 1x1.
     const VkExtent2D    half = MipExtent(outputExtent, 1);
@@ -2350,24 +2373,68 @@ void SceneRenderer::RenderAmbientOcclusion(VkCommandBuffer cmd, VkExtent2D exten
     dep.pImageMemoryBarriers    = toGeneral.data();
     vkCmdPipelineBarrier2(cmd, &dep);
 
+    // Temporal AO (with TAA): half the slices per frame, noise rotated by the golden ratio.
+    const bool temporal = ao.temporal && taa.enabled;
+    if (!temporal)
+        m_AoHistoryValid = false;
+    if (temporal && !m_AoHistoryLayoutReady) { // both stay in GENERAL from here on
+        for (const Image& history : m_AoHistory)
+            CmdImageBarrier(cmd, {.image     = history.Handle(),
+                                  .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                                  .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                  .srcStage  = kCompute,
+                                  .dstStage  = kCompute,
+                                  .dstAccess = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT});
+        m_AoHistoryLayoutReady = true;
+        m_AoHistoryValid       = false;
+    }
+    // A single slice per pixel is biased dark (its estimate clamps at 1 far more often), so the
+    // temporal path keeps at least 2.
+    const std::uint32_t slices = std::max(temporal ? std::max(ao.sliceCount / 2u, 2u) : ao.sliceCount, 1u);
+
     bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
     const GtaoPush gtao{.depth        = m_DepthSlot,
                         .normals      = m_NormalSlot,
                         .dst          = m_AoRawStorage,
-                        .sliceCount   = std::max(ao.sliceCount, 1u),
+                        .sliceCount   = slices,
                         .invSize      = invSize,
                         .tanHalfFov   = {1.0f / camera.projection[0][0], 1.0f / camera.projection[1][1]},
                         .nearPlane    = camera.nearPlane,
                         .radius       = ao.radius,
                         .falloff      = std::clamp(ao.falloff, 0.05f, 1.0f),
                         .power        = ao.power,
-                        .stepsPerSide = std::max(ao.stepsPerSide, 1u)};
+                        .stepsPerSide = std::max(ao.stepsPerSide, 1u),
+                        .noiseOffset  = temporal ? std::fmod(static_cast<float>(m_FrameCounter % 1024) * 0.618034f, 1.0f)
+                                                 : 0.0f};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Gtao.Handle());
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(gtao), &gtao);
     vkCmdDispatch(cmd, groupsX, groupsY, 1);
-    MemoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    // Raw AO is read next; the accumulation target was read by earlier frames' passes (WAR).
+    MemoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
-    const DenoisePush denoise{.src       = m_AoRawSampled,
+    std::uint32_t denoiseSource = m_AoRawSampled;
+    if (temporal) {
+        const std::uint32_t target = m_AoHistoryIndex;
+        const AoTemporalPush push{.current  = m_AoRawSampled,
+                                  .history  = m_AoHistorySampled[target ^ 1u],
+                                  .target   = m_AoHistoryStorage[target],
+                                  .velocity = m_VelocitySlot,
+                                  .depth    = m_DepthSlot,
+                                  .valid    = m_AoHistoryValid ? 1u : 0u,
+                                  .feedback = 0.85f,
+                                  .pad      = 0,
+                                  .size     = {extent.width, extent.height}};
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_GtaoTemporal.Handle());
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
+        vkCmdDispatch(cmd, groupsX, groupsY, 1);
+        MemoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        denoiseSource    = m_AoHistorySampled[target];
+        m_AoHistoryIndex = target ^ 1u;
+        m_AoHistoryValid = true;
+    }
+
+    const DenoisePush denoise{.src       = denoiseSource,
                               .depth     = m_DepthSlot,
                               .dst       = m_AoStorage,
                               .pad       = 0,

@@ -1297,7 +1297,8 @@ json RendererToJson(const SceneRenderer& sr)
           {"cascadeBlend", s.cascadeBlend}, {"sunAngle", s.sunAngle}, {"maxSoftness", s.maxSoftness}}},
         {"ao",
          {{"enabled", ao.enabled}, {"radius", ao.radius}, {"falloff", ao.falloff}, {"power", ao.power},
-          {"sliceCount", ao.sliceCount}, {"stepsPerSide", ao.stepsPerSide}, {"sharpness", ao.sharpness}}},
+          {"sliceCount", ao.sliceCount}, {"stepsPerSide", ao.stepsPerSide}, {"sharpness", ao.sharpness},
+          {"temporal", ao.temporal}}},
         {"lights", {{"enabled", sr.lights.enabled}, {"clusterFar", sr.lights.clusterFar}}},
         {"localShadows",
          {{"enabled", ls.enabled}, {"atlasSize", ls.atlasSize}, {"maxLights", ls.maxLights},
@@ -1368,6 +1369,7 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "sliceCount", ao.sliceCount);
         Read(*it, "stepsPerSide", ao.stepsPerSide);
         Read(*it, "sharpness", ao.sharpness);
+        Read(*it, "temporal", ao.temporal);
     }
     if (const auto it = j.find("lights"); it != j.end()) {
         Read(*it, "enabled", sr.lights.enabled);

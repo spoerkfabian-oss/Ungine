@@ -2035,6 +2035,9 @@ void Editor::DrawRendererSettings()
         SliderUintRow("Slices", &ao.sliceCount, 1, 4);
         SliderUintRow("Steps per side", &ao.stepsPerSide, 1, 8);
         SliderFloatRow("Sharpness", &ao.sharpness, 0.0f, 100.0f, "%.1f");
+        CheckboxRow("Temporal", &ao.temporal);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("With TAA: accumulate over frames, half the slices per frame (at least 2)");
         ImGui::EndTable();
     }
 

@@ -151,6 +151,7 @@ engine_add_shaders(Engine SOURCES
     shaders/gtao.comp
     shaders/gpu_cull.comp
     shaders/gtao_denoise.comp
+    shaders/gtao_temporal.comp
     shaders/hiz.comp
     shaders/ibl_brdf.comp
     shaders/ibl_irradiance.comp
