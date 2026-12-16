@@ -52,6 +52,9 @@ project state materially changes.
 
 ## 4. Pitfalls and lessons
 
+- Cloud containers can be reset between turns: push every local commit right away (at least to the
+  session branch). Phase 41 existed only locally once and had to be replayed from the session transcript.
+
 Build and CI
 - Compile the real targets with production warning flags; `-fsyntax-only` misses
   `-Wunused-function` (ValidPhysicsScale incident).
@@ -138,6 +141,19 @@ and targeted tests. Still open:
 3. Blueprint runtime: debugger state after recompilation, Open Level in the middle of a chain.
 4. Asset lifetime: shutdown with pending asset jobs under ASan for the newer tests; simultaneous
    reload + release.
+
+5. 3x3 team review of 7ef2251 (renderer, runtime, editor/tools; each finding confirmed by two reviewers).
+   Not fixed yet, owner decides. High: writers check `!out` before close (full disk replaces a good file
+   with an empty one; 12 writers incl. the pak signing key); Content Browser rename/move/delete ignores
+   documents open in the asset editors; the Rename popup copies `RelocateContentAsset` without its guards;
+   folder moves break outward relative references. Medium: unchecked `modelNode` (32 GB resize per frame),
+   cooked model node indices, duplicate emitter names loop forever, one mistyped scene field fails the
+   level, damaged save slot throws out of `ScriptSystem::Update`, shadow resolution unbounded, NaN/Inf from
+   scripts into Jolt, mid-frame texture-table entries, 8 MB transient overflow, poisoned upload batches,
+   CPU culling ignores WPO displacement, `ResetHistory` keeps SSR history, double hotkeys in asset
+   editors, unvalidated project name, `PackageProject` wipes `out/Content`, `UnloadAll` iterator
+   invalidation, Windows `path::string()` in UI/save paths, `--pak-only` unguarded, smokes without
+   `FAIL_REGULAR_EXPRESSION`. Plus low items and doc drift.
 
 ## 6. Decision log (owner decisions)
 
