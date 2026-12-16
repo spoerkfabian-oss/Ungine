@@ -25,7 +25,12 @@ project state materially changes.
   [docs/history.md](docs/history.md)).
 - **Phase 40 Content** (skinned-mesh LODs, morph targets incl. animation/Blueprint/inspector,
   retargeted clips from animation sources) is built on `branch` and goes up as a new PR.
-- **Debug pass** (owner request 2026-11-16, local branch `debug-41`, goes up after the phase 40 PR):
+- **PR #27** (on `branch`): phase 40, the debug pass and the one-click release (green CI incl. the
+  release packages; a test .exe was built from it). Waiting for the owner's merge.
+- **Phase 41 Rendering** (owner choice 2026-11-17, stacked locally on `phase-41`, PR after #27):
+  PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling (`taa.renderScale`),
+  temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred to a later phase (owner decision).
+- **Debug pass** (owner request 2026-11-16, now in PR #27):
   ASan/UBSan over CPU, GPU and smoke suites, TSan over the CPU suite. Found and fixed: physics job
   closures outliving `PhysicsSystem::Update` (TSan), alloc-dealloc mismatch in the test
   `AllocationProbe`. Commands in [docs/build-and-test.md](docs/build-and-test.md).
@@ -99,6 +104,10 @@ Engine
 - Pak decompression bombs: the writer stores entries raw beyond 1:1024 and the reader refuses larger
   claimed sizes before allocating; digests are checked before zstd runs. FNV is not a security hash:
   signatures rely on the per-entry BLAKE2b digests in the signed index.
+- GTAO with a single slice per pixel is biased dark (the per-slice estimate clamps at 1 far more
+  often): temporal AO keeps at least 2 slices. TAA upscaling: output pixels are unjittered, so the
+  sky reprojection must remove the jitter, and the variance box must come from a neighborhood that
+  does not move with the jitter (both caused periodic flicker with 8 jitter phases).
 - Jolt's barrier waits for jobs, not for engine closures that run them: `EngineJobSystem` drains
   its own queue in `WaitForJobs` (TSan found closures racing with the next update). Verify
   threading changes with the TSan build (docs/build-and-test.md).
