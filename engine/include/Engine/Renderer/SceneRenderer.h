@@ -71,6 +71,9 @@ struct TaaSettings {
     bool  enabled   = true;
     float feedback  = 0.9f;  // history weight: higher = smoother, more ghosting on fast changes
     float sharpness = 0.25f; // unsharp mask in the tone mapping pass (0 = off)
+    // Upscaling: the scene renders at renderScale x the output size (0.5..1, per axis) and TAA
+    // reconstructs the output resolution; post-processing runs at the output size. Ignored without TAA.
+    float renderScale = 1.0f;
 };
 
 // Screen-space reflections: mirror rays through a closest-depth pyramid (half resolution), color
@@ -235,6 +238,8 @@ struct SelectionOverlay {
 };
 
 struct SceneRenderStats {
+    std::uint32_t renderWidth  = 0; // scene resolution (TaaSettings::renderScale of the output)
+    std::uint32_t renderHeight = 0;
     std::uint32_t drawCalls   = 0; // CPU: draw commands recorded; GPU: indirect multi-draws recorded
     std::uint32_t culled      = 0; // submeshes rejected by frustum (and occlusion) culling (camera)
     std::uint32_t shadowDraws = 0; // over all cascades (GPU: draws emitted by the culling pass)
@@ -357,7 +362,7 @@ private:
         VkDeviceAddress            address = 0;
     };
 
-    void EnsureTargets(VkExtent2D extent);
+    void EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent); // scene targets, output-sized history + bloom
     void EnsureShadowMap();
     // CPU path: draws of the meshes the BVH finds in the frustum (+ within `sphere` if radius > 0).
     void CreatePipelines();  // all but the per-format tone mapping ones (TonemapPipeline)
@@ -420,7 +425,7 @@ private:
     void RenderAmbientOcclusion(VkCommandBuffer cmd, VkExtent2D extent, const CameraData& camera);
     void RenderMain(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAddress frameAddress, std::uint32_t frameIndex);
     const Pipeline& TonemapPipeline(VkFormat outputFormat);
-    void RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAddress frameAddress);
+    void RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkExtent2D outputExtent, VkDeviceAddress frameAddress);
     // Before the lighting pass: needs depth, normals + roughness, motion vectors, last frame's image.
     void RenderSsr(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAddress frameAddress);
     void RenderBloom(VkCommandBuffer cmd);
@@ -468,6 +473,7 @@ private:
     double                       m_MaterialTime = 0.0; // custom materials (Time node)
     std::optional<glm::mat4>     m_PrevViewProj; // last frame's camera without jitter
     bool                         m_PrevHdrValid = false; // m_Hdr holds last frame's image (SSR without TAA)
+    VkExtent2D                   m_OutputExtent{};       // this frame's output (scene targets: renderScale of it)
     // Screen-space reflections (half resolution, GENERAL): raw rays, temporal history ping-pong,
     // blur temp; the result ends up in m_SsrRaw (sampled by the lighting pass).
     Image                        m_SsrRaw, m_SsrTemp;

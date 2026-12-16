@@ -2049,6 +2049,9 @@ void Editor::DrawRendererSettings()
         ImGui::BeginDisabled(!sr.taa.enabled);
         SliderFloatRow("History weight", &sr.taa.feedback, 0.5f, 0.98f, "%.2f");
         SliderFloatRow("Sharpness", &sr.taa.sharpness, 0.0f, 1.0f, "%.2f");
+        SliderFloatRow("Render scale", &sr.taa.renderScale, 0.5f, 1.0f, "%.2f");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Scene resolution relative to the viewport; TAA reconstructs full resolution");
         ImGui::EndDisabled();
         ImGui::EndTable();
         ImGui::TextDisabled("Debug view: Motion vectors.");

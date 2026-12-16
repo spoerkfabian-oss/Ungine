@@ -90,6 +90,16 @@ struct FrameUniforms { // mirrors FrameData in frame.glsl
     VkDeviceAddress prevMorphWeights;
 };
 
+// Scene resolution for an output: renderScale (0.5..1) of it per axis, at least 1 texel.
+VkExtent2D ScaledExtent(VkExtent2D output, float scale)
+{
+    scale = std::isfinite(scale) ? std::clamp(scale, 0.5f, 1.0f) : 1.0f;
+    const auto axis = [&](std::uint32_t v) {
+        return std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<float>(v) * scale)));
+    };
+    return {axis(output.width), axis(output.height)};
+}
+
 // PCSS filter radius limit (texels): at least the PCF radius, at most 64 (tile borders grow with it).
 float PcssMaxRadius(float maxSoftness, float filterRadius)
 {
@@ -117,7 +127,8 @@ struct TaaPush { // mirrors TaaPush in taa.comp
     float           feedback;
     std::uint32_t   valid;
     std::uint32_t   pad;
-    glm::uvec2      size;
+    glm::uvec2      size;      // output (history)
+    glm::uvec2      inputSize; // scene targets (current, depth, velocity)
 };
 
 // Halton (2, 3) jitter positions in pixels, [-0.5, 0.5).
@@ -193,6 +204,8 @@ struct TonemapPush { // mirrors TonemapPush in tonemap.frag
     VkDeviceAddress outline;
     glm::vec4       outlineColor;
     float           sharpness; // TAA unsharp mask, 0 = off
+    float           inputScaleX; // scene targets (IDs, debug views) / output size
+    float           inputScaleY;
 };
 
 struct LightCullPush { // mirrors CullPush in light_cull.comp
@@ -618,9 +631,10 @@ void SceneRenderer::ReleaseShadowMap()
     m_ShadowViews.clear();
 }
 
-void SceneRenderer::EnsureTargets(VkExtent2D extent)
+void SceneRenderer::EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent)
 {
-    if (m_Hdr && m_Hdr.Extent().width == extent.width && m_Hdr.Extent().height == extent.height)
+    if (m_Hdr && m_Hdr.Extent().width == extent.width && m_Hdr.Extent().height == extent.height &&
+        m_History[0].Extent().width == outputExtent.width && m_History[0].Extent().height == outputExtent.height)
         return;
     ReleaseTargets();
 
@@ -667,7 +681,7 @@ void SceneRenderer::EnsureTargets(VkExtent2D extent)
     m_SsrHistory[1] = makeSsr("SsrHistory", m_SsrHistorySampled[1], m_SsrHistoryStorage[1]);
 
     for (std::uint32_t i = 0; i < 2; ++i) { // TAA history: storage writes, sampled reads, always GENERAL
-        m_History[i]        = Image(ctx, {.extent    = {extent.width, extent.height, 1},
+        m_History[i]        = Image(ctx, {.extent    = {outputExtent.width, outputExtent.height, 1},
                                           .format    = kHdrFormat,
                                           .usage     = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                           .debugName = "TaaHistory"});
@@ -689,8 +703,8 @@ void SceneRenderer::EnsureTargets(VkExtent2D extent)
     m_AoSampled    = bindless.AddSampledImage(m_Ao.View(), VK_IMAGE_LAYOUT_GENERAL);
     m_AoStorage    = bindless.AddStorageImage(m_Ao.View());
 
-    // Bloom chain at half resolution, down to at least 1x1 per level.
-    const VkExtent2D    half = MipExtent(extent, 1);
+    // Bloom chain at half the output resolution (it reads the TAA resolve), down to at least 1x1.
+    const VkExtent2D    half = MipExtent(outputExtent, 1);
     const std::uint32_t mips =
         std::min(kMaxBloomMips, static_cast<std::uint32_t>(std::bit_width(std::min(half.width, half.height))));
     m_Bloom = Image(ctx, {.extent    = {half.width, half.height, 1},
@@ -1247,8 +1261,12 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
     ReadPick(scene, frame.frameIndex);
     m_GpuCulling->ReadStats(frame.frameIndex);
 
-    const VkExtent2D extent = output.extent;
-    EnsureTargets(extent);
+    const VkExtent2D outputExtent = output.extent;
+    const VkExtent2D extent       = taa.enabled ? ScaledExtent(outputExtent, taa.renderScale) : outputExtent;
+    m_OutputExtent                = outputExtent;
+    m_Stats.renderWidth           = extent.width;
+    m_Stats.renderHeight          = extent.height;
+    EnsureTargets(extent, outputExtent);
     EnsurePickingTarget(extent);
     EnsureShadowMap();
     GpuProfiler* profiler = &m_Renderer.Profiler();
@@ -1493,7 +1511,7 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
     m_ResolvedSlot = m_HdrSlot;
     if (taa.enabled) {
         GpuScope scope(profiler, cmd, "TAA");
-        RenderTaa(cmd, extent, frameAddress);
+        RenderTaa(cmd, extent, outputExtent, frameAddress);
     }
     const bool bloom = post.bloom && post.bloomStrength > 0.0f;
     if (bloom) {
@@ -1538,9 +1556,9 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
     const auto& bindless  = m_Renderer.GetBindless();
     GpuScope    tonemapScope(profiler, cmd, "Tone mapping");
     const auto  target = Attachment(output.view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
-    BeginRendering(cmd, extent, &target, nullptr);
+    BeginRendering(cmd, outputExtent, &target, nullptr);
     bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
-    SetViewportScissor(cmd, extent);
+    SetViewportScissor(cmd, outputExtent);
     const auto [outlineAddress, outlineWords] = PushOutlineBits();
     const TonemapPush tonemap{.state         = m_ExposureState.Address(),
                               .hdrTexture    = m_ResolvedSlot,
@@ -1556,7 +1574,9 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
                               .outlineWords  = outlineWords,
                               .outline       = outlineAddress,
                               .outlineColor  = overlay.outlineColor,
-                              .sharpness     = taa.enabled ? std::max(taa.sharpness, 0.0f) : 0.0f};
+                              .sharpness     = taa.enabled ? std::max(taa.sharpness, 0.0f) : 0.0f,
+                              .inputScaleX   = static_cast<float>(extent.width) / static_cast<float>(outputExtent.width),
+                              .inputScaleY   = static_cast<float>(extent.height) / static_cast<float>(outputExtent.height)};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, TonemapPipeline(output.format).Handle());
     vkCmdPushConstants(cmd, bindless.PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(tonemap), &tonemap);
     vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -2236,7 +2256,12 @@ void SceneRenderer::RenderPrepass(VkCommandBuffer cmd, VkExtent2D extent, VkDevi
 
     if (picking) {
         // Requested pixel -> this slot's readback buffer (read when the slot comes around again).
-        const bool copy = m_PickRequest && m_PickRequest->x < extent.width && m_PickRequest->y < extent.height;
+        // The request is in output pixels; the ID target has the scene resolution (renderScale).
+        std::optional<glm::uvec2> pick;
+        if (m_PickRequest && m_PickRequest->x < m_OutputExtent.width && m_PickRequest->y < m_OutputExtent.height)
+            pick = glm::uvec2(static_cast<std::uint32_t>(static_cast<std::uint64_t>(m_PickRequest->x) * extent.width / m_OutputExtent.width),
+                              static_cast<std::uint32_t>(static_cast<std::uint64_t>(m_PickRequest->y) * extent.height / m_OutputExtent.height));
+        const bool copy = pick.has_value();
         CmdImageBarrier(cmd, {.image     = m_EntityIds.Handle(),
                               .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                               .newLayout = copy ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
@@ -2248,8 +2273,7 @@ void SceneRenderer::RenderPrepass(VkCommandBuffer cmd, VkExtent2D extent, VkDevi
         if (copy) {
             VkBufferImageCopy region{};
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.imageOffset      = {static_cast<std::int32_t>(m_PickRequest->x),
-                                       static_cast<std::int32_t>(m_PickRequest->y), 0};
+            region.imageOffset      = {static_cast<std::int32_t>(pick->x), static_cast<std::int32_t>(pick->y), 0};
             region.imageExtent      = {1, 1, 1};
             vkCmdCopyImageToBuffer(cmd, m_EntityIds.Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    m_PickReadback[frameIndex].Handle(), 1, &region);
@@ -2424,7 +2448,7 @@ void SceneRenderer::RenderMain(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceA
                           .dstAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT});
 }
 
-void SceneRenderer::RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAddress frameAddress)
+void SceneRenderer::RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkExtent2D outputExtent, VkDeviceAddress frameAddress)
 {
     const auto&    bindless = m_Renderer.GetBindless();
     constexpr auto kCompute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -2454,11 +2478,12 @@ void SceneRenderer::RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAd
                        .feedback = std::clamp(taa.feedback, 0.0f, 0.98f),
                        .valid    = m_HistoryValid ? 1u : 0u,
                        .pad      = 0,
-                       .size     = {extent.width, extent.height}};
+                       .size      = {outputExtent.width, outputExtent.height},
+                       .inputSize = {extent.width, extent.height}};
     bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Taa.Handle());
     vkCmdPushConstants(cmd, bindless.PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+    vkCmdDispatch(cmd, (outputExtent.width + 7) / 8, (outputExtent.height + 7) / 8, 1);
     MemoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     m_ResolvedSlot = m_HistorySampled[target];
@@ -2734,7 +2759,7 @@ void SceneRenderer::RenderBloom(VkCommandBuffer cmd)
 
     // Downsample: HDR -> mip 0 -> mip 1 -> ...
     for (std::uint32_t mip = 0; mip < mips; ++mip) {
-        const VkExtent2D src = mip == 0 ? m_Hdr.Extent2D() : MipExtent(base, mip - 1);
+        const VkExtent2D src = mip == 0 ? m_OutputExtent : MipExtent(base, mip - 1); // mip 0 reads the resolve
         const VkExtent2D dst = MipExtent(base, mip);
         dispatch(m_BloomDown, {.src      = mip == 0 ? m_ResolvedSlot : m_BloomSampled[mip - 1],
                                .dst      = m_BloomStorage[mip],
@@ -2781,7 +2806,7 @@ void SceneRenderer::RenderExposure(VkCommandBuffer cmd, std::uint32_t frameIndex
                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
                   kCompute | VK_PIPELINE_STAGE_2_COPY_BIT, kRW | VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
-    const VkExtent2D size     = m_Hdr.Extent2D();
+    const VkExtent2D size     = m_OutputExtent; // the resolved image
     const float      logRange = std::max(post.maxLogLuminance - post.minLogLuminance, 1e-3f);
     bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
 

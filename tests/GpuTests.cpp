@@ -6027,3 +6027,66 @@ TEST_CASE(Render_SoftShadowsContactHardening)
     CHECK(copy.shadows.sunAngle == 4.0f && copy.shadows.maxSoftness == 32.0f && copy.localShadows.maxSoftness == 32.0f);
     F().assets->Release(box);
 }
+
+// TAA upscaling: half the resolution per axis, TAA reconstructs the output; the converged image is
+// close to the full-resolution one, smoother than the half-resolution frame shown without
+// accumulation, and picking/outline still address the scene-resolution ID target.
+TEST_CASE(Render_TaaUpscaling)
+{
+    const ModelHandle box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    Scene        scene;
+    const Entity e = scene.CreateEntity("Box");
+    scene.GetRegistry().Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+    scene.EditTransform(e).rotation = glm::angleAxis(glm::radians(30.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.post.autoExposure = false;
+    renderer.post.bloom        = false;
+    renderer.taa.sharpness     = 0.0f;
+    const CameraData camera    = FrontCamera(3.0f);
+    const auto meanDifference  = [](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+        double sum = 0.0;
+        for (std::size_t i = 0; i + 3 < a.size(); i += 4)
+            sum += std::abs(int{a[i]} - int{b[i]}) + std::abs(int{a[i + 1]} - int{b[i + 1]}) + std::abs(int{a[i + 2]} - int{b[i + 2]});
+        return sum / static_cast<double>(a.size() / 4);
+    };
+
+    const auto full = RenderImage(renderer, scene, camera, 24);
+    CHECK(renderer.Stats().renderWidth == 160 && renderer.Stats().renderHeight == 120);
+    renderer.taa.renderScale = 0.5f;
+    renderer.ResetHistory();
+    const auto first = RenderImage(renderer, scene, camera, 1); // no history: filtered half resolution
+    CHECK(renderer.Stats().renderWidth == 80 && renderer.Stats().renderHeight == 60);
+    const auto upscaled = RenderImage(renderer, scene, camera, 32);
+    const double firstError = meanDifference(first, full), upscaledError = meanDifference(upscaled, full);
+    std::printf("    mean difference to full resolution: first frame %.2f, converged %.2f; stable %zu\n", firstError,
+                upscaledError, DifferentPixels(upscaled, RenderImage(renderer, scene, camera, 1)));
+    CHECK(upscaledError < firstError * 0.8);
+    CHECK(upscaledError < 6.0);
+    CHECK(DifferentPixels(upscaled, RenderImage(renderer, scene, camera, 1)) < 20);
+
+    // Without TAA the render scale is ignored.
+    renderer.taa.enabled = false;
+    (void)RenderImage(renderer, scene, camera, 1);
+    CHECK(renderer.Stats().renderWidth == 160);
+    renderer.taa.enabled = true;
+
+    // Picking: output pixel -> scene-resolution ID target.
+    renderer.overlay.picking = true;
+    std::optional<Entity> picked;
+    bool                  requested = false;
+    for (int i = 0; i < 8 && !picked; ++i)
+        if (auto frame = F().renderer->BeginFrame()) {
+            if (!requested) {
+                renderer.RequestPick(frame->extent.width / 2, frame->extent.height / 2);
+                requested = true;
+            }
+            renderer.Render(*frame, scene, camera);
+            F().renderer->EndFrame(*frame);
+            picked = renderer.TakePickResult();
+        }
+    CHECK(picked.has_value() && *picked == e);
+    renderer.overlay.picking = false;
+    F().assets->Release(box);
+}

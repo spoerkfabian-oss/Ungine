@@ -2,7 +2,8 @@
 
 The `SceneRenderer` renders a `Scene` through a camera into the swapchain or into any `RenderOutput`
 (image, view, format, extent; layout `COLOR_ATTACHMENT_OPTIMAL` in and out). All scene targets
-(depth, HDR, AO, bloom, velocity, IDs) are sized to the output extent; the tonemap pipeline is
+(depth, HDR, AO, velocity, IDs) are sized to the scene resolution (the output extent, or
+`taa.renderScale` of it), TAA history and bloom to the output extent; the tonemap pipeline is
 created lazily per output format. A SceneRenderer must render at most once per frame (per-frame
 buffers such as particle data are overwritten).
 
@@ -158,6 +159,14 @@ uses the unjittered one). The prepass writes a velocity target (R16G16, UV delta
 coverage, opaque meshes and the sky do not. `taa.comp`: YCoCg variance clipping (3×3), Catmull-Rom
 history (5 taps), velocity of the nearest depth, sky by camera reprojection, Karis weights. Debug view
 `Velocity`. Pixel-exact image comparisons in tests must disable TAA.
+
+**Upscaling** (`TaaSettings::renderScale`, 0.5–1, only with TAA): depth, HDR, normals, velocity, AO,
+SSR, entity IDs, Hi-Z and the jitter use the scene resolution (`renderScale` × output per axis,
+`Stats().renderWidth/Height`); TAA history, bloom, exposure and tone mapping use the output. Each
+output pixel takes the scene sample nearest to it (jittered position), weighted by a Gaussian of the
+distance in output pixels; the 3×3 variance box comes from the texels under the pixel center (stable
+over the jitter) and the sky reprojection removes the jitter (output pixels are unjittered). The tone
+mapping pass reads IDs and debug textures at `gl_FragCoord × inputScale`; picking scales the request.
 
 ## Decals
 

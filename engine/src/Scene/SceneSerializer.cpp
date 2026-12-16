@@ -1306,7 +1306,8 @@ json RendererToJson(const SceneRenderer& sr)
           {"maxSoftness", ls.maxSoftness}}},
         {"culling", {{"gpuDriven", sr.culling.gpuDriven}, {"occlusion", sr.culling.occlusion}, {"lod", sr.culling.lod},
                      {"lodPixelError", sr.culling.lodPixelError}}}, // no debug state
-        {"taa", {{"enabled", sr.taa.enabled}, {"feedback", sr.taa.feedback}, {"sharpness", sr.taa.sharpness}}},
+        {"taa", {{"enabled", sr.taa.enabled}, {"feedback", sr.taa.feedback}, {"sharpness", sr.taa.sharpness},
+                 {"renderScale", sr.taa.renderScale}}},
         {"ssr",
          {{"enabled", sr.ssr.enabled}, {"intensity", sr.ssr.intensity}, {"maxRoughness", sr.ssr.maxRoughness},
           {"thickness", sr.ssr.thickness}, {"maxDistance", sr.ssr.maxDistance}, {"maxSteps", sr.ssr.maxSteps},
@@ -1396,8 +1397,10 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "enabled", sr.taa.enabled);
         Read(*it, "feedback", sr.taa.feedback);
         Read(*it, "sharpness", sr.taa.sharpness);
+        Read(*it, "renderScale", sr.taa.renderScale);
         finite(sr.taa.feedback, 0.9f, 0.0f, 0.98f);
         finite(sr.taa.sharpness, 0.25f, 0.0f, 2.0f);
+        finite(sr.taa.renderScale, 1.0f, 0.5f, 1.0f);
     }
     if (const auto it = j.find("ssr"); it != j.end()) {
         SsrSettings& r = sr.ssr;
