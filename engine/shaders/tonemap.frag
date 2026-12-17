@@ -24,6 +24,8 @@ layout(push_constant) uniform TonemapPush {
     OutlineBits   outline;       // bit per entity slot index
     vec4          outlineColor;  // rgb, a = opacity
     float         sharpness;     // TAA unsharp mask (0 = off)
+    float         inputScaleX;   // scene targets (IDs, depth, debug views) / output size (TAA upscaling)
+    float         inputScaleY;
 } pc;
 
 layout(location = 0) out vec4 outColor;
@@ -68,7 +70,7 @@ vec3 Heat(float t)
 }
 
 // Lights per cluster over a gray version of the image; white = cluster list full.
-vec3 LightClusterOverlay(vec3 ldr, ivec2 pixel)
+vec3 LightClusterOverlay(vec3 ldr, ivec2 pixel, vec2 fragCoord)
 {
     const vec3  gray  = vec3(dot(ldr, vec3(0.2126, 0.7152, 0.0722)) * 0.5);
     const float depth = texelFetch(sampler2D(uTextures[nonuniformEXT(pc.debugTexture)], uSamplers[SAMPLER_NEAREST_CLAMP]),
@@ -77,14 +79,14 @@ vec3 LightClusterOverlay(vec3 ldr, ivec2 pixel)
     if (depth <= 0.0 || frame.lightInfo.x == 0u)
         return gray;
     const float viewDepth = frame.clusterDepth.x / depth; // reverse-Z, infinite far
-    const uint  cluster   = ClusterIndex(gl_FragCoord.xy, viewDepth, frame.clusterParams.zw, frame.clusterParams.x,
+    const uint  cluster   = ClusterIndex(fragCoord, viewDepth, frame.clusterParams.zw, frame.clusterParams.x,
                                          frame.clusterParams.y);
     const uint  count     = frame.clusters.counts[cluster];
     vec3        color     = count == 0u ? gray
                           : count >= CLUSTER_MAX_LIGHTS ? vec3(1.0)
                                                          : mix(gray, Heat(min(float(count) / 32.0, 1.0)), 0.75);
     // Tile borders.
-    const vec2 f = fract(gl_FragCoord.xy * frame.clusterParams.zw);
+    const vec2 f = fract(fragCoord * frame.clusterParams.zw);
     const vec2 w = frame.clusterParams.zw * 1.5;
     if (f.x < w.x || f.y < w.y)
         color *= 0.5;
@@ -120,6 +122,9 @@ void main()
 {
     // Same size as the swapchain: fetch the texel under this pixel.
     const ivec2 pixel = ivec2(gl_FragCoord.xy);
+    // Scene targets (IDs, depth, AO, normals, velocity) may be smaller than the output (renderScale).
+    const vec2  sceneCoord = gl_FragCoord.xy * vec2(pc.inputScaleX, pc.inputScaleY);
+    const ivec2 scenePixel = ivec2(sceneCoord);
     vec3 hdr = texelFetch(sampler2D(uTextures[nonuniformEXT(pc.hdrTexture)], uSamplers[SAMPLER_NEAREST_CLAMP]),
                           pixel, 0).rgb;
     if (pc.sharpness > 0.0) { // unsharp mask against the 4 neighbors (TAA softens the image a little)
@@ -154,21 +159,21 @@ void main()
         }
         const uint  level = min(info.w, info.z - 1u);
         const uvec2 size  = HiZLevelSize(info.xy, level);
-        const uvec2 texel = min(uvec2(pixel) >> (level + 1u), size - 1u);
+        const uvec2 texel = min(uvec2(scenePixel) >> (level + 1u), size - 1u);
         const float depth = frame.hiz.d[HiZLevelOffset(info.xy, level) + texel.y * size.x + texel.x];
         outColor          = vec4(vec3(sqrt(sqrt(max(depth, 0.0)))), 1.0);
         return;
     }
     if (pc.debugView == 8u) { // motion vectors: red/green = x/y in pixels (x 1/8), black = still
         const vec2 v    = texelFetch(sampler2D(uTextures[nonuniformEXT(pc.debugTexture)], uSamplers[SAMPLER_NEAREST_CLAMP]),
-                                     pixel, 0).rg;
+                                     scenePixel, 0).rg;
         const vec2 size = vec2(textureSize(sampler2D(uTextures[nonuniformEXT(pc.debugTexture)], uSamplers[SAMPLER_NEAREST_CLAMP]), 0));
         outColor = vec4(clamp(abs(v * size) / 8.0, 0.0, 1.0), 0.0, 1.0);
         return;
     }
     if (pc.debugView == 1u || pc.debugView == 2u) {
         const vec3 v = texelFetch(sampler2D(uTextures[nonuniformEXT(pc.debugTexture)], uSamplers[SAMPLER_NEAREST_CLAMP]),
-                                  pixel, 0).rgb;
+                                  scenePixel, 0).rgb;
         outColor = vec4(pc.debugView == 1u ? v.rrr : v * 0.5 + 0.5, 1.0);
         return;
     }
@@ -185,8 +190,8 @@ void main()
     default: ldr = clamp(hdr, 0.0, 1.0); break;
     }
     if (pc.debugView == 3u)
-        ldr = LightClusterOverlay(ldr, pixel);
-    if (pc.outlineWords > 0u && OutlineEdge(pixel))
+        ldr = LightClusterOverlay(ldr, scenePixel, sceneCoord);
+    if (pc.outlineWords > 0u && OutlineEdge(scenePixel))
         ldr = mix(ldr, pc.outlineColor.rgb, pc.outlineColor.a);
     outColor = vec4(ldr, 1.0); // sRGB swapchain encodes
 }

@@ -64,12 +64,8 @@ void Clear();
 // Adds or replaces (by name).
 void AddEnum(ScriptEnum def);
 void AddStruct(ScriptStructDef def);
-void RemoveEnum(std::string_view name);
-void RemoveStruct(std::string_view name);
 void AddInterface(ScriptInterface def);
 void AddLibrary(ScriptLibrary def);
-void RemoveInterface(std::string_view name);
-void RemoveLibrary(std::string_view name);
 [[nodiscard]] const ScriptInterface* FindInterface(std::string_view name);
 [[nodiscard]] const ScriptLibrary*   FindLibrary(std::string_view name);
 [[nodiscard]] std::vector<std::string> InterfaceNames(); // sorted

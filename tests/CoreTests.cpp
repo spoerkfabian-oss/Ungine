@@ -836,7 +836,7 @@ TEST_CASE(SceneSerializer_SnapshotRestoreAndState)
     const Entity child = scene.CreateEntity("Child", node);
     scene.EditTransform(node).position = glm::vec3(1.0f, 2.0f, 3.0f);
     scene.EditTransform(node).rotation = glm::angleAxis(0.5f, glm::vec3(0.0f, 1.0f, 0.0f));
-    r.Emplace<Light>(child, Light{.type = LightType::Spot, .intensity = 7.0f, .castShadows = false});
+    r.Emplace<Light>(child, Light{.type = LightType::Spot, .intensity = 7.0f, .castShadows = false, .sourceRadius = 0.25f});
     r.Emplace<MeshRenderer>(node, MeshRenderer{.model = ModelHandle{3, 9}, .meshIndex = 2});
     r.Emplace<ModelNodeRef>(node, ModelNodeRef{.node = 0, .instanceRoot = parent});
     Animator animator;
@@ -898,7 +898,8 @@ TEST_CASE(SceneSerializer_SnapshotRestoreAndState)
         CHECK(restoredAnimator->timeSeconds == 0.0f && restoredAnimator->blendTimeSeconds == 0.0f);
     }
     CHECK(r.Has<Light>(child2) && r.Get<Light>(child2).type == LightType::Spot &&
-          r.Get<Light>(child2).intensity == 7.0f && !r.Get<Light>(child2).castShadows);
+          r.Get<Light>(child2).intensity == 7.0f && !r.Get<Light>(child2).castShadows &&
+          r.Get<Light>(child2).sourceRadius == 0.25f);
 
     // Duplicate: fresh UUIDs, appended to the same parent, subtree copied.
     const Entity dupRoots[] = {node2};

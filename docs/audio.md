@@ -6,7 +6,7 @@ Audio uses miniaudio 0.11.22 (only `AudioEngine.cpp`, `Sound.cpp` and `SoundFile
 
 - `Sound.h`: `SoundData` (interleaved float PCM or a `streamFile`), `LoadSoundFile(path,
   SoundLoadMode Auto/Decode/Stream)` for WAV/MP3/FLAC/OGG (Auto streams sounds longer than
-  `kSoundStreamThresholdSeconds` = 10 s; Windows uses the wide-char APIs), `DecodeSound(bytes)`,
+  `kSoundStreamThresholdSeconds` = 10 s; Windows uses the wide-char APIs),
   `IsSoundFile`, `WriteWav` (16-bit PCM), `MakeTone` / `MakeNoise`.
 - `AssetManager::LoadSound(path, mode)` → `SoundHandle` (cached per path + mode, worker job, Ready
   without GPU work), `Get` → `shared_ptr<const SoundData>`, hot reload by mtime; voices that are
@@ -77,8 +77,9 @@ pitch ranges, `noRepeat`, priority 0–255, `maxInstances`, `limitMode` steal/re
 `PickCueVariant` is weighted (empty or zero-weight variants never play; no repeat with ≥ 2 variants).
 A cue works anywhere a sound path works (AudioSource, PlayAt/Play2D, Blueprint nodes, preview): every
 play picks a new variant with random volume/pitch; an AudioSource keeps its pick until the next play.
-Cues are cached per path, their variants preloaded, hot reloaded by mtime (once per second; preview
-checks immediately); a broken file keeps the last good state.
+Cues are cached per path, their variants preloaded, hot reloaded by mtime (`FileReloadCache`: once per
+second of game time, after the change was stable for one check; a preview reloads a changed cue at
+once); a broken file keeps the last good state.
 
 ## Settings
 

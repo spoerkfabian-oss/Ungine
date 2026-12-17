@@ -124,7 +124,8 @@ json LightToJson(const Light& l)
             {"range", l.range},
             {"innerCone", l.innerConeAngle},
             {"outerCone", l.outerConeAngle},
-            {"castShadows", l.castShadows}};
+            {"castShadows", l.castShadows},
+            {"sourceRadius", l.sourceRadius}};
 }
 
 Light LightFromJson(const json& j)
@@ -139,6 +140,7 @@ Light LightFromJson(const json& j)
     Read(j, "innerCone", l.innerConeAngle);
     Read(j, "outerCone", l.outerConeAngle);
     Read(j, "castShadows", l.castShadows);
+    Read(j, "sourceRadius", l.sourceRadius);
     return l;
 }
 
@@ -776,6 +778,10 @@ std::string NormalizedFile(const std::filesystem::path& path)
     const std::filesystem::path result   = std::filesystem::weakly_canonical(base, ec);
     return ToUtf8(ec ? base.lexically_normal() : result);
 }
+std::string RelativeFile(const std::string& file, const std::filesystem::path& dir)
+{
+    return StoreRelativePath(NormalizedFile(FromUtf8(file)), FromUtf8(NormalizedFile(dir)));
+}
 
 json CanonicalModelRef(const json& model)
 {
@@ -799,9 +805,7 @@ json ModelRefs::Write(ModelHandle handle)
         if (!source.file.empty()) {
             if (mode == PathMode::Absolute)
                 return {{"file", NormalizedFile(source.file)}};
-            std::error_code             ec;
-            const std::filesystem::path relative = std::filesystem::relative(source.file, baseDir, ec);
-            return {{"file", ToUtf8(ec || relative.empty() ? source.file : relative)}};
+            return {{"file", RelativeFile(ToUtf8(source.file), baseDir)}};
         }
     }
     if (warned.insert(handle.index).second)
@@ -817,10 +821,7 @@ std::string ModelRefs::WritePath(const std::string& path) const
         return path;
     if (mode == PathMode::Absolute)
         return NormalizedFile(FromUtf8(path));
-    std::error_code             ec;
-    const std::filesystem::path absolute = std::filesystem::absolute(FromUtf8(path), ec);
-    const std::filesystem::path relative = std::filesystem::relative(absolute, baseDir, ec);
-    return ToUtf8(ec || relative.empty() ? absolute : relative);
+    return RelativeFile(path, baseDir);
 }
 std::string ModelRefs::ReadPath(const std::string& path) const
 {
@@ -876,6 +877,8 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
         if (!model.is_null())
             j["modelInstance"] = {{"model", std::move(model)}};
     }
+    if (const auto* morph = r.TryGet<MorphWeights>(e))
+        j["morphWeights"] = morph->weights;
     if (const auto* animator = r.TryGet<Animator>(e)) {
         j["animator"] = {{"clipIndex", animator->clipIndex},
                           {"blendClipIndex", animator->blendClipIndex},
@@ -1033,6 +1036,14 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
         r.EmplaceOrReplace<ModelInstance>(e, ModelInstance{.model = models.Read(it->at("model"))});
     else
         r.Remove<ModelInstance>(e);
+    ApplyOptional<MorphWeights>(r, e, j, "morphWeights", [](const json& data) {
+        MorphWeights morph;
+        if (data.is_array())
+            for (const json& w : data)
+                if (morph.weights.size() < kMaxMorphTargets)
+                    morph.weights.push_back(w.is_number() && std::isfinite(w.get<float>()) ? w.get<float>() : 0.0f);
+        return morph;
+    });
     ApplyOptional<Animator>(r, e, j, "animator", [](const json& data) {
         Animator animator;
         Read(data, "clipIndex", animator.clipIndex);
@@ -1282,18 +1293,21 @@ json RendererToJson(const SceneRenderer& sr)
          {{"enabled", s.enabled}, {"cascadeCount", s.cascadeCount}, {"resolution", s.resolution},
           {"maxDistance", s.maxDistance}, {"splitLambda", s.splitLambda}, {"depthBias", s.depthBias},
           {"slopeBias", s.slopeBias}, {"normalBias", s.normalBias}, {"filterRadius", s.filterRadius},
-          {"cascadeBlend", s.cascadeBlend}}},
+          {"cascadeBlend", s.cascadeBlend}, {"sunAngle", s.sunAngle}, {"maxSoftness", s.maxSoftness}}},
         {"ao",
          {{"enabled", ao.enabled}, {"radius", ao.radius}, {"falloff", ao.falloff}, {"power", ao.power},
-          {"sliceCount", ao.sliceCount}, {"stepsPerSide", ao.stepsPerSide}, {"sharpness", ao.sharpness}}},
+          {"sliceCount", ao.sliceCount}, {"stepsPerSide", ao.stepsPerSide}, {"sharpness", ao.sharpness},
+          {"temporal", ao.temporal}}},
         {"lights", {{"enabled", sr.lights.enabled}, {"clusterFar", sr.lights.clusterFar}}},
         {"localShadows",
          {{"enabled", ls.enabled}, {"atlasSize", ls.atlasSize}, {"maxLights", ls.maxLights},
           {"maxTileSize", ls.maxTileSize}, {"minTileSize", ls.minTileSize}, {"depthBias", ls.depthBias},
-          {"slopeBias", ls.slopeBias}, {"normalBias", ls.normalBias}, {"filterRadius", ls.filterRadius}}},
+          {"slopeBias", ls.slopeBias}, {"normalBias", ls.normalBias}, {"filterRadius", ls.filterRadius},
+          {"maxSoftness", ls.maxSoftness}}},
         {"culling", {{"gpuDriven", sr.culling.gpuDriven}, {"occlusion", sr.culling.occlusion}, {"lod", sr.culling.lod},
                      {"lodPixelError", sr.culling.lodPixelError}}}, // no debug state
-        {"taa", {{"enabled", sr.taa.enabled}, {"feedback", sr.taa.feedback}, {"sharpness", sr.taa.sharpness}}},
+        {"taa", {{"enabled", sr.taa.enabled}, {"feedback", sr.taa.feedback}, {"sharpness", sr.taa.sharpness},
+                 {"renderScale", sr.taa.renderScale}}},
         {"ssr",
          {{"enabled", sr.ssr.enabled}, {"intensity", sr.ssr.intensity}, {"maxRoughness", sr.ssr.maxRoughness},
           {"thickness", sr.ssr.thickness}, {"maxDistance", sr.ssr.maxDistance}, {"maxSteps", sr.ssr.maxSteps},
@@ -1342,6 +1356,8 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "normalBias", s.normalBias);
         Read(*it, "filterRadius", s.filterRadius);
         Read(*it, "cascadeBlend", s.cascadeBlend);
+        Read(*it, "sunAngle", s.sunAngle);
+        Read(*it, "maxSoftness", s.maxSoftness);
     }
     if (const auto it = j.find("ao"); it != j.end()) {
         AoSettings& ao = sr.ao;
@@ -1352,6 +1368,7 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "sliceCount", ao.sliceCount);
         Read(*it, "stepsPerSide", ao.stepsPerSide);
         Read(*it, "sharpness", ao.sharpness);
+        Read(*it, "temporal", ao.temporal);
     }
     if (const auto it = j.find("lights"); it != j.end()) {
         Read(*it, "enabled", sr.lights.enabled);
@@ -1368,6 +1385,7 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "slopeBias", ls.slopeBias);
         Read(*it, "normalBias", ls.normalBias);
         Read(*it, "filterRadius", ls.filterRadius);
+        Read(*it, "maxSoftness", ls.maxSoftness);
     }
     if (const auto it = j.find("culling"); it != j.end()) {
         Read(*it, "gpuDriven", sr.culling.gpuDriven);
@@ -1380,8 +1398,10 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "enabled", sr.taa.enabled);
         Read(*it, "feedback", sr.taa.feedback);
         Read(*it, "sharpness", sr.taa.sharpness);
+        Read(*it, "renderScale", sr.taa.renderScale);
         finite(sr.taa.feedback, 0.9f, 0.0f, 0.98f);
         finite(sr.taa.sharpness, 0.25f, 0.0f, 2.0f);
+        finite(sr.taa.renderScale, 1.0f, 0.5f, 1.0f);
     }
     if (const auto it = j.find("ssr"); it != j.end()) {
         SsrSettings& r = sr.ssr;
@@ -1513,20 +1533,8 @@ void SaveSceneFile(const std::filesystem::path& file, const Scene& scene, const 
         root["physics"] = PhysicsSettingsToJson(*options.physics);
 
     // Write next to the target, then replace it: a failed save never truncates the old file.
-    std::filesystem::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out)
-            throw std::runtime_error("cannot write '" + ToUtf8(temp) + "'");
-        out << root.dump(2) << '\n';
-        if (!out)
-            throw std::runtime_error("write failed: '" + ToUtf8(temp) + "'");
-    }
-    std::error_code ec;
-    std::filesystem::rename(temp, file, ec);
-    if (ec)
-        throw std::runtime_error("cannot replace '" + ToUtf8(file) + "': " + ec.message());
+    if (std::string error; !WriteFileAtomic(file, root.dump(2) + '\n', &error))
+        throw std::runtime_error(error);
 }
 
 std::vector<ModelHandle> LoadSceneFile(const std::filesystem::path& file, Scene& scene, AssetManager& assets,

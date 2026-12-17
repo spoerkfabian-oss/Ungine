@@ -13,6 +13,7 @@
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/GameOptions.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Assets/Packaging.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Core/Window.h"
 #include "Engine/Events/Events.h"

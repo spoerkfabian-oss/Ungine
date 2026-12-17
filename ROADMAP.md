@@ -38,9 +38,11 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 35 | Blueprints: inheritance like UE (parent classes, defaults, overrides with Call Parent, Is A / Cast To), recursion, nested containers | Merged (PR #24) |
 | 36 | Blueprints: latent nodes in functions, dispatcher signature checks, refactoring (rename in child classes, move to parent, class paths on move), ~55 utility nodes, async model loading | Merged (PR #24) |
 | 37 | Installers per CI: release workflow building and testing the Windows setup + ZIP and the Linux TGZ, GitHub releases on tags | Merged (PR #24); NSIS fix in PR #25 |
-| H2 | Hardening after an external audit (paks, cooks, malformed inputs, navmesh signatures) | PR #26 |
-| 38 | Tools: undoable content delete (project trash), nav-link and IK-target gizmos, bone overlay, background packaging with progress and cancel | PR #26 (stacked) |
-| 39 | Paks: zstd per entry, Ed25519 signatures with a key per project, delta patch paks | PR #26 (stacked) |
+| H2 | Hardening after an external audit (paks, cooks, malformed inputs, navmesh signatures) | Merged (PR #26) |
+| 38 | Tools: undoable content delete (project trash), nav-link and IK-target gizmos, bone overlay, background packaging with progress and cancel | Merged (PR #26) |
+| 39 | Paks: zstd per entry, Ed25519 signatures with a key per project, delta patch paks | Merged (PR #26) |
+| 40 | Content: skinned-mesh LODs, morph targets, retargeting from animation sources; debug pass (sanitizers) and one-click releases | PR #27 |
+| 41 | Rendering: contact-hardening soft shadows (PCSS), TAA upscaling (render scale), temporal AO | local `phase-41`, PR after #27 |
 
 ## Candidates for future phases
 
@@ -48,10 +50,11 @@ Not scheduled; to be discussed with the owner:
 
 - Verification on real hardware (GTX 1070 Ti, queue ownership transfer path) and on Windows (installer,
   file association, process launch) — highest priority, needs the owner's machine.
-- Rendering: meshlets/cluster culling, Hi-Z for shadow views, mip streaming, a deferred path, PCSS,
-  area lights, temporal AO, TAA upscaling.
+- Rendering: Hi-Z for shadow views (two-phase occlusion per cascade: early pass, Hi-Z per cascade,
+  late pass; ~90 MB at 4096² cascades, GpuCulling rework; deferred from phase 41 by the owner),
+  meshlets/cluster culling, mip streaming, a deferred path, area lights.
 - Content: material functions and static switches, custom materials on terrain/foliage/particles,
-  GPU particles, mesh LODs for skinned meshes, morph targets, retargeting.
+  GPU particles, manual bone maps and pose correction for retargeting, LODs for non-indexed meshes.
 - Tools: undo for asset-window deletes, a bone overlay in the animation graph preview; paks: key
   rotation, DLC paks, an update client.
 - Known limitations per system are listed in [docs/limitations.md](docs/limitations.md).

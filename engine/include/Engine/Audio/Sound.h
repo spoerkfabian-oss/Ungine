@@ -28,7 +28,6 @@ inline constexpr double kSoundStreamThresholdSeconds = 10.0; // SoundLoadMode::A
 
 // WAV, MP3, FLAC and OGG Vorbis (miniaudio + stb_vorbis). Throws std::runtime_error.
 [[nodiscard]] SoundData LoadSoundFile(const std::filesystem::path& file, SoundLoadMode mode = SoundLoadMode::Auto);
-[[nodiscard]] SoundData DecodeSound(std::span<const std::byte> encoded); // a whole file in memory
 [[nodiscard]] bool      IsSoundFile(const std::filesystem::path& file);  // by extension
 
 // 16-bit PCM WAV (decoded sounds only). Throws std::runtime_error.

@@ -22,12 +22,15 @@ struct ShadowSettings {
     float         filterRadius  = 1.5f;  // PCF radius, in shadow texels
     float         cascadeBlend  = 0.1f;  // fraction of each cascade cross-faded into the next
     bool          debugCascades = false; // tint surfaces by cascade
+    float         sunAngle      = 0.0f;  // degrees, angular diameter of the sun (real: 0.53); > 0 = PCSS
+    float         maxSoftness   = 12.0f; // PCSS: largest filter radius, in shadow texels
 };
 
 struct Cascade {
     glm::mat4 viewProj{1.0f};     // world -> light clip space (reverse-Z orthographic)
     float     splitFar       = 0; // view-space distance where the cascade ends
     float     texelWorldSize = 0; // world units per shadow texel
+    float     depthRange     = 0; // world units covered by the depth range (PCSS blocker distances)
 };
 
 // Practical split scheme (GPU Gems 3, ch. 10): per split i, lambda * logarithmic + (1 - lambda) * uniform.

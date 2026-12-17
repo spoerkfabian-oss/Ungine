@@ -48,21 +48,7 @@ bool SavePhysicsMaterial(const fs::path& file, const PhysicsMaterialData& m, std
     std::error_code ec;
     if (file.has_parent_path())
         fs::create_directories(file.parent_path(), ec);
-    fs::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        out << root.dump(2) << '\n';
-        if (!out) {
-            if (error)
-                *error = "cannot write '" + PathToUtf8(temp) + "'";
-            return false;
-        }
-    }
-    fs::rename(temp, file, ec);
-    if (ec && error)
-        *error = "cannot write '" + PathToUtf8(file) + "': " + ec.message();
-    return !ec;
+    return WriteFileAtomic(file, root.dump(2) + '\n', error);
 }
 
 } // namespace Engine

@@ -8,6 +8,9 @@
 // History: Catmull-Rom (5 bilinear taps), clipped towards the 3x3 neighborhood (variance box in
 // YCoCg), luminance-weighted blend (no fireflies). Motion: velocity of the closest depth in 3x3
 // (dilated edges); pixels without geometry reproject the camera only.
+// Upscaling (inputSize < size): each output pixel takes the scene sample nearest to it, weighted
+// by its distance (jittered sample position vs. pixel center, Gaussian); the history accumulates
+// the samples of 8 jitter positions into the output resolution.
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(push_constant) uniform TaaPush {
@@ -20,12 +23,13 @@ layout(push_constant) uniform TaaPush {
     float     feedback; // history weight
     uint      valid;    // 0: no usable history (first frame, resize, cut)
     uint      pad;
-    uvec2     size;
+    uvec2     size;      // output (history, target)
+    uvec2     inputSize; // scene targets (current, depth, velocity)
 } pc;
 
 vec3 Fetch(ivec2 p)
 {
-    p = clamp(p, ivec2(0), ivec2(pc.size) - 1);
+    p = clamp(p, ivec2(0), ivec2(pc.inputSize) - 1);
     return texelFetch(sampler2D(uTextures[nonuniformEXT(pc.current)], uSamplers[SAMPLER_NEAREST_CLAMP]), p, 0).rgb;
 }
 
@@ -91,20 +95,35 @@ void main()
         return;
     const vec2 uv = (vec2(pixel) + 0.5) / vec2(pc.size);
 
+    // Scene sample for this pixel. Jitter shifts the content by +jitter NDC (y up), so scene texel
+    // c shows the unjittered position c - jitterPixels.
+    const bool upscale = any(notEqual(pc.inputSize, pc.size));
+    ivec2      base    = pixel; // scene texel nearest to the pixel (its color is this frame's sample)
+    ivec2      box     = pixel; // center of the 3x3 statistics: the texel under the pixel, stable over jitter
+    float      weight  = 1.0;
+    if (upscale) {
+        FrameData  frame        = pc.frame;
+        const vec2 inputSize    = vec2(pc.inputSize);
+        const vec2 jitterPixels = frame.taaInfo.xy * 0.5 * inputSize * vec2(1.0, -1.0);
+        const vec2 position     = uv * inputSize;
+        base                    = clamp(ivec2(floor(position + jitterPixels)), ivec2(0), ivec2(pc.inputSize) - 1);
+        box                     = clamp(ivec2(floor(position)), ivec2(0), ivec2(pc.inputSize) - 1);
+        const vec2 offset       = (vec2(base) + 0.5 - jitterPixels - position) * vec2(pc.size) / inputSize;
+        weight                  = exp(-2.29 * dot(offset, offset)); // Gaussian of the distance in output pixels
+    }
+
     // Neighborhood statistics (YCoCg) + the closest depth (reverse-Z: largest value).
     vec3  m1 = vec3(0.0), m2 = vec3(0.0);
     vec3  center = vec3(0.0);
     float closest = -1.0;
-    ivec2 closestPixel = pixel;
+    ivec2 closestPixel = box;
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) {
-            const ivec2 p = pixel + ivec2(x, y);
+            const ivec2 p = box + ivec2(x, y);
             const vec3  c = RgbToYCoCg(Fetch(p));
             m1 += c;
             m2 += c * c;
-            if (x == 0 && y == 0)
-                center = c;
-            const ivec2 q = clamp(p, ivec2(0), ivec2(pc.size) - 1);
+            const ivec2 q = clamp(p, ivec2(0), ivec2(pc.inputSize) - 1);
             const float d = texelFetch(sampler2D(uTextures[nonuniformEXT(pc.depth)], uSamplers[SAMPLER_NEAREST_CLAMP]),
                                        q, 0).r;
             if (d > closest) {
@@ -112,9 +131,13 @@ void main()
                 closestPixel = q;
             }
         }
+    center = RgbToYCoCg(Fetch(base));
     const vec3 currentRgb = YCoCgToRgb(center);
+    // Without history (first frame, cut, disocclusion off screen) an upscaled pixel is filtered.
+    const vec3 fallbackRgb = upscale ? max(SampleTextureLod(pc.current, SAMPLER_LINEAR_CLAMP, uv, 0.0).rgb, vec3(0.0))
+                                     : currentRgb;
     if (pc.valid == 0u) {
-        imageStore(uStorageImages[nonuniformEXT(pc.target)], pixel, vec4(currentRgb, 1.0));
+        imageStore(uStorageImages[nonuniformEXT(pc.target)], pixel, vec4(fallbackRgb, 1.0));
         return;
     }
 
@@ -127,13 +150,14 @@ void main()
     } else {
         FrameData frame = pc.frame;
         // Direction through this pixel (depth 0 = infinity, w = 0), seen by last frame's camera.
-        const vec2 ndc       = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        // Upscaled output pixels are unjittered positions: invViewProj includes the jitter, undo it.
+        const vec2 ndc       = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + (upscale ? frame.taaInfo.xy : vec2(0.0));
         const vec4 direction = frame.invViewProj * vec4(ndc, 0.0, 1.0);
         const vec4 previous  = frame.prevViewProj * vec4(direction.xyz, 0.0);
         previousUv = previous.w > 1e-6 ? (previous.xy / previous.w) * vec2(0.5, -0.5) + 0.5 : uv;
     }
     if (any(lessThan(previousUv, vec2(0.0))) || any(greaterThan(previousUv, vec2(1.0)))) {
-        imageStore(uStorageImages[nonuniformEXT(pc.target)], pixel, vec4(currentRgb, 1.0));
+        imageStore(uStorageImages[nonuniformEXT(pc.target)], pixel, vec4(fallbackRgb, 1.0));
         return;
     }
 
@@ -148,8 +172,9 @@ void main()
     const vec3 historyRgb = max(YCoCgToRgb(history), vec3(0.0));
 
     // Luminance weighting (Karis 2014): bright outliers do not dominate the average.
-    float       alphaHistory = pc.feedback;
-    float       alphaCurrent = 1.0 - pc.feedback;
+    // Upscaling: a sample far from the pixel center contributes less (weight 1 without upscaling).
+    float       alphaCurrent = (1.0 - pc.feedback) * weight;
+    float       alphaHistory = 1.0 - alphaCurrent;
     alphaHistory /= 1.0 + Luminance(historyRgb);
     alphaCurrent /= 1.0 + Luminance(currentRgb);
     const vec3 result = (historyRgb * alphaHistory + currentRgb * alphaCurrent) / max(alphaHistory + alphaCurrent, 1e-6);

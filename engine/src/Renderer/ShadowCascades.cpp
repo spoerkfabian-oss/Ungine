@@ -82,7 +82,7 @@ std::array<Cascade, kMaxCascades> ComputeCascades(const CameraData& camera, cons
         // Casters in front of the near plane are depth-clamped onto it (pancaking).
         const glm::mat4 proj = OrthoReverseZ(lc.x - radius, lc.x + radius, lc.y - radius, lc.y + radius,
                                              -lc.z - radius, -lc.z + radius);
-        cascades[i] = {.viewProj = proj * lightView, .splitFar = sliceFar, .texelWorldSize = texel};
+        cascades[i] = {.viewProj = proj * lightView, .splitFar = sliceFar, .texelWorldSize = texel, .depthRange = 2.0f * radius};
         sliceNear   = sliceFar;
     }
     return cascades;

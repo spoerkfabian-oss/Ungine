@@ -1,8 +1,7 @@
 # Physics
 
-`PhysicsWorld(ThreadPool&, EventBus&, const AssetManager*)` wraps Jolt Physics v5.6.0 (pimpl; Jolt
-appears only in `PhysicsWorld.cpp`, `PhysicsMaterial.cpp` and `Ragdoll.cpp`). Jolt is initialized
-globally with a refcount; Jolt objects (group filters, materials) must be created after the Jolt
+`PhysicsWorld(ThreadPool&, EventBus&, const AssetManager*)` wraps Jolt Physics v5.6.0 (pimpl; only
+`PhysicsWorld.cpp` includes Jolt headers). Jolt is initialized globally with a refcount; Jolt objects (group filters, materials) must be created after the Jolt
 allocator is registered and released before it is.
 
 ## Components
@@ -23,8 +22,11 @@ allocator is registered and released before it is.
 ## World
 
 - Job system: `JobSystemWithBarrier` on the engine ThreadPool (jobs via `Enqueue`; the main thread
-  works inside the barrier wait, so a busy pool cannot stall it; the destructor waits for pool
-  closures). Limits: 65 536 bodies/pairs, 20 480 contacts, 32 MB temp allocator.
+  works inside the barrier wait, so a busy pool cannot stall it). Pool closures take their jobs
+  from an own queue; after the barrier, `WaitForJobs` releases the still-queued jobs on the main
+  thread and waits for the closures that are running one, so no closure touches a job or the
+  step data after `PhysicsSystem::Update` returned (TSan race, fixed in the debug pass). The
+  destructor waits for all pool closures. Limits: 65 536 bodies/pairs, 20 480 contacts, 32 MB temp allocator.
 - Layers: object layer = `userLayer << 1 | moving`; a collision matrix in `PhysicsSettings`
   (`SetLayerCollision`/`LayersCollide` validate indices); static vs. static never collides.
 - **`Sync(scene)`**: `UpdateTransforms`, then O(bodies) over the physics views. Bodies are (re)created
@@ -73,7 +75,8 @@ from jobs).
 `.uphysmat` (JSON `{version, friction, restitution, surface, absorption}`; values clamped;
 `Load/SavePhysicsMaterial` through the VFS). Jolt `SurfaceMaterial` per file; mesh shapes use a
 `PhysicsMaterialList` per submesh. Combination: friction = sqrt(f1 · f2), restitution = max, applied
-per sub-shape in the contact listener. Hot reload by mtime (1/s); a missing file logs a warning and
+per sub-shape in the contact listener. Hot reload by mtime (`FileReloadCache`: once a second of the steady clock or
+`PhysicsWorld::SetHotReloadClock`, after the change was stable for one check); a missing file logs a warning and
 the body runs without material; repairing it rebuilds the shapes. `absorption` (default 0.6) is used
 by audio occlusion.
 

@@ -1,5 +1,7 @@
 // Integration tests on a real Vulkan device (needs a display; CI: Xvfb + lavapipe).
 #include "Test.h"
+#include "BlueprintTestUtil.h"
+#include "MorphTestUtil.h"
 
 #include "Editor/Editor.h"
 #include "Editor/ProjectLauncher.h"
@@ -1382,6 +1384,124 @@ TEST_CASE(Asset_FailedModelPlaceholderAndRetry)
     F().assets->Release(h);
     F().Pump([] { return false; }, 4);
     fs::remove_all(dir);
+}
+
+TEST_CASE(Render_SkinnedMeshLods)
+{
+    // Skinned meshes pick LODs from their pose bounds like static ones (GPU and CPU culling agree).
+    // A capsule skinned to one joint (indexed, so it simplifies; the Fox is not indexed).
+    ModelData data = MakeCapsule("SkinnedBall", 1.0f, 0.0f, MaterialData{.name = "Ball", .metallic = 0.0f, .roughness = 0.5f}, 128, 64);
+    ModelNode bone;
+    bone.name = "Bone";
+    data.nodes.push_back(bone);
+    data.nodes[0].skin   = 0;
+    data.nodes[0].parent = -1;
+    Skin skin;
+    skin.name         = "Skin";
+    skin.skeletonRoot = 1;
+    skin.joints.push_back(SkinJoint{.node = 1, .inverseBindMatrix = glm::mat4(1.0f)});
+    data.skins.push_back(skin);
+    data.skinInfluences.assign(data.vertices.size(), VertexSkinInfluence{.joints = glm::u16vec4(0), .weights = {1.0f, 0.0f, 0.0f, 0.0f}});
+    const ModelHandle h = F().assets->CreateModel(std::move(data));
+    CHECK(F().Pump([&] { return Settled(h); }));
+    const Model* model = F().assets->Get(h);
+    CHECK(model && !model->skins.empty() && model->meshes.at(0).submeshes.at(0).lodCount > 1);
+    if (!model) {
+        F().assets->Release(h);
+        return;
+    }
+    const Submesh& sm = model->meshes[0].submeshes[0];
+    Scene          scene;
+    (void)InstantiateModel(scene, h, *model);
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.post.autoExposure  = false;
+    renderer.shadows.resolution = 512;
+    const auto measure = [&](bool gpu, float distance) { // GPU counters: two frames old
+        renderer.culling.gpuDriven = gpu;
+        (void)RenderImage(renderer, scene, FrontCamera(distance), gpu ? 5 : 2);
+        return std::pair{renderer.Stats().lodDraws, renderer.Stats().triangles};
+    };
+    const std::uint64_t full = sm.indexCount / 3, coarsest = sm.lods[sm.lodCount - 1].indexCount / 3;
+    const auto [nearGpuLods, nearGpu] = measure(true, 1.75f);
+    const auto [farGpuLods, farGpu]   = measure(true, 400.0f);
+    const auto [nearCpuLods, nearCpu] = measure(false, 1.75f);
+    const auto [farCpuLods, farCpu]   = measure(false, 400.0f);
+    CHECK(nearGpuLods == 0 && nearGpu == full && nearCpuLods == 0 && nearCpu == full);
+    CHECK(farGpuLods == 1 && farCpuLods == 1 && farGpu == coarsest && farCpu == coarsest);
+    F().assets->Release(h);
+    F().Pump([] { return false; }, 4);
+}
+
+TEST_CASE(Render_MorphTargets)
+{
+    // The Face quad: "Raise" lifts its top edge by 0.5. A pixel just above the edge is sky with the
+    // default weights (0.25 -> +0.125) and covered with Raise = 1, on the GPU and the CPU path.
+    const fs::path dir = fs::temp_directory_path() / std::format("ungine_gpu_morph_{}", std::random_device{}());
+    fs::create_directories(dir);
+    std::ofstream(dir / "Face.gltf") << MorphTest::FaceGltf();
+    const ModelHandle face = F().assets->LoadModel(dir / "Face.gltf");
+    CHECK(F().Pump([&] { return Settled(face); }));
+    const Model* model = F().assets->Get(face);
+    CHECK(model && model->meshes.size() == 1 && model->meshes[0].morph.TargetCount() == 2 && model->morphs.count == 16 &&
+          model->meshes[0].morph.deltas.empty()); // the GPU keeps the only copy
+    if (!model) {
+        F().assets->Release(face);
+        return;
+    }
+    Scene        scene;
+    const Entity root = InstantiateModel(scene, face, *model);
+    Entity       mesh = NullEntity;
+    scene.GetRegistry().ViewOf<MeshRenderer>().Each([&](Entity e, MeshRenderer&) { mesh = e; });
+    CHECK(mesh != NullEntity && root != NullEntity);
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.post.autoExposure  = false;
+    renderer.shadows.resolution = 512;
+    renderer.taa.enabled        = false;
+    // World y = 1.25 at distance 4: NDC 1.25 / 4 / tan(30 deg) -> row (0.5 - ndc / 2) * 120.
+    const int  row   = static_cast<int>((0.5f - 0.5f * 1.25f / 4.0f / std::tan(glm::radians(30.0f))) * 120.0f);
+    const auto pixel = [&](bool gpu) {
+        renderer.culling.gpuDriven = gpu;
+        const std::vector<std::uint8_t> image = RenderImage(renderer, scene, FrontCamera(4.0f), 4);
+        const std::size_t               i     = (static_cast<std::size_t>(row) * 160 + 80) * 4;
+        return glm::ivec3(image[i], image[i + 1], image[i + 2]);
+    };
+    const auto distance = [](glm::ivec3 a, glm::ivec3 b) { return std::abs(a.r - b.r) + std::abs(a.g - b.g) + std::abs(a.b - b.b); };
+    const glm::ivec3 sky = pixel(true);
+    scene.GetRegistry().Emplace<MorphWeights>(mesh, MorphWeights{.weights = {1.0f, 0.0f}});
+    const glm::ivec3 raisedGpu = pixel(true), raisedCpu = pixel(false);
+    CHECK(distance(sky, raisedGpu) > 60 && distance(raisedGpu, raisedCpu) < 6);
+    scene.GetRegistry().Get<MorphWeights>(mesh).weights = {0.0f, 0.0f};
+    CHECK(distance(sky, pixel(true)) < 6 && distance(sky, pixel(false)) < 6);
+
+    // Blueprint nodes: by target name on the meshes below the target; unknown names are errors.
+    scene.GetRegistry().Remove<MorphWeights>(mesh);
+    {
+        BlueprintTest::Graph b;
+        const auto begin = b.Node("Event.BeginPlay");
+        const auto set   = b.Node("Morph.SetWeight");
+        b.Set(set, "Morph Target", std::string("Push"));
+        b.Set(set, "Weight", 0.75f);
+        const auto wrong = b.Node("Morph.SetWeight");
+        b.Set(wrong, "Morph Target", std::string("Smile"));
+        b.Link(begin, "Out", set, "In");
+        b.Link(set, "Then", wrong, "In");
+        CHECK(b.Valid());
+        ScriptSystem scripts(F().events, nullptr, nullptr, F().assets.get());
+        scene.GetRegistry().Emplace<ScriptComponent>(root, ScriptComponent{"morph.ugraph"});
+        scripts.Provide("morph.ugraph", b.g);
+        scripts.Begin(scene);
+        scripts.Update(scene, 0.1f);
+        const MorphWeights* weights = scene.GetRegistry().TryGet<MorphWeights>(mesh);
+        CHECK(weights && (weights->weights == std::vector<float>{0.25f, 0.75f})); // Raise keeps its default
+        CHECK(scripts.Stats().errors >= 1);
+        scripts.End(scene);
+    }
+    F().assets->Release(face);
+    F().Pump([] { return false; }, 4);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }
 
 TEST_CASE(Render_MeshLodSelection)
@@ -5816,4 +5936,229 @@ TEST_CASE(Navigation_MeshColliderReloadRebuildsTiles)
     }
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+// PCSS: the penumbra widens with the distance between receiver and blocker (sun angle for the
+// cascades, source radius for local lights); without a source size the edge stays as sharp as PCF.
+TEST_CASE(Render_SoftShadowsContactHardening)
+{
+    const ModelHandle box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+
+    Scene     scene;
+    Registry& r   = scene.GetRegistry();
+    const auto add = [&](glm::vec3 position, glm::vec3 scale) {
+        const Entity e = scene.CreateEntity("E");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    };
+    add({0.0f, -0.5f, 0.0f}, {40.0f, 1.0f, 40.0f}); // ground
+    add({0.0f, 2.0f, 0.0f}, {0.2f, 4.0f, 3.0f});    // wall: its shadow falls along +x, edges at z = +-1.5
+    scene.UpdateTransforms();
+
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled             = false;
+    renderer.post.autoExposure       = false;
+    renderer.ao.enabled              = false;
+    renderer.shadows.resolution      = 1024;
+    renderer.shadows.maxDistance     = 20.0f;
+    renderer.shadows.maxSoftness     = 32.0f;
+    renderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(1.0f, -1.0f, 0.0f));
+    const glm::vec3  eye{2.0f, 7.0f, -1.5f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(2.0f, 0.0f, -1.5f), glm::vec3(0.0f, 0.0f, -1.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    // Width (world units) of the transition across the shadow edge z = -1.5 at distance x from the wall.
+    const auto edgeWidth = [&](const std::vector<std::uint8_t>& image, float x) {
+        std::vector<float> lum;
+        for (float z = -3.4f; z <= -0.4f; z += 0.02f) {
+            const glm::vec4 clip = camera.projection * camera.view * glm::vec4(x, 0.0f, z, 1.0f);
+            const glm::vec2 ndc  = glm::vec2(clip) / clip.w;
+            const glm::ivec3 p   = PixelAt(image, std::clamp(static_cast<int>((ndc.x * 0.5f + 0.5f) * 160.0f), 0, 159),
+                                           std::clamp(static_cast<int>((0.5f - ndc.y * 0.5f) * 120.0f), 0, 119));
+            lum.push_back(static_cast<float>(p.r + p.g + p.b));
+        }
+        const auto [lo, hi] = std::minmax_element(lum.begin(), lum.end());
+        const float span    = *hi - *lo;
+        float       width   = 0.0f;
+        for (const float l : lum)
+            width += l > *lo + 0.15f * span && l < *hi - 0.15f * span ? 0.02f : 0.0f;
+        return std::pair{width, span};
+    };
+
+    const std::vector<std::uint8_t> hard = RenderImage(renderer, scene, camera, 3);
+    const auto [hardNear, hardSpan] = edgeWidth(hard, 0.6f);
+    const auto [hardFar, hardFarSpan] = edgeWidth(hard, 3.4f);
+    CHECK(hardSpan > 60.0f && hardFarSpan > 60.0f); // lit ground next to the wall's shadow
+    CHECK(hardFar < 0.2f);
+
+    renderer.shadows.sunAngle = 4.0f;
+    const std::vector<std::uint8_t> soft = RenderImage(renderer, scene, camera, 3);
+    const auto [softNear, softSpan] = edgeWidth(soft, 0.6f);
+    const auto [softFar, softFarSpan] = edgeWidth(soft, 3.4f);
+    std::printf("  PCSS edge widths: hard %.2f/%.2f, soft %.2f/%.2f\n", hardNear, hardFar, softNear, softFar);
+    CHECK(softSpan > 60.0f);
+    CHECK(softFar > softNear + 0.15f); // contact hardening
+    CHECK(softFar > hardFar + 0.15f);
+    CHECK(softNear < 0.25f);           // still sharp close to the wall
+
+    // Local light: a point light with a source radius softens its shadow the same way.
+    renderer.shadows.enabled            = false;
+    renderer.lighting.sky.sunIntensity  = 0.0f;
+    renderer.localShadows.maxSoftness   = 32.0f;
+    const Entity lamp = scene.CreateEntity("Lamp");
+    r.Emplace<Light>(lamp, Light{.type = LightType::Point, .intensity = 400.0f, .range = 30.0f});
+    scene.EditTransform(lamp).position = {-4.0f, 8.0f, 0.0f}; // shadow of the wall top ends at x = 4
+    scene.UpdateTransforms();
+    const std::vector<std::uint8_t> pointHard = RenderImage(renderer, scene, camera, 3);
+    r.Get<Light>(lamp).sourceRadius = 0.6f;
+    scene.MarkChanged(lamp);
+    const std::vector<std::uint8_t> pointSoft = RenderImage(renderer, scene, camera, 3);
+    const float pointHardFar = edgeWidth(pointHard, 2.0f).first, pointSoftFar = edgeWidth(pointSoft, 2.0f).first;
+    std::printf("  PCSS point light edge: hard %.2f, soft %.2f\n", pointHardFar, pointSoftFar);
+    CHECK(edgeWidth(pointHard, 2.0f).second > 60.0f);
+    CHECK(pointSoftFar > pointHardFar + 0.15f);
+
+    // The settings travel with the scene's renderer settings.
+    SceneRenderer copy(*F().renderer, *F().context, *F().assets);
+    ApplyRendererSettingsText(copy, RendererSettingsText(renderer));
+    CHECK(copy.shadows.sunAngle == 4.0f && copy.shadows.maxSoftness == 32.0f && copy.localShadows.maxSoftness == 32.0f);
+    F().assets->Release(box);
+}
+
+// TAA upscaling: half the resolution per axis, TAA reconstructs the output; the converged image is
+// close to the full-resolution one, smoother than the half-resolution frame shown without
+// accumulation, and picking/outline still address the scene-resolution ID target.
+TEST_CASE(Render_TaaUpscaling)
+{
+    const ModelHandle box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    Scene        scene;
+    const Entity e = scene.CreateEntity("Box");
+    scene.GetRegistry().Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+    scene.EditTransform(e).rotation = glm::angleAxis(glm::radians(30.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.post.autoExposure = false;
+    renderer.post.bloom        = false;
+    renderer.taa.sharpness     = 0.0f;
+    const CameraData camera    = FrontCamera(3.0f);
+    const auto meanDifference  = [](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+        double sum = 0.0;
+        for (std::size_t i = 0; i + 3 < a.size(); i += 4)
+            sum += std::abs(int{a[i]} - int{b[i]}) + std::abs(int{a[i + 1]} - int{b[i + 1]}) + std::abs(int{a[i + 2]} - int{b[i + 2]});
+        return sum / static_cast<double>(a.size() / 4);
+    };
+
+    const auto full = RenderImage(renderer, scene, camera, 24);
+    CHECK(renderer.Stats().renderWidth == 160 && renderer.Stats().renderHeight == 120);
+    renderer.taa.renderScale = 0.5f;
+    renderer.ResetHistory();
+    const auto first = RenderImage(renderer, scene, camera, 1); // no history: filtered half resolution
+    CHECK(renderer.Stats().renderWidth == 80 && renderer.Stats().renderHeight == 60);
+    const auto upscaled = RenderImage(renderer, scene, camera, 32);
+    const double firstError = meanDifference(first, full), upscaledError = meanDifference(upscaled, full);
+    std::printf("    mean difference to full resolution: first frame %.2f, converged %.2f; stable %zu\n", firstError,
+                upscaledError, DifferentPixels(upscaled, RenderImage(renderer, scene, camera, 1)));
+    CHECK(upscaledError < firstError * 0.8);
+    CHECK(upscaledError < 6.0);
+    CHECK(DifferentPixels(upscaled, RenderImage(renderer, scene, camera, 1)) < 20);
+
+    // Without TAA the render scale is ignored.
+    renderer.taa.enabled = false;
+    (void)RenderImage(renderer, scene, camera, 1);
+    CHECK(renderer.Stats().renderWidth == 160);
+    renderer.taa.enabled = true;
+
+    // Picking: output pixel -> scene-resolution ID target.
+    renderer.overlay.picking = true;
+    std::optional<Entity> picked;
+    bool                  requested = false;
+    for (int i = 0; i < 8 && !picked; ++i)
+        if (auto frame = F().renderer->BeginFrame()) {
+            if (!requested) {
+                renderer.RequestPick(frame->extent.width / 2, frame->extent.height / 2);
+                requested = true;
+            }
+            renderer.Render(*frame, scene, camera);
+            F().renderer->EndFrame(*frame);
+            picked = renderer.TakePickResult();
+        }
+    CHECK(picked.has_value() && *picked == e);
+    renderer.overlay.picking = false;
+    F().assets->Release(box);
+}
+
+// Temporal AO (with TAA): half the slices per frame, accumulated over frames. The converged AO
+// matches the per-frame AO on average, is less noisy, the lit image holds still, and a moved box leaves no
+// ghost (history clamped to this frame's range).
+TEST_CASE(Render_TemporalAmbientOcclusion)
+{
+    const ModelHandle box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    Scene     scene;
+    Registry& r = scene.GetRegistry();
+    const auto add = [&](glm::vec3 position, glm::vec3 scale) {
+        const Entity e = scene.CreateEntity("E");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    };
+    add({0.0f, -0.5f, 0.0f}, {20.0f, 1.0f, 20.0f});
+    const Entity cube = add({0.0f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f});
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.post.autoExposure = false;
+    renderer.post.debugView    = DebugView::AmbientOcclusion;
+    renderer.taa.sharpness     = 0.0f;
+    const glm::vec3  eye{2.0f, 2.5f, 3.0f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f, 0.3f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    const auto stats = [](const std::vector<std::uint8_t>& image) { // mean AO, gradient energy (noise)
+        double mean = 0.0, energy = 0.0;
+        for (int y = 0; y < 120; ++y)
+            for (int x = 0; x < 160; ++x) {
+                const int v = image[(static_cast<std::size_t>(y) * 160 + static_cast<std::size_t>(x)) * 4];
+                mean += v;
+                if (x + 1 < 160)
+                    energy += std::abs(v - int{image[(static_cast<std::size_t>(y) * 160 + static_cast<std::size_t>(x) + 1) * 4]});
+            }
+        return std::pair{mean / (160.0 * 120.0), energy / (160.0 * 120.0)};
+    };
+
+    renderer.ao.temporal = false;
+    const auto perFrame = RenderImage(renderer, scene, camera, 8);
+    renderer.ao.temporal = true;
+    const auto accumulated = RenderImage(renderer, scene, camera, 16);
+    const auto [frameMean, frameNoise] = stats(perFrame);
+    const auto [tMean, tNoise]         = stats(accumulated);
+    std::printf("    AO mean %.1f/%.1f, noise %.2f/%.2f (per frame/temporal)\n", frameMean, tMean, frameNoise, tNoise);
+    CHECK(frameMean < 250.0 && std::abs(frameMean - tMean) < 4.0); // occlusion present, same on average
+    CHECK(tNoise <= frameNoise * 0.8);
+    // The rotating noise is visible in the raw AO view only: the lit, TAA-resolved image holds still.
+    // (Compared with the same TAA image without temporal AO: edges always shimmer a little.)
+    renderer.post.debugView = DebugView::None;
+    renderer.ao.temporal    = false;
+    const auto        base         = RenderImage(renderer, scene, camera, 16);
+    const std::size_t baseUnstable = DifferentPixels(base, RenderImage(renderer, scene, camera, 1));
+    renderer.ao.temporal = true;
+    const auto        lit          = RenderImage(renderer, scene, camera, 16);
+    const std::size_t litUnstable  = DifferentPixels(lit, RenderImage(renderer, scene, camera, 1));
+    std::printf("    lit image unstable pixels: %zu (without temporal AO %zu)\n", litUnstable, baseUnstable);
+    CHECK(litUnstable <= baseUnstable + 10);
+    renderer.post.debugView = DebugView::AmbientOcclusion;
+
+    // Move the cube away: its old contact shadow must not linger.
+    scene.EditTransform(cube).position.x = 3.0f;
+    scene.UpdateTransforms();
+    const auto moved = RenderImage(renderer, scene, camera, 3);
+    renderer.ao.temporal = false;
+    const auto reference = RenderImage(renderer, scene, camera, 3);
+    std::printf("    after the move: mean %.1f vs %.1f\n", stats(moved).first, stats(reference).first);
+    CHECK(std::abs(stats(moved).first - stats(reference).first) < 3.0);
+    F().assets->Release(box);
 }

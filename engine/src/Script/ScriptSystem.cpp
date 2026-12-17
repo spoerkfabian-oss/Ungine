@@ -1,5 +1,6 @@
 #include "Engine/Script/ScriptSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/UI/UiLayout.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Core/Input.h"
@@ -841,15 +842,8 @@ struct ScriptSystem::Impl {
             return true; // memory only
         std::error_code ec;
         std::filesystem::create_directories(saveDirectory, ec);
-        const std::filesystem::path file = SlotFile(slot), temp = file.string() + ".tmp";
-        {
-            std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-            out << nlohmann::json{{"version", 1}, {"gameVersion", saveVersion}, {"values", Slot(slot, nullptr)}}.dump(2);
-            if (!out)
-                return false;
-        }
-        std::filesystem::rename(temp, file, ec);
-        return !ec;
+        return WriteFileAtomic(SlotFile(slot),
+                               nlohmann::json{{"version", 1}, {"gameVersion", saveVersion}, {"values", Slot(slot, nullptr)}}.dump(2));
     }
 
     // --- Programs ---

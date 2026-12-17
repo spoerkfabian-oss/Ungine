@@ -47,17 +47,7 @@ void WriteSpirv(const fs::path& file, const std::vector<std::uint32_t>& spirv)
 {
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
-    fs::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        out.write(reinterpret_cast<const char*>(spirv.data()), static_cast<std::streamsize>(spirv.size() * 4));
-        if (!out)
-            return;
-    }
-    fs::rename(temp, file, ec);
-    if (ec)
-        fs::remove(temp, ec);
+    (void)WriteFileAtomic(file, std::as_bytes(std::span(spirv))); // a cache: a failed write recompiles later
 }
 } // namespace
 

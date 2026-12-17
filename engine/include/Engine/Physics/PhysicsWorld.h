@@ -199,6 +199,9 @@ public:
     void Interpolate(Scene& scene, float alpha);
     // Removes every body and character without events (scene replaced / restored).
     void Reset();
+    // Physics materials (.uphysmat) are hot-reloaded once a second of this clock (seconds; empty:
+    // the steady clock). Tests inject their own.
+    void SetHotReloadClock(std::function<double()> clock);
 
     // Closest hit along dir (normalized internally), triggers ignored; layerMask: bit per collision layer.
     [[nodiscard]] std::optional<PhysicsHit> Raycast(const glm::vec3& origin, const glm::vec3& dir, float maxDistance,

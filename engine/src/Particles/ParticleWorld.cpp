@@ -1,5 +1,6 @@
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Assets/AssetManager.h"
+#include "Engine/Core/FileReloadCache.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
@@ -801,7 +802,6 @@ struct ParticleWorld::Impl {
     struct EffectRef {
         std::shared_ptr<const ParticleEffect> effect;
         std::shared_ptr<const ParticleEffect> provided; // editor override
-        std::filesystem::file_time_type       time{};
         std::uint64_t                         version = 1;
         bool                                  failed  = false;
     };
@@ -813,7 +813,8 @@ struct ParticleWorld::Impl {
     std::unordered_set<std::uint64_t>              playRequests;
     std::uint32_t                                  nextOneShot = 1;
     std::uint64_t                                  seedCounter = 0;
-    float                                          clock = 0.0f, nextCheck = 0.0f;
+    float                                          clock = 0.0f;
+    FileReloadCache effectFiles{kEffectCheckSeconds, [this] { return static_cast<double>(clock); }};
     bool                                           paused = false;
     ParticleRenderData                             render;
     ParticleWorldStats                             stats;
@@ -838,7 +839,7 @@ struct ParticleWorld::Impl {
     void Load(const std::string& key, EffectRef& ref)
     {
         const std::filesystem::path file = PathFromUtf8(key);
-        ref.time = Vfs::ModifiedTime(file);
+        effectFiles.MarkLoaded(key);
         std::string error;
         if (auto effect = LoadParticleEffect(file, &error)) {
             ref.failed = false;
@@ -872,12 +873,9 @@ struct ParticleWorld::Impl {
 
     void CheckFiles()
     {
-        if (clock < nextCheck)
-            return;
-        nextCheck = clock + kEffectCheckSeconds;
-        for (auto& [key, ref] : effects)
-            if (Vfs::ModifiedTime(PathFromUtf8(key)) != ref.time)
-                Load(key, ref);
+        for (const std::string& key : effectFiles.Poll())
+            if (const auto it = effects.find(key); it != effects.end())
+                Load(key, it->second);
     }
 
     TextureHandle Texture(const std::string& path)
@@ -1194,7 +1192,7 @@ void ParticleWorld::Provide(const std::string& path, std::shared_ptr<const Parti
         return;
     auto [it, inserted] = m_Impl->effects.try_emplace(key);
     if (inserted) // the file may not exist yet (new, unsaved effect)
-        it->second.time = Vfs::ModifiedTime(PathFromUtf8(key));
+        m_Impl->effectFiles.MarkLoaded(key);
     const bool same = effect && it->second.provided ? *effect == *it->second.provided
                     : !effect && it->second.provided && it->second.effect ? *it->second.provided == *it->second.effect
                                                                             : false;

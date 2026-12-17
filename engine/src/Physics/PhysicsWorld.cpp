@@ -1,7 +1,9 @@
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Assets/AssetManager.h"
+#include "Engine/Core/FileReloadCache.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/MathUtil.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Events/EventBus.h"
@@ -54,6 +56,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -116,6 +119,10 @@ void ReleaseJolt()
 // Every job of a PhysicsSystem::Update is also added to its barrier: the main thread executes
 // whatever the pool has not picked up yet while it waits (Job::Execute runs a job only once),
 // so a pool busy with asset loading slows physics down but cannot stall it.
+// The barrier only waits for the jobs, not for the pool closures that run them (see the Jolt
+// JobSystem docs): a closure could still execute or release a job after Update returned, racing
+// with the next update. So the closures take their jobs from m_Queue, and WaitForJobs releases
+// the jobs still queued on the calling thread and waits for the closures that are running one.
 class EngineJobSystem final : public JPH::JobSystemWithBarrier {
 public:
     EngineJobSystem(ThreadPool& pool, JPH::uint maxJobs, JPH::uint maxBarriers)
@@ -125,7 +132,8 @@ public:
     }
     ~EngineJobSystem() override
     {
-        while (m_InFlight.load() != 0) // pool closures still reference m_Jobs
+        RunQueued();
+        while (m_InFlight.load() != 0) // pool closures still reference this
             std::this_thread::yield();
     }
 
@@ -144,14 +152,38 @@ public:
         return handle;
     }
 
+    void WaitForJobs(Barrier* barrier) override
+    {
+        JobSystemWithBarrier::WaitForJobs(barrier);
+        RunQueued(); // all jobs are done: this only releases the references of the queue
+        while (m_Running.load(std::memory_order_acquire) != 0)
+            std::this_thread::yield();
+    }
+
 protected:
     void QueueJob(Job* job) override
     {
         job->AddRef();
+        {
+            std::scoped_lock lock(m_QueueMutex);
+            m_Queue.push_back(job);
+        }
         m_InFlight.fetch_add(1);
-        m_Pool.Enqueue([this, job] {
-            job->Execute();
-            job->Release();
+        m_Pool.Enqueue([this] {
+            Job* next = nullptr;
+            {
+                std::scoped_lock lock(m_QueueMutex);
+                if (!m_Queue.empty()) {
+                    next = m_Queue.front();
+                    m_Queue.pop_front();
+                    m_Running.fetch_add(1, std::memory_order_relaxed); // under the lock: WaitForJobs sees it
+                }
+            }
+            if (next) {
+                next->Execute();
+                next->Release();
+                m_Running.fetch_sub(1, std::memory_order_release);
+            }
             m_InFlight.fetch_sub(1); // last access to this
         });
     }
@@ -163,10 +195,26 @@ protected:
     void FreeJob(Job* job) override { m_Jobs.DestructObject(job); }
 
 private:
+    void RunQueued()
+    {
+        std::deque<Job*> queued;
+        {
+            std::scoped_lock lock(m_QueueMutex);
+            queued.swap(m_Queue);
+        }
+        for (Job* job : queued) {
+            job->Execute(); // no-op for a job that already ran
+            job->Release();
+        }
+    }
+
     using Jobs = JPH::FixedSizeFreeList<Job>;
     ThreadPool&      m_Pool;
     Jobs             m_Jobs;
-    std::atomic<int> m_InFlight{0};
+    std::mutex       m_QueueMutex;
+    std::deque<Job*> m_Queue;
+    std::atomic<int> m_Running{0};  // closures executing a job taken from m_Queue
+    std::atomic<int> m_InFlight{0}; // closures not finished yet
 };
 
 // --- Layers: object layer = user collision layer << 1 | moving. Static bodies never collide
@@ -440,22 +488,10 @@ Pose Decompose(const glm::mat4& m)
     return p;
 }
 
-bool Finite(const glm::vec3& v)
-{
-    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
-}
-bool Finite(const glm::vec4& v)
-{
-    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && std::isfinite(v.w);
-}
-bool Finite(const glm::quat& q)
-{
-    return std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w);
-}
 bool ValidPhysicsScale(const glm::vec3& scale)
 {
     constexpr float kMinPhysicsScale = 1e-5f;
-    return Finite(scale) && glm::all(glm::greaterThan(glm::abs(scale), glm::vec3(kMinPhysicsScale)));
+    return IsFinite(scale) && glm::all(glm::greaterThan(glm::abs(scale), glm::vec3(kMinPhysicsScale)));
 }
 
 bool Moved(const glm::vec3& a, const glm::vec3& b) { return glm::any(glm::greaterThan(glm::abs(a - b), glm::vec3(1e-5f))); }
@@ -595,7 +631,6 @@ struct PhysicsWorld::Impl {
     };
     struct MaterialEntry {
         JPH::Ref<SurfaceMaterial>  material;
-        std::filesystem::file_time_type time{};
         bool                       failed = false;
     };
 
@@ -671,7 +706,7 @@ struct PhysicsWorld::Impl {
     void LoadMaterial(const std::string& path, MaterialEntry& entry)
     {
         const std::filesystem::path file = PathFromUtf8(path);
-        entry.time                       = Vfs::ModifiedTime(file);
+        materialFiles.MarkLoaded(path);
         std::string                        error;
         const std::optional<PhysicsMaterialData> data = LoadPhysicsMaterial(file, &error);
         if (!data) {
@@ -696,13 +731,9 @@ struct PhysicsWorld::Impl {
     // before rebuilds the shapes that use it).
     void CheckMaterials()
     {
-        const auto now = std::chrono::steady_clock::now();
-        if (now < nextMaterialCheck)
-            return;
-        nextMaterialCheck = now + std::chrono::seconds(1);
-        for (auto& [path, entry] : materials)
-            if (Vfs::ModifiedTime(PathFromUtf8(path)) != entry.time)
-                LoadMaterial(path, entry);
+        for (const std::string& path : materialFiles.Poll())
+            if (const auto it = materials.find(path); it != materials.end())
+                LoadMaterial(path, it->second);
     }
 
     // Materials a collider uses, as one key (mesh shapes are cached per assignment).
@@ -1450,9 +1481,9 @@ struct PhysicsWorld::Impl {
             const PoseWrite& w      = writes[i];
             const Entity     parent = parentOf(w.entity);
             const glm::mat4 parentWorld = parent != NullEntity ? worldOf(parent) : glm::mat4(1.0f);
-            if (!Finite(w.position) || (w.rotation && !Finite(*w.rotation)) ||
-                !Finite(parentWorld[0]) || !Finite(parentWorld[1]) || !Finite(parentWorld[2]) ||
-                !Finite(parentWorld[3])) {
+            if (!IsFinite(w.position) || (w.rotation && !IsFinite(*w.rotation)) ||
+                !IsFinite(parentWorld[0]) || !IsFinite(parentWorld[1]) || !IsFinite(parentWorld[2]) ||
+                !IsFinite(parentWorld[3])) {
                 ENGINE_WARN("Physics: refusing invalid pose write for entity {}", static_cast<std::uint64_t>(w.entity));
                 continue;
             }
@@ -1467,7 +1498,7 @@ struct PhysicsWorld::Impl {
             if (w.rotation)
                 t.rotation = parent != NullEntity ? glm::normalize(glm::conjugate(Decompose(parentWorld).rotation) * *w.rotation)
                                                   : *w.rotation;
-            if (!Finite(t.position) || !Finite(t.rotation)) {
+            if (!IsFinite(t.position) || !IsFinite(t.rotation)) {
                 ENGINE_WARN("Physics: refusing non-finite local pose for entity {}", static_cast<std::uint64_t>(w.entity));
                 continue;
             }
@@ -1511,7 +1542,7 @@ struct PhysicsWorld::Impl {
     JPH::Ref<JointGroupFilter>                       groupFilter; // Jolt objects: created after AcquireJolt
     std::unordered_set<std::uint64_t>                jointWarned; // joint entities warned about (invalid setup)
     std::unordered_map<std::string, MaterialEntry>   materials;   // by path
-    std::chrono::steady_clock::time_point            nextMaterialCheck{};
+    FileReloadCache                                  materialFiles{1.0}; // steady clock unless injected
     std::uint32_t                                    materialGeneration = 1;
     std::unordered_set<JPH::uint32>              removedBodies; // since the last EndRemovedPairs
     std::unordered_set<std::uint64_t>            invalidScale; // entities refused for a degenerate scale (warned once)
@@ -2071,6 +2102,8 @@ void PhysicsWorld::Reset()
 {
     m_Impl->Clear();
 }
+
+void PhysicsWorld::SetHotReloadClock(std::function<double()> clock) { m_Impl->materialFiles.SetClock(std::move(clock)); }
 
 void PhysicsWorld::Interpolate(Scene& scene, float alpha)
 {

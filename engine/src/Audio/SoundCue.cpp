@@ -1,5 +1,6 @@
 #include "Engine/Audio/SoundCue.h"
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Core/MathUtil.h"
 #include "Engine/Core/Platform.h"
 
 #include <nlohmann/json.hpp>
@@ -33,12 +34,6 @@ bool IsSoundCueFile(const fs::path& file)
     return ext == kSoundCueExtension;
 }
 
-namespace {
-
-float Finite(float value, float fallback) { return std::isfinite(value) ? value : fallback; }
-
-} // namespace
-
 std::optional<SoundCue> LoadSoundCue(const fs::path& file, std::string* error)
 {
     const auto fail = [&](const std::string& what) -> std::optional<SoundCue> {
@@ -55,11 +50,7 @@ std::optional<SoundCue> LoadSoundCue(const fs::path& file, std::string* error)
         const fs::path folder = file.parent_path();
         for (const json& v : root.value("variants", json::array())) {
             SoundCueVariant variant;
-            const std::string sound = v.value("sound", std::string());
-            if (!sound.empty()) {
-                const fs::path path = PathFromUtf8(sound);
-                variant.sound       = PathToUtf8((path.is_absolute() ? path : folder / path).lexically_normal());
-            }
+            variant.sound = ResolveStoredPath(v.value("sound", std::string()), folder);
             variant.weight = std::max(Finite(v.value("weight", 1.0f), 1.0f), 0.0f);
             variant.volume = std::max(Finite(v.value("volume", 1.0f), 1.0f), 0.0f);
             variant.pitch  = std::clamp(Finite(v.value("pitch", 1.0f), 1.0f), 0.01f, 16.0f);
@@ -84,16 +75,7 @@ bool SaveSoundCue(const fs::path& file, const SoundCue& cue, std::string* error)
     const fs::path folder = file.parent_path().lexically_normal();
     json           variants = json::array();
     for (const SoundCueVariant& v : cue.variants) {
-        std::string sound = v.sound;
-        if (!sound.empty()) { // relative also across folders ("../Sounds/x.wav"), like scene files
-            const fs::path path     = PathFromUtf8(sound).lexically_normal();
-            const fs::path relative = path.lexically_relative(folder);
-            if (path.is_absolute() && !relative.empty()) {
-                const std::u8string generic = relative.generic_u8string();
-                sound.assign(generic.begin(), generic.end());
-            }
-        }
-        variants.push_back({{"sound", sound}, {"weight", v.weight}, {"volume", v.volume}, {"pitch", v.pitch}});
+        variants.push_back({{"sound", StoreRelativePath(v.sound, folder)}, {"weight", v.weight}, {"volume", v.volume}, {"pitch", v.pitch}});
     }
     const json root{{"version", 1},
                     {"variants", std::move(variants)},
@@ -108,21 +90,7 @@ bool SaveSoundCue(const fs::path& file, const SoundCue& cue, std::string* error)
     std::error_code ec;
     if (file.has_parent_path())
         fs::create_directories(file.parent_path(), ec);
-    fs::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        out << root.dump(2) << '\n';
-        if (!out) {
-            if (error)
-                *error = "cannot write '" + PathToUtf8(temp) + "'";
-            return false;
-        }
-    }
-    fs::rename(temp, file, ec);
-    if (ec && error)
-        *error = "cannot write '" + PathToUtf8(file) + "': " + ec.message();
-    return !ec;
+    return WriteFileAtomic(file, root.dump(2) + '\n', error);
 }
 
 std::optional<std::size_t> PickCueVariant(const SoundCue& cue, std::mt19937& random, std::optional<std::size_t> last)

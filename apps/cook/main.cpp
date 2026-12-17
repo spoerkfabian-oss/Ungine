@@ -5,12 +5,12 @@
 //   --key <file>  the pak signing key (projects with a pakPublicKey; default: the user's key store)
 // Exit code 0: packaged; 1: bad arguments or project; 2: cooking / packaging failed.
 #include "Engine/Assets/ContentCooker.h"
+#include "Engine/Assets/Packaging.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Project.h"
 
 #include <cstdio>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -55,26 +55,11 @@ int main(int argc, char** argv)
             ENGINE_INFO("'{}': no changes since the last build, no patch written", project->settings.name);
         return 0;
     }
-    if (pakOnly) {
-        CookOptions options;
-        options.textures.cacheDirectory = project->SavedDirectory() / "Cache" / "Textures";
-        if (!project->settings.pakPublicKey.empty()) {
-            options.signingKey = LoadPakSigningKey(project->settings, packaging.keyFile, &error);
-            if (!options.signingKey) {
-                ENGINE_ERROR("Packaging '{}' failed: {}", project->settings.name, error);
-                return 2;
-            }
-        }
-        report = CookProjectContent(*project, out / "Content.upak", options);
-        std::ofstream(out / "BuildReport.txt", std::ios::binary | std::ios::trunc) << report.Text();
-        if (!report.Ok())
-            error = report.errors.front();
-    } else if (!PackageProject(*project, SiblingExecutable("UnginePlayer"), out, &error, &report, &packaging)) {
-        report.errors.push_back(error);
-    }
+    const bool packaged = pakOnly ? CookPak(*project, out, &error, &report, &packaging)
+                                  : PackageProject(*project, SiblingExecutable("UnginePlayer"), out, &error, &report, &packaging);
     for (const std::string& w : report.warnings)
         ENGINE_WARN("Cook: {}", w);
-    if (!report.Ok() || !error.empty()) {
+    if (!packaged) {
         ENGINE_ERROR("Packaging '{}' failed: {}", project->settings.name, error);
         return 2;
     }

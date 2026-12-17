@@ -6,7 +6,9 @@ The engine core does not depend on ImGui; everything editor-related lives in the
 ## Projects (`Core/Project.h`, `Core/Platform.h`)
 
 - `.ungineproj` (JSON v1): name, start scene (relative), window size/fullscreen/vsync, audio settings,
-  input map, navigation settings, save version, loading screen.
+  input map, navigation settings, save version, loading screen. `Load` falls back to the file name
+  (with a warning) when `name` is not a valid project name, since it becomes a path component of the
+  packaged game; it refuses the file when that is not valid either. Packaging: `Assets/Packaging.h`.
 - `Project::Create(location, name, template)` copies the template (everything except
   `template.json`), creates `Content/` and `Saved/`. `Load / Save / Relative / StartScene /
   ContentDirectory / SavedDirectory`, `ProjectTemplates()` (each folder in `TemplateDirectory()` with
@@ -150,8 +152,9 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
 
 ## UngineCook (`apps/cook`)
 
-Console tool: `UngineCook <project> <out> [--pak-only | --patch] [--key <file>]` (see
-[assets.md](assets.md#cooker)).
+Console tool: `UngineCook <project> <out> [--pak-only | --patch] [--key <file>]` (`PackageProject`,
+`CookPak` for `--pak-only` with the same output-folder and start-scene checks, `PackagePatch`; see
+[assets.md](assets.md#packaging)).
 
 ## Sandbox (`apps/sandbox`)
 

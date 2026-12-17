@@ -1,4 +1,5 @@
 #include "Engine/Renderer/ShaderReload.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 
@@ -166,10 +167,8 @@ bool ShaderHotReload::CompileOrThrow(const Shader& shader)
     // The depfile names the temporary output: point it at the real one (ninja checks it).
     const std::string depText = ReadText(dep);
     const std::size_t colon   = depText.find(": ");
-    {
-        std::ofstream out(fs::path(shader.spv) += ".d", std::ios::binary | std::ios::trunc);
-        out << EscapeMake(shader.spv.string()) << (colon != std::string::npos ? depText.substr(colon) : ": \n");
-    }
+    (void)WriteFileAtomic(fs::path(shader.spv) += ".d", // a stale depfile only costs a rebuild
+                          EscapeMake(shader.spv.string()) + (colon != std::string::npos ? depText.substr(colon) : ": \n"));
     fs::remove(dep, ec);
     fs::rename(tmp, shader.spv, ec);
     if (ec) {

@@ -13,6 +13,7 @@
 #include "Engine/Core/GameOptions.h"
 #include "Engine/Core/Input.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Assets/Packaging.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Script/ScriptRegistry.h"
@@ -753,6 +754,45 @@ TEST_CASE(Cook_ProjectContentIntoPakAndPackagedView)
     stopAtOnce.cancelled = [] { return true; };
     const CookReport stopped = CookProjectContent(*project, dir / "Stopped.upak", stopAtOnce);
     CHECK(stopped.errors == std::vector<std::string>{std::string(kCookCancelled)} && !fs::exists(dir / "Stopped.upak"));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// UngineCook --pak-only (CookPak): the checks of PackageProject without the player and shaders.
+TEST_CASE(Cook_PakOnlyChecksLikePackaging)
+{
+    const fs::path dir = TempDir("cook_pak_only");
+    std::string    error;
+    std::optional<Project> project;
+    for (const ProjectTemplate& t : ProjectTemplates())
+        if (t.id == "Blank")
+            project = Project::Create(dir, "PakOnly", t, &error);
+    CHECK(project.has_value() && !project->settings.startScene.empty());
+    if (!project)
+        return;
+    // Never into the project folder, below Content/ or into a folder that contains the project.
+    CHECK(!CookPak(*project, project->Root(), &error) && error.find("project folder") != std::string::npos);
+    CHECK(!CookPak(*project, project->ContentDirectory() / "Build", &error));
+    CHECK(!CookPak(*project, dir, &error));
+    CHECK(!fs::exists(project->Root() / "Content.upak") && !fs::exists(project->ContentDirectory() / "Build") &&
+          !fs::exists(dir / "Content.upak"));
+
+    const fs::path out = dir / "Pak";
+    CookReport     report;
+    CHECK(CookPak(*project, out, &error, &report) && report.Ok());
+    CHECK(fs::exists(out / "Content.upak") && fs::exists(out / "BuildReport.txt") && !fs::exists(out / "shaders"));
+    CHECK(PakFile::Open(out / "Content.upak")->Find(project->settings.startScene) != nullptr);
+
+    // A cancelled cook fails and leaves no pak.
+    PackageOptions cancel;
+    cancel.cancelled = [] { return true; };
+    CHECK(!CookPak(*project, dir / "Cancelled", &error, nullptr, &cancel) && error == "packaging was cancelled");
+    CHECK(!fs::exists(dir / "Cancelled" / "Content.upak"));
+
+    // The start scene must be in the pak (a missing one made the old --pak-only build an unusable game).
+    Project missing = *project;
+    missing.settings.startScene = "Content/Scenes/Missing.scene.json";
+    CHECK(!CookPak(missing, dir / "Missing", &error) && error.find("Missing.scene.json") != std::string::npos);
     std::error_code ec;
     fs::remove_all(dir, ec);
 }

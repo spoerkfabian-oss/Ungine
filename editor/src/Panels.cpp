@@ -566,6 +566,21 @@ void Editor::DrawInspector()
                 PropertyRow("Submeshes");
                 ImGui::Text("%zu  (%llu tris)", m.submeshes.size(), static_cast<unsigned long long>(triangles));
                 ImGui::PopID();
+                // Morph targets: a slider each (the component is added on the first change).
+                for (std::uint32_t t = 0; t < m.morph.TargetCount(); ++t) {
+                    const MorphWeights* current = registry.TryGet<MorphWeights>(e);
+                    float value = current && t < current->weights.size() ? current->weights[t] : m.morph.defaultWeights[t];
+                    PropertyRow(m.morph.targetNames[t].c_str());
+                    if (ImGui::SliderFloat("##morph", &value, 0.0f, 1.0f)) {
+                        if (!registry.Has<MorphWeights>(e))
+                            registry.Emplace<MorphWeights>(e, MorphWeights{.weights = m.morph.defaultWeights});
+                        std::vector<float>& weights = registry.Get<MorphWeights>(e).weights;
+                        if (weights.size() < m.morph.TargetCount())
+                            weights.resize(m.morph.TargetCount(), 0.0f);
+                        weights[t] = value;
+                    }
+                    ImGui::PopID();
+                }
             }
         }
         ImGui::EndTable();
@@ -739,6 +754,9 @@ void Editor::DrawInspector()
             ImGui::SetTooltip("0 = derived from the intensity (illuminance cutoff %.3f)", kLightCutoffIlluminance);
         ImGui::PopID();
         CheckboxRow("Cast shadows", &light->castShadows);
+        DragFloatRow("Source radius", &light->sourceRadius, 0.005f, 0.0f, 10.0f, "%.3f");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Size of the emitter: > 0 gives contact-hardening soft shadows (PCSS)");
         if (light->type == LightType::Spot) {
             PropertyRow("Outer cone");
             ImGui::SliderAngle("##v", &light->outerConeAngle, 1.0f, 90.0f);
@@ -1966,6 +1984,7 @@ void Editor::DrawRendererSettings()
         SliderFloatRow("Slope bias", &s.slopeBias, 0.0f, 10.0f, "%.2f");
         SliderFloatRow("Normal bias", &s.normalBias, 0.0f, 5.0f, "%.2f");
         SliderFloatRow("Filter radius", &s.filterRadius, 0.0f, 5.0f, "%.2f");
+        SliderFloatRow("Max softness", &s.maxSoftness, 0.0f, 32.0f, "%.1f");
         PropertyRow("This frame");
         ImGui::Text("%u lights, %u tiles, %u draws", sr.Stats().shadowedLights, sr.Stats().shadowTiles,
                     sr.Stats().localShadowDraws);
@@ -1999,6 +2018,10 @@ void Editor::DrawRendererSettings()
         SliderFloatRow("Normal bias", &s.normalBias, 0.0f, 5.0f, "%.2f");
         SliderFloatRow("Filter radius", &s.filterRadius, 0.0f, 5.0f, "%.2f");
         SliderFloatRow("Cascade blend", &s.cascadeBlend, 0.0f, 0.5f, "%.2f");
+        SliderFloatRow("Sun angle", &s.sunAngle, 0.0f, 5.0f, "%.2f deg");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Angular diameter of the sun (real: 0.53): > 0 gives contact-hardening soft shadows");
+        SliderFloatRow("Max softness", &s.maxSoftness, 0.0f, 32.0f, "%.1f");
         CheckboxRow("Debug cascades", &s.debugCascades);
         ImGui::EndTable();
     }
@@ -2012,6 +2035,9 @@ void Editor::DrawRendererSettings()
         SliderUintRow("Slices", &ao.sliceCount, 1, 4);
         SliderUintRow("Steps per side", &ao.stepsPerSide, 1, 8);
         SliderFloatRow("Sharpness", &ao.sharpness, 0.0f, 100.0f, "%.1f");
+        CheckboxRow("Temporal", &ao.temporal);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("With TAA: accumulate over frames, half the slices per frame (at least 2)");
         ImGui::EndTable();
     }
 
@@ -2026,6 +2052,9 @@ void Editor::DrawRendererSettings()
         ImGui::BeginDisabled(!sr.taa.enabled);
         SliderFloatRow("History weight", &sr.taa.feedback, 0.5f, 0.98f, "%.2f");
         SliderFloatRow("Sharpness", &sr.taa.sharpness, 0.0f, 1.0f, "%.2f");
+        SliderFloatRow("Render scale", &sr.taa.renderScale, 0.5f, 1.0f, "%.2f");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Scene resolution relative to the viewport; TAA reconstructs full resolution");
         ImGui::EndDisabled();
         ImGui::EndTable();
         ImGui::TextDisabled("Debug view: Motion vectors.");

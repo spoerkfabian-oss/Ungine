@@ -16,6 +16,7 @@ layout(push_constant) uniform GtaoPush {
     float falloff;      // fraction of the radius over which occluders fade out
     float power;        // final contrast
     uint  stepsPerSide;
+    float noiseOffset;  // temporal AO: rotates the noise every frame (0 = fixed)
 } pc;
 
 const float PI      = 3.14159265359;
@@ -63,8 +64,8 @@ void main()
             const float falloffRange = pc.falloff * pc.radius;
             const float falloffMul   = -1.0 / falloffRange;
             const float falloffAdd   = (pc.radius - falloffRange) / falloffRange + 1.0;
-            const float sliceNoise   = Noise(vec2(id), 0.0);
-            const float stepNoise    = Noise(vec2(id), 1.0);
+            const float sliceNoise   = fract(Noise(vec2(id), 0.0) + pc.noiseOffset);
+            const float stepNoise    = fract(Noise(vec2(id), 1.0) + pc.noiseOffset * 1.618034);
 
             visibility = 0.0;
             for (uint slice = 0u; slice < pc.sliceCount; ++slice) {
