@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <iosfwd>
 #include <memory>
 #include <optional>
 #include <span>
@@ -14,7 +16,33 @@
 
 namespace Engine {
 
+// FNV-1a 64 (not a security hash); chain calls by passing the previous result as `hash`.
 [[nodiscard]] std::uint64_t Fnv1a64(std::span<const std::byte> bytes, std::uint64_t hash = 0xcbf29ce484222325ull);
+
+// --- Atomic file writes ----------------------------------------------------------------------------
+// Replaces `file` with new content without ever leaving it truncated: the bytes go to "<file>.tmp"
+// next to it, the stream is closed and checked (the last buffered chunk can fail too), then the
+// temporary replaces `file`. On any failure the temporary is removed, `file` keeps its old content
+// and false is returned with a message in `error`. Parent directories are not created. The
+// temporary's name is fixed: do not write the same file from two threads at once.
+bool WriteFileAtomic(const std::filesystem::path& file, std::span<const std::byte> bytes, std::string* error = nullptr);
+bool WriteFileAtomic(const std::filesystem::path& file, std::string_view text, std::string* error = nullptr);
+// Streams the content: `write` gets the temporary's stream (large or piecewise binary data); an
+// exception from it counts as a failed write.
+bool WriteFileAtomic(const std::filesystem::path& file, const std::function<void(std::ostream&)>& write,
+                     std::string* error = nullptr);
+
+// --- Paths stored in asset files -------------------------------------------------------------------
+// Asset files (scenes, prefabs, graphs, effects, ...) store the files they use relative to the folder
+// they are saved in, also across folders ("../Textures/x.png"): the project moves and packages as a
+// whole. Both are lexical (symlinks are not resolved) and work on UTF-8 strings.
+// `target` relative to `ownerDir` with '/' separators when `target` is absolute and such a relative
+// path exists; otherwise (empty or relative `target`, empty `ownerDir`, another drive) `target`
+// unchanged.
+[[nodiscard]] std::string StoreRelativePath(std::string_view target, const std::filesystem::path& ownerDir);
+// The file a stored path names, lexically normal: relative paths are joined to `ownerDir` (an
+// absolute folder gives an absolute path; an empty one only normalizes); empty stays empty.
+[[nodiscard]] std::string ResolveStoredPath(std::string_view stored, const std::filesystem::path& ownerDir);
 
 // --- Content pak -----------------------------------------------------------------------------------
 // One file: a header, the entries' bytes (16-byte aligned), an index at the end and, when signed,
@@ -124,8 +152,6 @@ void UnmountAll();
 // The pak entry for `path`, else the disk file; nullopt when neither exists (or it cannot be read).
 // A pak entry with a bad hash throws.
 [[nodiscard]] std::optional<std::vector<std::byte>> Read(const std::filesystem::path& path);
-// Like Read, throws std::runtime_error "cannot read '<path>'" when missing.
-[[nodiscard]] std::vector<std::byte> ReadOrThrow(const std::filesystem::path& path);
 [[nodiscard]] std::optional<std::string> ReadText(const std::filesystem::path& path);
 [[nodiscard]] bool Exists(const std::filesystem::path& path); // a pak entry or a regular file
 [[nodiscard]] bool IsPacked(const std::filesystem::path& path);

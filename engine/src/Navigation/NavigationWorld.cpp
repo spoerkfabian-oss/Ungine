@@ -1873,23 +1873,7 @@ bool NavigationWorld::SaveBaked(const fs::path& file, std::string* error) const
 
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
-    const fs::path tmp = file.string() + ".tmp";
-    {
-        std::ofstream stream(tmp, std::ios::binary | std::ios::trunc);
-        stream.write(reinterpret_cast<const char*>(out.data()), static_cast<std::streamsize>(out.size()));
-        if (!stream) {
-            if (error)
-                *error = "cannot write '" + PathToUtf8(tmp) + "'";
-            return false;
-        }
-    }
-    fs::rename(tmp, file, ec);
-    if (ec) {
-        if (error)
-            *error = "cannot write '" + PathToUtf8(file) + "': " + ec.message();
-        return false;
-    }
-    return true;
+    return WriteFileAtomic(file, std::as_bytes(std::span(out)), error);
 }
 
 bool NavigationWorld::LoadBaked(const fs::path& file, std::string* error)

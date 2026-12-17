@@ -2,6 +2,7 @@
 #include "Engine/Animation/AnimRetarget.h"
 #include "Engine/Assets/Model.h"
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Core/MathUtil.h"
 #include "Engine/Core/Platform.h"
 
 #include <nlohmann/json.hpp>
@@ -47,7 +48,6 @@ const char* EnumName(E value, const std::array<const char*, N>& names)
     return index < N ? names[index] : names[0];
 }
 
-float Finite(float value, float fallback) { return std::isfinite(value) ? value : fallback; }
 
 float GetFloat(const json& j, const char* key, float fallback)
 {
@@ -109,27 +109,6 @@ const json& Array(const json& j, const char* key)
     static const json kEmpty = json::array();
     const auto        it     = j.find(key);
     return it != j.end() && it->is_array() ? *it : kEmpty;
-}
-
-// Relative to the graph file (also "../Sounds/x.wav"); absolute only without a relative path.
-std::string StorePath(const std::string& path, const fs::path& folder)
-{
-    if (path.empty())
-        return path;
-    const fs::path absolute = PathFromUtf8(path).lexically_normal();
-    const fs::path relative = absolute.lexically_relative(folder);
-    if (!absolute.is_absolute() || relative.empty())
-        return path;
-    const std::u8string generic = relative.generic_u8string();
-    return {generic.begin(), generic.end()};
-}
-
-std::string LoadPath(const std::string& path, const fs::path& folder)
-{
-    if (path.empty())
-        return path;
-    const fs::path p = PathFromUtf8(path);
-    return PathToUtf8((p.is_absolute() ? p : folder / p).lexically_normal());
 }
 
 json Vec(glm::vec2 v) { return json::array({v.x, v.y}); }
@@ -227,9 +206,9 @@ std::string AnimGraphToJson(const AnimGraph& graph, const fs::path& folderIn)
                 for (const AnimNotify& n : s.notifies) {
                     json notify{{"name", n.name}, {"time", n.time}};
                     if (!n.sound.empty())
-                        notify["sound"] = StorePath(n.sound, folder), notify["volume"] = n.volume;
+                        notify["sound"] = StoreRelativePath(n.sound, folder), notify["volume"] = n.volume;
                     if (!n.effect.empty())
-                        notify["effect"] = StorePath(n.effect, folder);
+                        notify["effect"] = StoreRelativePath(n.effect, folder);
                     if (!n.bone.empty())
                         notify["bone"] = n.bone;
                     notifies.push_back(std::move(notify));
@@ -280,11 +259,11 @@ std::string AnimGraphToJson(const AnimGraph& graph, const fs::path& folderIn)
     if (!graph.rootMotionBone.empty())
         root["rootMotionBone"] = graph.rootMotionBone;
     if (!graph.previewModel.empty())
-        root["previewModel"] = StorePath(graph.previewModel, folder);
+        root["previewModel"] = StoreRelativePath(graph.previewModel, folder);
     if (!graph.animationSources.empty()) {
         json sources = json::array();
         for (const std::string& source : graph.animationSources)
-            sources.push_back(StorePath(source, folder));
+            sources.push_back(StoreRelativePath(source, folder));
         root["animationSources"] = std::move(sources);
     }
     return root.dump(2);
@@ -357,8 +336,8 @@ std::optional<AnimGraph> ParseAnimGraph(std::string_view text, const fs::path& f
                 if (n.is_object())
                     state.notifies.push_back(AnimNotify{.name   = GetString(n, "name"),
                                                         .time   = std::clamp(GetFloat(n, "time", 0.0f), 0.0f, 1.0f),
-                                                        .sound  = LoadPath(GetString(n, "sound"), folder),
-                                                        .effect = LoadPath(GetString(n, "effect"), folder),
+                                                        .sound  = ResolveStoredPath(GetString(n, "sound"), folder),
+                                                        .effect = ResolveStoredPath(GetString(n, "effect"), folder),
                                                         .bone   = GetString(n, "bone"),
                                                         .volume = std::clamp(GetFloat(n, "volume", 1.0f), 0.0f, 4.0f)});
             layer.states.push_back(std::move(state));
@@ -417,10 +396,10 @@ std::optional<AnimGraph> ParseAnimGraph(std::string_view text, const fs::path& f
         graph.ik.push_back(std::move(goal));
     }
     graph.rootMotionBone = GetString(root, "rootMotionBone");
-    graph.previewModel   = LoadPath(GetString(root, "previewModel"), folder);
+    graph.previewModel   = ResolveStoredPath(GetString(root, "previewModel"), folder);
     for (const std::string& source : GetStrings(root, "animationSources"))
         if (!source.empty())
-            graph.animationSources.push_back(LoadPath(source, folder));
+            graph.animationSources.push_back(ResolveStoredPath(source, folder));
     return graph;
 }
 
@@ -444,21 +423,7 @@ bool SaveAnimGraph(const fs::path& file, const AnimGraph& graph, std::string* er
     std::error_code ec;
     if (file.has_parent_path())
         fs::create_directories(file.parent_path(), ec);
-    fs::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        out << AnimGraphToJson(graph, file.parent_path());
-        if (!out) {
-            if (error)
-                *error = "cannot write '" + PathToUtf8(temp) + "'";
-            return false;
-        }
-    }
-    fs::rename(temp, file, ec);
-    if (ec && error)
-        *error = "cannot write '" + PathToUtf8(file) + "': " + ec.message();
-    return !ec;
+    return WriteFileAtomic(file, AnimGraphToJson(graph, file.parent_path()), error);
 }
 
 std::vector<std::string> ValidateAnimGraph(const AnimGraph& graph, const Model* model,

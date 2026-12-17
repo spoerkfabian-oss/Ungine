@@ -1,8 +1,7 @@
 # Physics
 
-`PhysicsWorld(ThreadPool&, EventBus&, const AssetManager*)` wraps Jolt Physics v5.6.0 (pimpl; Jolt
-appears only in `PhysicsWorld.cpp`, `PhysicsMaterial.cpp` and `Ragdoll.cpp`). Jolt is initialized
-globally with a refcount; Jolt objects (group filters, materials) must be created after the Jolt
+`PhysicsWorld(ThreadPool&, EventBus&, const AssetManager*)` wraps Jolt Physics v5.6.0 (pimpl; only
+`PhysicsWorld.cpp` includes Jolt headers). Jolt is initialized globally with a refcount; Jolt objects (group filters, materials) must be created after the Jolt
 allocator is registered and released before it is.
 
 ## Components
@@ -76,7 +75,8 @@ from jobs).
 `.uphysmat` (JSON `{version, friction, restitution, surface, absorption}`; values clamped;
 `Load/SavePhysicsMaterial` through the VFS). Jolt `SurfaceMaterial` per file; mesh shapes use a
 `PhysicsMaterialList` per submesh. Combination: friction = sqrt(f1 · f2), restitution = max, applied
-per sub-shape in the contact listener. Hot reload by mtime (1/s); a missing file logs a warning and
+per sub-shape in the contact listener. Hot reload by mtime (`FileReloadCache`: once a second of the steady clock or
+`PhysicsWorld::SetHotReloadClock`, after the change was stable for one check); a missing file logs a warning and
 the body runs without material; repairing it rebuilds the shapes. `absorption` (default 0.6) is used
 by audio occlusion.
 

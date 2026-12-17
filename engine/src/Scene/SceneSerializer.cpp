@@ -778,6 +778,10 @@ std::string NormalizedFile(const std::filesystem::path& path)
     const std::filesystem::path result   = std::filesystem::weakly_canonical(base, ec);
     return ToUtf8(ec ? base.lexically_normal() : result);
 }
+std::string RelativeFile(const std::string& file, const std::filesystem::path& dir)
+{
+    return StoreRelativePath(NormalizedFile(FromUtf8(file)), FromUtf8(NormalizedFile(dir)));
+}
 
 json CanonicalModelRef(const json& model)
 {
@@ -801,9 +805,7 @@ json ModelRefs::Write(ModelHandle handle)
         if (!source.file.empty()) {
             if (mode == PathMode::Absolute)
                 return {{"file", NormalizedFile(source.file)}};
-            std::error_code             ec;
-            const std::filesystem::path relative = std::filesystem::relative(source.file, baseDir, ec);
-            return {{"file", ToUtf8(ec || relative.empty() ? source.file : relative)}};
+            return {{"file", RelativeFile(ToUtf8(source.file), baseDir)}};
         }
     }
     if (warned.insert(handle.index).second)
@@ -819,10 +821,7 @@ std::string ModelRefs::WritePath(const std::string& path) const
         return path;
     if (mode == PathMode::Absolute)
         return NormalizedFile(FromUtf8(path));
-    std::error_code             ec;
-    const std::filesystem::path absolute = std::filesystem::absolute(FromUtf8(path), ec);
-    const std::filesystem::path relative = std::filesystem::relative(absolute, baseDir, ec);
-    return ToUtf8(ec || relative.empty() ? absolute : relative);
+    return RelativeFile(path, baseDir);
 }
 std::string ModelRefs::ReadPath(const std::string& path) const
 {
@@ -1534,20 +1533,8 @@ void SaveSceneFile(const std::filesystem::path& file, const Scene& scene, const 
         root["physics"] = PhysicsSettingsToJson(*options.physics);
 
     // Write next to the target, then replace it: a failed save never truncates the old file.
-    std::filesystem::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out)
-            throw std::runtime_error("cannot write '" + ToUtf8(temp) + "'");
-        out << root.dump(2) << '\n';
-        if (!out)
-            throw std::runtime_error("write failed: '" + ToUtf8(temp) + "'");
-    }
-    std::error_code ec;
-    std::filesystem::rename(temp, file, ec);
-    if (ec)
-        throw std::runtime_error("cannot replace '" + ToUtf8(file) + "': " + ec.message());
+    if (std::string error; !WriteFileAtomic(file, root.dump(2) + '\n', &error))
+        throw std::runtime_error(error);
 }
 
 std::vector<ModelHandle> LoadSceneFile(const std::filesystem::path& file, Scene& scene, AssetManager& assets,

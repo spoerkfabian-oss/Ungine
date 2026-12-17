@@ -41,8 +41,8 @@ Modules are a `std::variant` of 22 parameter structs in four stages:
 - PCG32 per instance (seed from the component or sequential; `SetRandomSeed` for tests) → results
   are identical with and without jobs.
 - API: `Play / Stop(immediate) / IsActive / ParticleCount`, `SpawnAt` (one-shot, returns an ID) /
-  `StopOneShot`, `Reset`, `SetPaused`, `Effect(path)` (cache, mtime check once per second, restart
-  only when content changed), `Provide` (unsaved editor version), `Stats()`. Textures and models are
+  `StopOneShot`, `Reset`, `SetPaused`, `Effect(path)` (cache, `FileReloadCache` mtime check once per second
+  of game time after the change was stable for one check, restart only when content changed), `Provide` (unsaved editor version), `Stats()`. Textures and models are
   acquired once per path until the destructor (destroy before the AssetManager).
 
 ## Rendering (`ParticleRenderer`, private to the SceneRenderer)

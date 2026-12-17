@@ -26,6 +26,10 @@ using json = nlohmann::json;
 [[nodiscard]] std::filesystem::path FromUtf8(const std::string& s);
 // Absolute, normalized (symlinks resolved where the path exists): the form prefab comparisons use.
 [[nodiscard]] std::string NormalizedFile(const std::filesystem::path& path);
+// `file` relative to `dir` as stored in scene and prefab files (StoreRelativePath): both are
+// normalized first, because asset keys and prefab paths are (symlinks and Windows short names
+// resolved) and a lexical comparison of mixed forms would leave the folder.
+[[nodiscard]] std::string RelativeFile(const std::string& file, const std::filesystem::path& dir);
 
 // How model references and file paths (scripts, sounds) are written and read.
 enum class PathMode {

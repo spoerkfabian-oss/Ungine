@@ -236,17 +236,9 @@ Light ReadLight(Reader& r)
 }
 
 // Paths relative to the model's directory ('/'-separated); absolute when that is not possible.
-std::string StorePath(const fs::path& path, const fs::path& modelDir)
-{
-    const fs::path relative = path.lexically_normal().lexically_relative(modelDir);
-    return GenericUtf8(relative.empty() ? path : relative);
-}
+std::string StorePath(const fs::path& path, const fs::path& modelDir) { return StoreRelativePath(GenericUtf8(path), modelDir); }
 
-fs::path LoadPath(const std::string& stored, const fs::path& modelDir)
-{
-    const fs::path p = PathFromUtf8(stored);
-    return (p.is_relative() ? modelDir / p : p).lexically_normal();
-}
+fs::path LoadPath(const std::string& stored, const fs::path& modelDir) { return PathFromUtf8(ResolveStoredPath(stored, modelDir)); }
 
 } // namespace
 

@@ -1,4 +1,5 @@
 #include "Engine/Assets/Model.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Scene/Scene.h"
 
@@ -8,13 +9,7 @@
 
 namespace Engine {
 
-std::uint64_t TextureContentHash(std::span<const std::byte> bytes)
-{
-    std::uint64_t hash = 14695981039346656037ull;
-    for (std::byte b : bytes)
-        hash = (hash ^ static_cast<std::uint8_t>(b)) * 1099511628211ull;
-    return hash;
-}
+std::uint64_t TextureContentHash(std::span<const std::byte> bytes) { return Fnv1a64(bytes); }
 
 void BuildModelGeometry(Renderer& renderer, const ModelData& data, Model& out, UploadTicket& ticket)
 {

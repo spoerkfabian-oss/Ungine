@@ -44,13 +44,14 @@ CMakeLists.txt            top-level build (version, options, subdirectories)
 cmake/                    Dependencies.cmake, Shaders.cmake, Package.cmake (see docs/folders/cmake.md)
 engine/include/Engine/    public engine headers
   Core/        Application, Window, Input, InputMap, Log, ThreadPool, MoveOnlyFunction, FlatMap,
-               Platform, Project, FileSystem (pak/VFS), GameOptions
+               Platform, Project (project file I/O), FileSystem (pak/VFS, atomic writes, stored
+               paths), FileReloadCache, MathUtil, GameOptions
   Events/      Events, EventBus
   ECS/         Entity, Registry (header-only)
   Scene/       Components, Scene, Camera, SceneSerializer, Prefab, LevelStreaming, Decals,
                AabbTree, SpatialIndex, Frustum
   Assets/      AssetHandle, AssetManager, Model, Animation, GltfLoader, Primitives, Texture,
-               TextureCooker, MeshOptimizer, ContentCooker
+               TextureCooker, MeshOptimizer, ContentCooker, Packaging (games, patches, pak signing)
   Physics/     PhysicsWorld, PhysicsMaterial, Ragdoll
   Audio/       AudioTypes, SoundCue, Sound, AudioEngine, AudioSystem
   Particles/   ParticleEffect, ParticleFields, ParticleWorld
@@ -110,6 +111,25 @@ lambdas work. A `Subscription` must not outlive its bus (convention).
 
 Fixed workers (hardware threads − 1), FIFO. `Submit` returns a future (exceptions propagate through
 it); `Enqueue` is fire-and-forget (exceptions are logged). The destructor drains the queue, then joins.
+
+### File helpers (Core)
+
+- `WriteFileAtomic(file, bytes | text | writer, error)` (`Core/FileSystem.h`) is the one way asset,
+  project, option, save-slot and cache files are written: into `<file>.tmp`, the stream closed and
+  checked (the last buffered chunk fails only at close on a full disk), then renamed over the file;
+  on failure the temporary is removed and the old file stays.
+- `StoreRelativePath(target, ownerDir)` / `ResolveStoredPath(stored, ownerDir)`: paths inside asset
+  files, relative to the file's folder also across folders (`../Textures/x.png`), lexical, '/'
+  separated. Scene and prefab files normalize both sides first (`SceneJson::RelativeFile`), because
+  their asset keys are canonical paths.
+- `FileReloadCache` (`Core/FileReloadCache.h`): hot reload of data files cached by path (physics
+  materials, animation graphs, sound cues, particle effects): polled once per interval of an
+  injectable clock (the systems' game time; physics the steady clock), a change is reported once it
+  was stable for one poll (like `AssetManager::PollFiles`).
+- `Core/MathUtil.h`: `Finite(value, fallback)` and `IsFinite(vec/quat)` for numbers from files and
+  scripts.
+- `Core` keeps the project file I/O (`Project`); packaging, patches and pak signing live in
+  `Assets/Packaging` (they need the cooker and the shader directories).
 
 ### ECS
 
@@ -205,10 +225,10 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex 
 
 | Struct | Size | Notes |
 |---|---|---|
-| `Vertex` | 48 B | `tangent.w = 0` means no tangent: the shader derives the frame from derivatives ((∇u, −∇v, N), glTF convention B = cross(N, T)·w) |
+| `Vertex` | 80 B | position, uv, normal, tangent, joints, weights; `tangent.w = 0` means no tangent: the shader derives the frame from derivatives ((∇u, −∇v, N), glTF convention B = cross(N, T)·w) |
 | `GpuMaterial` | 80 B | incl. normalScale, occlusionStrength; texture fields are **texture-table entries** |
-| `GpuSubmesh` | 96 B | LOD 0 + lodCount + lodFirstIndex/lodIndexCount/lodError ×4 |
-| `GpuInstance` | 240 B | model, normal matrix, entity id, `prevModel`, `prevJointOffset` (motion vectors) |
+| `GpuSubmesh` | 112 B | LOD 0 + lodCount + lodFirstIndex/lodIndexCount/lodError ×4, morph range |
+| `GpuInstance` | 256 B | model, normal matrix, entity id, skinned bounds, `prevModel`, `prevJointOffset`, morph weight offsets (motion vectors) |
 | `GpuDraw` | 16 B | instance, submesh, batch, `params` (custom material parameter block) |
 | `GpuBatch` | 32 B | index range, `instanceBase`, camera/shadow bucket, WPO displacement, material slot |
 | `GpuLight` | 64 B | world space, color × intensity, spot scale/offset, first shadow view |

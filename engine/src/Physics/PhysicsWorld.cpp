@@ -1,7 +1,9 @@
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Assets/AssetManager.h"
+#include "Engine/Core/FileReloadCache.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/MathUtil.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Events/EventBus.h"
@@ -486,22 +488,10 @@ Pose Decompose(const glm::mat4& m)
     return p;
 }
 
-bool Finite(const glm::vec3& v)
-{
-    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
-}
-bool Finite(const glm::vec4& v)
-{
-    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && std::isfinite(v.w);
-}
-bool Finite(const glm::quat& q)
-{
-    return std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w);
-}
 bool ValidPhysicsScale(const glm::vec3& scale)
 {
     constexpr float kMinPhysicsScale = 1e-5f;
-    return Finite(scale) && glm::all(glm::greaterThan(glm::abs(scale), glm::vec3(kMinPhysicsScale)));
+    return IsFinite(scale) && glm::all(glm::greaterThan(glm::abs(scale), glm::vec3(kMinPhysicsScale)));
 }
 
 bool Moved(const glm::vec3& a, const glm::vec3& b) { return glm::any(glm::greaterThan(glm::abs(a - b), glm::vec3(1e-5f))); }
@@ -641,7 +631,6 @@ struct PhysicsWorld::Impl {
     };
     struct MaterialEntry {
         JPH::Ref<SurfaceMaterial>  material;
-        std::filesystem::file_time_type time{};
         bool                       failed = false;
     };
 
@@ -717,7 +706,7 @@ struct PhysicsWorld::Impl {
     void LoadMaterial(const std::string& path, MaterialEntry& entry)
     {
         const std::filesystem::path file = PathFromUtf8(path);
-        entry.time                       = Vfs::ModifiedTime(file);
+        materialFiles.MarkLoaded(path);
         std::string                        error;
         const std::optional<PhysicsMaterialData> data = LoadPhysicsMaterial(file, &error);
         if (!data) {
@@ -742,13 +731,9 @@ struct PhysicsWorld::Impl {
     // before rebuilds the shapes that use it).
     void CheckMaterials()
     {
-        const auto now = std::chrono::steady_clock::now();
-        if (now < nextMaterialCheck)
-            return;
-        nextMaterialCheck = now + std::chrono::seconds(1);
-        for (auto& [path, entry] : materials)
-            if (Vfs::ModifiedTime(PathFromUtf8(path)) != entry.time)
-                LoadMaterial(path, entry);
+        for (const std::string& path : materialFiles.Poll())
+            if (const auto it = materials.find(path); it != materials.end())
+                LoadMaterial(path, it->second);
     }
 
     // Materials a collider uses, as one key (mesh shapes are cached per assignment).
@@ -1496,9 +1481,9 @@ struct PhysicsWorld::Impl {
             const PoseWrite& w      = writes[i];
             const Entity     parent = parentOf(w.entity);
             const glm::mat4 parentWorld = parent != NullEntity ? worldOf(parent) : glm::mat4(1.0f);
-            if (!Finite(w.position) || (w.rotation && !Finite(*w.rotation)) ||
-                !Finite(parentWorld[0]) || !Finite(parentWorld[1]) || !Finite(parentWorld[2]) ||
-                !Finite(parentWorld[3])) {
+            if (!IsFinite(w.position) || (w.rotation && !IsFinite(*w.rotation)) ||
+                !IsFinite(parentWorld[0]) || !IsFinite(parentWorld[1]) || !IsFinite(parentWorld[2]) ||
+                !IsFinite(parentWorld[3])) {
                 ENGINE_WARN("Physics: refusing invalid pose write for entity {}", static_cast<std::uint64_t>(w.entity));
                 continue;
             }
@@ -1513,7 +1498,7 @@ struct PhysicsWorld::Impl {
             if (w.rotation)
                 t.rotation = parent != NullEntity ? glm::normalize(glm::conjugate(Decompose(parentWorld).rotation) * *w.rotation)
                                                   : *w.rotation;
-            if (!Finite(t.position) || !Finite(t.rotation)) {
+            if (!IsFinite(t.position) || !IsFinite(t.rotation)) {
                 ENGINE_WARN("Physics: refusing non-finite local pose for entity {}", static_cast<std::uint64_t>(w.entity));
                 continue;
             }
@@ -1557,7 +1542,7 @@ struct PhysicsWorld::Impl {
     JPH::Ref<JointGroupFilter>                       groupFilter; // Jolt objects: created after AcquireJolt
     std::unordered_set<std::uint64_t>                jointWarned; // joint entities warned about (invalid setup)
     std::unordered_map<std::string, MaterialEntry>   materials;   // by path
-    std::chrono::steady_clock::time_point            nextMaterialCheck{};
+    FileReloadCache                                  materialFiles{1.0}; // steady clock unless injected
     std::uint32_t                                    materialGeneration = 1;
     std::unordered_set<JPH::uint32>              removedBodies; // since the last EndRemovedPairs
     std::unordered_set<std::uint64_t>            invalidScale; // entities refused for a degenerate scale (warned once)
@@ -2117,6 +2102,8 @@ void PhysicsWorld::Reset()
 {
     m_Impl->Clear();
 }
+
+void PhysicsWorld::SetHotReloadClock(std::function<double()> clock) { m_Impl->materialFiles.SetClock(std::move(clock)); }
 
 void PhysicsWorld::Interpolate(Scene& scene, float alpha)
 {

@@ -574,7 +574,9 @@ TEST_CASE(Animation_SystemDrivesEntitiesNotifiesAndIk)
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK(SaveAnimGraph(foxGraph, edited));
     fs::last_write_time(foxGraph, fs::file_time_type::clock::now() + std::chrono::seconds(2));
-    anim.Update(scene, 1.1f); // the check runs once a second
+    anim.Update(scene, 1.1f); // the check runs once a second and sees the change ...
+    CHECK(!anim.Parameter(foxRoot, "Extra").has_value());
+    anim.Update(scene, 1.1f); // ... which must be stable for one more check (the writer is done)
     CHECK(anim.Parameter(foxRoot, "Extra").has_value());
 
     // Root motion moves the controller's entity (no character); the bone stays.

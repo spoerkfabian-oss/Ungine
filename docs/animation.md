@@ -43,8 +43,8 @@ This document covers animation graphs (`engine/include/Engine/Animation/`).
 - `AnimationController{graph, enabled, speed, applyRootMotion, ik}` on the `ModelInstance` root (JSON
   `animationController`, path relative to the scene, undo, prefab overrides, reference repair).
   `UpdateAnimations` skips roots with an active controller.
-- `AnimationSystem(assets | resolver, physics?, events?)`: graph cache per path (mtime once per
-  second, `Provide` for unsaved editor versions), parameters remembered before binding, `Prepare`
+- `AnimationSystem(assets | resolver, physics?, events?)`: graph cache per path (hot reload: `FileReloadCache`,
+  once per second of game time, after the change was stable for one check, `Provide` for unsaved editor versions), parameters remembered before binding, `Prepare`
   binds immediately (name checks for scripts), IK raycasts ignore the actor (nearest ancestor with a
   CharacterController or NavAgent), root motion → character input or entity transform, notifies →
   `AnimNotifyEvent` (+ sound/particles with `fireNotifyActions`), `SetFloat / SetBool / SetInt /

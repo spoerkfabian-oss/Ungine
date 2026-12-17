@@ -17,6 +17,7 @@
 #include "Engine/Audio/AudioSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Assets/Packaging.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Physics/PhysicsMaterial.h"

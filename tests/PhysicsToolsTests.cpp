@@ -140,14 +140,21 @@ TEST_CASE(Physics_MaterialsAndSurfaces)
         CHECK((ballIsA ? begin->contact.surfaceB : begin->contact.surfaceA) == "Rubber");
     }
 
-    // Hot reload: the file changes, the next Sync (checks once a second) uses the new values.
-    World h;
+    // Hot reload: the file changes; Sync checks once a second of the (injected) clock and reloads it
+    // once the change was stable for one check.
+    World  h;
+    double now = 0.0;
+    h.physics.SetHotReloadClock([&] { return now; });
     h.Body("Floor", {0.0f, -0.5f, 0.0f}, BodyType::Static, World::Box({50.0f, 0.5f, 50.0f}, PathToUtf8(ice)));
     const Entity box = h.Body("Box", {0.0f, 0.25f, 0.0f}, BodyType::Dynamic, World::Box(glm::vec3(0.25f), PathToUtf8(ice)));
     h.physics.Sync(h.scene);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     CHECK(SavePhysicsMaterial(ice, {.friction = 2.0f, .restitution = 0.0f, .surface = "Ice"}));
-    h.physics.Sync(h.scene);
+    std::error_code timeError;
+    fs::last_write_time(ice, fs::last_write_time(ice, timeError) + std::chrono::seconds(2), timeError);
+    now = 1.1;
+    h.physics.Sync(h.scene); // sees the change
+    now = 2.2;
+    h.physics.Sync(h.scene); // reloads it
     h.physics.SetLinearVelocity(box, {5.0f, 0.0f, 0.0f});
     h.Run(1.5f);
     CHECK(h.Position(box).x < 3.0f);

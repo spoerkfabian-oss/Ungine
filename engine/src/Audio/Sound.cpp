@@ -215,19 +215,6 @@ SoundData LoadSoundFile(const fs::path& file, SoundLoadMode mode)
     return sound;
 }
 
-SoundData DecodeSound(std::span<const std::byte> encoded)
-{
-    Decoder                 d;
-    const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
-    const ma_result result = ma_decoder_init_memory(encoded.data(), encoded.size(), &config, &d.decoder);
-    if (result != MA_SUCCESS)
-        throw std::runtime_error("cannot decode sound (" + ResultText(result) + ")");
-    d.open = true;
-    SoundData sound;
-    ReadAll(d.decoder, sound);
-    return sound;
-}
-
 bool IsSoundFile(const fs::path& file)
 {
     const std::string ext = Lower(PathToUtf8(file.extension()));
@@ -238,34 +225,34 @@ void WriteWav(const fs::path& file, const SoundData& sound)
 {
     if (sound.Streamed() || sound.channels == 0)
         throw std::runtime_error("WriteWav: needs a decoded sound");
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    if (!out)
-        throw std::runtime_error("cannot write '" + PathToUtf8(file) + "'");
-    const auto u32 = [&](std::uint32_t v) {
-        const char b[4] = {static_cast<char>(v), static_cast<char>(v >> 8), static_cast<char>(v >> 16), static_cast<char>(v >> 24)};
-        out.write(b, 4);
-    };
-    const auto u16 = [&](std::uint16_t v) {
-        const char b[2] = {static_cast<char>(v), static_cast<char>(v >> 8)};
-        out.write(b, 2);
-    };
-    const std::uint32_t dataBytes = static_cast<std::uint32_t>(sound.samples.size() * 2);
-    out.write("RIFF", 4);
-    u32(36 + dataBytes);
-    out.write("WAVEfmt ", 8);
-    u32(16);
-    u16(1); // PCM
-    u16(static_cast<std::uint16_t>(sound.channels));
-    u32(sound.sampleRate);
-    u32(sound.sampleRate * sound.channels * 2);
-    u16(static_cast<std::uint16_t>(sound.channels * 2));
-    u16(16);
-    out.write("data", 4);
-    u32(dataBytes);
-    for (float s : sound.samples)
-        u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround(std::clamp(s, -1.0f, 1.0f) * 32767.0f))));
-    if (!out)
-        throw std::runtime_error("write failed: '" + PathToUtf8(file) + "'");
+    std::string error;
+    const bool  written = WriteFileAtomic(file, [&](std::ostream& out) {
+        const auto u32 = [&](std::uint32_t v) {
+            const char b[4] = {static_cast<char>(v), static_cast<char>(v >> 8), static_cast<char>(v >> 16), static_cast<char>(v >> 24)};
+            out.write(b, 4);
+        };
+        const auto u16 = [&](std::uint16_t v) {
+            const char b[2] = {static_cast<char>(v), static_cast<char>(v >> 8)};
+            out.write(b, 2);
+        };
+        const std::uint32_t dataBytes = static_cast<std::uint32_t>(sound.samples.size() * 2);
+        out.write("RIFF", 4);
+        u32(36 + dataBytes);
+        out.write("WAVEfmt ", 8);
+        u32(16);
+        u16(1); // PCM
+        u16(static_cast<std::uint16_t>(sound.channels));
+        u32(sound.sampleRate);
+        u32(sound.sampleRate * sound.channels * 2);
+        u16(static_cast<std::uint16_t>(sound.channels * 2));
+        u16(16);
+        out.write("data", 4);
+        u32(dataBytes);
+        for (float s : sound.samples)
+            u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround(std::clamp(s, -1.0f, 1.0f) * 32767.0f))));
+    }, &error);
+    if (!written)
+        throw std::runtime_error(error);
 }
 
 SoundData MakeTone(float frequency, float seconds, std::uint32_t sampleRate, float amplitude)

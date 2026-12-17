@@ -1,6 +1,7 @@
 #include "Engine/Audio/AudioSystem.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Audio/SoundCue.h"
+#include "Engine/Core/FileReloadCache.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
@@ -88,7 +89,6 @@ struct AudioSystem::Impl {
 
     struct CueRef {
         std::shared_ptr<const SoundCue> cue;
-        std::filesystem::file_time_type time{};
         bool                            failed = false;
         std::optional<std::size_t>      last; // variant played last (noRepeat)
         std::uint64_t                   group = 0;
@@ -141,7 +141,7 @@ struct AudioSystem::Impl {
     std::size_t                               rayCursor = 0;
     std::unordered_map<std::string, CueRef>   cues;
     std::mt19937                              random{std::random_device{}()};
-    double                                    nextCueCheck = 0.0;
+    FileReloadCache                           cueFiles{kCueCheckSeconds, [this] { return time; }};
     std::vector<ActiveSnapshot>               snapshots;
 
     bool      hasListener = false;
@@ -220,7 +220,7 @@ struct AudioSystem::Impl {
     void LoadCue(const std::string& path, CueRef& ref)
     {
         const std::filesystem::path file = PathFromUtf8(path);
-        ref.time = Vfs::ModifiedTime(file);
+        cueFiles.MarkLoaded(path);
         std::string error;
         if (auto cue = LoadSoundCue(file, &error)) {
             ref.cue    = std::make_shared<const SoundCue>(std::move(*cue));
@@ -248,12 +248,9 @@ struct AudioSystem::Impl {
 
     void CheckCues()
     {
-        if (time < nextCueCheck)
-            return;
-        nextCueCheck = time + kCueCheckSeconds;
-        for (auto& [path, ref] : cues)
-            if (Vfs::ModifiedTime(PathFromUtf8(path)) != ref.time)
-                LoadCue(path, ref);
+        for (const std::string& path : cueFiles.Poll())
+            if (const auto it = cues.find(path); it != cues.end())
+                LoadCue(path, it->second);
     }
 
     // A plain sound plays as it is; a cue picks a variant. nullopt: nothing playable.
@@ -778,8 +775,9 @@ void AudioSystem::Preview(const std::filesystem::path& sound)
 {
     Impl& s = *m_Impl;
     StopPreview();
-    s.nextCueCheck = 0.0; // a just saved cue plays as saved
-    s.CheckCues();
+    if (const std::string path = PathToUtf8(sound); s.cueFiles.Changed(path)) // a just saved cue plays as saved
+        if (const auto it = s.cues.find(path); it != s.cues.end())
+            s.LoadCue(path, it->second);
     const auto pick = s.PickSound(PathToUtf8(sound), kDefaultVoicePriority);
     if (!pick)
         return;

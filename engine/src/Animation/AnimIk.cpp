@@ -1,6 +1,7 @@
 #include "Engine/Animation/AnimIk.h"
 #include "Engine/Animation/AnimGraph.h"
 #include "Engine/Assets/Model.h"
+#include "Engine/Core/MathUtil.h"
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtx/quaternion.hpp>
@@ -26,7 +27,6 @@ glm::quat RotationOf(const glm::mat4& m)
     return glm::normalize(glm::quat_cast(basis));
 }
 
-bool Finite(const glm::vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 
 // Blends the locals of `nodes` from their values in `before` towards the solved pose by weight.
 void ApplyWeight(PoseSpace& pose, std::span<const int> nodes, std::span<const Transform> before, float weight)
@@ -57,7 +57,7 @@ std::vector<Transform> Snapshot(const PoseSpace& pose, std::span<const int> node
 glm::quat RotationBetween(const glm::vec3& aIn, const glm::vec3& bIn)
 {
     const float la = glm::length(aIn), lb = glm::length(bIn);
-    if (la < kEpsilon || lb < kEpsilon || !Finite(aIn) || !Finite(bIn))
+    if (la < kEpsilon || lb < kEpsilon || !IsFinite(aIn) || !IsFinite(bIn))
         return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
     const glm::vec3 a = aIn / la, b = bIn / lb;
     const float     d = glm::dot(a, b);
@@ -141,7 +141,7 @@ bool SolveTwoBoneIk(PoseSpace& pose, int endNode, const glm::vec3& target, const
                     float weight)
 {
     weight = std::clamp(std::isfinite(weight) ? weight : 0.0f, 0.0f, 1.0f);
-    if (weight <= 0.0f || endNode < 0 || static_cast<std::size_t>(endNode) >= pose.Size() || !Finite(target))
+    if (weight <= 0.0f || endNode < 0 || static_cast<std::size_t>(endNode) >= pose.Size() || !IsFinite(target))
         return false;
     const int mid   = pose.Parent(endNode);
     const int upper = mid >= 0 ? pose.Parent(mid) : -1;
@@ -189,7 +189,7 @@ bool SolveFabrikIk(PoseSpace& pose, int rootNode, int endNode, const glm::vec3& 
                    float tolerance, float weight)
 {
     weight = std::clamp(std::isfinite(weight) ? weight : 0.0f, 0.0f, 1.0f);
-    if (weight <= 0.0f || !Finite(target) || rootNode < 0 || endNode < 0 ||
+    if (weight <= 0.0f || !IsFinite(target) || rootNode < 0 || endNode < 0 ||
         static_cast<std::size_t>(rootNode) >= pose.Size() || static_cast<std::size_t>(endNode) >= pose.Size())
         return false;
     std::vector<int> chain;
@@ -252,7 +252,7 @@ bool SolveLookAtIk(PoseSpace& pose, std::span<const int> chain, const glm::vec3&
                    float maxAngle, float weight)
 {
     weight = std::clamp(std::isfinite(weight) ? weight : 0.0f, 0.0f, 1.0f);
-    if (weight <= 0.0f || chain.empty() || !Finite(target) || glm::length(axisIn) < kEpsilon)
+    if (weight <= 0.0f || chain.empty() || !IsFinite(target) || glm::length(axisIn) < kEpsilon)
         return false;
     for (const int node : chain)
         if (node < 0 || static_cast<std::size_t>(node) >= pose.Size())
@@ -313,9 +313,9 @@ void SolveFootPlacement(PoseSpace& pose, const glm::mat4& worldFromModel, const 
         ankles[i] = glm::vec3(worldFromModel * glm::vec4(pose.Position(feet[i]), 1.0f));
         const glm::vec3 from(ankles[i].x, origin.y + settings.rayHeight, ankles[i].z);
         const glm::vec3 to(ankles[i].x, origin.y - settings.rayDepth, ankles[i].z);
-        if (const auto hit = raycast(from, to); hit && Finite(hit->point)) {
+        if (const auto hit = raycast(from, to); hit && IsFinite(hit->point)) {
             offsets[i] = std::clamp(hit->point.y - origin.y, -settings.rayDepth, settings.rayHeight);
-            if (Finite(hit->normal) && glm::length(hit->normal) > kEpsilon && hit->normal.y > 0.0f)
+            if (IsFinite(hit->normal) && glm::length(hit->normal) > kEpsilon && hit->normal.y > 0.0f)
                 normals[i] = glm::normalize(hit->normal);
         }
     }

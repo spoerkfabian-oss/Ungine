@@ -6,6 +6,7 @@
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Model.h"
 #include "Engine/Audio/AudioSystem.h"
+#include "Engine/Core/FileReloadCache.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
@@ -44,7 +45,6 @@ bool IsAncestorOrSelf(const Registry& registry, Entity ancestor, Entity entity)
 struct AnimationSystem::Impl {
     struct GraphRef {
         std::shared_ptr<const AnimGraph> graph, provided;
-        std::filesystem::file_time_type  time{};
         bool                             failed  = false;
         std::uint64_t                    version = 1;
     };
@@ -53,8 +53,6 @@ struct AnimationSystem::Impl {
         bool                hasTarget = false;
         glm::vec3           target{0.0f};
         Entity              targetEntity = NullEntity;
-        bool                hasPole = false;
-        glm::vec3           pole{0.0f};
         float               weight = 1.0f;
         std::optional<bool> enabled{};
     };
@@ -80,7 +78,8 @@ struct AnimationSystem::Impl {
     ParticleWorld* particles = nullptr;
     std::unordered_map<std::string, GraphRef> graphs;
     std::unordered_map<Entity, Instance>      instances;
-    float          clock = 0.0f, nextCheck = 0.0f;
+    float          clock = 0.0f;
+    FileReloadCache graphFiles{kGraphCheckSeconds, [this] { return static_cast<double>(clock); }};
     bool           paused = false;
     AnimationStats stats;
 
@@ -94,7 +93,7 @@ struct AnimationSystem::Impl {
     void Load(const std::string& key, GraphRef& ref)
     {
         const std::filesystem::path file = PathFromUtf8(key);
-        ref.time = Vfs::ModifiedTime(file);
+        graphFiles.MarkLoaded(key);
         std::string error;
         if (auto graph = LoadAnimGraph(file, &error)) {
             ref.failed = false;
@@ -124,12 +123,9 @@ struct AnimationSystem::Impl {
 
     void CheckFiles()
     {
-        if (clock < nextCheck)
-            return;
-        nextCheck = clock + kGraphCheckSeconds;
-        for (auto& [key, ref] : graphs)
-            if (Vfs::ModifiedTime(PathFromUtf8(key)) != ref.time)
-                Load(key, ref);
+        for (const std::string& key : graphFiles.Poll())
+            if (const auto it = graphs.find(key); it != graphs.end())
+                Load(key, it->second);
     }
 
     Instance* FindInstance(Entity entity)
@@ -302,9 +298,7 @@ void AnimationSystem::Impl::ApplyIk(Scene& scene, Entity root, Instance& inst, c
             const int end = inst.player.NodeIndex(goal.endBone);
             if (!target || end < 0)
                 break;
-            const glm::vec3 pole = runtime && runtime->hasPole ? toModel(runtime->pole) : glm::vec3(0.0f);
-            solved = SolveTwoBoneIk(pose, end, toModel(*target), runtime && runtime->hasPole ? &pole : nullptr,
-                                    goal.keepEndRotation, weight);
+            solved = SolveTwoBoneIk(pose, end, toModel(*target), nullptr, goal.keepEndRotation, weight);
             if (solved)
                 markChain(end, 3);
             break;
@@ -613,15 +607,6 @@ bool AnimationSystem::ClearIkTarget(Entity entity, std::string_view goal)
     return true;
 }
 
-bool AnimationSystem::SetIkPole(Entity entity, std::string_view goal, const glm::vec3& pole)
-{
-    Impl::IkRuntime* ik = m_Impl->Ik(entity, goal);
-    if (!ik)
-        return false;
-    ik->hasPole = true, ik->pole = pole;
-    return true;
-}
-
 bool AnimationSystem::SetIkWeight(Entity entity, std::string_view goal, float weight)
 {
     Impl::IkRuntime* ik = m_Impl->Ik(entity, goal);
@@ -678,7 +663,7 @@ void AnimationSystem::Provide(const std::string& path, std::shared_ptr<const Ani
         return;
     auto [it, inserted] = m_Impl->graphs.try_emplace(key);
     if (inserted)
-        it->second.time = Vfs::ModifiedTime(PathFromUtf8(key));
+        m_Impl->graphFiles.MarkLoaded(key);
     const bool same = graph && it->second.provided ? *graph == *it->second.provided
                     : !graph && it->second.provided && it->second.graph ? *it->second.provided == *it->second.graph
                                                                           : false;

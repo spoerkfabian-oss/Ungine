@@ -78,27 +78,6 @@ TextureKind TextureKindFromString(std::string_view text)
     return TextureKind::Color;
 }
 
-// Relative to the material file (also "../Textures/x.png"); absolute only without a relative path.
-std::string RelativePath(const std::string& path, const fs::path& folder)
-{
-    if (path.empty() || folder.empty())
-        return path;
-    const fs::path absolute = PathFromUtf8(path).lexically_normal();
-    const fs::path relative = absolute.lexically_relative(folder);
-    if (!absolute.is_absolute() || relative.empty())
-        return path;
-    const std::u8string generic = relative.generic_u8string();
-    return std::string(generic.begin(), generic.end());
-}
-
-std::string AbsolutePath(const std::string& path, const fs::path& folder)
-{
-    if (path.empty())
-        return path;
-    const fs::path p = PathFromUtf8(path);
-    return PathToUtf8((p.is_absolute() || folder.empty() ? p : folder / p).lexically_normal());
-}
-
 json Vec(glm::vec4 v) { return json::array({v.x, v.y, v.z, v.w}); }
 json Vec(glm::vec2 v) { return json::array({v.x, v.y}); }
 
@@ -131,28 +110,14 @@ bool WriteText(const fs::path& file, const std::string& text, std::string* error
     std::error_code ec;
     if (file.has_parent_path())
         fs::create_directories(file.parent_path(), ec);
-    fs::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        out << text << '\n';
-        if (!out) {
-            if (error)
-                *error = "cannot write '" + PathToUtf8(temp) + "'";
-            return false;
-        }
-    }
-    fs::rename(temp, file, ec);
-    if (ec && error)
-        *error = "cannot write '" + PathToUtf8(file) + "': " + ec.message();
-    return !ec;
+    return WriteFileAtomic(file, text + '\n', error);
 }
 
 json ParameterValueJson(const MaterialParameterValue& v, const fs::path& folder)
 {
     json j{{"name", v.name}, {"type", ToString(v.type)}};
     if (v.type == MaterialParameterType::Texture)
-        j["texture"] = RelativePath(v.texture, folder);
+        j["texture"] = StoreRelativePath(v.texture, folder);
     else
         j["value"] = Vec(v.value);
     return j;
@@ -164,7 +129,7 @@ MaterialParameterValue ReadParameterValue(const json& j, const fs::path& folder)
     v.name = j.value("name", std::string{});
     v.type = ParameterTypeFromString(j.value("type", std::string{"Scalar"})).value_or(MaterialParameterType::Scalar);
     v.value   = ReadVec4(j.value("value", json{}), glm::vec4(0.0f));
-    v.texture = AbsolutePath(j.value("texture", std::string{}), folder);
+    v.texture = ResolveStoredPath(j.value("texture", std::string{}), folder);
     return v;
 }
 
@@ -343,7 +308,7 @@ std::string MaterialGraphToJson(const MaterialGraph& graph, const fs::path& fold
     for (const MaterialParameter& p : graph.parameters) {
         json j{{"name", p.name}, {"type", ToString(p.type)}};
         if (p.type == MaterialParameterType::Texture) {
-            j["texture"]     = RelativePath(p.texture, folder);
+            j["texture"]     = StoreRelativePath(p.texture, folder);
             j["textureKind"] = ToString(p.textureKind);
         } else {
             j["value"] = Vec(p.value);
@@ -359,7 +324,7 @@ std::string MaterialGraphToJson(const MaterialGraph& graph, const fs::path& fold
     for (const MaterialNode& n : graph.nodes) {
         json j{{"id", n.id}, {"type", n.type}, {"position", Vec(n.position)}};
         if (!n.param.empty())
-            j["param"] = UsesTexturePath(n) ? RelativePath(n.param, folder) : n.param;
+            j["param"] = UsesTexturePath(n) ? StoreRelativePath(n.param, folder) : n.param;
         if (n.value != glm::vec4(0.0f))
             j["value"] = Vec(n.value);
         if (UsesTexturePath(n))
@@ -420,7 +385,7 @@ std::optional<MaterialGraph> ParseMaterialGraph(std::string_view text, const fs:
             names.insert(p.name);
             p.type = ParameterTypeFromString(j.value("type", std::string{"Scalar"})).value_or(MaterialParameterType::Scalar);
             p.value       = ReadVec4(j.value("value", json{}), p.value);
-            p.texture     = AbsolutePath(j.value("texture", std::string{}), folder);
+            p.texture     = ResolveStoredPath(j.value("texture", std::string{}), folder);
             p.textureKind = TextureKindFromString(j.value("textureKind", std::string{"Color"}));
             p.group       = j.value("group", std::string{});
             p.range       = ReadVec2(j.value("range", json{}), p.range);
@@ -441,7 +406,7 @@ std::optional<MaterialGraph> ParseMaterialGraph(std::string_view text, const fs:
             n.value    = ReadVec4(j.value("value", json{}), n.value);
             n.textureKind = TextureKindFromString(j.value("textureKind", std::string{"Color"}));
             if (UsesTexturePath(n))
-                n.param = AbsolutePath(n.param, folder);
+                n.param = ResolveStoredPath(n.param, folder);
             if (const auto inputs = j.find("inputs"); inputs != j.end() && inputs->is_object())
                 for (const auto& [pin, value] : inputs->items())
                     n.inputs.push_back({pin, ReadVec4(value, glm::vec4(0.0f))});
@@ -506,7 +471,7 @@ bool SaveMaterialGraph(const fs::path& file, const MaterialGraph& graph, std::st
 
 std::string MaterialInstanceToJson(const MaterialInstanceFile& instance, const fs::path& folder)
 {
-    json root{{"version", 1}, {"parent", RelativePath(instance.parent, folder)}};
+    json root{{"version", 1}, {"parent", StoreRelativePath(instance.parent, folder)}};
     json overrides = json::array();
     for (const MaterialParameterValue& v : instance.overrides)
         overrides.push_back(ParameterValueJson(v, folder));
@@ -519,7 +484,7 @@ std::optional<MaterialInstanceFile> ParseMaterialInstance(std::string_view text,
     try {
         const json           root = json::parse(text);
         MaterialInstanceFile instance;
-        instance.parent = AbsolutePath(root.value("parent", std::string{}), folder);
+        instance.parent = ResolveStoredPath(root.value("parent", std::string{}), folder);
         for (const json& j : root.value("overrides", json::array())) {
             MaterialParameterValue v = ReadParameterValue(j, folder);
             if (v.name.empty())

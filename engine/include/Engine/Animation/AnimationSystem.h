@@ -97,7 +97,6 @@ public:
     bool SetIkTarget(Entity entity, std::string_view goal, const glm::vec3& target);
     bool SetIkTargetEntity(Entity entity, std::string_view goal, Entity target);
     bool ClearIkTarget(Entity entity, std::string_view goal);
-    bool SetIkPole(Entity entity, std::string_view goal, const glm::vec3& pole); // TwoBone bend direction (world point)
     bool SetIkWeight(Entity entity, std::string_view goal, float weight);       // runtime multiplier (default 1)
     bool SetIkEnabled(Entity entity, std::string_view goal, bool enabled);
 

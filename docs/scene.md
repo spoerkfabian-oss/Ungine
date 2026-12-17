@@ -9,8 +9,9 @@
   child order with UUID, parent, name, transform and all serialized components; file paths relative
   to the scene; primitives by recipe). Optional renderer settings (light, post, shadows, AO, lights,
   local shadows, culling, TAA, SSR, decals, fog — no debug flags), physics settings and the editor
-  camera. Writes go through `.tmp` + rename. A failed load is rolled back completely; every model is
-  acquired once and the handles belong to the caller. Missing JSON fields keep their defaults.
+  camera. Writes go through `WriteFileAtomic` (`.tmp`, closed and checked, then renamed). A failed
+  load is rolled back completely; every model is acquired once and the handles belong to the caller.
+  Missing JSON fields keep their defaults.
 - Loading is split for streaming: `PrepareSceneFile(path)` (any thread: read, parse, collect model
   references incl. prefab files/overrides → `shared_ptr<const PreparedScene>`),
   `AcquireSceneModels` and `InstantiatePreparedScene` (main thread; returns the roots, destroys

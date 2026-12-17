@@ -2,6 +2,7 @@ add_library(Engine STATIC
     src/Assets/Animation.cpp
     src/Assets/AssetManager.cpp
     src/Assets/ContentCooker.cpp
+    src/Assets/Packaging.cpp
     src/Audio/AudioEngine.cpp
     src/Audio/AudioSystem.cpp
     src/Audio/Sound.cpp
@@ -12,6 +13,7 @@ add_library(Engine STATIC
     src/Assets/TextureCooker.cpp
     src/Assets/MeshOptimizer.cpp
     src/Core/Application.cpp
+    src/Core/FileReloadCache.cpp
     src/Core/FileSystem.cpp
     src/Core/GameOptions.cpp
     src/Core/Input.cpp
