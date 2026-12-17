@@ -1,0 +1,2088 @@
+diff --git a/docs/architecture.md b/docs/architecture.md
+index 086385a..857c1b5 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -201,7 +201,12 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex
+ 
+ - `DeferRelease` / `DeferCall` (main thread only) free resources once the frame slot comes round
+   again after its fence wait. Upload resources may be released only after `IsReady(ticket)`.
+-- Transient allocator: 8 MB per frame, host-visible with BDA (`PushTransient<T>`).
++- Transient allocator: 8 MB per frame, host-visible with BDA (`PushTransient<T>`). `AllocateTransient`
++  throws when the frame's buffer is full; `TryAllocateTransient` returns nullopt (callers fall back to
++  a dedicated buffer, e.g. GPU scene uploads).
++- Texture table: entries allocated or changed while a frame is recorded are written into that
++  frame's table in `EndFrame` (before the submission); the per-frame table buffer has 4096 entries of
++  headroom so its address stays valid for the whole frame.
+ 
+ ### UploadQueue
+ 
+@@ -219,6 +224,11 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex
+   without a separate family it ends with a global memory barrier (avoids a sync-validation false
+   positive). Batches start with a global barrier (memory reuse).
+ - `IsReady(t)` = the acquire was recorded in a frame. `Flush()` blocks (startup/shutdown).
++- Failures: a failed staging allocation only gives its reservation back (the open batch and the
++  uploads already recorded into it stay valid). Only a failure while recording a copy poisons the
++  batch: it is never submitted and its ticket never reads as ready (`IsReady` checks the discarded
++  values), although later batches complete. A ticket merged with `max` over several uploads only
++  covers the newest batch. Tests inject failures with `InjectFailuresForTesting`.
+   `ImmediateSubmit` blocks on the graphics queue.
+ 
+ ### GPU data layouts (C++ ↔ GLSL)
+diff --git a/docs/materials.md b/docs/materials.md
+index 0e9fbdb..b6e3e66 100644
+--- a/docs/materials.md
++++ b/docs/materials.md
+@@ -53,7 +53,10 @@ offset, textures sampled at LOD 0) and `EvaluateMaterial` (pixel).
+ - Worker (`src/Material/MaterialBuild`): resolve the instance chain (≤ 16, cycles detected, all files
+   watched), generate code; key = code + defines + variants + source hash + version → memory cache
+   (weak, shares shaders between instances) → disk cache `<texture cache>/../Shaders/<key>.<variant>.spv`
+-  (or `AssetManagerDesc::shaderCacheDirectory`) → glslang.
++  (or `AssetManagerDesc::shaderCacheDirectory`) → glslang. Cache files start with a 16-byte header
++  (magic `USPV`, word count, FNV-1a 64 of the words); truncated or mixed files are rejected and
++  recompiled. Writers use unique temporaries (`WriteFileAtomicShared`), so workers and processes can
++  write the same key at once (version `umat-shaders-3`: older raw files are never read).
+ - Main thread: acquire the slot textures (table entry as float bits in the block; empty = White or
+   FlatNormal); Ready only when they are loaded (no flicker). Revision + `MaterialVersion()` (also on
+   failure/release). Hot reload by mtime of the whole chain, `Reload`, `ProvideMaterial /
+diff --git a/docs/particles.md b/docs/particles.md
+index 0ef690f..7d02982 100644
+--- a/docs/particles.md
++++ b/docs/particles.md
+@@ -43,7 +43,8 @@ Modules are a `std::variant` of 22 parameter structs in four stages:
+ - API: `Play / Stop(immediate) / IsActive / ParticleCount`, `SpawnAt` (one-shot, returns an ID) /
+   `StopOneShot`, `Reset`, `SetPaused`, `Effect(path)` (cache, `FileReloadCache` mtime check once per second
+   of game time after the change was stable for one check, restart only when content changed), `Provide` (unsaved editor version), `Stats()`. Textures and models are
+-  acquired once per path until the destructor (destroy before the AssetManager).
++  acquired once per path (`AssetLeaseCache`) and released after 300 updates in which no emitter used
++  them, the rest in the destructor (destroy before the AssetManager).
+ 
+ ## Rendering (`ParticleRenderer`, private to the SceneRenderer)
+ 
+diff --git a/docs/rendering.md b/docs/rendering.md
+index a8a3bab..e4351fe 100644
+--- a/docs/rendering.md
++++ b/docs/rendering.md
+@@ -9,20 +9,31 @@ buffers such as particle data are overwritten).
+ 
+ ## Frame order
+ 
++This list is the authoritative order of `SceneRenderer::Render` (the header points here).
++
+ 1. Environment/IBL update (compute, only when the sky settings change)
+-2. Depth/normal prepass, early phase (normals + roughness, velocity, entity IDs) → Hi-Z
+-3. GPU culling late phase → prepass late phase
+-4. Shadows: cascades (after the prepass, casters culled against the camera Hi-Z), local shadow atlas
+-5. GTAO
+-6. Light and decal clustering (`light_cull.comp`)
+-7. SSR, volumetric fog
+-8. Lighting pass: opaque (depth `EQUAL`), terrain, foliage, sky, sorted transparents, particles
+-9. TAA resolve
+-10. Bloom and auto exposure (on the resolved image)
+-11. Tonemap (+ sharpening, debug views, selection outline), text overlay
+-
+-`ResetHistory()` (camera cut) resets TAA, reflections and fog history; the editor and player call it
+-on Play/Stop/New/Open and level changes.
++2. GPU scene upload: changed instances, draw records, batches, palettes (`scatter.comp`); particle
++   and terrain preparation (instance data, terrain texture updates, foliage)
++3. GPU culling, early phase (GPU path): every draw against the camera's early view, the cascades
++   and the local shadow views; indirect commands per bucket
++4. Cascaded shadow maps **here** when they are not culled against the camera Hi-Z (CPU path,
++   occlusion or `shadowOcclusion` off, `freeze`)
++5. Local shadow atlas: only tiles whose light or casters changed (the atlas is cached)
++6. Depth/normal prepass, early phase (normals + roughness, velocity, entity IDs) → Hi-Z → GPU
++   culling late phase → prepass late phase
++7. Cascaded shadow maps **here** with shadow occlusion (GPU path + occlusion): casters whose shadow
++   volume lies behind the camera Hi-Z are skipped
++8. GTAO (+ temporal accumulation, denoise)
++9. Light and decal clustering (`light_cull.comp`)
++10. SSR, volumetric fog
++11. Lighting pass: opaque (depth `EQUAL`), terrain, foliage, sky, sorted transparents, particles
++12. TAA resolve
++13. Bloom and auto exposure (on the resolved image)
++14. Tonemap (+ sharpening, debug views, selection outline), text overlay
++
++`ResetHistory()` (camera cut) resets every temporal state: TAA, temporal AO, fog and reflection
++history, last frame's HDR image (SSR without TAA) and last frame's camera (reprojection, motion
++vectors). The editor and player call it on Play/Stop/New/Open and level changes.
+ 
+ ## Shading
+ 
+@@ -112,17 +123,21 @@ texels. glTF lights have no source size (cooked model lights keep 0).
+ 
+ ## GPU-driven rendering
+ 
+-- **GeometryPool** (`Renderer::Geometry()`): four fixed buffers (vertices 4 M, indices 16 M,
+-  materials 64 k, submeshes 256 k; concurrent sharing), best-fit `RangeAllocator` per pool. A full pool
++- **GeometryPool** (`Renderer::Geometry()`): five fixed buffers (vertices 4 M, indices 16 M,
++  materials 64 k, submeshes 256 k, morph deltas 4 M; concurrent sharing), best-fit `RangeAllocator`
++  per pool. A full pool
+   is a load error. Models own `PoolRange`s that are freed with `DeferCall`.
+ - **GpuScene** (private, per SceneRenderer): persistent instances (one `GpuInstance` per
+   `MeshRenderer`), draw records (instance × submesh), batches (submesh + winding + material slot →
+   refcount; `instanceBase` = prefix sum). Changes come from the SpatialIndex; uploads only touch
+-  changed entries via `scatter.comp`; buffers grow by reallocation + full re-upload.
++  changed entries via `scatter.comp`; buffers grow by reallocation + full re-upload. Upload data
++  goes into the frame's transient buffer while it has room (`Renderer::TryAllocateTransient`, ≤ 2 MB
++  per upload), otherwise into a dedicated staging buffer released with the frame.
+ - **GpuCulling** (private): views per frame = camera early, camera late, cascades, local shadow tiles
+   to re-render. `gpu_cull.comp` phase 0 (frustum, Arvo world AABB), phase 1 (camera late: frustum +
+   Hi-Z, writes visibility), phase 2 (one `VkDrawIndexedIndirectCommand` per batch × view with atomic
+-  counters per bucket). Drawing uses `vkCmdDrawIndexedIndirectCount` per bucket.
++  counters per bucket). Drawing uses `vkCmdDrawIndexedIndirectCount` per bucket. Records and batches
++  are dispatched over x and y (`DispatchGrid`: x ≤ 65535 groups), the view in z.
+ - **Two-phase occlusion:** prepass early (records visible last frame) → Hi-Z (`hiz.comp`, min
+   reduction, level 0 = half resolution) → late culling → prepass late. A box is occluded when its
+   nearest depth is behind the Hi-Z minimum at the level where it covers ≤ 2×2 texels.
+@@ -130,7 +145,15 @@ texels. glTF lights have no source size (cooked model lights keep 0).
+   mirrored` per custom material; shadow 0/1 (alpha-masked or not), `2 + slot` per custom material,
+   `kBucketNone` = casts no shadow. Bucket offsets are prefix sums uploaded for the culling shader.
+ - **CPU path** (fallback/reference): BVH query → draw records → transient visible list →
+-  `vkCmdDrawIndexed`. Same shaders and data; image equality with the GPU path is tested.
++  `vkCmdDrawIndexed`. Same shaders and data; image equality with the GPU path is tested. Like
++  `gpu_cull.comp`, culling and LOD selection grow every box by its batch's world position offset
++  bound (`displacement`); the BVH query widens by the largest one in use. Transparent draws always
++  take this path.
++- **Shared constants:** `engine/shaders/include/engine_shared.h` holds the constants both sides use
++  (cluster grid, cull group size, view flags, visible-entry bits, instance/material flags, buckets,
++  cascades, fog tile size) as plain `#define`s, included by the C++ headers and the GLSL includes
++  (also for runtime material and hot-reload compilation). Mirrored structs have exact-size
++  `static_assert`s.
+ - `CullingSettings`: gpuDriven (default on), occlusion, freeze (debug), Hi-Z debug level, LODs.
+   Debug views `HiZ`, `Culling` (late draws tinted orange).
+ 
+@@ -181,7 +204,10 @@ roughness/metallic + material opacity, normal strength, angle fade, edge fade, s
+ lifetime/fade-out/age). CPU frustum culling, sorted by sort order then UUID, up to 1024 visible;
+ `light_cull.comp` fills per-cluster decal lists (32 per cluster, order preserved); `decals.glsl`
+ applies them in `ShadeSurface` before lighting (opaque only). Textures come from the AssetManager
+-texture table and are released after 300 unused frames. `UpdateDecals(scene, dt)` ages and destroys
++texture table and are released after 300 unused frames (`AssetLeaseCache`, shared with terrain
++layers, foliage meshes and particles). A texture first requested inside `Render` is valid in that
++very frame: `EndFrame` rewrites the frame's texture table before the submission (the table keeps
++4096 entries of headroom, so its address never changes mid-frame). `UpdateDecals(scene, dt)` ages and destroys
+ decals (player, editor Play, sandbox).
+ 
+ ## Screen-space reflections
+diff --git a/docs/terrain.md b/docs/terrain.md
+index 3d7c294..6ecb206 100644
+--- a/docs/terrain.md
++++ b/docs/terrain.md
+@@ -39,7 +39,7 @@ rect)` (heights/splat/holes/foliage/settings; kinds 0 = only "edited" for live v
+   holes from an R8 map (`texelFetch`, `discard`).
+ - Passes: early prepass (feeds Hi-Z; picking returns the terrain entity), cascades (nodes per cascade
+   frustum, LOD by camera), lighting (depth `EQUAL`). Only changed rectangles are uploaded (own staging
+-  buffers with a reuse barrier).
++  buffers with a reuse barrier); splat changes convert only the rectangle (rectangle-sized buffers).
+ - `terrain.frag`: weighted layers, triplanar projection above `triplanarSlope` (three projections with
+   detail normals), then the shared `ShadeSurface`. Layer textures come from the texture table and are
+   released after 300 unused frames.
+diff --git a/engine/CMakeLists.txt b/engine/CMakeLists.txt
+index e44f794..a95c45a 100644
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -84,7 +84,8 @@ add_library(Engine STATIC
+     src/Script/ScriptSystem.cpp
+     src/ThirdParty/ThirdPartyImpl.cpp)
+ 
+-target_include_directories(Engine PUBLIC include PRIVATE src)
++# shaders/include: engine_shared.h, the constants shared by C++ and GLSL.
++target_include_directories(Engine PUBLIC include shaders/include PRIVATE src)
+ 
+ target_link_libraries(Engine
+     PUBLIC  Vulkan::Headers volk vk-bootstrap::vk-bootstrap
+@@ -120,6 +121,7 @@ set_target_properties(Engine PROPERTIES FOLDER "Engine")
+ 
+ # Shared GLSL includes (bindless.glsl, ...) show up in the IDE
+ set(ENGINE_SHADER_INCLUDES
++    shaders/include/engine_shared.h
+     shaders/include/bindless.glsl
+     shaders/include/decals.glsl
+     shaders/include/depth_normal.glsl
+diff --git a/engine/include/Engine/Core/FileSystem.h b/engine/include/Engine/Core/FileSystem.h
+index 0b9235d..cb770e6 100644
+--- a/engine/include/Engine/Core/FileSystem.h
++++ b/engine/include/Engine/Core/FileSystem.h
+@@ -31,6 +31,11 @@ bool WriteFileAtomic(const std::filesystem::path& file, std::string_view text, s
+ // exception from it counts as a failed write.
+ bool WriteFileAtomic(const std::filesystem::path& file, const std::function<void(std::ostream&)>& write,
+                      std::string* error = nullptr);
++// The same for files that several threads or processes may write at once (caches): the temporary
++// is "<file>.<tag>.tmp" with a tag unique to this call (random per process + counter), so writers
++// never share a temporary; the last rename wins. Leftovers of crashed writers are not cleaned up.
++bool WriteFileAtomicShared(const std::filesystem::path& file, std::span<const std::byte> bytes,
++                           std::string* error = nullptr);
+ 
+ // --- Paths stored in asset files -------------------------------------------------------------------
+ // Asset files (scenes, prefabs, graphs, effects, ...) store the files they use relative to the folder
+diff --git a/engine/include/Engine/Renderer/GeometryPool.h b/engine/include/Engine/Renderer/GeometryPool.h
+index 26ad878..a5ce9fd 100644
+--- a/engine/include/Engine/Renderer/GeometryPool.h
++++ b/engine/include/Engine/Renderer/GeometryPool.h
+@@ -34,9 +34,9 @@ struct PoolUsage {
+     std::uint32_t largestFree = 0;
+ };
+ 
+-// Global geometry for GPU-driven rendering: every model's vertices, indices, materials and
+-// submesh records live in four shared buffers, so one index buffer binding and one multi-draw
+-// covers the whole scene. Allocation + upload are thread-safe (asset workers); ranges are
++// Global geometry for GPU-driven rendering: every model's vertices, indices, materials, submesh
++// records and morph deltas live in five shared buffers, so one index buffer binding and one
++// multi-draw covers the whole scene. Allocation + upload are thread-safe (asset workers); ranges are
+ // freed by the owner once the GPU is done with them (Renderer::DeferCall).
+ class GeometryPool {
+ public:
+diff --git a/engine/include/Engine/Renderer/Renderer.h b/engine/include/Engine/Renderer/Renderer.h
+index 269cdb2..0ff0a51 100644
+--- a/engine/include/Engine/Renderer/Renderer.h
++++ b/engine/include/Engine/Renderer/Renderer.h
+@@ -88,8 +88,11 @@ public:
+         GarbageSlot().garbage.push_back(std::make_shared<T>(std::move(resource)));
+     }
+     // Per-frame linear allocator (host-visible, BDA). Valid only between BeginFrame/EndFrame;
+-    // memory is recycled when this frame slot comes around again.
++    // memory is recycled when this frame slot comes around again. Throws when the frame's
++    // kTransientBufferSize bytes are used up; TryAllocateTransient returns nullopt instead.
+     [[nodiscard]] TransientAllocation AllocateTransient(VkDeviceSize size, VkDeviceSize alignment = 256);
++    [[nodiscard]] std::optional<TransientAllocation> TryAllocateTransient(VkDeviceSize size, VkDeviceSize alignment = 256);
++    [[nodiscard]] VkDeviceSize TransientBytesUsed() const; // this frame so far (diagnostics, tests)
+ 
+     template <class T>
+         requires std::is_trivially_copyable_v<T>
+@@ -110,9 +113,11 @@ public:
+ 
+     // Texture table: materials store table indices, the table maps them to bindless slots, so a
+     // texture can be swapped (reload, streaming, placeholder) without touching any material.
+-    // Main thread. Entries [0, DefaultTexture::Count) are the default textures.
++    // Main thread. Entries [0, DefaultTexture::Count) are the default textures. Changes made while
++    // a frame is recorded (e.g. a texture first requested during Render) are part of that frame:
++    // EndFrame rewrites its table before the submission.
+     [[nodiscard]] std::uint32_t AllocateTextureEntry(std::uint32_t bindlessSlot);
+-    void SetTextureEntry(std::uint32_t entry, std::uint32_t bindlessSlot); // visible from the next frame on
++    void SetTextureEntry(std::uint32_t entry, std::uint32_t bindlessSlot);
+     void FreeTextureEntry(std::uint32_t entry); // deferred: in-flight frames may still read it
+     [[nodiscard]] std::uint32_t TextureEntry(std::uint32_t entry) const { return m_TextureTable[entry]; }
+     [[nodiscard]] std::uint32_t TextureEntryCount() const { return static_cast<std::uint32_t>(m_TextureTable.size()); }
+@@ -141,7 +146,7 @@ private:
+         VkDeviceSize                         transientOffset = 0;
+         std::uint64_t                        uploadWait      = 0; // upload timeline value to wait on
+         std::uint32_t                        frameScope      = ~0u;
+-        Buffer                               textureTable;         // copy of m_TextureTable
++        Buffer                               textureTable;         // copy of m_TextureTable (with headroom)
+         std::uint64_t                        textureTableVersion = 0;
+     };
+ 
+@@ -152,7 +157,7 @@ private:
+     void RetirePresents(bool wait); // swapchain maintenance: recycle finished presents, destroy retired swapchains
+     void CreateDefaultTextures();
+     void GrowRenderFinishedSemaphores();
+-    void UpdateTextureTable(FrameData& frame);
++    void UpdateTextureTable(FrameData& frame, bool recording);
+ 
+     VulkanContext&             m_Ctx;
+     Window&                    m_Window;
+diff --git a/engine/include/Engine/Renderer/SceneRenderer.h b/engine/include/Engine/Renderer/SceneRenderer.h
+index 6777f34..c67308d 100644
+--- a/engine/include/Engine/Renderer/SceneRenderer.h
++++ b/engine/include/Engine/Renderer/SceneRenderer.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "Engine/Assets/AssetHandle.h"
++#include "Engine/Assets/AssetLeaseCache.h"
+ #include "Engine/Assets/Texture.h"
+ #include "Engine/ECS/Entity.h"
+ #include "Engine/Material/MaterialAsset.h"
+@@ -11,6 +12,8 @@
+ #include "Engine/Scene/Camera.h"
+ #include "Engine/Scene/SpatialIndex.h"
+ 
++#include "engine_shared.h" // constants shared with the shaders (engine/shaders/include)
++
+ #include <glm/glm.hpp>
+ 
+ #include <array>
+@@ -126,10 +129,10 @@ struct AoSettings {
+ };
+ 
+ // Clustered forward shading of punctual lights (Light components).
+-inline constexpr std::uint32_t kClusterGridX         = 16; // mirrored in lights.glsl
+-inline constexpr std::uint32_t kClusterGridY         = 9;
+-inline constexpr std::uint32_t kClusterGridZ         = 24; // logarithmic depth slices
+-inline constexpr std::uint32_t kClusterMaxLights     = 256; // per cluster; longer lists are truncated
++inline constexpr std::uint32_t kClusterGridX         = ENGINE_CLUSTER_GRID_X; // engine_shared.h (lights.glsl)
++inline constexpr std::uint32_t kClusterGridY         = ENGINE_CLUSTER_GRID_Y;
++inline constexpr std::uint32_t kClusterGridZ         = ENGINE_CLUSTER_GRID_Z; // logarithmic depth slices
++inline constexpr std::uint32_t kClusterMaxLights     = ENGINE_CLUSTER_MAX_LIGHTS; // per cluster; longer lists are truncated
+ inline constexpr std::uint32_t kMaxVisibleLights     = 4096; // after CPU frustum culling
+ 
+ struct LightSettings {
+@@ -137,8 +140,9 @@ struct LightSettings {
+     float clusterFar = 300.0f; // view distance covered by the depth slices; farther pixels use the last one
+ };
+ 
+-// Shadows of point and spot lights: one D32 atlas, re-rendered every frame. The most important
+-// shadow-casting lights (screen size of their range) get tiles: spot = 1, point = 6 (cube faces).
++// Shadows of point and spot lights: one D32 atlas, cached across frames (a tile is re-rendered only
++// when its light or the casters in its range change). The most important shadow-casting lights
++// (screen size of their range) get tiles: spot = 1, point = 6 (cube faces).
+ struct LocalShadowSettings {
+     bool          enabled      = true;
+     std::uint32_t atlasSize    = 4096; // power of two; changing it recreates the atlas
+@@ -173,7 +177,7 @@ struct CullingSettings {
+ 
+ // Projected decals (Decal components): clustered like the lights, applied to opaque surfaces
+ // before lighting, in sort order.
+-inline constexpr std::uint32_t kClusterMaxDecals = 32;   // per cluster, mirrored in lights.glsl
++inline constexpr std::uint32_t kClusterMaxDecals = ENGINE_CLUSTER_MAX_DECALS; // per cluster (engine_shared.h)
+ inline constexpr std::uint32_t kMaxVisibleDecals = 1024; // after CPU frustum culling
+ 
+ struct DecalSettings {
+@@ -196,7 +200,7 @@ static_assert(sizeof(GpuDecal) == 192);
+ 
+ // Volumetric fog boxes (FogVolume components).
+ inline constexpr std::uint32_t kMaxFogVolumes  = 64;  // visible per frame
+-inline constexpr std::uint32_t kFogTileSize    = 16;  // froxel width / height in pixels, mirrored in fog.glsl
++inline constexpr std::uint32_t kFogTileSize    = ENGINE_FOG_TILE_SIZE; // froxel width / height in pixels (engine_shared.h)
+ inline constexpr std::uint32_t kFogSlices      = 64;  // depth slices (quadratic distribution)
+ 
+ // Mirrors GpuFogVolume in fog.glsl.
+@@ -300,22 +304,9 @@ struct RenderOutput {
+     VkExtent2D  extent{};
+ };
+ 
+-// Per frame:
+-//   (IBL regeneration if the sky changed, compute)
+-//   GPU scene update: changed instances / draw records / batches (compute scatter)
+-//   GPU culling (GPU path): frustum culling of every draw for the camera, cascades and local
+-//     shadow views, instance batching, indirect commands (compute)
+-//   cascaded shadow maps: depth-only per cascade (indirect draws, or CPU-culled draws)
+-//   local light shadows: atlas tiles for the most important spot / point lights
+-//   depth + view-normal prepass: early draws (visible last frame) -> Hi-Z -> late culling against
+-//     it -> newly visible draws (GPU path with occlusion; CPU path: BVH-culled draws)
+-//   GTAO + depth-aware denoise (compute)
+-//   clustered light assignment (compute, 16 x 9 x 24 froxels)
+-//   forward PBR pass (sun + cluster lights, depth test EQUAL, no overdraw) -> HDR target (RGBA16F)
+-//   sky pass (analytic sky + sun disk where depth is still at infinity)
+-//   bloom: 13-tap downsample chain + tent upsample (compute, half resolution)
+-//   auto exposure: luminance histogram + adapted geometric mean (compute)
+-//   tone mapping pass (+ bloom composite, debug views) -> swapchain image
++// Renders a scene per frame: depth/normal prepass with two-phase occlusion culling, cascaded and
++// local shadows, GTAO, clustered forward lighting, SSR, volumetric fog, TAA, bloom, auto exposure
++// and tone mapping. The authoritative pass order is the "Frame order" list in docs/rendering.md.
+ class SceneRenderer {
+ public:
+     // `assets` also loads the decal textures (held until they go unused, released in the dtor).
+@@ -349,13 +340,9 @@ public:
+     // Engaged once per request: the entity (NullEntity = background / destroyed meanwhile).
+     [[nodiscard]] std::optional<Entity> TakePickResult() { return std::exchange(m_PickResult, std::nullopt); }
+     [[nodiscard]] const SceneRenderStats& Stats() const { return m_Stats; }
+-    // Camera cut (teleport, level change, play / stop): temporal history (TAA, reflections) restarts.
+-    void ResetHistory()
+-    {
+-        m_HistoryValid    = false;
+-        m_FogHistoryValid = false;
+-        m_AoHistoryValid  = false;
+-    }
++    // Camera cut (teleport, level change, play / stop): every temporal state restarts (TAA, AO,
++    // fog and reflection histories, last frame's image and camera for reprojection).
++    void ResetHistory();
+     // Bounds of the rendered scene (BVH), synced at the start of every Render: queries and raycasts.
+     [[nodiscard]] const SpatialIndex&     Spatial() const { return m_Spatial; }
+ 
+@@ -407,7 +394,6 @@ private:
+     void CollectLights(Scene& scene, const Frustum& frustum);
+     void CollectDecals(Scene& scene, const Frustum& frustum);
+     [[nodiscard]] std::uint32_t DecalTexture(const std::string& path, TextureKind kind); // table entry, ~0u: none
+-    void ReleaseUnusedDecalTextures();
+     void CullLights(VkCommandBuffer cmd, VkDeviceAddress frameAddress);
+     void CollectFogVolumes(Scene& scene, const Frustum& frustum, const glm::vec3& cameraPosition);
+     void EnsureFogVolumes(VkExtent2D extent); // froxel grid for this output size
+@@ -548,11 +534,8 @@ private:
+ 
+     std::vector<GpuDecal> m_Decals; // this frame's visible decals, in sort order
+     Buffer                m_DecalClusters; // per-cluster counts + decal index lists (light_cull.comp)
+-    struct DecalTextureEntry {
+-        TextureHandle handle;
+-        std::uint64_t lastUsed = 0; // m_FrameCounter
+-    };
+-    std::unordered_map<std::string, DecalTextureEntry> m_DecalTextures; // kind + '|' + path
++    // kind + '|' + path; briefly unused ones stay (decals culled for a moment).
++    AssetLeaseCache<TextureHandle> m_DecalTextures;
+     std::unordered_map<std::uint64_t, MaterialPipelines> m_MaterialPipelines; // MaterialShaders::key
+     std::vector<MaterialPipelines*>                      m_SlotPipelines;     // per GpuScene material slot, this frame
+     std::unordered_map<std::string, MaterialHandle>      m_MaterialRefs;      // MaterialOverrides paths held
+diff --git a/engine/include/Engine/Renderer/ShadowCascades.h b/engine/include/Engine/Renderer/ShadowCascades.h
+index 0e31f70..cd13a5b 100644
+--- a/engine/include/Engine/Renderer/ShadowCascades.h
++++ b/engine/include/Engine/Renderer/ShadowCascades.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ #include "Engine/Scene/Camera.h"
+ 
++#include "engine_shared.h" // shader constants (engine/shaders/include)
++
+ #include <glm/glm.hpp>
+ 
+ #include <array>
+@@ -8,7 +10,7 @@
+ 
+ namespace Engine {
+ 
+-inline constexpr std::uint32_t kMaxCascades = 4; // mirrored in frame.glsl
++inline constexpr std::uint32_t kMaxCascades = ENGINE_MAX_CASCADES; // frame.glsl
+ 
+ struct ShadowSettings {
+     bool          enabled       = true;
+diff --git a/engine/include/Engine/Renderer/Vulkan/Upload.h b/engine/include/Engine/Renderer/Vulkan/Upload.h
+index b97c8c2..2bf2b70 100644
+--- a/engine/include/Engine/Renderer/Vulkan/Upload.h
++++ b/engine/include/Engine/Renderer/Vulkan/Upload.h
+@@ -87,12 +87,19 @@ public:
+     void WriteBuffer(VkBuffer dst, VkDeviceSize dstOffset, std::span<const std::byte> data, UploadTicket& ticket);
+ 
+     // True once the graphics-side acquire has been recorded into a frame: usable in that
+-    // frame's commands and every later graphics submission.
++    // frame's commands and every later graphics submission. Never true for the ticket of a batch
++    // that was discarded because recording into it failed (its copies never ran).
+     [[nodiscard]] bool IsReady(UploadTicket ticket) const
+     {
+-        return ticket <= m_AcquiredValue.load(std::memory_order_acquire);
++        if (ticket > m_AcquiredValue.load(std::memory_order_acquire))
++            return false;
++        return !m_AnyDiscarded.load(std::memory_order_acquire) || !IsDiscarded(ticket);
+     }
+ 
++    // Tests: the next `stagingAllocations` dedicated staging buffers / `recordings` copy
++    // recordings fail with an exception (failure injection).
++    void InjectFailuresForTesting(std::uint32_t stagingAllocations, std::uint32_t recordings);
++
+     // --- Main thread ---------------------------------------------------------------------
+     void Submit();
+     [[nodiscard]] std::uint64_t RecordAcquires(VkCommandBuffer graphicsCmd);
+@@ -140,6 +147,9 @@ private:
+     void SubmitBatch(std::unique_ptr<Batch> batch);
+     void RecycleBatch(std::unique_ptr<Batch> batch);
+ 
++    [[nodiscard]] bool IsDiscarded(UploadTicket ticket) const;
++    void               ReleaseReservationLocked(Batch& batch, VkDeviceSize bytes);
++
+     void RecordBatchEndBarriers(const Batch& batch) const;      // transfer queue: release / visibility
+     void RecordAcquireBarriers(VkCommandBuffer cmd, const Batch& batch) const;
+     static void RecordMipChain(VkCommandBuffer cmd, const PendingAcquire& image);
+@@ -161,6 +171,11 @@ private:
+ 
+     std::deque<std::unique_ptr<Batch>> m_InFlight; // main thread only, ascending values
+     std::atomic<std::uint64_t>         m_AcquiredValue{0};
++    // Values of batches poisoned by a failed recording (never submitted): their tickets never
++    // become ready although later values are acquired. Guarded by m_Mutex.
++    std::vector<std::uint64_t> m_DiscardedValues;
++    std::atomic<bool>          m_AnyDiscarded{false};
++    std::atomic<std::uint32_t> m_InjectStagingFailures{0}, m_InjectRecordFailures{0};
+ 
+     // Graphics-queue one-shot submissions (ImmediateSubmit / Flush).
+     VkCommandPool   m_ImmediatePool  = VK_NULL_HANDLE;
+diff --git a/engine/include/Engine/Scene/Frustum.h b/engine/include/Engine/Scene/Frustum.h
+index b378a15..b3633cb 100644
+--- a/engine/include/Engine/Scene/Frustum.h
++++ b/engine/include/Engine/Scene/Frustum.h
+@@ -21,6 +21,10 @@ public:
+     // light and a cascade (they are depth-clamped onto its near plane).
+     [[nodiscard]] static Frustum FromViewProjection(const glm::mat4& viewProjection, bool clipNear = true);
+ 
++    // The planes moved outwards by `distance` (world units, >= 0): keeps every box that can reach
++    // into this frustum when its vertices move by up to `distance` (world position offset).
++    [[nodiscard]] Frustum Expanded(float distance) const;
++
+     // False only if the box is completely outside one plane (may keep some invisible boxes).
+     [[nodiscard]] bool Intersects(const Aabb& box) const;
+     // dot(xyz, p) + w >= 0 inside (not normalized). An unused near plane is (0, 0, 0, 1).
+diff --git a/engine/shaders/gpu_cull.comp b/engine/shaders/gpu_cull.comp
+index b15db56..06f10c6 100644
+--- a/engine/shaders/gpu_cull.comp
++++ b/engine/shaders/gpu_cull.comp
+@@ -3,24 +3,24 @@
+ #include "scene_common.glsl"
+ 
+ // GPU-driven culling, one dispatch per phase (mirrors GpuCulling.cpp):
+-//   phase 0 (early):    x = draw record, y = view. Frustum (+ light range) test; the camera's early
++//   phase 0 (early):    x (+ y) = draw record, z = view. Frustum (+ light range) test; the camera's early
+ //                       view only takes draws that were visible after last frame's late pass.
+-//   phase 1 (late):     x = draw record, camera late view only. Frustum + Hi-Z occlusion against the
++//   phase 1 (late):     x (+ y) = draw record, camera late view only. Frustum + Hi-Z occlusion against the
+ //                       early pass's depth; emits draws that became visible, updates the visibility.
+-//   phase 2 (commands): x = batch, y = view. One indexed indirect command per batch with visible
++//   phase 2 (commands): x (+ y) = batch, z = view. One indexed indirect command per batch with visible
+ //                       draws (instanceCount = their number), appended to the view's bucket.
+ // Visible draws are appended per batch: visible[listBase + batch.instanceBase + slot] = record | LOD << 30.
+ // A submesh with LODs owns one batch per level (draw.batch + lod); every view picks the LOD from
+ // the camera's distance, so shadows match the camera's geometry.
+-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++layout(local_size_x = ENGINE_CULL_GROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
+ 
+-#define VIEW_SHADOW       1u // commands grouped by shadowBucket (else cameraBucket)
+-#define VIEW_CAMERA_EARLY 2u
+-#define VIEW_CAMERA_LATE  4u
+-#define VIEW_OCCLUSION    8u // camera views: two-phase occlusion culling
+-#define VIEW_SPHERE       16u // local light: also test the range sphere
+-#define VIEW_SHADOW_OCCLUSION 32u // sun cascade culled in the late phase: casters whose shadow volume
+-                                  // (box extruded along sphere.xyz by sphere.w) is behind the camera Hi-Z
++#define VIEW_SHADOW       ENGINE_CULL_VIEW_SHADOW // commands grouped by shadowBucket (else cameraBucket)
++#define VIEW_CAMERA_EARLY ENGINE_CULL_VIEW_CAMERA_EARLY
++#define VIEW_CAMERA_LATE  ENGINE_CULL_VIEW_CAMERA_LATE
++#define VIEW_OCCLUSION    ENGINE_CULL_VIEW_OCCLUSION // camera views: two-phase occlusion culling
++#define VIEW_SPHERE       ENGINE_CULL_VIEW_SPHERE // local light: also test the range sphere
++#define VIEW_SHADOW_OCCLUSION ENGINE_CULL_VIEW_SHADOW_OCCLUSION // sun cascade culled in the late phase: casters whose
++                                  // shadow volume (box extruded along sphere.xyz by sphere.w) is behind the camera Hi-Z
+ 
+ #define STAT_TESTED    0u // camera: draw records tested
+ #define STAT_FRUSTUM   1u // camera: outside the frustum
+@@ -32,9 +32,9 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+ #define STAT_TRIANGLES 7u // camera triangles
+ #define STAT_LOD       8u // camera: draws emitted with a LOD > 0
+ #define STAT_SHADOW_OCCLUDED 9u // cascades: casters whose shadow nobody sees
+-#define STAT_COUNT     10u
++#define STAT_COUNT     ENGINE_CULL_STAT_COUNT
+ 
+-#define CAMERA_BUCKET_BLEND 4u // alpha-blended: no indirect command (sorted CPU pass)
++#define CAMERA_BUCKET_BLEND ENGINE_CAMERA_BUCKET_BLEND // alpha-blended: no indirect command (sorted CPU pass)
+ 
+ struct CullView {
+     mat4 viewProj;
+@@ -206,8 +206,9 @@ void BuildCommand(uint batchIndex, uint viewIndex)
+ 
+ void main()
+ {
+-    const uint index = gl_GlobalInvocationID.x;
+-    const uint viewIndex = pc.firstView + gl_GlobalInvocationID.y;
++    // Records / batches over x and y (x <= 65535 groups, see DispatchGrid), the view in z.
++    const uint index = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
++    const uint viewIndex = pc.firstView + gl_WorkGroupID.z;
+     if (pc.phase == 2u) { // uniform per dispatch: no shared memory below is touched
+         BuildCommand(index, viewIndex);
+         return;
+diff --git a/engine/shaders/include/fog.glsl b/engine/shaders/include/fog.glsl
+index bca6f15..fe24e5e 100644
+--- a/engine/shaders/include/fog.glsl
++++ b/engine/shaders/include/fog.glsl
+@@ -3,7 +3,8 @@
+ // Height fog (analytic) + volumetric fog (froxel grid, fog_inject.comp / fog_integrate.comp).
+ // Requires bindless.glsl + frame.glsl.
+ 
+-#define FOG_TILE_SIZE 16.0 // pixels per froxel, mirrors Engine::kFogTileSize
++#include "engine_shared.h"
++#define FOG_TILE_SIZE float(ENGINE_FOG_TILE_SIZE) // pixels per froxel (Engine::kFogTileSize)
+ 
+ // Henyey-Greenstein phase function (normalized over the sphere). cosTheta: between the light's
+ // travel direction and the direction towards the viewer.
+diff --git a/engine/shaders/include/frame.glsl b/engine/shaders/include/frame.glsl
+index 4359d23..7a71fee 100644
+--- a/engine/shaders/include/frame.glsl
++++ b/engine/shaders/include/frame.glsl
+@@ -1,5 +1,6 @@
+ #ifndef ENGINE_FRAME_GLSL
+ #define ENGINE_FRAME_GLSL
++#include "engine_shared.h"
+ // Requires: #extension GL_EXT_buffer_reference : require
+ // Mirrors Engine::FrameUniforms (SceneRenderer.cpp).
+ #include "lights.glsl"
+@@ -18,8 +19,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Fr
+     vec4  sky;          // x: sky intensity, y: IBL intensity
+     uvec4 ibl;          // x: irradiance cube, y: prefiltered cube, z: BRDF LUT, w: prefiltered mip count
+ 
+-    // Cascaded shadow maps (Engine::kMaxCascades = 4)
+-    mat4  cascadeViewProj[4];
++    // Cascaded shadow maps (Engine::kMaxCascades; vec4 fields below hold one value per cascade)
++    mat4  cascadeViewProj[ENGINE_MAX_CASCADES];
+     vec4  cascadeSplits;  // view-space far distance per cascade
+     vec4  cascadeTexel;   // world units per shadow texel, per cascade
+     uvec4 shadowMaps;     // bindless texture2D slot per cascade
+diff --git a/engine/shaders/include/lights.glsl b/engine/shaders/include/lights.glsl
+index cf81e5a..9f50540 100644
+--- a/engine/shaders/include/lights.glsl
++++ b/engine/shaders/include/lights.glsl
+@@ -1,13 +1,14 @@
+ #ifndef ENGINE_LIGHTS_GLSL
+ #define ENGINE_LIGHTS_GLSL
+ // Requires: #extension GL_EXT_buffer_reference : require
+-// Clustered punctual lights. Mirrors Engine::GpuLight and the cluster constants (SceneRenderer.cpp).
++// Clustered punctual lights. Mirrors Engine::GpuLight; the cluster constants come from engine_shared.h.
++#include "engine_shared.h"
+ 
+-#define CLUSTER_X 16u
+-#define CLUSTER_Y 9u
+-#define CLUSTER_Z 24u
++#define CLUSTER_X ENGINE_CLUSTER_GRID_X
++#define CLUSTER_Y ENGINE_CLUSTER_GRID_Y
++#define CLUSTER_Z ENGINE_CLUSTER_GRID_Z
+ #define CLUSTER_COUNT (CLUSTER_X * CLUSTER_Y * CLUSTER_Z)
+-#define CLUSTER_MAX_LIGHTS 256u // per cluster; the list is truncated beyond
++#define CLUSTER_MAX_LIGHTS ENGINE_CLUSTER_MAX_LIGHTS // per cluster; the list is truncated beyond
+ 
+ #define LIGHT_POINT 0u
+ #define LIGHT_SPOT  1u
+@@ -45,7 +46,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterBuff
+ };
+ 
+ // Projected decals, clustered like the lights. Mirrors Engine::GpuDecal (SceneRenderer.h).
+-#define CLUSTER_MAX_DECALS 32u // per cluster, in sort order; the list is truncated beyond
++#define CLUSTER_MAX_DECALS ENGINE_CLUSTER_MAX_DECALS // per cluster, in sort order; the list is truncated beyond
+ #define DECAL_NO_TEXTURE   0xFFFFFFFFu
+ 
+ struct GpuDecal {
+diff --git a/engine/shaders/include/scene_common.glsl b/engine/shaders/include/scene_common.glsl
+index 5c52340..daf4573 100644
+--- a/engine/shaders/include/scene_common.glsl
++++ b/engine/shaders/include/scene_common.glsl
+@@ -1,5 +1,6 @@
+ #ifndef ENGINE_SCENE_COMMON_GLSL
+ #define ENGINE_SCENE_COMMON_GLSL
++#include "engine_shared.h"
+ // Requires: #extension GL_EXT_buffer_reference : require
+ // Geometry pool and GPU scene records. Mirrors Engine::Vertex, GpuMaterial, GpuSubmesh (Model.h)
+ // and GpuInstance, GpuDraw, GpuBatch (GpuScene.h).
+@@ -36,9 +37,9 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Tex
+     uint slot[];
+ };
+ 
+-#define MATERIAL_ALPHA_MASK   1u
+-#define MATERIAL_DOUBLE_SIDED 2u
+-#define MATERIAL_ALPHA_BLEND  4u
++#define MATERIAL_ALPHA_MASK   ENGINE_MATERIAL_ALPHA_MASK
++#define MATERIAL_DOUBLE_SIDED ENGINE_MATERIAL_DOUBLE_SIDED
++#define MATERIAL_ALPHA_BLEND  ENGINE_MATERIAL_ALPHA_BLEND
+ 
+ // One submesh of a model; offsets are absolute pool indices.
+ struct GpuSubmesh {
+@@ -78,9 +79,9 @@ struct GpuInstance {
+     uint pad2;
+     uint pad3;
+ };
+-#define INSTANCE_MIRRORED 1u
+-#define INSTANCE_SKINNED  2u
+-#define INSTANCE_SKIN_BOUNDS_VALID 4u
++#define INSTANCE_MIRRORED ENGINE_INSTANCE_MIRRORED
++#define INSTANCE_SKINNED  ENGINE_INSTANCE_SKINNED
++#define INSTANCE_SKIN_BOUNDS_VALID ENGINE_INSTANCE_SKIN_BOUNDS_VALID
+ 
+ // Instance x submesh: the unit of culling. instance == ~0u: free slot.
+ struct GpuDraw {
+@@ -89,7 +90,7 @@ struct GpuDraw {
+     uint batch;
+     uint params; // custom material: parameter block (vec4 index into FrameData.materialParams)
+ };
+-#define DRAW_FREE 0xFFFFFFFFu
++#define DRAW_FREE ENGINE_DRAW_FREE
+ 
+ // Draws of one submesh with the same winding: one indirect command with instanceCount = number
+ // of visible draws. instanceBase: offset of its slice in a view's visible list.
+@@ -104,7 +105,7 @@ struct GpuBatch {
+     float displacement; // custom material: world position offset bound (culling boxes grow by it)
+     uint  material;     // custom material slot + 1 (0: the model's material)
+ };
+-#define BUCKET_NONE 0xFFFFFFFFu
++#define BUCKET_NONE ENGINE_BUCKET_NONE
+ 
+ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer VertexBuffer   { Vertex      v[]; };
+ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer MaterialBuffer { Material    m[]; };
+@@ -123,10 +124,10 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Vis
+ // Visible list entries: draw record (22 bits: the culling dispatch covers at most 4M records)
+ // | LOD << 22 | cross-fade amount (7 bits) << 24 | fading in << 31. The LOD picks the batch; the
+ // shaders use LOD + fade for dithering (LodFadeDiscard) and the LOD debug view.
+-#define VISIBLE_RECORD_MASK 0x003FFFFFu
+-#define VISIBLE_LOD_SHIFT   22u
+-#define VISIBLE_FADE_SHIFT  24u
+-#define VISIBLE_FADE_IN     0x80000000u
++#define VISIBLE_RECORD_MASK ENGINE_VISIBLE_RECORD_MASK
++#define VISIBLE_LOD_SHIFT   ENGINE_VISIBLE_LOD_SHIFT
++#define VISIBLE_FADE_SHIFT  ENGINE_VISIBLE_FADE_SHIFT
++#define VISIBLE_FADE_IN     ENGINE_VISIBLE_FADE_IN
+ 
+ // LOD whose object-space error, seen from the camera, stays below the pixel threshold, and the
+ // cross-fade towards the next coarser level (0..127) inside the last LOD_FADE_BAND of the distance
+diff --git a/engine/shaders/scatter.comp b/engine/shaders/scatter.comp
+index 4d89dc7..6931b37 100644
+--- a/engine/shaders/scatter.comp
++++ b/engine/shaders/scatter.comp
+@@ -3,7 +3,8 @@
+ 
+ // dst[indices[i]] = src[i] for elements of strideWords 32-bit words (GPU scene updates).
+ // indices == 0: contiguous, element i goes to i. 2D dispatch for large uploads.
+-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++#include "engine_shared.h"
++layout(local_size_x = ENGINE_SCATTER_GROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
+ 
+ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words { uint u[]; };
+ layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Out { uint u[]; };
+@@ -19,7 +20,7 @@ layout(push_constant) uniform ScatterPush {
+ 
+ void main()
+ {
+-    const uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 64u;
++    const uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+     if (i >= pc.count * pc.strideWords)
+         return;
+     const uint element = i / pc.strideWords;
+diff --git a/engine/src/Core/FileSystem.cpp b/engine/src/Core/FileSystem.cpp
+index 621d613..81048ca 100644
+--- a/engine/src/Core/FileSystem.cpp
++++ b/engine/src/Core/FileSystem.cpp
+@@ -6,6 +6,7 @@
+ #include <zstd.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <bit>
+ #include <cctype>
+ #include <cstring>
+@@ -35,10 +36,10 @@ std::uint64_t Fnv1a64(std::span<const std::byte> bytes, std::uint64_t hash)
+ 
+ // --- Atomic file writes ----------------------------------------------------------------------------
+ 
+-bool WriteFileAtomic(const fs::path& file, const std::function<void(std::ostream&)>& write, std::string* error)
++namespace {
++bool WriteThroughTemporary(const fs::path& file, const fs::path& temp, const std::function<void(std::ostream&)>& write,
++                           std::string* error)
+ {
+-    fs::path temp = file; // never PathToUtf8(file) + ".tmp": non-ANSI paths on Windows
+-    temp += ".tmp";
+     const auto fail = [&](std::string message) {
+         std::error_code ignored;
+         fs::remove(temp, ignored);
+@@ -66,6 +67,27 @@ bool WriteFileAtomic(const fs::path& file, const std::function<void(std::ostream
+         return fail("cannot replace '" + PathToUtf8(file) + "': " + ec.message());
+     return true;
+ }
++} // namespace
++
++bool WriteFileAtomic(const fs::path& file, const std::function<void(std::ostream&)>& write, std::string* error)
++{
++    fs::path temp = file; // never PathToUtf8(file) + ".tmp": non-ANSI paths on Windows
++    temp += ".tmp";
++    return WriteThroughTemporary(file, temp, write, error);
++}
++
++bool WriteFileAtomicShared(const fs::path& file, std::span<const std::byte> bytes, std::string* error)
++{
++    // Per process: random (no platform process id needed); per call: a counter.
++    static const std::uint64_t        processTag = (std::uint64_t{std::random_device{}()} << 32) ^ std::random_device{}();
++    static std::atomic<std::uint64_t> counter{0};
++    fs::path temp = file;
++    temp += std::format(".{:016x}.{}.tmp", processTag, counter.fetch_add(1, std::memory_order_relaxed));
++    return WriteThroughTemporary(
++        file, temp,
++        [&](std::ostream& out) { out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())); },
++        error);
++}
+ 
+ bool WriteFileAtomic(const fs::path& file, std::span<const std::byte> bytes, std::string* error)
+ {
+diff --git a/engine/src/Material/MaterialBuild.cpp b/engine/src/Material/MaterialBuild.cpp
+index 8d63370..875002a 100644
+--- a/engine/src/Material/MaterialBuild.cpp
++++ b/engine/src/Material/MaterialBuild.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <cstdio>
++#include <cstring>
+ #include <fstream>
+ #include <system_error>
+ 
+@@ -14,8 +15,9 @@ namespace fs = std::filesystem;
+ namespace Engine {
+ 
+ namespace {
+-constexpr std::string_view kShaderCacheVersion = "umat-shaders-2";
++constexpr std::string_view kShaderCacheVersion = "umat-shaders-3"; // 3: cache files with a header
+ constexpr int              kMaxChainDepth      = 16;
++constexpr std::uint32_t    kCacheMagic         = 0x56505355u; // "USPV"
+ 
+ std::uint64_t Hash(std::string_view text, std::uint64_t hash)
+ {
+@@ -29,27 +31,52 @@ fs::path CacheFile(const fs::path& directory, std::uint64_t key, MaterialShader
+     return directory / name;
+ }
+ 
+-bool ReadSpirv(const fs::path& file, std::vector<std::uint32_t>& out)
++// Cache file: magic, word count, FNV-1a 64 of the words (16 bytes), then the SPIR-V words. A file
++// cut short or overwritten halfway (crash, full disk, another writer) fails the checks.
++struct CacheHeader {
++    std::uint32_t magic = kCacheMagic;
++    std::uint32_t words = 0;
++    std::uint64_t hash  = 0;
++};
++static_assert(sizeof(CacheHeader) == 16);
++} // namespace
++
++bool ReadSpirvCacheFile(const fs::path& file, std::vector<std::uint32_t>& out)
+ {
++    out.clear();
+     std::ifstream in(file, std::ios::binary | std::ios::ate);
+     if (!in)
+         return false;
+     const std::streamsize size = in.tellg();
+-    if (size <= 0 || size % 4 != 0)
++    CacheHeader           header;
++    if (size < static_cast<std::streamsize>(sizeof(header) + 4))
+         return false;
+-    out.resize(static_cast<std::size_t>(size) / 4);
+     in.seekg(0);
+-    in.read(reinterpret_cast<char*>(out.data()), size);
+-    return static_cast<bool>(in) && out.front() == 0x07230203u; // SPIR-V magic
++    in.read(reinterpret_cast<char*>(&header), sizeof(header));
++    if (!in || header.magic != kCacheMagic || header.words == 0 ||
++        static_cast<std::uint64_t>(size) != sizeof(header) + std::uint64_t{header.words} * 4)
++        return false;
++    out.resize(header.words);
++    in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size() * 4));
++    if (!in || out.front() != 0x07230203u /* SPIR-V magic */ || Fnv1a64(std::as_bytes(std::span(out))) != header.hash) {
++        out.clear();
++        return false;
++    }
++    return true;
+ }
+ 
+-void WriteSpirv(const fs::path& file, const std::vector<std::uint32_t>& spirv)
++bool WriteSpirvCacheFile(const fs::path& file, const std::vector<std::uint32_t>& spirv)
+ {
+     std::error_code ec;
+     fs::create_directories(file.parent_path(), ec);
+-    (void)WriteFileAtomic(file, std::as_bytes(std::span(spirv))); // a cache: a failed write recompiles later
++    const CacheHeader      header{.magic = kCacheMagic, .words = static_cast<std::uint32_t>(spirv.size()),
++                                  .hash  = Fnv1a64(std::as_bytes(std::span(spirv)))};
++    std::vector<std::byte> bytes(sizeof(header) + spirv.size() * 4);
++    std::memcpy(bytes.data(), &header, sizeof(header));
++    std::memcpy(bytes.data() + sizeof(header), spirv.data(), spirv.size() * 4);
++    // Workers (and other processes) may write the same key at once: unique temporaries.
++    return WriteFileAtomicShared(file, bytes); // a cache: a failed write recompiles later
+ }
+-} // namespace
+ 
+ std::uint32_t MaterialAsset::ParameterSlot(std::string_view name) const
+ {
+@@ -208,7 +235,7 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
+     bool fromDisk = !input.shaderCacheDirectory.empty();
+     for (const MaterialShader v : variants) {
+         std::vector<std::uint32_t>& spirv = shaders->spirv[static_cast<std::size_t>(v)];
+-        if (fromDisk && ReadSpirv(CacheFile(input.shaderCacheDirectory, key, v), spirv))
++        if (fromDisk && ReadSpirvCacheFile(CacheFile(input.shaderCacheDirectory, key, v), spirv))
+             continue;
+         fromDisk = false;
+         ShaderCompileOptions options;
+@@ -222,7 +249,7 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
+         }
+         spirv = std::move(result.spirv);
+         if (!input.shaderCacheDirectory.empty())
+-            WriteSpirv(CacheFile(input.shaderCacheDirectory, key, v), spirv);
++            (void)WriteSpirvCacheFile(CacheFile(input.shaderCacheDirectory, key, v), spirv);
+     }
+     material->shaderCacheHit = fromDisk;
+     cache.Store(shaders);
+diff --git a/engine/src/Material/MaterialBuild.h b/engine/src/Material/MaterialBuild.h
+index 2e60890..1593d45 100644
+--- a/engine/src/Material/MaterialBuild.h
++++ b/engine/src/Material/MaterialBuild.h
+@@ -39,6 +39,11 @@ struct MaterialBuildOutput {
+     std::string                        error;
+ };
+ 
++// SPIR-V files of the shader cache (header with length and checksum: truncated or mixed files
++// are rejected). Writing is safe from several threads / processes at once.
++[[nodiscard]] bool ReadSpirvCacheFile(const std::filesystem::path& file, std::vector<std::uint32_t>& out);
++bool               WriteSpirvCacheFile(const std::filesystem::path& file, const std::vector<std::uint32_t>& spirv);
++
+ // Absolute + canonical (like the AssetManager's cache keys) and its generic UTF-8 key.
+ [[nodiscard]] std::filesystem::path NormalizeMaterialPath(const std::filesystem::path& path);
+ [[nodiscard]] std::string           MaterialPathKey(const std::filesystem::path& normalized);
+diff --git a/engine/src/Particles/ParticleWorld.cpp b/engine/src/Particles/ParticleWorld.cpp
+index c88d866..0d174e2 100644
+--- a/engine/src/Particles/ParticleWorld.cpp
++++ b/engine/src/Particles/ParticleWorld.cpp
+@@ -1,4 +1,5 @@
+ #include "Engine/Particles/ParticleWorld.h"
++#include "Engine/Assets/AssetLeaseCache.h"
+ #include "Engine/Assets/AssetManager.h"
+ #include "Engine/Core/FileReloadCache.h"
+ #include "Engine/Core/FileSystem.h"
+@@ -29,6 +30,9 @@ namespace Engine {
+ namespace {
+ 
+ constexpr float kEffectCheckSeconds = 1.0f;
++// Textures / meshes no emitter used for this many updates are released (effects that stopped
++// for a moment keep theirs).
++constexpr std::uint64_t kKeepUnusedUpdates = 300;
+ constexpr float kWarmupStep         = 1.0f / 30.0f;
+ constexpr float kMaxStep            = 0.1f; // longer frames are split (stable forces / collisions)
+ 
+@@ -241,6 +245,7 @@ struct EmitterState {
+     bool                       spawning   = true;
+     TextureHandle              texture;
+     ModelHandle                mesh;
++    std::string                textureKey, meshKey; // leases in ParticleWorld::Impl (kept while the emitter lives)
+ };
+ 
+ struct Counters {
+@@ -806,8 +811,8 @@ struct ParticleWorld::Impl {
+         bool                                  failed  = false;
+     };
+     std::unordered_map<std::string, EffectRef>     effects;
+-    std::unordered_map<std::string, TextureHandle> textures;
+-    std::unordered_map<std::string, ModelHandle>   models;
++    AssetLeaseCache<TextureHandle>                 textures; // Key(path)
++    AssetLeaseCache<ModelHandle>                   models;
+     std::vector<std::unique_ptr<Instance>>         instances;
+     std::unordered_map<std::uint64_t, std::size_t> byEntity; // entity value -> instance index (rebuilt per Update)
+     std::unordered_set<std::uint64_t>              playRequests;
+@@ -819,23 +824,14 @@ struct ParticleWorld::Impl {
+     ParticleRenderData                             render;
+     ParticleWorldStats                             stats;
+ 
+-    Impl(ThreadPool* j, AssetManager* a, PhysicsWorld* p) : jobs(j), assets(a), physics(p)
++    Impl(ThreadPool* j, AssetManager* a, PhysicsWorld* p)
++        : jobs(j), assets(a), physics(p),
++          textures([a](TextureHandle h) { if (a && h) a->Release(h); }, kKeepUnusedUpdates),
++          models([a](ModelHandle h) { if (a && h) a->Release(h); }, kKeepUnusedUpdates)
+     {
+         seedCounter = std::random_device{}();
+     }
+ 
+-    ~Impl()
+-    {
+-        if (assets) {
+-            for (auto& [path, handle] : textures)
+-                if (handle)
+-                    assets->Release(handle);
+-            for (auto& [path, handle] : models)
+-                if (handle)
+-                    assets->Release(handle);
+-        }
+-    }
+-
+     void Load(const std::string& key, EffectRef& ref)
+     {
+         const std::filesystem::path file = PathFromUtf8(key);
+@@ -878,24 +874,32 @@ struct ParticleWorld::Impl {
+                 Load(key, it->second);
+     }
+ 
+-    TextureHandle Texture(const std::string& path)
++    TextureHandle Texture(const std::string& key)
+     {
+-        if (!assets || path.empty())
++        if (!assets || key.empty())
+             return {};
+-        auto [it, inserted] = textures.try_emplace(Key(path));
+-        if (inserted)
+-            it->second = assets->LoadTexture(PathFromUtf8(it->first), TextureKind::Color);
+-        return it->second;
++        return textures.Acquire(key, [&] { return assets->LoadTexture(PathFromUtf8(key), TextureKind::Color); });
+     }
+ 
+-    ModelHandle Model(const std::string& path)
++    ModelHandle Model(const std::string& key)
+     {
+-        if (!assets || path.empty())
++        if (!assets || key.empty())
+             return {};
+-        auto [it, inserted] = models.try_emplace(Key(path));
+-        if (inserted)
+-            it->second = assets->LoadModel(PathFromUtf8(it->first));
+-        return it->second;
++        return models.Acquire(key, [&] { return assets->LoadModel(PathFromUtf8(key)); });
++    }
++
++    // Keeps the assets of living emitters, releases the rest after kKeepUnusedUpdates updates.
++    void TickLeases()
++    {
++        for (const auto& inst : instances)
++            for (const EmitterState& s : inst->emitters) {
++                if (!s.textureKey.empty())
++                    textures.Touch(s.textureKey);
++                if (!s.meshKey.empty())
++                    models.Touch(s.meshKey);
++            }
++        textures.Tick();
++        models.Tick();
+     }
+ 
+     std::uint32_t NextSeed(std::uint32_t requested)
+@@ -933,9 +937,12 @@ struct ParticleWorld::Impl {
+             s.burstsDone.assign(s.modules.burstCount, 0u);
+             s.delayLeft  = e.delay;
+             s.particles.reserve(std::min<std::uint32_t>(e.maxParticles, 256u));
+-            s.texture    = Texture(e.render.texture);
+-            if (e.render.type == ParticleRenderType::Mesh)
+-                s.mesh = Model(e.render.mesh);
++            s.textureKey = Key(e.render.texture);
++            s.texture    = Texture(s.textureKey);
++            if (e.render.type == ParticleRenderType::Mesh) {
++                s.meshKey = Key(e.render.mesh);
++                s.mesh    = Model(s.meshKey);
++            }
+             inst.emitters.push_back(std::move(s));
+         }
+         return true;
+@@ -1051,6 +1058,7 @@ struct ParticleWorld::Impl {
+         }
+         stats.simulateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+         Gather();
++        TickLeases();
+     }
+ 
+     void Gather()
+diff --git a/engine/src/Renderer/GpuCulling.cpp b/engine/src/Renderer/GpuCulling.cpp
+index 17abaf5..ebb37e3 100644
+--- a/engine/src/Renderer/GpuCulling.cpp
++++ b/engine/src/Renderer/GpuCulling.cpp
+@@ -8,8 +8,8 @@
+ namespace Engine {
+ 
+ namespace {
+-constexpr std::uint32_t kGroupSize     = 64; // gpu_cull.comp
+-constexpr std::uint32_t kStatCount     = 10;
++constexpr std::uint32_t kGroupSize     = ENGINE_CULL_GROUP_SIZE; // engine_shared.h: gpu_cull.comp's local size
++constexpr std::uint32_t kStatCount     = ENGINE_CULL_STAT_COUNT;
+ constexpr std::uint32_t kCommandStride = sizeof(VkDrawIndexedIndirectCommand);
+ static_assert(kCommandStride == 20);
+ 
+@@ -18,6 +18,8 @@ struct CullPush { // mirrors CullPush in gpu_cull.comp
+     std::uint32_t   phase;
+     std::uint32_t   firstView;
+ };
++static_assert(sizeof(CullPush) == 16);
++static_assert(sizeof(GpuCullStats) == kStatCount * sizeof(std::uint32_t), "one counter per STAT_* (engine_shared.h)");
+ 
+ struct HiZPush { // mirrors HiZPush in hiz.comp
+     VkDeviceAddress src;
+@@ -27,7 +29,7 @@ struct HiZPush { // mirrors HiZPush in hiz.comp
+     std::uint32_t   depthSlot;
+     std::uint32_t   fromDepth;
+ };
+-static_assert(sizeof(HiZPush) <= kPushConstantSize);
++static_assert(sizeof(HiZPush) == 40);
+ 
+ void Barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
+              VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess)
+@@ -121,11 +123,11 @@ void GpuCulling::Dispatch(VkCommandBuffer cmd, std::uint32_t phase, std::uint32_
+                           std::uint32_t threads)
+ {
+     const CullPush push{.data = m_CullData, .phase = phase, .firstView = firstView};
+-    const std::uint32_t groups = (threads + kGroupSize - 1) / kGroupSize;
+-    assert(groups <= 65535 && "More draw records than one dispatch covers");
++    // kMaxDrawRecords / kGroupSize = 65536 groups and the batch count is not capped: x and y.
++    const DispatchSize grid = DispatchGrid((std::uint64_t{threads} + kGroupSize - 1) / kGroupSize);
+     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Cull.Handle());
+     vkCmdPushConstants(cmd, m_Renderer.GetBindless().PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
+-    vkCmdDispatch(cmd, std::max(groups, 1u), viewCount, 1);
++    vkCmdDispatch(cmd, grid.x, grid.y, viewCount);
+ }
+ 
+ void GpuCulling::CullEarly(VkCommandBuffer cmd, const GpuScene& scene, std::span<const GpuCullView> views,
+diff --git a/engine/src/Renderer/GpuCulling.h b/engine/src/Renderer/GpuCulling.h
+index dd202a2..8ea5770 100644
+--- a/engine/src/Renderer/GpuCulling.h
++++ b/engine/src/Renderer/GpuCulling.h
+@@ -25,14 +25,14 @@ struct GpuCullView {
+ };
+ static_assert(sizeof(GpuCullView) == 192);
+ 
+-inline constexpr std::uint32_t kCullViewShadow      = 1;
+-inline constexpr std::uint32_t kCullViewCameraEarly = 2;
+-inline constexpr std::uint32_t kCullViewCameraLate  = 4;
+-inline constexpr std::uint32_t kCullViewOcclusion   = 8;
+-inline constexpr std::uint32_t kCullViewSphere      = 16;
++inline constexpr std::uint32_t kCullViewShadow      = ENGINE_CULL_VIEW_SHADOW; // engine_shared.h
++inline constexpr std::uint32_t kCullViewCameraEarly = ENGINE_CULL_VIEW_CAMERA_EARLY;
++inline constexpr std::uint32_t kCullViewCameraLate  = ENGINE_CULL_VIEW_CAMERA_LATE;
++inline constexpr std::uint32_t kCullViewOcclusion   = ENGINE_CULL_VIEW_OCCLUSION;
++inline constexpr std::uint32_t kCullViewSphere      = ENGINE_CULL_VIEW_SPHERE;
+ // Sun cascade culled after the Hi-Z: sphere = (light direction, extrusion length). Must follow the
+ // camera late view directly (views 2, 3, ...).
+-inline constexpr std::uint32_t kCullViewShadowOcclusion = 32;
++inline constexpr std::uint32_t kCullViewShadowOcclusion = ENGINE_CULL_VIEW_SHADOW_OCCLUSION;
+ 
+ // View slots of a frame: camera early + late first, then the shadow views.
+ inline constexpr std::uint32_t kCameraEarlyView = 0;
+diff --git a/engine/src/Renderer/GpuScene.cpp b/engine/src/Renderer/GpuScene.cpp
+index 5a6958e..e14312b 100644
+--- a/engine/src/Renderer/GpuScene.cpp
++++ b/engine/src/Renderer/GpuScene.cpp
+@@ -11,6 +11,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
++#include <optional>
+ #include <type_traits>
+ #include <unordered_map>
+ 
+@@ -28,6 +29,7 @@ struct ScatterPush { // mirrors ScatterPush in scatter.comp
+     std::uint32_t   strideWords;
+     std::uint32_t   useIndices;
+ };
++static_assert(sizeof(ScatterPush) == 40);
+ 
+ void Barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
+              VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess)
+@@ -86,13 +88,8 @@ GpuScene::~GpuScene()
+ 
+ // --- CPU side -----------------------------------------------------------------------------------
+ 
+-LodChoice SelectLod(const GpuSubmesh& submesh, const glm::mat4& model, const glm::vec4& lodCamera, std::uint32_t forced)
+-{
+-    return SelectLod(submesh, submesh.boundsMin, submesh.boundsMax, model, lodCamera, forced);
+-}
+-
+ LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const glm::vec3& boundsMax, const glm::mat4& model,
+-                    const glm::vec4& lodCamera, std::uint32_t forced)
++                    float displacement, const glm::vec4& lodCamera, std::uint32_t forced)
+ {
+     constexpr float kFadeBand = 0.2f; // LOD_FADE_BAND
+     if (submesh.lodCount <= 1)
+@@ -105,7 +102,7 @@ LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const
+     const glm::vec3 e      = (boundsMax - boundsMin) * 0.5f;
+     const glm::vec3 center = glm::vec3(model * glm::vec4(c, 1.0f));
+     const glm::vec3 extent = glm::mat3(glm::abs(glm::vec3(model[0])), glm::abs(glm::vec3(model[1])),
+-                                       glm::abs(glm::vec3(model[2]))) * e;
++                                       glm::abs(glm::vec3(model[2]))) * e + glm::vec3(displacement);
+     const float scale    = std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
+                                      glm::length(glm::vec3(model[2]))});
+     const float distance = glm::length(glm::vec3(lodCamera) - center) - glm::length(extent);
+@@ -123,6 +120,15 @@ LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const
+     return choice;
+ }
+ 
++float GpuScene::MaxDisplacement() const
++{
++    float displacement = 0.0f;
++    for (const MaterialSlotInfo& slot : m_MaterialSlots)
++        if (slot.draws > 0)
++            displacement = std::max(displacement, slot.settings.maxDisplacement);
++    return displacement;
++}
++
+ void GpuScene::Update(const Scene& scene, const SpatialIndex& spatial, const AssetManager& assets,
+                       const MaterialResolver& materials)
+ {
+@@ -682,16 +688,15 @@ std::uint32_t GpuScene::AcquireBatch(const GpuSubmesh& submesh, std::uint32_t su
+         first = m_BatchRanges.Allocate(lods);
+     }
+     const std::uint32_t base = *first;
+-    std::uint32_t cameraBucket = (submesh.flags & kMaterialAlphaBlend) != 0
+-                                     ? kCameraBucketBlend
+-                                     : ((submesh.flags & kMaterialDoubleSided) != 0 ? 1u : 0u) | (mirrored ? 2u : 0u);
++    std::uint32_t cameraBucket = EncodeCameraBucket((submesh.flags & kMaterialAlphaBlend) != 0,
++                                                    (submesh.flags & kMaterialDoubleSided) != 0, mirrored);
+     // Blended surfaces cast alpha-tested shadows (cutoff alphaCutoff).
+     std::uint32_t shadowBucket = (submesh.flags & (kMaterialAlphaMask | kMaterialAlphaBlend)) != 0 ? 1u : 0u;
+     float         displacement = 0.0f;
+     if (materialSlot != ~0u) {
+         const MaterialSettings& s = m_MaterialSlots[materialSlot].settings;
+         const bool blend = s.blendMode == MaterialBlendMode::Translucent || s.blendMode == MaterialBlendMode::Additive;
+-        cameraBucket = blend ? kCameraBucketBlend : kCustomCameraBucketBase + 2 * materialSlot + (mirrored ? 1u : 0u);
++        cameraBucket = EncodeCameraBucket(blend, false, mirrored, materialSlot);
+         shadowBucket = !blend && s.castShadows ? kShadowBuckets + materialSlot : kBucketNone;
+         displacement = std::max(s.maxDisplacement, 0.0f);
+     }
+@@ -748,11 +753,13 @@ void GpuScene::MarkDraw(std::uint32_t index)
+ 
+ VkDeviceAddress GpuScene::Stage(const void* data, std::size_t bytes)
+ {
+-    if (bytes <= kTransientStaging) {
+-        const TransientAllocation a = m_Renderer.AllocateTransient(bytes, 16);
+-        std::memcpy(a.cpu, data, bytes);
+-        return a.gpu;
+-    }
++    // Small uploads share the frame's transient buffer while it has room; whatever does not fit
++    // (a frame with many changes) gets its own staging buffer like large uploads.
++    if (bytes <= kTransientStaging)
++        if (const std::optional<TransientAllocation> a = m_Renderer.TryAllocateTransient(bytes, 16)) {
++            std::memcpy(a->cpu, data, bytes);
++            return a->gpu;
++        }
+     Buffer staging(m_Renderer.GetContext(), {.size      = bytes,
+                                              .usage     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                              .memory    = MemoryUsage::Upload,
+@@ -775,11 +782,10 @@ void GpuScene::Scatter(VkCommandBuffer cmd, VkDeviceAddress dst, const void* dat
+                            .strideWords = static_cast<std::uint32_t>(elementBytes / 4),
+                            .useIndices  = indices.empty() ? 0u : 1u};
+     const std::uint64_t threads = std::uint64_t{count} * push.strideWords;
+-    const auto          groups  = static_cast<std::uint32_t>((threads + 63) / 64);
+-    const std::uint32_t x       = std::min(groups, 65535u);
++    const DispatchSize  grid    = DispatchGrid((threads + ENGINE_SCATTER_GROUP_SIZE - 1) / ENGINE_SCATTER_GROUP_SIZE);
+     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Scatter.Handle());
+     vkCmdPushConstants(cmd, m_Renderer.GetBindless().PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
+-    vkCmdDispatch(cmd, x, (groups + x - 1) / x, 1);
++    vkCmdDispatch(cmd, grid.x, grid.y, 1);
+ }
+ 
+ void GpuScene::Upload(VkCommandBuffer cmd)
+diff --git a/engine/src/Renderer/GpuScene.h b/engine/src/Renderer/GpuScene.h
+index deda19d..6128b17 100644
+--- a/engine/src/Renderer/GpuScene.h
++++ b/engine/src/Renderer/GpuScene.h
+@@ -7,6 +7,8 @@
+ #include "Engine/Renderer/Vulkan/Buffer.h"
+ #include "Engine/Renderer/Vulkan/Pipeline.h"
+ 
++#include "engine_shared.h" // constants shared with the shaders
++
+ #include <glm/glm.hpp>
+ 
+ #include <array>
+@@ -44,9 +46,11 @@ struct GpuInstance {
+     std::uint32_t pad2 = 0, pad3 = 0;
+ };
+ static_assert(sizeof(GpuInstance) == 256);
+-inline constexpr std::uint32_t kInstanceMirrored = 1;
+-inline constexpr std::uint32_t kInstanceSkinned = 2;
+-inline constexpr std::uint32_t kInstanceSkinBoundsValid = 4;
++inline constexpr std::uint32_t kInstanceMirrored = ENGINE_INSTANCE_MIRRORED;
++inline constexpr std::uint32_t kInstanceSkinned = ENGINE_INSTANCE_SKINNED;
++inline constexpr std::uint32_t kInstanceSkinBoundsValid = ENGINE_INSTANCE_SKIN_BOUNDS_VALID;
++static_assert(kMaterialAlphaMask == ENGINE_MATERIAL_ALPHA_MASK && kMaterialDoubleSided == ENGINE_MATERIAL_DOUBLE_SIDED &&
++              kMaterialAlphaBlend == ENGINE_MATERIAL_ALPHA_BLEND, "Model.h material flags vs engine_shared.h");
+ 
+ // Mirrors GpuDraw: one submesh of one instance, the unit of culling.
+ struct GpuDraw {
+@@ -73,30 +77,81 @@ struct GpuBatch {
+ static_assert(sizeof(GpuBatch) == 32);
+ 
+ inline constexpr std::uint32_t kCameraBuckets          = 4; // glTF materials (indirect)
+-inline constexpr std::uint32_t kCameraBucketBlend      = 4; // alpha-blended: no indirect command, sorted CPU pass
++inline constexpr std::uint32_t kCameraBucketBlend      = ENGINE_CAMERA_BUCKET_BLEND; // alpha-blended: no indirect command, sorted CPU pass
+ inline constexpr std::uint32_t kCustomCameraBucketBase = 5; // + 2 * material slot + mirrored
+ inline constexpr std::uint32_t kShadowBuckets          = 2; // glTF materials; custom: + material slot
+-inline constexpr std::uint32_t kBucketNone             = ~0u; // casts no shadow
++inline constexpr std::uint32_t kBucketNone             = ENGINE_BUCKET_NONE; // casts no shadow
++static_assert(kCameraBuckets == kCameraBucketBlend && kCustomCameraBucketBase == kCameraBucketBlend + 1);
++
++// GpuBatch::cameraBucket, encoded and decoded in one place. A custom material's culling mode comes
++// from its settings (twoSided is false here); blended batches keep their winding per instance.
++struct CameraBucket {
++    std::uint32_t materialSlot = ~0u; // custom material slot, ~0u: the model's (glTF) material
++    bool          twoSided     = false;
++    bool          mirrored     = false;
++    bool          blend        = false; // kCameraBucketBlend
++};
++[[nodiscard]] constexpr std::uint32_t EncodeCameraBucket(bool blend, bool twoSided, bool mirrored,
++                                                         std::uint32_t materialSlot = ~0u)
++{
++    if (blend)
++        return kCameraBucketBlend;
++    if (materialSlot != ~0u)
++        return kCustomCameraBucketBase + 2 * materialSlot + (mirrored ? 1u : 0u);
++    return (twoSided ? 1u : 0u) | (mirrored ? 2u : 0u);
++}
++[[nodiscard]] constexpr CameraBucket DecodeCameraBucket(std::uint32_t bucket)
++{
++    if (bucket >= kCustomCameraBucketBase)
++        return {.materialSlot = (bucket - kCustomCameraBucketBase) / 2,
++                .mirrored     = ((bucket - kCustomCameraBucketBase) & 1u) != 0};
++    if (bucket == kCameraBucketBlend)
++        return {.blend = true};
++    return {.twoSided = (bucket & 1u) != 0, .mirrored = (bucket & 2u) != 0};
++}
++static_assert(DecodeCameraBucket(EncodeCameraBucket(false, true, true)).twoSided &&
++              DecodeCameraBucket(EncodeCameraBucket(false, true, true)).mirrored &&
++              DecodeCameraBucket(EncodeCameraBucket(false, false, true, 7)).materialSlot == 7 &&
++              DecodeCameraBucket(EncodeCameraBucket(false, false, true, 7)).mirrored &&
++              !DecodeCameraBucket(EncodeCameraBucket(false, false, false, 7)).mirrored &&
++              DecodeCameraBucket(EncodeCameraBucket(true, false, false)).blend &&
++              EncodeCameraBucket(false, true, true) < kCameraBuckets);
+ 
+-// Visible list entry (mirrors VISIBLE_* in scene_common.glsl): draw record (22 bits) | LOD << 22 |
+-// cross-fade << 24 | fading in << 31.
+-inline constexpr std::uint32_t kVisibleRecordMask = 0x003FFFFFu;
+-inline constexpr std::uint32_t kVisibleLodShift   = 22;
+-inline constexpr std::uint32_t kVisibleFadeShift  = 24;
+-inline constexpr std::uint32_t kVisibleFadeIn     = 0x80000000u;
++// Visible list entry (engine_shared.h, VISIBLE_* in scene_common.glsl): draw record (22 bits) |
++// LOD << 22 | cross-fade << 24 | fading in << 31.
++inline constexpr std::uint32_t kVisibleRecordMask = ENGINE_VISIBLE_RECORD_MASK;
++inline constexpr std::uint32_t kVisibleLodShift   = ENGINE_VISIBLE_LOD_SHIFT;
++inline constexpr std::uint32_t kVisibleFadeShift  = ENGINE_VISIBLE_FADE_SHIFT;
++inline constexpr std::uint32_t kVisibleFadeIn     = ENGINE_VISIBLE_FADE_IN;
+ inline constexpr std::uint32_t kMaxDrawRecords    = kVisibleRecordMask + 1;
+ 
++// Workgroup grid for a 1-D dispatch of `groups` groups: x stays within the guaranteed
++// maxComputeWorkGroupCount (65535), the rest goes to y. Shaders index with
++// (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x); groups past the end must exit early.
++struct DispatchSize {
++    std::uint32_t x = 1;
++    std::uint32_t y = 1;
++};
++[[nodiscard]] constexpr DispatchSize DispatchGrid(std::uint64_t groups)
++{
++    constexpr std::uint64_t kMaxGroups = 65535;
++    const std::uint64_t     x          = groups < 1 ? 1 : (groups < kMaxGroups ? groups : kMaxGroups);
++    return {static_cast<std::uint32_t>(x), static_cast<std::uint32_t>((groups + x - 1) / x < 1 ? 1 : (groups + x - 1) / x)};
++}
++static_assert(DispatchGrid(65536).x <= 65535 && std::uint64_t{DispatchGrid(65536).x} * DispatchGrid(65536).y >= 65536);
++static_assert(DispatchGrid(0).x == 1 && DispatchGrid(0).y == 1 && DispatchGrid(10).y == 1);
++
+ struct LodChoice {
+     std::uint32_t lod  = 0;
+     std::uint32_t fade = 0; // 0..127 towards lod + 1 (camera views draw both, dithered)
+ };
+ 
+-// Mirrors SelectLod in scene_common.glsl (the CPU path must pick the same geometry).
+-[[nodiscard]] LodChoice SelectLod(const GpuSubmesh& submesh, const glm::mat4& model, const glm::vec4& lodCamera,
+-                                  std::uint32_t forced);
+-// The same with other object-space bounds (skinned instances: the pose bounds).
++// Mirrors SelectLod in scene_common.glsl (the CPU path must pick the same geometry). The
++// object-space bounds are the submesh's (skinned instances: the pose bounds); the world box grows
++// by `displacement` (custom material world position offset, GpuBatch::displacement) like in gpu_cull.comp.
+ [[nodiscard]] LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const glm::vec3& boundsMax,
+-                                  const glm::mat4& model, const glm::vec4& lodCamera, std::uint32_t forced);
++                                  const glm::mat4& model, float displacement, const glm::vec4& lodCamera,
++                                  std::uint32_t forced);
+ 
+ // Persistent GPU copy of the scene's mesh instances for GPU-driven rendering (and the CPU path,
+ // which draws the same records directly). Update() applies the spatial index's mesh changes on
+@@ -153,6 +208,9 @@ public:
+     // Custom materials and the bucket layout (valid after Upload): commands of a view are grouped
+     // by bucket, bucket b at BucketOffset (its capacity = batches in it).
+     [[nodiscard]] const std::vector<MaterialSlotInfo>& MaterialSlots() const { return m_MaterialSlots; }
++    // Largest world position offset bound of the custom materials in use (GpuBatch::displacement):
++    // CPU culling widens its BVH queries by it.
++    [[nodiscard]] float MaxDisplacement() const;
+     [[nodiscard]] std::uint32_t CameraBucketCount() const { return kCustomCameraBucketBase + 2 * static_cast<std::uint32_t>(m_MaterialSlots.size()); }
+     [[nodiscard]] std::uint32_t ShadowBucketCount() const { return kShadowBuckets + static_cast<std::uint32_t>(m_MaterialSlots.size()); }
+     [[nodiscard]] std::uint32_t BucketOffset(bool shadow, std::uint32_t bucket) const;
+diff --git a/engine/src/Renderer/Renderer.cpp b/engine/src/Renderer/Renderer.cpp
+index d43441c..9e7a435 100644
+--- a/engine/src/Renderer/Renderer.cpp
++++ b/engine/src/Renderer/Renderer.cpp
+@@ -8,6 +8,7 @@
+ #include <cassert>
+ #include <cstddef>
+ #include <stdexcept>
++#include <utility>
+ 
+ namespace Engine {
+ 
+@@ -100,7 +101,7 @@ std::optional<FrameContext> Renderer::BeginFrame()
+     RetirePresents(false);
+     f.transientOffset = 0;
+     m_Profiler->BeginFrame(m_FrameIndex); // this slot's timestamps are complete now
+-    UpdateTextureTable(f);
++    UpdateTextureTable(f, false);
+ 
+     // Hand everything workers recorded since the last frame to the transfer queue.
+     m_Upload->Submit();
+@@ -172,6 +173,9 @@ void Renderer::EndFrame(const FrameContext& frame)
+                             .dstAccess = VK_ACCESS_2_NONE});
+     m_Profiler->End(f.cmd, f.frameScope);
+     VK_CHECK(vkEndCommandBuffer(f.cmd));
++    // Entries allocated / changed while recording (textures first requested inside Render): the
++    // frame's commands already use them, so its table must hold them before the submission.
++    UpdateTextureTable(f, true);
+ 
+     if (f.transientOffset > 0) // no-op on HOST_COHERENT memory
+         f.transient.Flush(0, f.transientOffset);
+@@ -255,15 +259,27 @@ void Renderer::EndFrame(const FrameContext& frame)
+ }
+ 
+ TransientAllocation Renderer::AllocateTransient(VkDeviceSize size, VkDeviceSize alignment)
++{
++    if (const std::optional<TransientAllocation> a = TryAllocateTransient(size, alignment))
++        return *a;
++    throw std::runtime_error("Transient frame buffer exhausted - raise kTransientBufferSize");
++}
++
++std::optional<TransientAllocation> Renderer::TryAllocateTransient(VkDeviceSize size, VkDeviceSize alignment)
+ {
+     assert(m_FrameActive && "Transient memory is only valid inside a frame");
+     assert(alignment > 0 && (alignment & (alignment - 1)) == 0);
+     FrameData&         f      = m_Frames[m_FrameIndex];
+     const VkDeviceSize offset = (f.transientOffset + alignment - 1) & ~(alignment - 1);
+-    if (offset + size > f.transient.Size())
+-        throw std::runtime_error("Transient frame buffer exhausted - raise kTransientBufferSize");
++    if (offset > f.transient.Size() || size > f.transient.Size() - offset)
++        return std::nullopt;
+     f.transientOffset = offset + size;
+-    return {static_cast<std::byte*>(f.transient.Mapped()) + offset, f.transient.Address() + offset};
++    return TransientAllocation{static_cast<std::byte*>(f.transient.Mapped()) + offset, f.transient.Address() + offset};
++}
++
++VkDeviceSize Renderer::TransientBytesUsed() const
++{
++    return m_FrameActive ? m_Frames[m_FrameIndex].transientOffset : 0;
+ }
+ 
+ void Renderer::CreateDefaultTextures()
+@@ -342,16 +358,28 @@ VkDeviceAddress Renderer::TextureTableAddress() const
+     return m_Frames[m_FrameIndex].textureTable.Address();
+ }
+ 
+-void Renderer::UpdateTextureTable(FrameData& frame)
++void Renderer::UpdateTextureTable(FrameData& frame, bool recording)
+ {
+     if (frame.textureTableVersion == m_TextureTableVersion)
+         return;
+-    const VkDeviceSize bytes = m_TextureTable.size() * sizeof(std::uint32_t);
+-    if (!frame.textureTable || frame.textureTable.Size() < bytes) // this slot's GPU work is done
+-        frame.textureTable = Buffer(m_Ctx, {.size      = std::max<VkDeviceSize>(bytes * 2, 4096),
++    // Headroom for entries allocated while the frame is recorded: its commands already hold the
++    // buffer's address, so EndFrame (recording) can only rewrite it in place.
++    constexpr VkDeviceSize kHeadroomEntries = 4096;
++    VkDeviceSize bytes = m_TextureTable.size() * sizeof(std::uint32_t);
++    if (recording && bytes > frame.textureTable.Size()) {
++        static bool warned = false;
++        if (!std::exchange(warned, true))
++            ENGINE_WARN("{} texture table entries allocated within one frame: the newest show from the next frame on",
++                        (bytes - frame.textureTable.Size()) / sizeof(std::uint32_t));
++        bytes = frame.textureTable.Size();
++        frame.textureTable.Write(m_TextureTable.data(), bytes);
++        return; // stays out of date: BeginFrame of this slot grows the buffer
++    }
++    if (!recording && (!frame.textureTable || frame.textureTable.Size() < bytes + kHeadroomEntries * sizeof(std::uint32_t)))
++        frame.textureTable = Buffer(m_Ctx, {.size      = std::max<VkDeviceSize>(bytes * 2, (bytes / sizeof(std::uint32_t) + kHeadroomEntries) * sizeof(std::uint32_t)),
+                                             .usage     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                             .memory    = MemoryUsage::Upload,
+-                                            .debugName = "TextureTable"});
++                                            .debugName = "TextureTable"}); // this slot's GPU work is done
+     frame.textureTable.Write(m_TextureTable.data(), bytes);
+     frame.textureTableVersion = m_TextureTableVersion;
+ }
+diff --git a/engine/src/Renderer/SceneRenderer.cpp b/engine/src/Renderer/SceneRenderer.cpp
+index 8e2e3f4..b2344bd 100644
+--- a/engine/src/Renderer/SceneRenderer.cpp
++++ b/engine/src/Renderer/SceneRenderer.cpp
+@@ -89,6 +89,8 @@ struct FrameUniforms { // mirrors FrameData in frame.glsl
+     VkDeviceAddress morphWeights;   // GPU scene: per-instance weights (GpuInstance::morphWeightOffset)
+     VkDeviceAddress prevMorphWeights;
+ };
++static_assert(sizeof(FrameUniforms) == 1256);
++static_assert(kMaxCascades == 4, "cascadeSplits / cascadeTexel / shadowMaps / cascadeDepth hold one component per cascade");
+ 
+ // Scene resolution for an output: renderScale (0.5..1) of it per axis, at least 1 texel.
+ VkExtent2D ScaledExtent(VkExtent2D output, float scale)
+@@ -115,7 +117,8 @@ struct MeshPush { // mirrors MeshPush in mesh_common.glsl
+ };
+ constexpr std::uint32_t kMeshTintLate = 1;
+ constexpr std::uint32_t kMeshTintLod  = 2;
+-static_assert(sizeof(MeshPush) <= kPushConstantSize);
++// Exact sizes of the structs mirrored in GLSL: a field added on one side fails here first.
++static_assert(sizeof(MeshPush) == 24);
+ 
+ struct TaaPush { // mirrors TaaPush in taa.comp
+     VkDeviceAddress frame;
+@@ -130,6 +133,7 @@ struct TaaPush { // mirrors TaaPush in taa.comp
+     glm::uvec2      size;      // output (history)
+     glm::uvec2      inputSize; // scene targets (current, depth, velocity)
+ };
++static_assert(sizeof(TaaPush) == 56);
+ 
+ // Halton (2, 3) jitter positions in pixels, [-0.5, 0.5).
+ glm::vec2 HaltonJitter(std::uint64_t frame)
+@@ -164,7 +168,7 @@ struct SsrPush { // mirrors SsrPush in ssr.glsl
+     float           maxDistance;
+     float           feedback;
+ };
+-static_assert(sizeof(SsrPush) <= kPushConstantSize);
++static_assert(sizeof(SsrPush) == 80);
+ 
+ struct SsrHiZPush { // mirrors SsrHiZPush in ssr_hiz.comp
+     VkDeviceAddress src;
+@@ -174,6 +178,7 @@ struct SsrHiZPush { // mirrors SsrHiZPush in ssr_hiz.comp
+     std::uint32_t   depthSlot;
+     std::uint32_t   fromDepth;
+ };
++static_assert(sizeof(SsrHiZPush) == 40);
+ 
+ struct FogPush { // mirrors FogPush in fog_inject.comp / fog_integrate.comp
+     VkDeviceAddress frame;
+@@ -213,6 +218,7 @@ struct LightCullPush { // mirrors CullPush in light_cull.comp
+     VkDeviceAddress clusters;
+     VkDeviceAddress decalClusters;
+ };
++static_assert(sizeof(LightCullPush) == 24);
+ 
+ constexpr std::uint32_t kClusterCount = kClusterGridX * kClusterGridY * kClusterGridZ;
+ constexpr std::uint32_t kLightCullGroupSize = 128; // light_cull.comp
+@@ -274,8 +280,9 @@ struct AveragePush { // mirrors AveragePush in exposure_average.comp
+     float           key;
+     float           compensation;
+ };
+-static_assert(sizeof(TonemapPush) <= kPushConstantSize && sizeof(GtaoPush) <= kPushConstantSize &&
+-              sizeof(AveragePush) <= kPushConstantSize);
++static_assert(sizeof(TonemapPush) == 96 && sizeof(GtaoPush) == 56 && sizeof(AoTemporalPush) == 40 &&
++              sizeof(DenoisePush) == 32 && sizeof(HistogramPush) == 32 && sizeof(AveragePush) == 40);
++static_assert(sizeof(TonemapPush) <= kPushConstantSize);
+ 
+ constexpr VkFormat kNormalFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+ constexpr VkFormat kVelocityFormat = VK_FORMAT_R16G16_SFLOAT;
+@@ -290,6 +297,7 @@ struct BloomPush { // mirrors BloomPush in bloom_*.comp
+     std::uint32_t karis;
+     float         radius;
+ };
++static_assert(sizeof(BloomPush) == 32);
+ 
+ VkRenderingAttachmentInfo Attachment(VkImageView view, VkImageLayout layout, VkAttachmentLoadOp load)
+ {
+@@ -366,7 +374,8 @@ const char* ToString(Tonemapper t)
+ }
+ 
+ SceneRenderer::SceneRenderer(Renderer& renderer, const VulkanContext& ctx, AssetManager& assets)
+-    : m_Renderer(renderer), m_Assets(assets), m_Environment(renderer)
++    : m_Renderer(renderer), m_Assets(assets), m_Environment(renderer),
++      m_DecalTextures([&assets](TextureHandle h) { assets.Release(h); }, 300)
+ {
+     CreatePipelines();
+     m_ShaderGeneration = renderer.ShaderGeneration();
+@@ -583,9 +592,7 @@ SceneRenderer::~SceneRenderer()
+     m_Renderer.DeferRelease(std::move(m_DecalClusters));
+     if (m_SsrPyramid)
+         m_Renderer.DeferRelease(std::move(m_SsrPyramid));
+-    for (auto& [key, entry] : m_DecalTextures)
+-        m_Assets.Release(entry.handle);
+-    m_DecalTextures.clear();
++    m_DecalTextures.Clear();
+     for (auto& [key, set] : m_MaterialPipelines)
+         for (Pipeline* p : {&set.prepass, &set.picking, &set.lit, &set.blend, &set.shadow, &set.localShadow})
+             if (*p)
+@@ -598,6 +605,16 @@ SceneRenderer::~SceneRenderer()
+     m_Renderer.DeferRelease(std::move(m_PickReadback));
+ }
+ 
++void SceneRenderer::ResetHistory()
++{
++    m_HistoryValid    = false; // TAA
++    m_AoHistoryValid  = false; // temporal AO
++    m_FogHistoryValid = false;
++    m_SsrHistoryValid = false;
++    m_PrevHdrValid    = false; // SSR without TAA samples last frame's HDR image
++    m_PrevViewProj.reset();    // motion vectors / reprojection: no camera motion across the cut
++}
++
+ void SceneRenderer::ReleaseTargets()
+ {
+     if (!m_Hdr)
+@@ -807,17 +824,22 @@ void SceneRenderer::GatherDraws(const Frustum& frustum, const glm::vec4& sphere,
+         const glm::vec3 closest = glm::clamp(glm::vec3(sphere), box.min, box.max);
+         return glm::dot(closest - glm::vec3(sphere), closest - glm::vec3(sphere)) <= sphere.w * sphere.w;
+     };
++    const auto grow = [](Aabb box, float by) { return Aabb{box.min - glm::vec3(by), box.max + glm::vec3(by)}; };
++    // World position offsets move vertices out of the bounds (gpu_cull.comp grows every box by its
++    // batch's displacement): the BVH query widens by the largest one, each draw then tests its own.
++    const float maxDisplacement = m_GpuScene->MaxDisplacement();
+     std::vector<std::pair<float, std::uint32_t>> sorted; // transparent: (distance, entry)
+     const auto gather = [&](const SpatialIndex::MeshProxy& proxy, bool animated) {
+-        if (!animated && range && !near(proxy.bounds))
++        if (!animated && range && !near(grow(proxy.bounds, maxDisplacement)))
+             return;
+         const GpuInstance* inst = m_GpuScene->FindInstance(proxy.entity);
+         if (!inst)
+             return; // model released meanwhile
+         if (((inst->flags & kInstanceSkinned) != 0) != animated)
+             return;
+-        // Whole meshes were culled by the BVH; multi-part meshes (and light ranges) also per submesh.
+-        const bool perSubmesh = inst->drawCount > 1 || range;
++        // Whole meshes were culled by the BVH; multi-part meshes (and light ranges, displaced
++        // meshes) also per submesh.
++        const bool perSubmesh = inst->drawCount > 1 || range || maxDisplacement > 0.0f;
+         for (std::uint32_t d = inst->firstDraw; d < inst->firstDraw + inst->drawCount; ++d) {
+             const GpuSubmesh& sm    = m_GpuScene->DrawSubmesh(d);
+             const bool        blend = m_GpuScene->IsBlendDraw(d);
+@@ -827,14 +849,16 @@ void SceneRenderer::GatherDraws(const Frustum& frustum, const glm::vec4& sphere,
+             const Aabb localBounds = animated && skinBoundsValid
+                                          ? Aabb{glm::vec3(inst->skinnedBoundsMin), glm::vec3(inst->skinnedBoundsMax)}
+                                          : Aabb{sm.boundsMin, sm.boundsMax};
+-            const Aabb box = TransformAabb(localBounds, inst->model);
++            const float displacement = m_GpuScene->Batch(m_GpuScene->Draw(d).batch).displacement;
++            const Aabb  box          = grow(TransformAabb(localBounds, inst->model), displacement);
+             if (((!animated && perSubmesh) || (animated && skinBoundsValid)) &&
+                 (!frustum.Intersects(box) || (range && !near(box))))
+                 continue;
+             // Skinned meshes pick their LOD from the pose bounds (LOD 0 until those are known).
+             const LodChoice lod = animated && !skinBoundsValid
+                                       ? LodChoice{}
+-                                      : SelectLod(sm, localBounds.min, localBounds.max, inst->model, m_LodCamera, m_LodForced);
++                                      : SelectLod(sm, localBounds.min, localBounds.max, inst->model, displacement,
++                                                  m_LodCamera, m_LodForced);
+             const std::uint32_t e = d | (lod.lod << kVisibleLodShift);
+             if (mode == Gather::Transparent) {
+                 sorted.emplace_back(glm::distance(glm::vec3(m_LodCamera), (box.min + box.max) * 0.5f), e); // xyz: camera
+@@ -846,7 +870,8 @@ void SceneRenderer::GatherDraws(const Frustum& frustum, const glm::vec4& sphere,
+             }
+         }
+     };
+-    m_Spatial.QueryMeshes(frustum, [&](const SpatialIndex::MeshProxy& proxy) { gather(proxy, false); });
++    m_Spatial.QueryMeshes(maxDisplacement > 0.0f ? frustum.Expanded(maxDisplacement) : frustum,
++                          [&](const SpatialIndex::MeshProxy& proxy) { gather(proxy, false); });
+     // Animated bounds can exceed the imported bind-pose bounds, so keep skinned instances out of
+     // the static BVH/frustum/range tests until conservative pose bounds are available.
+     for (const SpatialIndex::MeshProxy& proxy : m_Spatial.Meshes())
+@@ -962,13 +987,10 @@ void SceneRenderer::DrawCpuCamera(VkCommandBuffer cmd, const DrawList& list, VkD
+             const GpuSubmesh& sm  = m_GpuScene->DrawSubmesh(d);
+             const std::uint32_t b = batch.cameraBucket;
+             if (b != bucket) {
+-                bool twoSided = (b & 1u) != 0, mirrored = (b & 2u) != 0;
+-                if (material != 0) {
+-                    twoSided = m_SlotPipelines[slot]->settings.twoSided;
+-                    mirrored = ((b - kCustomCameraBucketBase) & 1u) != 0;
+-                }
++                const CameraBucket decoded  = DecodeCameraBucket(b);
++                const bool         twoSided = material != 0 ? m_SlotPipelines[slot]->settings.twoSided : decoded.twoSided;
+                 vkCmdSetCullMode(cmd, twoSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
+-                vkCmdSetFrontFace(cmd, mirrored ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
++                vkCmdSetFrontFace(cmd, decoded.mirrored ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+                 bucket = b;
+             }
+             vkCmdDrawIndexed(cmd, sm.lodIndexCount[lod], 1, sm.lodFirstIndex[lod], sm.vertexOffset, i);
+@@ -1023,16 +1045,16 @@ void SceneRenderer::DrawGpuCamera(VkCommandBuffer cmd, std::uint32_t view, VkDev
+     vkCmdBindIndexBuffer(cmd, m_Renderer.Geometry().IndexBuffer(), 0, VK_INDEX_TYPE_UINT32);
+     VkPipeline bound = VK_NULL_HANDLE;
+     m_GpuCulling->Draw(cmd, view, false, [&](std::uint32_t bucket) {
+-        const Pipeline* pipeline = &StandardPipeline(pass);
+-        bool twoSided = (bucket & 1u) != 0, mirrored = (bucket & 2u) != 0;
+-        if (bucket >= kCustomCameraBucketBase) {
+-            const std::uint32_t slot = (bucket - kCustomCameraBucketBase) / 2;
+-            pipeline = MaterialPipeline(slot, pass);
++        const CameraBucket decoded  = DecodeCameraBucket(bucket);
++        const Pipeline*    pipeline = &StandardPipeline(pass);
++        bool               twoSided = decoded.twoSided;
++        if (decoded.materialSlot != ~0u) {
++            pipeline = MaterialPipeline(decoded.materialSlot, pass);
+             if (!pipeline)
+                 return false;
+-            twoSided = m_SlotPipelines[slot]->settings.twoSided;
+-            mirrored = ((bucket - kCustomCameraBucketBase) & 1u) != 0;
++            twoSided = m_SlotPipelines[decoded.materialSlot]->settings.twoSided;
+         }
++        const bool mirrored = decoded.mirrored;
+         if (pipeline->Handle() != bound) {
+             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->Handle());
+             vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
+@@ -1935,25 +1957,9 @@ std::uint32_t SceneRenderer::DecalTexture(const std::string& path, TextureKind k
+ {
+     if (path.empty())
+         return ~0u;
+-    const std::string key = std::to_string(static_cast<int>(kind)) + '|' + path;
+-    auto it = m_DecalTextures.find(key);
+-    if (it == m_DecalTextures.end())
+-        it = m_DecalTextures.emplace(key, DecalTextureEntry{.handle = m_Assets.LoadTexture(PathFromUtf8(path), kind)}).first;
+-    it->second.lastUsed = m_FrameCounter;
+-    return m_Assets.TableEntry(it->second.handle); // neutral default while loading, placeholder on failure
+-}
+-
+-void SceneRenderer::ReleaseUnusedDecalTextures()
+-{
+-    constexpr std::uint64_t kKeepFrames = 300; // keep briefly unused ones (decals culled for a moment)
+-    for (auto it = m_DecalTextures.begin(); it != m_DecalTextures.end();) {
+-        if (m_FrameCounter - it->second.lastUsed > kKeepFrames) {
+-            m_Assets.Release(it->second.handle); // the table entry is freed deferred
+-            it = m_DecalTextures.erase(it);
+-        } else {
+-            ++it;
+-        }
+-    }
++    const std::string   key    = std::to_string(static_cast<int>(kind)) + '|' + path;
++    const TextureHandle handle = m_DecalTextures.Acquire(key, [&] { return m_Assets.LoadTexture(PathFromUtf8(path), kind); });
++    return m_Assets.TableEntry(handle); // neutral default while loading, placeholder on failure
+ }
+ 
+ void SceneRenderer::CollectDecals(Scene& scene, const Frustum& frustum)
+@@ -2009,7 +2015,7 @@ void SceneRenderer::CollectDecals(Scene& scene, const Frustum& frustum)
+     for (const Candidate& c : candidates)
+         m_Decals.push_back(c.gpu);
+     m_Stats.decals = static_cast<std::uint32_t>(m_Decals.size());
+-    ReleaseUnusedDecalTextures();
++    m_DecalTextures.Tick(); // releases textures of decals gone for a while (the table entry is freed deferred)
+ }
+ 
+ void SceneRenderer::CullLights(VkCommandBuffer cmd, VkDeviceAddress frameAddress)
+diff --git a/engine/src/Renderer/TerrainRenderer.cpp b/engine/src/Renderer/TerrainRenderer.cpp
+index 0d5fd27..4909529 100644
+--- a/engine/src/Renderer/TerrainRenderer.cpp
++++ b/engine/src/Renderer/TerrainRenderer.cpp
+@@ -96,7 +96,9 @@ glm::uvec4 SampleRect(glm::vec4 rect, std::uint32_t size, bool full)
+ } // namespace
+ 
+ TerrainRenderer::TerrainRenderer(Renderer& renderer, AssetManager& assets, const Formats& formats)
+-    : m_Renderer(renderer), m_Assets(assets), m_Formats(formats)
++    : m_Renderer(renderer), m_Assets(assets), m_Formats(formats),
++      m_LayerTextures([&assets](TextureHandle h) { assets.Release(h); }, kKeepUnusedFrames),
++      m_FoliageModels([&assets](ModelHandle h) { assets.Release(h); }, kKeepUnusedFrames)
+ {
+     // One patch: kTerrainPatchQuads^2 quads, vertices from gl_VertexIndex (no vertex buffer).
+     std::vector<std::uint32_t> indices;
+@@ -120,10 +122,8 @@ TerrainRenderer::~TerrainRenderer()
+ {
+     for (auto& instance : m_Instances)
+         ReleaseTextures(*instance);
+-    for (auto& [key, layer] : m_LayerTextures)
+-        m_Assets.Release(layer.handle);
+-    for (auto& [key, model] : m_FoliageModels)
+-        m_Assets.Release(model.handle);
++    m_LayerTextures.Clear();
++    m_FoliageModels.Clear();
+     for (Pipeline* p : {&m_Prepass, &m_PrepassPicking, &m_Lighting, &m_Shadow, &m_FoliagePrepass, &m_FoliagePrepassPicking,
+                         &m_FoliageLighting, &m_FoliageShadow})
+         if (*p)
+@@ -271,10 +271,9 @@ void TerrainRenderer::CreateTextures(Instance& instance)
+     instance.minMax.assign(static_cast<std::size_t>(instance.patches) * instance.patches, glm::vec2(0.0f));
+ }
+ 
+-void TerrainRenderer::Upload(VkCommandBuffer cmd, Texture& texture, std::uint32_t texelBytes, std::uint32_t width,
+-                             const void* rows, std::uint32_t rowPitch, glm::uvec4 rect)
++void TerrainRenderer::Upload(VkCommandBuffer cmd, Texture& texture, std::uint32_t texelBytes, const void* rows,
++                             std::uint32_t rowPitch, glm::uvec4 rect)
+ {
+-    (void)width;
+     const std::uint32_t w = rect.z - rect.x, h = rect.w - rect.y;
+     if (w == 0 || h == 0)
+         return;
+@@ -285,8 +284,7 @@ void TerrainRenderer::Upload(VkCommandBuffer cmd, Texture& texture, std::uint32_
+     auto*       dst = static_cast<std::uint8_t*>(staging.Mapped());
+     const auto* src = static_cast<const std::uint8_t*>(rows);
+     for (std::uint32_t y = 0; y < h; ++y)
+-        std::memcpy(dst + static_cast<std::size_t>(y) * w * texelBytes,
+-                    src + static_cast<std::size_t>(rect.y + y) * rowPitch + static_cast<std::size_t>(rect.x) * texelBytes,
++        std::memcpy(dst + static_cast<std::size_t>(y) * w * texelBytes, src + static_cast<std::size_t>(y) * rowPitch,
+                     static_cast<std::size_t>(w) * texelBytes);
+     staging.Flush(0, staging.Size());
+ 
+@@ -392,12 +390,9 @@ std::uint32_t TerrainRenderer::LayerTextureEntry(const std::string& path, Textur
+ {
+     if (path.empty())
+         return ~0u;
+-    const std::string key = std::to_string(static_cast<int>(kind)) + '|' + path;
+-    auto it = m_LayerTextures.find(key);
+-    if (it == m_LayerTextures.end())
+-        it = m_LayerTextures.emplace(key, LayerTexture{.handle = m_Assets.LoadTexture(PathFromUtf8(path), kind)}).first;
+-    it->second.lastUsed = m_Frame;
+-    return m_Assets.TableEntry(it->second.handle);
++    const std::string   key    = std::to_string(static_cast<int>(kind)) + '|' + path;
++    const TextureHandle handle = m_LayerTextures.Acquire(key, [&] { return m_Assets.LoadTexture(PathFromUtf8(path), kind); });
++    return m_Assets.TableEntry(handle);
+ }
+ 
+ void TerrainRenderer::Sync(VkCommandBuffer cmd, Instance& instance)
+@@ -419,27 +414,32 @@ void TerrainRenderer::Sync(VkCommandBuffer cmd, Instance& instance)
+     MarkFoliageDirty(instance, changes);
+     if (changes.kinds & (TerrainChangeHeights | TerrainChangeSettings)) {
+         const glm::uvec4 rect = SampleRect(changes.rect, data.resolution, changes.full);
+-        Upload(cmd, instance.height, 2, data.resolution, data.heights.data(), data.resolution * 2, rect);
++        Upload(cmd, instance.height, 2, &data.heights[static_cast<std::size_t>(rect.y) * data.resolution + rect.x],
++               data.resolution * 2, rect);
+         UpdateMinMax(instance, rect);
+     }
+     if (changes.kinds & (TerrainChangeHoles | TerrainChangeSettings))
+         if (instance.holes.image) {
+             const glm::uvec4 rect = SampleRect(changes.rect, data.resolution, changes.full);
+-            Upload(cmd, instance.holes, 1, data.resolution, data.holes.data(), data.resolution, rect);
++            Upload(cmd, instance.holes, 1, &data.holes[static_cast<std::size_t>(rect.y) * data.resolution + rect.x],
++                   data.resolution, rect);
+         }
+     if (changes.kinds & (TerrainChangeSplat | TerrainChangeSettings)) {
+-        // Interleaved 8 weights per texel -> two RGBA8 maps (only the rectangle is converted).
+-        const std::uint32_t  n    = data.splatResolution;
+-        const glm::uvec4     rect = SampleRect(changes.rect, n, changes.full);
+-        std::vector<std::uint8_t> a(static_cast<std::size_t>(n) * n * 4), b(a.size());
++        // Interleaved 8 weights per texel -> two RGBA8 maps; only the changed rectangle is
++        // converted and uploaded (rectangle-sized buffers: a brush stroke on a large map stays cheap).
++        const std::uint32_t n    = data.splatResolution;
++        const glm::uvec4    rect = SampleRect(changes.rect, n, changes.full);
++        const std::uint32_t w    = rect.z - rect.x;
++        std::vector<std::uint8_t> a(static_cast<std::size_t>(w) * (rect.w - rect.y) * 4), b(a.size());
+         for (std::uint32_t y = rect.y; y < rect.w; ++y)
+             for (std::uint32_t x = rect.x; x < rect.z; ++x) {
+                 const std::size_t i = static_cast<std::size_t>(y) * n + x;
+-                std::memcpy(&a[i * 4], &data.splat[i * kMaxTerrainLayers], 4);
+-                std::memcpy(&b[i * 4], &data.splat[i * kMaxTerrainLayers + 4], 4);
++                const std::size_t o = (static_cast<std::size_t>(y - rect.y) * w + (x - rect.x)) * 4;
++                std::memcpy(&a[o], &data.splat[i * kMaxTerrainLayers], 4);
++                std::memcpy(&b[o], &data.splat[i * kMaxTerrainLayers + 4], 4);
+             }
+-        Upload(cmd, instance.splat0, 4, n, a.data(), n * 4, rect);
+-        Upload(cmd, instance.splat1, 4, n, b.data(), n * 4, rect);
++        Upload(cmd, instance.splat0, 4, a.data(), w * 4, rect);
++        Upload(cmd, instance.splat1, 4, b.data(), w * 4, rect);
+     }
+ }
+ 
+@@ -554,24 +554,9 @@ void TerrainRenderer::Prepare(VkCommandBuffer cmd, Scene& scene, const glm::vec3
+         std::memcpy(buffer.Mapped(), m_FoliageScratch.data(), bytes);
+         buffer.Flush(0, bytes);
+     }
+-    // Foliage meshes no longer used.
+-    for (auto it = m_FoliageModels.begin(); it != m_FoliageModels.end();) {
+-        if (m_Frame - it->second.lastUsed > 300) {
+-            m_Assets.Release(it->second.handle);
+-            it = m_FoliageModels.erase(it);
+-        } else {
+-            ++it;
+-        }
+-    }
+-    // Layer textures unused for a while (layers removed / terrain gone).
+-    for (auto it = m_LayerTextures.begin(); it != m_LayerTextures.end();) {
+-        if (m_Frame - it->second.lastUsed > 300) {
+-            m_Assets.Release(it->second.handle);
+-            it = m_LayerTextures.erase(it);
+-        } else {
+-            ++it;
+-        }
+-    }
++    // Foliage meshes and layer textures unused for a while (layers removed / terrain gone).
++    m_FoliageModels.Tick();
++    m_LayerTextures.Tick();
+ }
+ 
+ void TerrainRenderer::Draw(VkCommandBuffer cmd, VkDeviceAddress frameAddress, const Instance& instance, VkDeviceAddress nodes,
+@@ -702,11 +687,7 @@ ModelHandle TerrainRenderer::FoliageMesh(const std::string& path)
+ {
+     if (path.empty())
+         return {};
+-    auto it = m_FoliageModels.find(path);
+-    if (it == m_FoliageModels.end())
+-        it = m_FoliageModels.emplace(path, FoliageModel{.handle = m_Assets.LoadModel(PathFromUtf8(path))}).first;
+-    it->second.lastUsed = m_Frame;
+-    return it->second.handle;
++    return m_FoliageModels.Acquire(path, [&] { return m_Assets.LoadModel(PathFromUtf8(path)); });
+ }
+ 
+ void TerrainRenderer::PrepareFoliage(Instance& instance, const glm::vec3& camera, const Frustum& cameraFrustum,
+diff --git a/engine/src/Renderer/TerrainRenderer.h b/engine/src/Renderer/TerrainRenderer.h
+index 50f4110..e54282e 100644
+--- a/engine/src/Renderer/TerrainRenderer.h
++++ b/engine/src/Renderer/TerrainRenderer.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "Engine/Assets/AssetHandle.h"
++#include "Engine/Assets/AssetLeaseCache.h"
+ #include "Engine/Assets/Texture.h"
+ #include "Engine/ECS/Entity.h"
+ #include "Engine/Renderer/Renderer.h"
+@@ -165,20 +166,13 @@ private:
+         float                        foliageDensity = 1.0f, foliageDistance = 1.0f;
+         std::vector<FoliageState>    foliage;
+     };
+-    struct LayerTexture {
+-        TextureHandle handle;
+-        std::uint64_t lastUsed = 0;
+-    };
+-    struct FoliageModel {
+-        ModelHandle   handle;
+-        std::uint64_t lastUsed = 0;
+-    };
+ 
+     void Sync(VkCommandBuffer cmd, Instance& instance);
+     void CreateTextures(Instance& instance);
+     void ReleaseTextures(Instance& instance);
+-    void Upload(VkCommandBuffer cmd, Texture& texture, std::uint32_t texelBytes, std::uint32_t width,
+-                const void* rows, std::uint32_t rowPitch, glm::uvec4 rect);
++    // `rows` points at texel (rect.x, rect.y) of the source; rows are `rowPitch` bytes apart.
++    void Upload(VkCommandBuffer cmd, Texture& texture, std::uint32_t texelBytes, const void* rows,
++                std::uint32_t rowPitch, glm::uvec4 rect);
+     void UpdateMinMax(Instance& instance, glm::uvec4 heightRect);
+     [[nodiscard]] glm::vec2 NodeMinMax(const Instance& instance, glm::uvec2 firstPatch, std::uint32_t patches) const;
+     void Select(const Instance& instance, const glm::vec3& camera, const Frustum& frustum, std::vector<GpuTerrainNode>& out) const;
+@@ -203,8 +197,9 @@ private:
+     Buffer        m_Indices;
+     std::uint32_t m_IndexCount = 0;
+     std::vector<std::unique_ptr<Instance>>        m_Instances;
+-    std::unordered_map<std::string, LayerTexture> m_LayerTextures;
+-    std::unordered_map<std::string, FoliageModel> m_FoliageModels;
++    static constexpr std::uint64_t kKeepUnusedFrames = 300;
++    AssetLeaseCache<TextureHandle>                m_LayerTextures; // kind + '|' + path
++    AssetLeaseCache<ModelHandle>                  m_FoliageModels; // path
+     std::array<Buffer, kFramesInFlight>           m_FoliageBuffers; // instances of all views, per frame slot
+     std::vector<GpuFoliageInstance>               m_FoliageScratch;
+     std::uint32_t                                 m_FrameIndex = 0;
+diff --git a/engine/src/Renderer/Vulkan/Upload.cpp b/engine/src/Renderer/Vulkan/Upload.cpp
+index 51d04ed..0f58168 100644
+--- a/engine/src/Renderer/Vulkan/Upload.cpp
++++ b/engine/src/Renderer/Vulkan/Upload.cpp
+@@ -61,6 +61,15 @@ void BeginOneTimeCommands(VkCommandBuffer cmd)
+     VK_CHECK(vkBeginCommandBuffer(cmd, &begin));
+ }
+ 
++// Failure injection (tests): true if a pending injected failure was taken.
++bool TakeInjectedFailure(std::atomic<std::uint32_t>& pending)
++{
++    std::uint32_t n = pending.load(std::memory_order_relaxed);
++    while (n > 0 && !pending.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) {
++    }
++    return n > 0;
++}
++
+ void PipelineBarriers(VkCommandBuffer cmd, const std::vector<VkBufferMemoryBarrier2>& buffers,
+                       const std::vector<VkImageMemoryBarrier2>& images)
+ {
+@@ -216,51 +225,83 @@ UploadTicket UploadQueue::Record(std::span<const std::byte> data, const PendingA
+     }
+ 
+     // 2) Unlocked: copy into the ring or into an own staging buffer (large uploads, full ring),
+-    //    so workers do not serialize on big textures.
++    //    so workers do not serialize on big textures. Nothing is recorded yet: a failure only
++    //    gives the reservation back (other uploads of the batch stay valid).
+     Buffer staging;
+     try {
+         if (ringOffset) {
+             std::memcpy(static_cast<std::byte*>(m_Ring.Mapped()) + *ringOffset, data.data(), data.size());
+             m_Ring.Flush(*ringOffset, data.size());
+         } else {
++            if (TakeInjectedFailure(m_InjectStagingFailures))
++                throw std::runtime_error("UploadQueue: injected staging allocation failure");
+             staging = Buffer(m_Ctx, {.size = data.size(), .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                      .memory = MemoryUsage::Upload, .debugName = "staging"});
+             staging.Write(data.data(), data.size());
+         }
+     } catch (...) {
+         std::scoped_lock lock{m_Mutex};
+-        batch->failed = true;
+-        if (--batch->pendingWrites == 0)
+-            m_WritesDone.notify_all();
++        ReleaseReservationLocked(*batch, data.size()); // a used ring range is freed with the batch
+         throw;
+     }
+ 
+     // 3) Under the lock again: record the copy (the command buffer is shared by the batch).
+     std::scoped_lock lock{m_Mutex};
+-    if (batch->failed) {
+-        if (--batch->pendingWrites == 0)
+-            m_WritesDone.notify_all();
+-        throw std::runtime_error("UploadQueue batch was poisoned by another failed upload");
++    try {
++        if (batch->failed)
++            throw std::runtime_error("UploadQueue batch was poisoned by another failed upload");
++        // Everything that can fail before the copy is recorded: afterwards nothing may throw.
++        batch->acquires.reserve(batch->acquires.size() + 1);
++        if (!ringOffset)
++            batch->staging.reserve(batch->staging.size() + 1);
++    } catch (...) {
++        ReleaseReservationLocked(*batch, data.size());
++        throw;
+     }
+     try {
++        if (TakeInjectedFailure(m_InjectRecordFailures))
++            throw std::runtime_error("UploadQueue: injected recording failure");
+         record(batch->cmd, ringOffset ? m_Ring.Handle() : staging.Handle(), ringOffset.value_or(0));
+-        if (!ringOffset) {
+-            batch->staging.push_back(std::move(staging));
+-            ++m_Stats.dedicatedStaging;
+-        }
+-        batch->acquires.push_back(acquire);
+-        m_Stats.totalBytes += data.size();
+-        if (--batch->pendingWrites == 0)
+-            m_WritesDone.notify_all();
+     } catch (...) {
++        // The command buffer may hold part of this copy: the batch is never submitted, and the
++        // tickets other uploads already got for it must never read as ready.
+         batch->failed = true;
++        m_DiscardedValues.push_back(batch->value);
++        m_AnyDiscarded.store(true, std::memory_order_release);
+         if (--batch->pendingWrites == 0)
+             m_WritesDone.notify_all();
+         throw;
+     }
++    if (!ringOffset) {
++        batch->staging.push_back(std::move(staging)); // capacity reserved: no throw
++        ++m_Stats.dedicatedStaging;
++    }
++    batch->acquires.push_back(acquire);
++    m_Stats.totalBytes += data.size();
++    if (--batch->pendingWrites == 0)
++        m_WritesDone.notify_all();
+     return batch->value;
+ }
+ 
++void UploadQueue::ReleaseReservationLocked(Batch& batch, VkDeviceSize bytes)
++{
++    batch.bytes -= bytes;
++    if (--batch.pendingWrites == 0)
++        m_WritesDone.notify_all();
++}
++
++bool UploadQueue::IsDiscarded(UploadTicket ticket) const
++{
++    std::scoped_lock lock{m_Mutex};
++    return std::ranges::find(m_DiscardedValues, ticket) != m_DiscardedValues.end();
++}
++
++void UploadQueue::InjectFailuresForTesting(std::uint32_t stagingAllocations, std::uint32_t recordings)
++{
++    m_InjectStagingFailures.store(stagingAllocations, std::memory_order_relaxed);
++    m_InjectRecordFailures.store(recordings, std::memory_order_relaxed);
++}
++
+ Buffer UploadQueue::CreateBuffer(std::span<const std::byte> data, VkBufferUsageFlags usage, UploadTicket& ticket,
+                                  const char* debugName)
+ {
+@@ -345,9 +386,16 @@ Image UploadQueue::CreateTexture(VkFormat format, std::uint32_t width, std::uint
+                              .usage     = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                              .mipLevels = levels,
+                              .debugName = debugName});
+-    const VkImage      dst = image.Handle();
+-    const UploadTicket t   = Record(data, {.image = dst, .extent = {width, height}, .mipLevels = levels, .uploadedMips = levels},
+-                                    [&](VkCommandBuffer cmd, VkBuffer src, VkDeviceSize offset) {
++    const VkImage dst = image.Handle();
++    // Allocated up front: recording must not throw halfway (see Record).
++    std::vector<VkBufferImageCopy> regions(levels);
++    for (std::uint32_t i = 0; i < levels; ++i) {
++        regions[i].bufferOffset     = mips[i].offset;
++        regions[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
++        regions[i].imageExtent      = {mips[i].width, mips[i].height, 1};
++    }
++    const UploadTicket t = Record(data, {.image = dst, .extent = {width, height}, .mipLevels = levels, .uploadedMips = levels},
++                                  [&](VkCommandBuffer cmd, VkBuffer src, VkDeviceSize offset) {
+         CmdImageBarrier(cmd, {.image     = dst,
+                               .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                               .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+@@ -355,12 +403,8 @@ Image UploadQueue::CreateTexture(VkFormat format, std::uint32_t width, std::uint
+                               .dstAccess = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                               .baseMip   = 0,
+                               .mipCount  = levels});
+-        std::vector<VkBufferImageCopy> regions(levels);
+-        for (std::uint32_t i = 0; i < levels; ++i) {
+-            regions[i].bufferOffset     = offset + mips[i].offset;
+-            regions[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
+-            regions[i].imageExtent      = {mips[i].width, mips[i].height, 1};
+-        }
++        for (VkBufferImageCopy& region : regions)
++            region.bufferOffset += offset;
+         vkCmdCopyBufferToImage(cmd, src, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
+     });
+     ticket = std::max(ticket, t);
+diff --git a/engine/src/Scene/Frustum.cpp b/engine/src/Scene/Frustum.cpp
+index 3680f66..fb20273 100644
+--- a/engine/src/Scene/Frustum.cpp
++++ b/engine/src/Scene/Frustum.cpp
+@@ -31,6 +31,15 @@ Frustum Frustum::FromViewProjection(const glm::mat4& vp, bool clipNear)
+     return f;
+ }
+ 
++Frustum Frustum::Expanded(float distance) const
++{
++    Frustum f = *this;
++    if (distance > 0.0f) // planes are not normalized: the offset scales with the normal's length
++        for (glm::vec4& p : f.m_Planes)
++            p.w += distance * glm::length(glm::vec3(p));
++    return f;
++}
++
+ bool Frustum::Intersects(const Aabb& box) const
+ {
+     const glm::vec3 center  = (box.min + box.max) * 0.5f;
+diff --git a/engine/src/UI/UiLayout.cpp b/engine/src/UI/UiLayout.cpp
+index 966ba8f..ecd13ed 100644
+--- a/engine/src/UI/UiLayout.cpp
++++ b/engine/src/UI/UiLayout.cpp
+@@ -52,8 +52,6 @@ std::vector<UiLayoutItem> BuildUiLayout(const Scene& scene, Entity canvasEntity,
+                 continue;
+             const UiWidget* widget = registry.TryGet<UiWidget>(child);
+             UiRect rect = parentRect;
+-            float childScaleX = parentScaleX;
+-            float childScaleY = parentScaleY;
+             if (widget) {
+                 if (!widget->visible)
+                     continue;
+@@ -82,7 +80,7 @@ std::vector<UiLayoutItem> BuildUiLayout(const Scene& scene, Entity canvasEntity,
+                 result.push_back({.entity = child, .type = widget->type, .rect = rect,
+                                   .scale = {parentScaleX, parentScaleY}, .order = order++});
+             }
+-            visit(child, rect, childScaleX, childScaleY);
++            visit(child, rect, parentScaleX, parentScaleY);
+         }
+     };
+     visit(canvasEntity, root, scaleX, scaleY);

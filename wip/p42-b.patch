@@ -1,0 +1,2278 @@
+diff --git a/engine/include/Engine/Assets/Model.h b/engine/include/Engine/Assets/Model.h
+index bedc8f0..b140e5a 100644
+--- a/engine/include/Engine/Assets/Model.h
++++ b/engine/include/Engine/Assets/Model.h
+@@ -14,9 +14,11 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <filesystem>
++#include <functional>
+ #include <optional>
+ #include <span>
+ #include <string>
++#include <unordered_map>
+ #include <vector>
+ 
+ namespace Engine {
+@@ -290,4 +292,17 @@ std::size_t RefreshModelInstances(Scene& scene, ModelHandle handle, const Model&
+ // instances, undo, duplicates) or re-parented carry a null or stale handle there.
+ [[nodiscard]] Entity FindModelInstanceRoot(const Registry& registry, Entity node);
+ 
++// Node entities of every model instance, indexed by Model::nodes index. Built from ModelNodeRef
++// with bounds checks: a reference whose node index is outside its instance model's node list
++// (hand-edited scene, model reloaded with fewer nodes) is skipped, so a bogus index never sizes a
++// vector. Instances whose model `resolveModel` cannot resolve, and roots `acceptRoot` rejects
++// (when given), are left out. Each per-root vector has exactly the model's node count.
++struct ModelNodeEntities {
++    std::unordered_map<Entity, std::vector<Entity>> byRoot; // instance root -> entity per node index
++    std::unordered_map<Entity, Entity>              rootOf; // node entity -> its instance root
++};
++[[nodiscard]] ModelNodeEntities CollectModelNodeEntities(const Registry& registry,
++                                                         const std::function<const Model*(ModelHandle)>& resolveModel,
++                                                         const std::function<bool(Entity root)>& acceptRoot = {});
++
+ } // namespace Engine
+diff --git a/engine/include/Engine/Scene/LevelStreaming.h b/engine/include/Engine/Scene/LevelStreaming.h
+index a9ab378..ff99455 100644
+--- a/engine/include/Engine/Scene/LevelStreaming.h
++++ b/engine/include/Engine/Scene/LevelStreaming.h
+@@ -99,7 +99,9 @@ public:
+     // Evaluates the volumes (sources: StreamingSource entities, else `fallbackSource`), advances
+     // preparations, creates ready levels and destroys unwanted ones.
+     void Update(Scene& scene, std::optional<glm::vec3> fallbackSource = std::nullopt);
+-    void UnloadAll(Scene& scene); // now (unload hook, models released); requests dropped
++    // Now (unload hook, models released); requests dropped. Levels requested from the unload hook
++    // itself (EndPlay calling Load Stream Level) stay requested and load with the next Update.
++    void UnloadAll(Scene& scene);
+     void Reset();                 // the scene was cleared: forget every level, release its models
+ 
+     [[nodiscard]] LevelState                     State(const std::filesystem::path& level) const;
+diff --git a/engine/include/Engine/Scene/SceneSerializer.h b/engine/include/Engine/Scene/SceneSerializer.h
+index 8099c48..b16e24b 100644
+--- a/engine/include/Engine/Scene/SceneSerializer.h
++++ b/engine/include/Engine/Scene/SceneSerializer.h
+@@ -16,6 +16,7 @@ class FlyCamera;
+ class Scene;
+ struct PhysicsSettings;
+ class SceneRenderer;
++struct ShadowSettings;
+ 
+ // Scene files (JSON, "version": 1): entities in parent-before-child order with their UUIDs,
+ // Name / Transform / MeshRenderer / Light, optionally the renderer settings and the camera.
+@@ -95,5 +96,7 @@ bool ApplyEntityStateDiff(Scene& scene, Entity target, const std::string& before
+ void                      ApplyRendererSettingsText(SceneRenderer& renderer, const std::string& text);
+ [[nodiscard]] std::string PhysicsSettingsText(const PhysicsSettings& settings);
+ void                      ApplyPhysicsSettingsText(PhysicsSettings& settings, const std::string& text);
++// The renderer's "shadows" object as scene files store it (resolution clamped to 256..8192).
++void                      ApplyShadowSettingsText(ShadowSettings& settings, const std::string& text);
+ 
+ } // namespace Engine
+diff --git a/engine/src/Animation/AnimGraphPlayer.cpp b/engine/src/Animation/AnimGraphPlayer.cpp
+index f5ca8ae..ac8781e 100644
+--- a/engine/src/Animation/AnimGraphPlayer.cpp
++++ b/engine/src/Animation/AnimGraphPlayer.cpp
+@@ -199,7 +199,7 @@ void AnimGraphPlayer::Bind(std::shared_ptr<const AnimGraph> graph, const Model*
+             inside[static_cast<std::size_t>(bone)] = 1;
+             for (std::size_t i = static_cast<std::size_t>(bone) + 1; m.includeChildren && i < nodes; ++i) {
+                 const int parent = m_Model->nodes[i].parent;
+-                if (parent >= 0 && inside[static_cast<std::size_t>(parent)])
++                if (parent >= 0 && static_cast<std::size_t>(parent) < i && inside[static_cast<std::size_t>(parent)])
+                     inside[i] = 1;
+             }
+             for (std::size_t i = 0; i < nodes; ++i)
+diff --git a/engine/src/Animation/AnimationSystem.cpp b/engine/src/Animation/AnimationSystem.cpp
+index e98a474..f813594 100644
+--- a/engine/src/Animation/AnimationSystem.cpp
++++ b/engine/src/Animation/AnimationSystem.cpp
+@@ -370,15 +370,10 @@ void AnimationSystem::Impl::Update(Scene& scene, float dt, bool fireActions)
+         if (collected)
+             return;
+         collected = true;
+-        registry.ViewOf<ModelNodeRef>().Each([&](Entity entity, ModelNodeRef& reference) {
+-            const Entity root = FindModelInstanceRoot(registry, entity);
+-            if (root == NullEntity || !instances.contains(root))
+-                return;
+-            auto& nodes = nodeEntities[root];
+-            if (nodes.size() <= reference.node)
+-                nodes.resize(static_cast<std::size_t>(reference.node) + 1, NullEntity);
+-            nodes[reference.node] = entity;
+-        });
++        nodeEntities = CollectModelNodeEntities(
++                           registry, [this](ModelHandle handle) { return ResolveModel(handle); },
++                           [this](Entity root) { return instances.contains(root); })
++                           .byRoot;
+     };
+ 
+     for (auto& [entity, inst] : instances)
+diff --git a/engine/src/Assets/Animation.cpp b/engine/src/Assets/Animation.cpp
+index e71d82d..3b06d18 100644
+--- a/engine/src/Assets/Animation.cpp
++++ b/engine/src/Assets/Animation.cpp
+@@ -257,16 +257,13 @@ void UpdateAnimations(Scene& scene, AssetManager& assets, float deltaSeconds)
+ {
+     Registry& registry = scene.GetRegistry();
+     const float dt = std::isfinite(deltaSeconds) ? std::max(deltaSeconds, 0.0f) : 0.0f;
+-    std::unordered_map<Entity, std::vector<Entity>> nodeEntitiesByRoot;
++    ModelNodeEntities nodeMap =
++        CollectModelNodeEntities(registry, [&](ModelHandle handle) { return assets.Get(handle); });
+     registry.ViewOf<ModelNodeRef>().Each([&](Entity entity, ModelNodeRef& reference) {
+-        reference.instanceRoot = FindModelInstanceRoot(registry, entity); // refresh the hint
+-        if (reference.instanceRoot == NullEntity)
+-            return;
+-        auto& nodes = nodeEntitiesByRoot[reference.instanceRoot];
+-        if (nodes.size() <= reference.node)
+-            nodes.resize(static_cast<std::size_t>(reference.node) + 1, NullEntity);
+-        nodes[reference.node] = entity;
++        const auto owner = nodeMap.rootOf.find(entity); // refresh the hint
++        reference.instanceRoot = owner != nodeMap.rootOf.end() ? owner->second : FindModelInstanceRoot(registry, entity);
+     });
++    auto& nodeEntitiesByRoot = nodeMap.byRoot;
+ 
+     registry.ViewOf<Animator, ModelInstance>().Each([&](Entity root, Animator& animator, ModelInstance& instance) {
+         if (const auto* ragdoll = registry.TryGet<Ragdoll>(root); ragdoll && ragdoll->simulate)
+diff --git a/engine/src/Assets/ContentCooker.cpp b/engine/src/Assets/ContentCooker.cpp
+index 1c78c61..834adac 100644
+--- a/engine/src/Assets/ContentCooker.cpp
++++ b/engine/src/Assets/ContentCooker.cpp
+@@ -5,6 +5,7 @@
+ #include "Engine/Animation/AnimGraph.h"
+ #include "Engine/Particles/ParticleEffect.h"
+ #include "Engine/Assets/GltfLoader.h"
++#include "Engine/Core/BinaryReader.h"
+ #include "Engine/Core/FileSystem.h"
+ #include "Engine/Core/Log.h"
+ #include "Engine/Core/Platform.h"
+@@ -90,6 +91,7 @@ public:
+     }
+ };
+ 
++// Throwing wrapper over the shared bounds-safe BinaryReader.
+ class Reader {
+ public:
+     explicit Reader(std::span<const std::byte> bytes) : m_In(bytes) {}
+@@ -97,11 +99,9 @@ public:
+     template <class T>
+     T Pod()
+     {
+-        static_assert(std::is_trivially_copyable_v<T>);
+-        Need(sizeof(T));
+         T value;
+-        std::memcpy(&value, m_In.data() + m_At, sizeof(T));
+-        m_At += sizeof(T);
++        if (!m_In.Read(value))
++            throw std::runtime_error("cooked model: truncated");
+         return value;
+     }
+     std::uint8_t  U8() { return Pod<std::uint8_t>(); }
+@@ -113,25 +113,29 @@ public:
+     std::size_t   Count(std::size_t elementSize)
+     {
+         const std::uint64_t n = U64();
+-        if (elementSize > 0 && n > (m_In.size() - m_At) / elementSize)
++        if (elementSize > 0 && n > m_In.Remaining() / elementSize)
+             throw std::runtime_error("cooked model: bad element count");
+         return static_cast<std::size_t>(n);
+     }
+     std::string String()
+     {
+-        const std::size_t n = Count(1);
+-        std::string       s(reinterpret_cast<const char*>(m_In.data() + m_At), n);
+-        m_At += n;
+-        return s;
++        const std::size_t          n = Count(1);
++        std::span<const std::byte> bytes;
++        if (!m_In.Bytes(n, bytes))
++            throw std::runtime_error("cooked model: truncated");
++        return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+     }
+     template <class T>
+     std::vector<T> Array()
+     {
+-        const std::size_t n = Count(sizeof(T));
+-        std::vector<T>    values(n);
++        static_assert(std::is_trivially_copyable_v<T>);
++        const std::size_t          n = Count(sizeof(T)); // n * sizeof(T) <= remaining: no overflow
++        std::span<const std::byte> bytes;
++        if (!m_In.Bytes(n * sizeof(T), bytes))
++            throw std::runtime_error("cooked model: truncated");
++        std::vector<T> values(n);
+         if (n > 0) // memcpy from / to null is undefined even for 0 bytes
+-            std::memcpy(values.data(), m_In.data() + m_At, n * sizeof(T));
+-        m_At += n * sizeof(T);
++            std::memcpy(values.data(), bytes.data(), bytes.size());
+         return values;
+     }
+     Engine::Transform Transform()
+@@ -142,16 +146,10 @@ public:
+         t.scale    = Pod<glm::vec3>();
+         return t;
+     }
+-    [[nodiscard]] bool AtEnd() const { return m_At == m_In.size(); }
++    [[nodiscard]] bool AtEnd() const { return m_In.AtEnd(); }
+ 
+ private:
+-    void Need(std::size_t n) const
+-    {
+-        if (n > m_In.size() - m_At)
+-            throw std::runtime_error("cooked model: truncated");
+-    }
+-    std::span<const std::byte> m_In;
+-    std::size_t                m_At = 0;
++    BinaryReader m_In;
+ };
+ 
+ // Layouts written as raw arrays must not contain padding (uninitialized bytes would make the
+@@ -222,6 +220,39 @@ void ValidateGeometry(const ModelData& d)
+         }
+ }
+ 
++// Cooked models also skip the loader's node bookkeeping: every node, skin and track index must
++// address an existing element, and parents must precede their children (as the glTF loader writes
++// them), because instancing, skinning and animation index with these values directly.
++void ValidateStructure(const ModelData& d)
++{
++    const auto inRange = [](std::int32_t index, std::size_t count) {
++        return index >= -1 && (index < 0 || static_cast<std::size_t>(index) < count);
++    };
++    for (std::size_t i = 0; i < d.nodes.size(); ++i) {
++        const ModelNode& n = d.nodes[i];
++        if (!inRange(n.parent, i))
++            throw std::runtime_error("cooked model: node parent out of range");
++        if (!inRange(n.mesh, d.meshes.size()))
++            throw std::runtime_error("cooked model: node mesh out of range");
++        if (!inRange(n.skin, d.skins.size()))
++            throw std::runtime_error("cooked model: node skin out of range");
++        if (n.light && static_cast<std::uint8_t>(n.light->type) > static_cast<std::uint8_t>(LightType::Spot))
++            throw std::runtime_error("cooked model: invalid light type");
++    }
++    for (const Skin& skin : d.skins) {
++        if (!inRange(skin.skeletonRoot, d.nodes.size()))
++            throw std::runtime_error("cooked model: skeleton root out of range");
++        for (const SkinJoint& joint : skin.joints)
++            if (joint.node < 0 || static_cast<std::size_t>(joint.node) >= d.nodes.size())
++                throw std::runtime_error("cooked model: skin joint out of range");
++    }
++    for (const AnimationClip& clip : d.animations)
++        for (const AnimationTrack& track : clip.tracks)
++            if (track.node >= d.nodes.size() || static_cast<std::uint8_t>(track.path) > static_cast<std::uint8_t>(AnimationPath::Weights) ||
++                static_cast<std::uint8_t>(track.interpolation) > static_cast<std::uint8_t>(AnimationInterpolation::CubicSpline))
++                throw std::runtime_error("cooked model: invalid animation track");
++}
++
+ Light ReadLight(Reader& r)
+ {
+     Light l;
+@@ -431,6 +462,7 @@ ModelData DeserializeModelData(std::span<const std::byte> bytes, const fs::path&
+     if (!r.AtEnd())
+         throw std::runtime_error("cooked model: trailing data");
+     ValidateGeometry(d);
++    ValidateStructure(d);
+     d.optimized = true;
+     return d;
+ }
+diff --git a/engine/src/Assets/Model.cpp b/engine/src/Assets/Model.cpp
+index 9299ae2..9f443bc 100644
+--- a/engine/src/Assets/Model.cpp
++++ b/engine/src/Assets/Model.cpp
+@@ -231,7 +231,8 @@ Entity InstantiateModel(Scene& scene, ModelHandle handle, const Model& model, En
+ 
+     for (std::size_t i = 0; i < model.nodes.size(); ++i) {
+         const ModelNode& node       = model.nodes[i];
+-        const Entity     nodeParent = node.parent >= 0 ? entities[static_cast<std::size_t>(node.parent)] : root;
++        const Entity     nodeParent = node.parent >= 0 && static_cast<std::size_t>(node.parent) < i
++                                          ? entities[static_cast<std::size_t>(node.parent)] : root;
+         const Entity     e          = scene.CreateEntity(node.name, nodeParent);
+         scene.SetTransform(e, node.local);
+         registry.Emplace<ModelNodeRef>(e, ModelNodeRef{.node = static_cast<std::uint32_t>(i), .instanceRoot = root});
+@@ -255,6 +256,32 @@ Entity FindModelInstanceRoot(const Registry& registry, Entity node)
+     return NullEntity;
+ }
+ 
++ModelNodeEntities CollectModelNodeEntities(const Registry& registry,
++                                           const std::function<const Model*(ModelHandle)>& resolveModel,
++                                           const std::function<bool(Entity root)>& acceptRoot)
++{
++    ModelNodeEntities result;
++    std::unordered_map<Entity, std::size_t> nodeCounts; // root -> node count (0: unresolved/rejected)
++    registry.ViewOf<ModelNodeRef>().Each([&](Entity entity, const ModelNodeRef& reference) {
++        const Entity root = FindModelInstanceRoot(registry, entity);
++        if (root == NullEntity)
++            return;
++        auto [count, inserted] = nodeCounts.try_emplace(root, std::size_t{0});
++        if (inserted && (!acceptRoot || acceptRoot(root))) {
++            const Model* model = resolveModel ? resolveModel(registry.Get<ModelInstance>(root).model) : nullptr;
++            count->second = model ? model->nodes.size() : 0;
++        }
++        if (reference.node >= count->second)
++            return; // unresolved model, rejected root or an index outside the model's nodes
++        result.rootOf.emplace(entity, root);
++        auto& nodes = result.byRoot[root];
++        if (nodes.empty())
++            nodes.assign(count->second, NullEntity);
++        nodes[reference.node] = entity;
++    });
++    return result;
++}
++
+ std::size_t RefreshModelInstances(Scene& scene, ModelHandle handle, const Model& model)
+ {
+     Registry&           registry = scene.GetRegistry();
+@@ -302,7 +329,8 @@ std::size_t RefreshModelInstances(Scene& scene, ModelHandle handle, const Model&
+ 
+         for (std::size_t i = 0; i < model.nodes.size(); ++i) { // parents first
+             const ModelNode& node   = model.nodes[i];
+-            const Entity     parent = node.parent >= 0 ? byNode[static_cast<std::size_t>(node.parent)] : root;
++            const Entity     parent = node.parent >= 0 && static_cast<std::size_t>(node.parent) < i
++                                          ? byNode[static_cast<std::size_t>(node.parent)] : root;
+             Entity&          e      = byNode[i];
+             if (e == NullEntity) {
+                 e = scene.CreateEntity(node.name, parent);
+diff --git a/engine/src/Audio/AudioEngine.cpp b/engine/src/Audio/AudioEngine.cpp
+index f940a22..4621912 100644
+--- a/engine/src/Audio/AudioEngine.cpp
++++ b/engine/src/Audio/AudioEngine.cpp
+@@ -4,7 +4,7 @@
+ #include <miniaudio.h>
+ #include <verblib.h>
+ 
+-#include "SoundFile.h"
++#include "SoundStream.h"
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -353,6 +353,60 @@ struct ReverbNode {
+ ma_node_vtable g_ReverbNodeVTable = {ReverbNode::Process, nullptr, 1, 1,
+                                      MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT};
+ 
++// A streamed voice's data source: reads the stream's ring buffer (filled by the streaming thread),
++// so the audio thread never touches the file. Looping is done by the stream itself (seamless).
++struct StreamSource {
++    ma_data_source_base          base; // must be first
++    std::shared_ptr<SoundStream> stream;
++
++    static SoundStream& Of(ma_data_source* source) { return *static_cast<StreamSource*>(source)->stream; }
++    static ma_result Read(ma_data_source* source, void* out, ma_uint64 frames, ma_uint64* read)
++    {
++        const std::uint64_t n = Of(source).Read(static_cast<float*>(out), frames);
++        if (read)
++            *read = n;
++        return n < frames ? MA_AT_END : MA_SUCCESS;
++    }
++    static ma_result Seek(ma_data_source* source, ma_uint64 frame)
++    {
++        Of(source).RequestSeek(frame);
++        return MA_SUCCESS;
++    }
++    static ma_result Format(ma_data_source* source, ma_format* format, ma_uint32* channels, ma_uint32* sampleRate,
++                            ma_channel* channelMap, size_t channelMapCap)
++    {
++        const SoundStream& stream = Of(source);
++        *format     = ma_format_f32;
++        *channels   = stream.Channels();
++        *sampleRate = stream.SampleRate();
++        ma_channel_map_init_standard(ma_standard_channel_map_default, channelMap, channelMapCap, stream.Channels());
++        return MA_SUCCESS;
++    }
++    static ma_result Cursor(ma_data_source* source, ma_uint64* cursor)
++    {
++        *cursor = Of(source).Cursor();
++        return MA_SUCCESS;
++    }
++    static ma_result Length(ma_data_source* source, ma_uint64* length)
++    {
++        *length = Of(source).Length();
++        return *length > 0 ? MA_SUCCESS : MA_NOT_IMPLEMENTED;
++    }
++    static ma_result SetLooping(ma_data_source* source, ma_bool32 loop)
++    {
++        Of(source).SetLooping(loop != MA_FALSE);
++        return MA_SUCCESS;
++    }
++};
++
++ma_data_source_vtable g_StreamSourceVTable = {StreamSource::Read,   StreamSource::Seek,   StreamSource::Format,
++                                              StreamSource::Cursor, StreamSource::Length, StreamSource::SetLooping,
++                                              MA_DATA_SOURCE_SELF_MANAGED_RANGE_AND_LOOP_POINT};
++
++constexpr double kStreamBufferSeconds  = 1.0;  // decoded ahead of the audio thread (seconds of the sound)
++constexpr double kStreamPrefillSeconds = 0.25; // decoded by Play() itself: no silent start
++constexpr double kOfflineBlockSeconds  = 0.25; // Render() without a device mixes at most this much per wait
++
+ ma_attenuation_model ToMa(Attenuation a)
+ {
+     switch (a) {
+@@ -370,8 +424,9 @@ struct AudioEngine::Impl {
+         ma_sound                         sound{};
+         VoiceNode                        node;
+         ma_audio_buffer_ref              buffer{};
+-        ma_decoder                       decoder{};
+-        bool                             soundInit = false, nodeInit = false, bufferInit = false, decoderInit = false;
++        StreamSource                     stream{};
++        SoundStreamer*                   streamer  = nullptr; // set while the stream is registered
++        bool                             soundInit = false, nodeInit = false, bufferInit = false, streamInit = false;
+         std::shared_ptr<const SoundData> data;
+         bool                             stopping = false;
+         bool                             paused   = false;
+@@ -392,8 +447,12 @@ struct AudioEngine::Impl {
+                 ma_sound_uninit(&sound);
+             if (nodeInit)
+                 ma_node_uninit(&node, nullptr);
+-            if (decoderInit)
+-                ma_decoder_uninit(&decoder);
++            // The sound is detached from the graph above: the audio thread no longer reads the
++            // stream. The streaming thread drops it after its current pass (decoder closed there).
++            if (streamInit)
++                ma_data_source_uninit(&stream.base);
++            if (streamer)
++                streamer->Remove(stream.stream.get());
+             if (bufferInit)
+                 ma_audio_buffer_ref_uninit(&buffer);
+         }
+@@ -418,6 +477,7 @@ struct AudioEngine::Impl {
+     ReverbNode      reverb;
+     bool            reverbInit = false;
+     ReverbParams    reverbParams;
++    SoundStreamer   streamer; // outlives the voices (declared before them)
+     std::unordered_map<VoiceId, std::unique_ptr<Voice>> voices;
+     VoiceId         nextId = 1;
+     AudioStats      stats;
+@@ -653,14 +713,22 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
+ 
+     ma_data_source* source = nullptr;
+     if (v.data->Streamed()) {
+-        const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
+-        const ma_result         result = InitFileDecoder(v.data->streamFile, config, v.decoder); // pak or disk
+-        if (result != MA_SUCCESS) {
+-            ENGINE_WARN("Audio: cannot stream '{}' ({})", v.data->streamFile.string(), ma_result_description(result));
++        // Opened, sought and prefilled here (main thread); the streaming thread keeps it filled.
++        const double  rate  = v.data->sampleRate > 0 ? v.data->sampleRate : 48000.0;
++        const auto    start = desc.startSeconds > 0.0 ? static_cast<std::uint64_t>(desc.startSeconds * rate) : 0;
++        std::string   error;
++        v.stream.stream = SoundStream::Open(v.data->streamFile, start, static_cast<std::uint32_t>(kStreamBufferSeconds * rate),
++                                            static_cast<std::uint32_t>(kStreamPrefillSeconds * rate), &error);
++        if (!v.stream.stream) {
++            ENGINE_WARN("Audio: cannot stream '{}' ({})", v.data->streamFile.string(), error);
+             return 0;
+         }
+-        v.decoderInit = true;
+-        source        = &v.decoder;
++        ma_data_source_config base = ma_data_source_config_init();
++        base.vtable                = &g_StreamSourceVTable;
++        if (ma_data_source_init(&base, &v.stream.base) != MA_SUCCESS)
++            return 0;
++        v.streamInit = true;
++        source       = &v.stream.base;
+     } else {
+         if (ma_audio_buffer_ref_init(ma_format_f32, v.data->channels, v.data->samples.data(), v.data->frames, &v.buffer) != MA_SUCCESS)
+             return 0;
+@@ -679,7 +747,7 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
+     config.pInitialAttachment = &v.node;
+     config.flags              = (desc.spatial ? 0u : static_cast<ma_uint32>(MA_SOUND_FLAG_NO_SPATIALIZATION)) |
+                    (desc.loop ? static_cast<ma_uint32>(MA_SOUND_FLAG_LOOPING) : 0u);
+-    if (desc.startSeconds > 0.0) // not attached yet: seek synchronously
++    if (desc.startSeconds > 0.0 && !v.streamInit) // not attached yet: seek synchronously (streams opened there)
+         ma_data_source_seek_to_pcm_frame(source, static_cast<ma_uint64>(desc.startSeconds * v.data->sampleRate));
+     if (ma_sound_init_ex(&s.engine, &config, &v.sound) != MA_SUCCESS)
+         return 0;
+@@ -705,6 +773,10 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
+     v.minDistance = desc.minDistance;
+     v.maxDistance = desc.maxDistance;
+     v.rolloff     = desc.rolloff;
++    if (v.streamInit) {
++        v.streamer = &s.streamer;
++        s.streamer.Add(v.stream.stream);
++    }
+     if (!desc.paused)
+         ma_sound_start(&v.sound);
+ 
+@@ -954,8 +1026,20 @@ void AudioEngine::Render(std::span<float> out)
+         std::fill(out.begin(), out.end(), 0.0f);
+         return;
+     }
+-    ma_uint64 read = 0;
+-    ma_engine_read_pcm_frames(&s.engine, out.data(), frames, &read);
++    // Offline mixing runs faster than real time: before each block, wait until the streaming
++    // thread has filled the streams' buffers, so the mix is deterministic (no underruns).
++    const auto block = std::max<ma_uint64>(static_cast<ma_uint64>(kOfflineBlockSeconds * ma_engine_get_sample_rate(&s.engine)), 1);
++    ma_uint64  read  = 0;
++    while (read < frames) {
++        if (!s.streamer.Empty() && !s.streamer.WaitSaturated())
++            ENGINE_WARN("Audio: streamed sounds did not buffer in time");
++        const ma_uint64 want = std::min(block, frames - read);
++        ma_uint64       got  = 0;
++        ma_engine_read_pcm_frames(&s.engine, out.data() + read * channels, want, &got);
++        read += got;
++        if (got < want)
++            break;
++    }
+     std::fill(out.begin() + static_cast<std::ptrdiff_t>(read * channels), out.end(), 0.0f);
+     s.stats.framesMixed += frames;
+ }
+diff --git a/engine/src/Audio/Sound.cpp b/engine/src/Audio/Sound.cpp
+index 96b84af..d10f5cc 100644
+--- a/engine/src/Audio/Sound.cpp
++++ b/engine/src/Audio/Sound.cpp
+@@ -3,10 +3,12 @@
+ #include "Engine/Core/Platform.h"
+ 
+ #include "SoundFile.h"
++#include "SoundStream.h"
+ 
+ #include <miniaudio.h>
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cstring>
+ #include <array>
+ #include <cctype>
+@@ -215,6 +217,218 @@ SoundData LoadSoundFile(const fs::path& file, SoundLoadMode mode)
+     return sound;
+ }
+ 
++// --- Streaming ------------------------------------------------------------------------------------
++
++struct SoundStream::Decoder {
++    ma_decoder decoder{};
++    bool       open = false;
++    ~Decoder()
++    {
++        if (open)
++            ma_decoder_uninit(&decoder);
++    }
++};
++
++std::shared_ptr<SoundStream> SoundStream::Open(const fs::path& file, std::uint64_t startFrame, std::uint32_t bufferFrames,
++                                               std::uint32_t prefillFrames, std::string* error)
++{
++    std::shared_ptr<SoundStream> stream(new SoundStream());
++    stream->m_Decoder              = std::make_unique<Decoder>();
++    const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0); // native channels / rate
++    const ma_result         result = InitFileDecoder(file, config, stream->m_Decoder->decoder);
++    if (result != MA_SUCCESS) {
++        if (error)
++            *error = ResultText(result);
++        return nullptr;
++    }
++    stream->m_Decoder->open = true;
++    ma_decoder& decoder     = stream->m_Decoder->decoder;
++    ma_format   format      = ma_format_f32;
++    ma_decoder_get_data_format(&decoder, &format, &stream->m_Channels, &stream->m_SampleRate, nullptr, 0);
++    if (stream->m_Channels == 0 || stream->m_SampleRate == 0) {
++        if (error)
++            *error = "unsupported audio format";
++        return nullptr;
++    }
++    ma_uint64 length = 0;
++    if (ma_decoder_get_length_in_pcm_frames(&decoder, &length) == MA_SUCCESS)
++        stream->m_Length = length;
++    if (startFrame > 0 && ma_decoder_seek_to_pcm_frame(&decoder, startFrame) != MA_SUCCESS)
++        startFrame = 0;
++    stream->m_CursorBase = startFrame;
++    stream->m_Cursor.store(startFrame, std::memory_order_relaxed);
++    stream->m_Capacity = std::max<std::uint64_t>(bufferFrames, 256);
++    stream->m_Ring.assign(static_cast<std::size_t>(stream->m_Capacity * stream->m_Channels), 0.0f);
++    stream->Fill(prefillFrames);
++    return stream;
++}
++
++SoundStream::~SoundStream() = default;
++
++bool SoundStream::Saturated() const
++{
++    if (m_SeekEpoch.load(std::memory_order_acquire) != m_AckEpoch.load(std::memory_order_acquire))
++        return false;
++    return m_Ended.load(std::memory_order_acquire) ||
++           m_Write.load(std::memory_order_relaxed) - m_Read.load(std::memory_order_acquire) >= m_Capacity;
++}
++
++std::uint64_t SoundStream::Fill(std::uint64_t maxFrames)
++{
++    ma_decoder& decoder = m_Decoder->decoder;
++    if (const std::uint32_t epoch = m_SeekEpoch.load(std::memory_order_acquire); epoch != m_HandledEpoch) {
++        const std::uint64_t target = m_SeekTarget.load(std::memory_order_relaxed);
++        const bool          sought = ma_decoder_seek_to_pcm_frame(&decoder, target) == MA_SUCCESS;
++        m_Ended.store(!sought, std::memory_order_relaxed);
++        m_HandledEpoch = epoch;
++        m_AckTarget.store(target, std::memory_order_relaxed);
++        m_AckWritten.store(m_Write.load(std::memory_order_relaxed), std::memory_order_relaxed); // stale from here back
++        m_AckEpoch.store(epoch, std::memory_order_release);
++    }
++    std::uint64_t decoded = 0;
++    bool          rewound = false; // looping: one rewind without new frames means an empty stream
++    while (decoded < maxFrames && !m_Ended.load(std::memory_order_relaxed)) {
++        const std::uint64_t write = m_Write.load(std::memory_order_relaxed);
++        const std::uint64_t free  = m_Capacity - (write - m_Read.load(std::memory_order_acquire));
++        const std::uint64_t at    = write % m_Capacity;
++        const std::uint64_t want  = std::min({free, m_Capacity - at, maxFrames - decoded});
++        if (want == 0)
++            break;
++        ma_uint64       got    = 0;
++        const ma_result result = ma_decoder_read_pcm_frames(&decoder, m_Ring.data() + at * m_Channels, want, &got);
++        if (got > 0) {
++            m_Write.store(write + got, std::memory_order_release);
++            decoded += got;
++            rewound = false;
++        }
++        if (got < want || (result != MA_SUCCESS && result != MA_AT_END)) {
++            const bool failed = result != MA_SUCCESS && result != MA_AT_END;
++            if (!failed && !rewound && m_Looping.load(std::memory_order_relaxed) &&
++                ma_decoder_seek_to_pcm_frame(&decoder, 0) == MA_SUCCESS) {
++                rewound = true; // seamless loop: the next frames continue at the start
++                continue;
++            }
++            m_Ended.store(true, std::memory_order_release);
++        }
++    }
++    return decoded;
++}
++
++void SoundStream::Copy(float* out, std::uint64_t from, std::uint64_t frames) const
++{
++    const std::uint64_t at    = from % m_Capacity;
++    const std::uint64_t first = std::min(frames, m_Capacity - at);
++    std::memcpy(out, m_Ring.data() + at * m_Channels, static_cast<std::size_t>(first * m_Channels) * sizeof(float));
++    if (frames > first)
++        std::memcpy(out + first * m_Channels, m_Ring.data(), static_cast<std::size_t>((frames - first) * m_Channels) * sizeof(float));
++}
++
++std::uint64_t SoundStream::Read(float* out, std::uint64_t frames)
++{
++    const auto silence = [&](std::uint64_t from) {
++        if (out && frames > from)
++            std::fill(out + from * m_Channels, out + frames * m_Channels, 0.0f);
++    };
++    const std::uint32_t requested = m_SeekEpoch.load(std::memory_order_acquire);
++    const std::uint32_t acked     = m_AckEpoch.load(std::memory_order_acquire);
++    if (requested != acked) { // the producer has not seeked yet: everything buffered is stale
++        silence(0);
++        return frames;
++    }
++    std::uint64_t read = m_Read.load(std::memory_order_relaxed);
++    if (m_ConsumerEpoch != acked) { // first read after a seek: drop the frames from before it
++        m_ConsumerEpoch = acked;
++        read            = std::max(read, m_AckWritten.load(std::memory_order_relaxed));
++        m_CursorBase    = m_AckTarget.load(std::memory_order_relaxed);
++        m_Played        = 0;
++    }
++    const bool          ended     = m_Ended.load(std::memory_order_acquire); // before the write count
++    const std::uint64_t available = m_Write.load(std::memory_order_acquire) - read;
++    const std::uint64_t n         = std::min(available, frames);
++    if (out && n > 0)
++        Copy(out, read, n);
++    m_Read.store(read + n, std::memory_order_release);
++    m_Played += n;
++    const std::uint64_t position = m_CursorBase + m_Played;
++    m_Cursor.store(m_Looping.load(std::memory_order_relaxed) && m_Length > 0 ? position % m_Length : position,
++                   std::memory_order_relaxed);
++    if (n == frames)
++        return frames;
++    if (ended && n == available)
++        return n; // the end of the stream
++    m_Underruns.fetch_add(1, std::memory_order_relaxed);
++    silence(n);
++    return frames;
++}
++
++void SoundStream::RequestSeek(std::uint64_t frame)
++{
++    m_SeekTarget.store(frame, std::memory_order_relaxed);
++    m_SeekEpoch.fetch_add(1, std::memory_order_release);
++}
++
++SoundStreamer::~SoundStreamer()
++{
++    {
++        std::lock_guard lock(m_Mutex);
++        m_Stop = true;
++    }
++    m_Wake.notify_all();
++    if (m_Thread.joinable())
++        m_Thread.join();
++}
++
++void SoundStreamer::Add(std::shared_ptr<SoundStream> stream)
++{
++    {
++        std::lock_guard lock(m_Mutex);
++        m_Streams.push_back(std::move(stream));
++        if (!m_Thread.joinable())
++            m_Thread = std::thread([this] { Run(); });
++    }
++    m_Wake.notify_all();
++}
++
++void SoundStreamer::Remove(const SoundStream* stream)
++{
++    std::lock_guard lock(m_Mutex);
++    std::erase_if(m_Streams, [&](const std::shared_ptr<SoundStream>& s) { return s.get() == stream; });
++}
++
++bool SoundStreamer::Empty()
++{
++    std::lock_guard lock(m_Mutex);
++    return m_Streams.empty();
++}
++
++bool SoundStreamer::WaitSaturated(double timeoutSeconds)
++{
++    std::unique_lock lock(m_Mutex);
++    m_Wake.notify_all();
++    return m_Filled.wait_for(lock, std::chrono::duration<double>(timeoutSeconds), [&] {
++        return std::ranges::all_of(m_Streams, [](const std::shared_ptr<SoundStream>& s) { return s->Saturated(); });
++    });
++}
++
++void SoundStreamer::Run()
++{
++    constexpr std::uint64_t kChunkFrames = 4096; // per stream and pass: streams take turns
++    std::vector<std::shared_ptr<SoundStream>> streams;
++    std::unique_lock lock(m_Mutex);
++    while (!m_Stop) {
++        streams = m_Streams;
++        lock.unlock();
++        bool worked = false;
++        for (const std::shared_ptr<SoundStream>& stream : streams)
++            worked = stream->Fill(kChunkFrames) > 0 || worked;
++        streams.clear(); // a removed stream is destroyed here, off the audio thread
++        lock.lock();
++        m_Filled.notify_all();
++        if (!worked && !m_Stop) // the audio thread does not signal: poll while buffers drain
++            m_Wake.wait_for(lock, std::chrono::milliseconds(5));
++    }
++}
++
+ bool IsSoundFile(const fs::path& file)
+ {
+     const std::string ext = Lower(PathToUtf8(file.extension()));
+diff --git a/engine/src/Navigation/NavigationWorld.cpp b/engine/src/Navigation/NavigationWorld.cpp
+index 10afc09..df56584 100644
+--- a/engine/src/Navigation/NavigationWorld.cpp
++++ b/engine/src/Navigation/NavigationWorld.cpp
+@@ -3,6 +3,7 @@
+ #include "Engine/Assets/AssetManager.h"
+ #include "Engine/Assets/Model.h"
+ #include "Engine/Assets/Primitives.h"
++#include "Engine/Core/BinaryReader.h"
+ #include "Engine/Core/FileSystem.h"
+ #include "Engine/Core/Log.h"
+ #include "Engine/Core/Platform.h"
+@@ -1791,32 +1792,6 @@ void Put(std::vector<std::byte>& out, const T& value)
+     out.insert(out.end(), bytes.begin(), bytes.end());
+ }
+ 
+-class Reader {
+-public:
+-    explicit Reader(std::span<const std::byte> data) : m_Data(data) {}
+-    template <typename T>
+-    bool Get(T& value)
+-    {
+-        if (m_Pos + sizeof(T) > m_Data.size())
+-            return false;
+-        std::memcpy(&value, m_Data.data() + m_Pos, sizeof(T));
+-        m_Pos += sizeof(T);
+-        return true;
+-    }
+-    bool Bytes(std::size_t size, const std::byte*& at)
+-    {
+-        if (m_Pos + size > m_Data.size())
+-            return false;
+-        at = m_Data.data() + m_Pos;
+-        m_Pos += size;
+-        return true;
+-    }
+-
+-private:
+-    std::span<const std::byte> m_Data;
+-    std::size_t                m_Pos = 0;
+-};
+-
+ void PutBox(std::vector<std::byte>& out, const Box& b)
+ {
+     Put(out, b.min);
+@@ -1892,28 +1867,33 @@ bool NavigationWorld::LoadBaked(const fs::path& file, std::string* error)
+     }
+     if (!data)
+         return fail("cannot read '" + PathToUtf8(file) + "'");
+-    Reader        in(*data);
++    BinaryReader  in(*data); // bounds-safe: sizes are compared with the remaining bytes
+     std::uint32_t magic = 0, version = 0, profileCount = 0;
+     std::uint64_t hash = 0;
+-    if (!in.Get(magic) || magic != kBakedMagic || !in.Get(version) || version != kBakedVersion || !in.Get(hash))
++    if (!in.Read(magic) || magic != kBakedMagic || !in.Read(version) || version != kBakedVersion || !in.Read(hash))
+         return fail("'" + PathToUtf8(file) + "' is no navmesh file");
+-    if (hash != I.settings.BuildHash() || !in.Get(profileCount) || profileCount != I.settings.profiles.size())
++    if (hash != I.settings.BuildHash() || !in.Read(profileCount) || profileCount != I.settings.profiles.size())
+         return fail("'" + PathToUtf8(file) + "' was built with other navigation settings");
+ 
+     struct TileData {
+-        std::uint32_t   profile;
+-        const std::byte* bytes;
+-        std::uint32_t   size;
++        std::uint32_t              profile;
++        std::span<const std::byte> bytes;
+     };
+     std::vector<TileData> tiles;
+     for (std::uint32_t p = 0; p < profileCount; ++p) {
+         std::uint32_t count = 0;
+-        if (!in.Get(count))
++        if (!in.Read(count))
+             return fail("'" + PathToUtf8(file) + "' is truncated");
+         for (std::uint32_t i = 0; i < count; ++i) {
+-            TileData t{p, nullptr, 0};
+-            if (!in.Get(t.size) || t.size < sizeof(dtTileCacheLayerHeader) || !in.Bytes(t.size, t.bytes))
++            TileData      t{p, {}};
++            std::uint32_t size = 0;
++            if (!in.Read(size) || size < sizeof(dtTileCacheLayerHeader) || size > 0x7FFFFFFFu || !in.Bytes(size, t.bytes))
+                 return fail("'" + PathToUtf8(file) + "' is truncated");
++            // Only tiles Detour accepts (magic, version); a damaged file is rejected as a whole.
++            dtTileCacheLayerHeader header;
++            std::memcpy(&header, t.bytes.data(), sizeof(header));
++            if (header.magic != DT_TILECACHE_MAGIC || header.version != DT_TILECACHE_VERSION)
++                return fail("'" + PathToUtf8(file) + "' contains a damaged tile");
+             tiles.push_back(t);
+         }
+     }
+@@ -1924,11 +1904,11 @@ bool NavigationWorld::LoadBaked(const fs::path& file, std::string* error)
+     std::array<std::vector<RecordData>, 3> records;
+     for (auto& list : records) {
+         std::uint32_t count = 0;
+-        if (!in.Get(count))
++        if (!in.Read(count))
+             return fail("'" + PathToUtf8(file) + "' is truncated");
+         for (std::uint32_t i = 0; i < count; ++i) {
+             RecordData r;
+-            if (!in.Get(r.uuid) || !in.Get(r.signature) || !in.Get(r.bounds.min) || !in.Get(r.bounds.max))
++            if (!in.Read(r.uuid) || !in.Read(r.signature) || !in.Read(r.bounds.min) || !in.Read(r.bounds.max))
+                 return fail("'" + PathToUtf8(file) + "' is truncated");
+             list.push_back(r);
+         }
+@@ -1944,11 +1924,11 @@ bool NavigationWorld::LoadBaked(const fs::path& file, std::string* error)
+         Impl::Profile* p = I.GetProfile(t.profile);
+         if (!p)
+             continue;
+-        auto* copy = static_cast<unsigned char*>(dtAlloc(t.size, DT_ALLOC_PERM));
+-        std::memcpy(copy, t.bytes, t.size);
++        auto* copy = static_cast<unsigned char*>(dtAlloc(t.bytes.size(), DT_ALLOC_PERM));
++        std::memcpy(copy, t.bytes.data(), t.bytes.size());
+         const auto* header = reinterpret_cast<const dtTileCacheLayerHeader*>(copy);
+         const TileKey key  = MakeKey(header->tx, header->ty);
+-        if (dtStatusFailed(p->cache->addTile(copy, static_cast<int>(t.size), DT_COMPRESSEDTILE_FREE_DATA, nullptr))) {
++        if (dtStatusFailed(p->cache->addTile(copy, static_cast<int>(t.bytes.size()), DT_COMPRESSEDTILE_FREE_DATA, nullptr))) {
+             dtFree(copy);
+             continue;
+         }
+diff --git a/engine/src/Particles/ParticleEffect.cpp b/engine/src/Particles/ParticleEffect.cpp
+index 05adca8..a57f424 100644
+--- a/engine/src/Particles/ParticleEffect.cpp
++++ b/engine/src/Particles/ParticleEffect.cpp
+@@ -404,13 +404,11 @@ std::optional<ParticleEffect> ParseParticleEffect(std::string_view text, const f
+                 continue;
+             ParticleEmitter e;
+             e.name = je.value("name", std::string("Emitter"));
+-            for (std::string base = e.name, candidate = base; ; ) { // unique names (sub-emitter targets)
+-                if (names.insert(candidate).second) {
+-                    e.name = candidate;
+-                    break;
+-                }
+-                candidate = base + " " + std::to_string(names.size() + 1);
+-            }
++            // Unique names (sub-emitter targets). The suffix counts up on its own: a name taken by a
++            // later suffix ("Fire 3" before two "Fire") must not stall the search.
++            const std::string base = e.name;
++            for (std::size_t suffix = 2; !names.insert(e.name).second; ++suffix)
++                e.name = base + " " + std::to_string(suffix);
+             e.enabled      = je.value("enabled", true);
+             e.maxParticles = std::clamp(je.value("maxParticles", e.maxParticles), 1u, kMaxParticlesPerEmitter);
+             e.localSpace   = je.value("localSpace", false);
+diff --git a/engine/src/Physics/PhysicsWorld.cpp b/engine/src/Physics/PhysicsWorld.cpp
+index fa74df2..c13bb27 100644
+--- a/engine/src/Physics/PhysicsWorld.cpp
++++ b/engine/src/Physics/PhysicsWorld.cpp
+@@ -488,6 +488,9 @@ Pose Decompose(const glm::mat4& m)
+     return p;
+ }
+ 
++// A finite, non-negative value (friction, damping, restitution); `fallback` for NaN / infinity.
++float NonNegative(float value, float fallback) { return std::max(Finite(value, fallback), 0.0f); }
++
+ bool ValidPhysicsScale(const glm::vec3& scale)
+ {
+     constexpr float kMinPhysicsScale = 1e-5f;
+@@ -678,7 +681,7 @@ struct PhysicsWorld::Impl {
+         pairs.clear();
+         meshShapes.clear();
+         removedBodies.clear();
+-        invalidScale.clear();
++        invalidPose.clear();
+         contacts.Take();
+         pendingEvents.clear();
+         pendingPersist.clear();
+@@ -854,16 +857,17 @@ struct PhysicsWorld::Impl {
+                                                                                    : JPH::EMotionQuality::Discrete;
+         bodySettings.mUserData       = Key(r.entity);
+         const SurfaceMaterial* material = Material(r.collider.material);
+-        bodySettings.mFriction       = material ? material->friction : r.collider.friction;
+-        bodySettings.mRestitution    = material ? material->restitution : r.collider.restitution;
++        // Component values may come from files, scripts or the editor: finite and in range only.
++        bodySettings.mFriction       = NonNegative(material ? material->friction : r.collider.friction, 0.5f);
++        bodySettings.mRestitution    = std::min(NonNegative(material ? material->restitution : r.collider.restitution, 0.0f), 1.0f);
+         bodySettings.mIsSensor       = r.collider.trigger;
+-        bodySettings.mLinearDamping  = r.body.linearDamping;
+-        bodySettings.mAngularDamping = r.body.angularDamping;
+-        bodySettings.mGravityFactor  = r.body.gravityFactor;
++        bodySettings.mLinearDamping  = NonNegative(r.body.linearDamping, 0.05f);
++        bodySettings.mAngularDamping = NonNegative(r.body.angularDamping, 0.05f);
++        bodySettings.mGravityFactor  = Finite(r.body.gravityFactor, 1.0f);
+         bodySettings.mAllowSleeping  = r.body.allowSleeping;
+         if (r.type == BodyType::Dynamic) {
+             bodySettings.mOverrideMassProperties       = JPH::EOverrideMassProperties::CalculateInertia;
+-            bodySettings.mMassPropertiesOverride.mMass = std::max(r.body.mass, 1e-3f);
++            bodySettings.mMassPropertiesOverride.mMass = std::max(Finite(r.body.mass, 1.0f), 1e-3f);
+         }
+         r.id = Bodies().CreateAndAddBody(bodySettings, r.type == BodyType::Static ? JPH::EActivation::DontActivate
+                                                                                : JPH::EActivation::Activate);
+@@ -914,19 +918,20 @@ struct PhysicsWorld::Impl {
+         const Registry& registry = scene.GetRegistry();
+         const Pose      pose     = Decompose(registry.Get<WorldTransform>(e).matrix);
+ 
+-        // Degenerate scales (near-zero, NaN/Inf) would poison Jolt with non-finite shape data:
+-        // drop the body until the scale is valid again (retried every Sync, like pending meshes).
+-        if (!ValidPhysicsScale(pose.scale)) {
++        // Degenerate scales (near-zero, NaN/Inf) and non-finite positions or rotations would poison
++        // Jolt (shape data, broad phase): drop the body until the transform is valid again (retried
++        // every Sync, like pending meshes). This also guards CreateBody and Teleport below.
++        if (!ValidPhysicsScale(pose.scale) || !IsFinite(pose.position) || !IsFinite(pose.rotation)) {
+             if (auto it = bodies.find(Key(e)); it != bodies.end()) {
+                 RemoveBody(it->second);
+                 bodies.erase(it);
+                 ++stats.removed;
+             }
+-            if (invalidScale.insert(Key(e)).second)
+-                ENGINE_WARN("Physics: refusing body for entity {} with invalid scale", static_cast<std::uint64_t>(e));
++            if (invalidPose.insert(Key(e)).second)
++                ENGINE_WARN("Physics: refusing body for entity {} with an invalid transform", static_cast<std::uint64_t>(e));
+             return;
+         }
+-        invalidScale.erase(Key(e));
++        invalidPose.erase(Key(e));
+ 
+         const MeshRenderer* renderer = collider.shape == ColliderShape::Mesh ? registry.TryGet<MeshRenderer>(e) : nullptr;
+         const Model*        model    = renderer && assets ? assets->Get(renderer->model) : nullptr;
+@@ -1115,6 +1120,13 @@ struct PhysicsWorld::Impl {
+         const glm::mat4& world    = scene.GetRegistry().Get<WorldTransform>(e).matrix;
+         const glm::vec3  position = world[3];
+         auto             it       = characters.find(Key(e));
++        // A non-finite transform never reaches Jolt: the character stays where it was (or is not
++        // created) until the transform is valid again.
++        if (!IsFinite(position) || !std::isfinite(YawOf(Decompose(world).rotation))) {
++            if (it != characters.end())
++                it->second.visit = visit;
++            return;
++        }
+         if (it != characters.end() && it->second.settings == cc) {
+             CharacterRecord& r = it->second;
+             r.visit            = visit;
+@@ -1493,16 +1505,20 @@ struct PhysicsWorld::Impl {
+                             static_cast<std::uint64_t>(w.entity));
+                 continue;
+             }
+-            Transform& t = scene.EditTransform(w.entity);
+-            t.position = glm::vec3(glm::inverse(parentWorld) * glm::vec4(w.position, 1.0f));
++            // Computed into a copy and committed only when finite: EditTransform marks the entity
++            // changed, and a refused write must leave the transform as it was.
++            Transform local = registry.Get<Transform>(w.entity);
++            local.position  = glm::vec3(glm::inverse(parentWorld) * glm::vec4(w.position, 1.0f));
+             if (w.rotation)
+-                t.rotation = parent != NullEntity ? glm::normalize(glm::conjugate(Decompose(parentWorld).rotation) * *w.rotation)
+-                                                  : *w.rotation;
+-            if (!IsFinite(t.position) || !IsFinite(t.rotation)) {
++                local.rotation = parent != NullEntity
++                                     ? glm::normalize(glm::conjugate(Decompose(parentWorld).rotation) * *w.rotation)
++                                     : *w.rotation;
++            if (!IsFinite(local.position) || !IsFinite(local.rotation)) {
+                 ENGINE_WARN("Physics: refusing non-finite local pose for entity {}", static_cast<std::uint64_t>(w.entity));
+                 continue;
+             }
+-            fresh[Key(w.entity)] = parentWorld * t.LocalMatrix();
++            scene.EditTransform(w.entity) = local;
++            fresh[Key(w.entity)] = parentWorld * local.LocalMatrix();
+         }
+ 
+         scene.UpdateTransforms();
+@@ -1545,7 +1561,7 @@ struct PhysicsWorld::Impl {
+     FileReloadCache                                  materialFiles{1.0}; // steady clock unless injected
+     std::uint32_t                                    materialGeneration = 1;
+     std::unordered_set<JPH::uint32>              removedBodies; // since the last EndRemovedPairs
+-    std::unordered_set<std::uint64_t>            invalidScale; // entities refused for a degenerate scale (warned once)
++    std::unordered_set<std::uint64_t>            invalidPose; // entities refused for a degenerate transform (warned once)
+     std::vector<CollisionEvent>                  pendingEvents;
+     std::vector<CollisionPersistEvent>           pendingPersist;
+     std::vector<JointBrokenEvent>                pendingBroken;
+@@ -2140,7 +2156,7 @@ std::optional<PhysicsHit> PhysicsWorld::Raycast(const glm::vec3& origin, const g
+                                                 Entity ignore, std::uint16_t layerMask) const
+ {
+     const float length = glm::length(dir);
+-    if (!(length > 0.0f) || !(maxDistance > 0.0f))
++    if (!(length > 0.0f) || !(maxDistance > 0.0f) || !std::isfinite(length) || !std::isfinite(maxDistance) || !IsFinite(origin))
+         return std::nullopt;
+     const glm::vec3 direction = dir / length;
+     const Impl&     w         = *m_Impl;
+@@ -2172,7 +2188,8 @@ std::optional<PhysicsHit> PhysicsWorld::SphereCast(const glm::vec3& origin, floa
+                                                    float maxDistance, Entity ignore, std::uint16_t layerMask) const
+ {
+     const float length = glm::length(dir);
+-    if (!(length > 0.0f) || !(maxDistance > 0.0f) || !(radius > 0.0f))
++    if (!(length > 0.0f) || !(maxDistance > 0.0f) || !(radius > 0.0f) || !std::isfinite(length) ||
++        !std::isfinite(maxDistance) || !std::isfinite(radius) || !IsFinite(origin))
+         return std::nullopt;
+     const glm::vec3 direction = dir / length;
+     const Impl&     w         = *m_Impl;
+@@ -2205,20 +2222,28 @@ std::optional<PhysicsHit> PhysicsWorld::SphereCast(const glm::vec3& origin, floa
+     return hit;
+ }
+ 
++// Script and game-code inputs (a Blueprint Pow(-1, 0.5) or Exp(100) is NaN / infinite) never
++// reach Jolt: non-finite vectors are ignored.
+ void PhysicsWorld::AddImpulse(Entity entity, const glm::vec3& impulse)
+ {
++    if (!IsFinite(impulse))
++        return;
+     if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
+         m_Impl->Bodies().AddImpulse(it->second.id, ToJolt(impulse));
+ }
+ 
+ void PhysicsWorld::AddImpulseAt(Entity entity, const glm::vec3& impulse, const glm::vec3& worldPoint)
+ {
++    if (!IsFinite(impulse) || !IsFinite(worldPoint))
++        return;
+     if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
+         m_Impl->Bodies().AddImpulse(it->second.id, ToJolt(impulse), JPH::RVec3(ToJolt(worldPoint)));
+ }
+ 
+ void PhysicsWorld::SetLinearVelocity(Entity entity, const glm::vec3& velocity)
+ {
++    if (!IsFinite(velocity))
++        return;
+     if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
+         m_Impl->Bodies().SetLinearVelocity(it->second.id, ToJolt(velocity));
+ }
+@@ -2235,7 +2260,8 @@ glm::vec3 PhysicsWorld::LinearVelocity(Entity entity) const
+ void PhysicsWorld::SetCharacterInput(Entity entity, const glm::vec3& moveVelocity, bool jump)
+ {
+     if (const auto it = m_Impl->characters.find(Key(entity)); it != m_Impl->characters.end()) {
+-        it->second.input = moveVelocity;
++        if (IsFinite(moveVelocity)) // a non-finite input keeps the previous one
++            it->second.input = moveVelocity;
+         it->second.jump  = it->second.jump || jump; // consumed by the next Step
+     }
+ }
+diff --git a/engine/src/Renderer/GpuScene.cpp b/engine/src/Renderer/GpuScene.cpp
+index 5a6958e..bbbc752 100644
+--- a/engine/src/Renderer/GpuScene.cpp
++++ b/engine/src/Renderer/GpuScene.cpp
+@@ -197,18 +197,10 @@ void GpuScene::Update(const Scene& scene, const SpatialIndex& spatial, const Ass
+ void GpuScene::UpdateJointPalettes(const Scene& scene, const AssetManager& assets)
+ {
+     const Registry& registry = scene.GetRegistry();
+-    std::unordered_map<Entity, std::vector<Entity>> nodeEntitiesByRoot;
+-    std::unordered_map<Entity, Entity> rootOf; // node entity -> its model instance
+-    registry.ViewOf<ModelNodeRef>().Each([&](Entity entity, const ModelNodeRef& reference) {
+-        const Entity root = FindModelInstanceRoot(registry, entity);
+-        if (root == NullEntity)
+-            return;
+-        rootOf.emplace(entity, root);
+-        auto& nodes = nodeEntitiesByRoot[root];
+-        if (nodes.size() <= reference.node)
+-            nodes.resize(static_cast<std::size_t>(reference.node) + 1, NullEntity);
+-        nodes[reference.node] = entity;
+-    });
++    const ModelNodeEntities nodeMap =
++        CollectModelNodeEntities(registry, [&](ModelHandle handle) { return assets.Get(handle); });
++    const auto& nodeEntitiesByRoot = nodeMap.byRoot;
++    const auto& rootOf = nodeMap.rootOf; // node entity -> its model instance
+ 
+     m_JointMatrixData.clear();
+     for (std::uint32_t i = 0; i < m_Instances.size(); ++i) {
+diff --git a/engine/src/Renderer/SceneRenderer.cpp b/engine/src/Renderer/SceneRenderer.cpp
+index 8e2e3f4..db767c5 100644
+--- a/engine/src/Renderer/SceneRenderer.cpp
++++ b/engine/src/Renderer/SceneRenderer.cpp
+@@ -745,7 +745,11 @@ void SceneRenderer::EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent)
+ 
+ void SceneRenderer::EnsureShadowMap()
+ {
+-    const std::uint32_t resolution = std::max(shadows.resolution, 16u);
++    // Clamped in place: ComputeCascades snaps to texels of this same resolution (0 = NaN matrices),
++    // and the device cannot create layers larger than maxImageDimension2D.
++    const std::uint32_t maxSize = m_Renderer.GetContext().Properties().limits.maxImageDimension2D;
++    shadows.resolution = std::clamp(shadows.resolution, 16u, std::max(maxSize, 16u));
++    const std::uint32_t resolution = shadows.resolution;
+     if (m_ShadowMap && m_ShadowMap.Extent().width == resolution)
+         return;
+     ReleaseShadowMap();
+diff --git a/engine/src/Scene/LevelStreaming.cpp b/engine/src/Scene/LevelStreaming.cpp
+index 9b28afa..1429ebd 100644
+--- a/engine/src/Scene/LevelStreaming.cpp
++++ b/engine/src/Scene/LevelStreaming.cpp
+@@ -382,15 +382,28 @@ void LevelStreamer::Update(Scene& scene, std::optional<glm::vec3> fallbackSource
+ void LevelStreamer::UnloadAll(Scene& scene)
+ {
+     Impl& w = *m_Impl;
++    // Deactivate runs the unload hook (EndPlay) synchronously, and a script may request a level
++    // there: iterate over a snapshot of the keys (an insert may rehash the map) and re-look each
++    // level up. The requests are cleared up front, so a level requested during the unload keeps its
++    // request and stays pending (it loads with the next Update); every other level is dropped.
++    std::vector<std::string> keys;
++    keys.reserve(w.levels.size());
+     for (auto& [key, level] : w.levels) {
++        keys.push_back(key);
+         level.requested = level.byVolume = false;
++    }
++    for (const std::string& key : keys) {
++        const auto it = w.levels.find(key);
++        if (it == w.levels.end())
++            continue;
++        Impl::Level& level = it->second; // stays valid across inserts (node-based map)
+         if (level.state == LevelState::Loaded)
+             w.Deactivate(scene, level);
+         else
+             level.prep.Reset(w.assets, w.orphans);
+         level.state = LevelState::Unloaded;
+     }
+-    w.levels.clear();
++    std::erase_if(w.levels, [](const auto& entry) { return !entry.second.requested; });
+ }
+ 
+ void LevelStreamer::Reset()
+diff --git a/engine/src/Scene/SceneSerializer.cpp b/engine/src/Scene/SceneSerializer.cpp
+index b0ea4ab..69442d2 100644
+--- a/engine/src/Scene/SceneSerializer.cpp
++++ b/engine/src/Scene/SceneSerializer.cpp
+@@ -2,6 +2,7 @@
+ #include "Engine/Core/FileSystem.h"
+ #include "Engine/Assets/AssetManager.h"
+ #include "Engine/Core/Log.h"
++#include "Engine/Core/MathUtil.h"
+ #include "Engine/Physics/PhysicsWorld.h"
+ #include "Engine/Renderer/SceneRenderer.h"
+ #include "Engine/Scene/Camera.h"
+@@ -13,6 +14,7 @@
+ #include <nlohmann/json.hpp>
+ 
+ #include <algorithm>
++#include <array>
+ #include <cmath>
+ #include <fstream>
+ #include <stdexcept>
+@@ -35,6 +37,9 @@ using SceneJson::UuidOf;
+ namespace {
+ 
+ constexpr int kSceneVersion = 1;
++constexpr std::uint32_t kMinShadowResolution = 256; // shadow cascade size range accepted from files
++constexpr std::uint32_t kMaxShadowResolution = 8192;
++constexpr std::uint64_t kMaxModelNodeIndex = std::uint64_t{1} << 20; // far above any real model
+ 
+ void BindModelNodeRefsToInstances(Scene& scene)
+ {
+@@ -76,33 +81,57 @@ UiWidgetType UiWidgetTypeFromName(const std::string& name)
+     return UiWidgetType::Panel;
+ }
+ 
+-// Missing or mistyped fields keep their current value (older or hand-edited files).
++// Missing or mistyped fields keep their current value (older or hand-edited files): a string
++// where a number belongs, a vector with a non-number element or a zero quaternion is ignored
++// instead of failing the whole scene.
+ template <class T>
+ void Read(const json& j, const char* key, T& value)
+ {
+-    if (const auto it = j.find(key); it != j.end() && !it->is_null())
+-        value = it->get<T>();
++    if (const auto it = j.find(key); it != j.end() && !it->is_null()) {
++        try {
++            value = it->get<T>();
++        } catch (const json::exception&) { // wrong type: keep the current value
++        }
++    }
++}
++template <std::size_t N>
++bool ReadFloats(const json& j, const char* key, std::array<float, N>& out)
++{
++    const auto it = j.find(key);
++    if (it == j.end() || !it->is_array() || it->size() != N)
++        return false;
++    for (std::size_t i = 0; i < N; ++i) {
++        const json& element = (*it)[i];
++        if (!element.is_number())
++            return false;
++        out[i] = element.get<float>();
++    }
++    return true;
+ }
+ void Read(const json& j, const char* key, glm::vec2& v)
+ {
+-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 2)
+-        v = {(*it)[0].get<float>(), (*it)[1].get<float>()};
++    if (std::array<float, 2> f{}; ReadFloats(j, key, f))
++        v = {f[0], f[1]};
+ }
+ void Read(const json& j, const char* key, glm::vec3& v)
+ {
+-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 3)
+-        v = {(*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>()};
++    if (std::array<float, 3> f{}; ReadFloats(j, key, f))
++        v = {f[0], f[1], f[2]};
+ }
+ void Read(const json& j, const char* key, glm::vec4& v)
+ {
+-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 4)
+-        v = {(*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>(), (*it)[3].get<float>()};
++    if (std::array<float, 4> f{}; ReadFloats(j, key, f))
++        v = {f[0], f[1], f[2], f[3]};
+ }
+ void Read(const json& j, const char* key, glm::quat& q)
+ {
+-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 4)
+-        q = glm::normalize(glm::quat((*it)[3].get<float>(), (*it)[0].get<float>(), (*it)[1].get<float>(),
+-                                     (*it)[2].get<float>()));
++    std::array<float, 4> f{};
++    if (!ReadFloats(j, key, f))
++        return;
++    const glm::quat read(f[3], f[0], f[1], f[2]);
++    const float     length = glm::length(read);
++    if (std::isfinite(length) && length > 1.0e-6f)
++        q = read / length;
+ }
+ template <class E>
+ void ReadEnum(const json& j, const char* key, E& value)
+@@ -180,6 +209,11 @@ RigidBody RigidBodyFromJson(const json& j)
+     Read(j, "gravityFactor", b.gravityFactor);
+     Read(j, "allowSleeping", b.allowSleeping);
+     Read(j, "continuous", b.continuous);
++    // Physics rule: file values reach Jolt only finite and in range (defaults for NaN / infinity).
++    b.mass           = std::max(Finite(b.mass, 1.0f), 0.0f);
++    b.linearDamping  = std::max(Finite(b.linearDamping, 0.05f), 0.0f);
++    b.angularDamping = std::max(Finite(b.angularDamping, 0.05f), 0.0f);
++    b.gravityFactor  = Finite(b.gravityFactor, 1.0f);
+     return b;
+ }
+ 
+@@ -207,6 +241,8 @@ Collider ColliderFromJson(const json& j)
+     Read(j, "center", c.center);
+     Read(j, "friction", c.friction);
+     Read(j, "restitution", c.restitution);
++    c.friction    = std::max(Finite(c.friction, 0.5f), 0.0f);
++    c.restitution = std::clamp(Finite(c.restitution, 0.0f), 0.0f, 1.0f);
+     Read(j, "trigger", c.trigger);
+     Read(j, "layer", c.layer);
+     c.layer = static_cast<std::uint8_t>(std::min<unsigned>(c.layer, 15u));
+@@ -313,6 +349,13 @@ json PhysicsSettingsToJson(const PhysicsSettings& p)
+             {"layerCollision", p.layerCollision}};
+ }
+ 
++// One row of the layer collision matrix; a mistyped row collides with every layer (the default).
++std::uint32_t LayerMaskAt(const json& rows, std::uint32_t row)
++{
++    const json& value = rows.at(row);
++    return value.is_number_unsigned() ? value.get<std::uint32_t>() : ~std::uint32_t{0};
++}
++
+ void PhysicsSettingsFromJson(const json& j, PhysicsSettings& p)
+ {
+     Read(j, "gravity", p.gravity);
+@@ -324,8 +367,7 @@ void PhysicsSettingsFromJson(const json& j, PhysicsSettings& p)
+     if (const auto it = j.find("layerCollision"); it != j.end() && it->is_array() && it->size() == kPhysicsLayers)
+         for (std::uint32_t a = 0; a < kPhysicsLayers; ++a)
+             for (std::uint32_t b = 0; b < kPhysicsLayers; ++b) // symmetric by construction
+-                p.SetLayerCollision(a, b, ((it->at(a).get<std::uint32_t>() >> b) & 1u) != 0 &&
+-                                              ((it->at(b).get<std::uint32_t>() >> a) & 1u) != 0);
++                p.SetLayerCollision(a, b, ((LayerMaskAt(*it, a) >> b) & 1u) != 0 && ((LayerMaskAt(*it, b) >> a) & 1u) != 0);
+ }
+ 
+ json CharacterToJson(const CharacterController& c)
+@@ -1106,7 +1148,10 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
+         if (!std::isfinite(widget.fontSize) || widget.fontSize <= 0.0f) widget.fontSize = 24.0f;
+         return widget;
+     });
+-    if (const auto it = j.find("modelNode"); it != j.end())
++    // Node indices are bounds-checked against the model wherever they are used
++    // (CollectModelNodeEntities); absurd or mistyped values are dropped here already.
++    if (const auto it = j.find("modelNode"); it != j.end() && it->is_number_unsigned() &&
++                                             it->get<std::uint64_t>() < kMaxModelNodeIndex)
+         r.EmplaceOrReplace<ModelNodeRef>(e, ModelNodeRef{.node = it->get<std::uint32_t>()});
+     else
+         r.Remove<ModelNodeRef>(e);
+@@ -1222,10 +1267,14 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
+             r.Remove<PrefabInstance>(e);
+         }
+         ApplyOptional<PrefabLink>(r, e, j, "prefabLink", [](const json& l) {
+-            return PrefabLink{.instance = l.value("instance", std::uint64_t{0}), .source = l.value("source", std::uint64_t{0})};
++            PrefabLink link{.instance = 0, .source = 0};
++            Read(l, "instance", link.instance);
++            Read(l, "source", link.source);
++            return link;
++        });
++        ApplyOptional<ConstructionOwned>(r, e, j, "constructionOwned", [](const json& o) {
++            return ConstructionOwned{o.is_number_unsigned() ? o.get<std::uint64_t>() : std::uint64_t{0}};
+         });
+-        ApplyOptional<ConstructionOwned>(r, e, j, "constructionOwned",
+-                                         [](const json& o) { return ConstructionOwned{o.get<std::uint64_t>()}; });
+     }
+     scene.MarkChanged(e); // bounds / shadow caches
+ }
+@@ -1322,6 +1371,23 @@ json RendererToJson(const SceneRenderer& sr)
+     };
+ }
+ 
++void ShadowSettingsFromJson(const json& j, ShadowSettings& s)
++{
++    Read(j, "enabled", s.enabled);
++    Read(j, "cascadeCount", s.cascadeCount);
++    Read(j, "resolution", s.resolution);
++    s.resolution = std::clamp(s.resolution, kMinShadowResolution, kMaxShadowResolution); // 0 or 2^31: no map
++    Read(j, "maxDistance", s.maxDistance);
++    Read(j, "splitLambda", s.splitLambda);
++    Read(j, "depthBias", s.depthBias);
++    Read(j, "slopeBias", s.slopeBias);
++    Read(j, "normalBias", s.normalBias);
++    Read(j, "filterRadius", s.filterRadius);
++    Read(j, "cascadeBlend", s.cascadeBlend);
++    Read(j, "sunAngle", s.sunAngle);
++    Read(j, "maxSoftness", s.maxSoftness);
++}
++
+ void RendererFromJson(const json& j, SceneRenderer& sr)
+ {
+     if (const auto it = j.find("lighting"); it != j.end()) {
+@@ -1344,21 +1410,8 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
+         Read(*it, "minLogLuminance", p.minLogLuminance);
+         Read(*it, "maxLogLuminance", p.maxLogLuminance);
+     }
+-    if (const auto it = j.find("shadows"); it != j.end()) {
+-        ShadowSettings& s = sr.shadows;
+-        Read(*it, "enabled", s.enabled);
+-        Read(*it, "cascadeCount", s.cascadeCount);
+-        Read(*it, "resolution", s.resolution);
+-        Read(*it, "maxDistance", s.maxDistance);
+-        Read(*it, "splitLambda", s.splitLambda);
+-        Read(*it, "depthBias", s.depthBias);
+-        Read(*it, "slopeBias", s.slopeBias);
+-        Read(*it, "normalBias", s.normalBias);
+-        Read(*it, "filterRadius", s.filterRadius);
+-        Read(*it, "cascadeBlend", s.cascadeBlend);
+-        Read(*it, "sunAngle", s.sunAngle);
+-        Read(*it, "maxSoftness", s.maxSoftness);
+-    }
++    if (const auto it = j.find("shadows"); it != j.end())
++        ShadowSettingsFromJson(*it, sr.shadows);
+     if (const auto it = j.find("ao"); it != j.end()) {
+         AoSettings& ao = sr.ao;
+         Read(*it, "enabled", ao.enabled);
+@@ -1879,6 +1932,13 @@ void ApplyRendererSettingsText(SceneRenderer& renderer, const std::string& text)
+         RendererFromJson(j, renderer);
+ }
+ 
++void ApplyShadowSettingsText(ShadowSettings& settings, const std::string& text)
++{
++    const json j = json::parse(text, nullptr, false);
++    if (j.is_object())
++        ShadowSettingsFromJson(j, settings);
++}
++
+ std::string PhysicsSettingsText(const PhysicsSettings& settings) { return PhysicsSettingsToJson(settings).dump(); }
+ 
+ void ApplyPhysicsSettingsText(PhysicsSettings& settings, const std::string& text)
+diff --git a/engine/src/Script/ScriptNodes.cpp b/engine/src/Script/ScriptNodes.cpp
+index b07f043..5bd574b 100644
+--- a/engine/src/Script/ScriptNodes.cpp
++++ b/engine/src/Script/ScriptNodes.cpp
+@@ -4,6 +4,7 @@
+ #include "Engine/Assets/Primitives.h"
+ #include "Engine/Audio/AudioSystem.h"
+ #include "Engine/Core/Input.h"
++#include "Engine/Core/MathUtil.h"
+ #include "Engine/Physics/PhysicsWorld.h"
+ #include "Engine/Navigation/NavigationWorld.h"
+ #include "Engine/Animation/AnimationSystem.h"
+@@ -243,16 +244,38 @@ glm::quat RotationOf(const glm::mat4& m)
+     return glm::normalize(glm::quat_cast(glm::mat3(glm::vec3(m[0]) / s.x, glm::vec3(m[1]) / s.y, glm::vec3(m[2]) / s.z)));
+ }
+ 
++// Script math can produce NaN / infinity (Pow(-1, 0.5), Exp(100), a singular parent): such values
++// never reach transforms or the physics engine. The node reports an error and does nothing.
++bool FiniteInput(ScriptContext& c, const glm::vec3& v)
++{
++    if (IsFinite(v))
++        return true;
++    c.Error("Ignored a non-finite vector (NaN or infinity)");
++    return false;
++}
++
+ void SetWorldPosition(ScriptContext& c, Entity e, const glm::vec3& p)
+ {
+     const glm::mat4 parent = ParentWorld(c, e);
+-    c.GetScene().EditTransform(e).position = glm::vec3(glm::inverse(parent) * glm::vec4(p, 1.0f));
++    const glm::vec3 local  = glm::vec3(glm::inverse(parent) * glm::vec4(p, 1.0f));
++    if (FiniteInput(c, local))
++        c.GetScene().EditTransform(e).position = local;
+ }
+ 
+ void SetWorldRotation(ScriptContext& c, Entity e, const glm::quat& q)
+ {
+     const glm::quat parent = RotationOf(ParentWorld(c, e));
+-    c.GetScene().EditTransform(e).rotation = glm::normalize(glm::conjugate(parent) * q);
++    const glm::quat local  = glm::normalize(glm::conjugate(parent) * q);
++    if (IsFinite(local))
++        c.GetScene().EditTransform(e).rotation = local;
++    else
++        c.Error("Ignored a non-finite rotation (NaN or infinity)");
++}
++
++void SetLocalScale(ScriptContext& c, Entity e, const glm::vec3& scale)
++{
++    if (FiniteInput(c, scale))
++        c.GetScene().EditTransform(e).scale = scale;
+ }
+ 
+ glm::quat FromEulerDegrees(const glm::vec3& degrees) { return glm::quat(glm::radians(degrees)); }
+@@ -1144,7 +1167,7 @@ std::vector<NodeDesc> BuildRegistry()
+                }, "Rotates by Euler angles in degrees (world axes)"));
+     add(Action("Entity.SetScale", "Set Scale", "Transform", {In("Target", P::Entity), In("Scale", P::Vec3)}, [](ScriptContext& c) {
+         if (const auto e = Target(c, 2))
+-            c.GetScene().EditTransform(*e).scale = c.InVec3(3);
++            SetLocalScale(c, *e, c.InVec3(3));
+     }, "Local scale"));
+     add(Action("Entity.Destroy", "Destroy Entity", "Entity", {In("Target", P::Entity)}, [](ScriptContext& c) {
+         if (const auto e = Target(c, 2))
+@@ -1180,7 +1203,8 @@ std::vector<NodeDesc> BuildRegistry()
+                              Scene&            scene = c.GetScene();
+                              const std::string name  = c.InString(5);
+                              const Entity e = scene.CreateEntity(name.empty() ? std::string(ToString(shape)) : name);
+-                             scene.EditTransform(e).position = c.InVec3(2);
++                             if (const glm::vec3 location = c.InVec3(2); FiniteInput(c, location))
++                                 scene.EditTransform(e).position = location;
+                              Registry& r = scene.GetRegistry();
+                              r.Emplace<MeshRenderer>(e, MeshRenderer{.model = model, .meshIndex = 0});
+                              if (c.InBool(4)) {
+@@ -1237,12 +1261,14 @@ std::vector<NodeDesc> BuildRegistry()
+     add(Action("Physics.AddImpulse", "Add Impulse", "Physics", {In("Target", P::Entity), In("Impulse", P::Vec3)},
+                [](ScriptContext& c) {
+                    if (const auto e = Target(c, 2); e && c.Physics())
+-                       c.Physics()->AddImpulse(*e, c.InVec3(3));
++                       if (const glm::vec3 impulse = c.InVec3(3); FiniteInput(c, impulse))
++                           c.Physics()->AddImpulse(*e, impulse);
+                }, "Dynamic bodies (kg*m/s)"));
+     add(Action("Physics.SetVelocity", "Set Linear Velocity", "Physics", {In("Target", P::Entity), In("Velocity", P::Vec3)},
+                [](ScriptContext& c) {
+                    if (const auto e = Target(c, 2); e && c.Physics())
+-                       c.Physics()->SetLinearVelocity(*e, c.InVec3(3));
++                       if (const glm::vec3 velocity = c.InVec3(3); FiniteInput(c, velocity))
++                           c.Physics()->SetLinearVelocity(*e, velocity);
+                }));
+     add(Pure("Physics.GetVelocity", "Get Linear Velocity", "Physics", {In("Target", P::Entity), Out("Velocity", P::Vec3)},
+              [](ScriptContext& c) {
+@@ -1268,7 +1294,8 @@ std::vector<NodeDesc> BuildRegistry()
+     add(Action("Physics.CharacterInput", "Set Character Input", "Physics",
+                {In("Target", P::Entity), In("Move", P::Vec3), In("Jump", P::Bool)}, [](ScriptContext& c) {
+                    if (const auto e = Target(c, 2); e && c.Physics())
+-                       c.Physics()->SetCharacterInput(*e, c.InVec3(3), c.InBool(4));
++                       if (const glm::vec3 move = c.InVec3(3); FiniteInput(c, move))
++                           c.Physics()->SetCharacterInput(*e, move, c.InBool(4));
+                }, "Character Controller: horizontal velocity (m/s) and jump"));
+     add(Action("Physics.CharacterCrouch", "Set Character Crouch", "Physics", {In("Target", P::Entity), In("Crouch", P::Bool)},
+                [](ScriptContext& c) {
+@@ -1563,7 +1590,8 @@ std::vector<NodeDesc> BuildRegistry()
+                                 Scene&       scene = c.GetScene();
+                                 const Entity e     = scene.CreateEntity("Decal");
+                                 Transform&   t     = scene.EditTransform(e);
+-                                t.position         = c.InVec3(3);
++                                if (const glm::vec3 location = c.InVec3(3); FiniteInput(c, location))
++                                    t.position = location;
+                                 // Decal -Z projects into the surface: +Z along the normal, then spun around it.
+                                 const glm::vec3 up = std::abs(normal.y) < 0.99f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+                                 const glm::vec3 x  = glm::normalize(glm::cross(up, normal));
+@@ -2840,7 +2868,7 @@ std::vector<NodeDesc> BuildRegistry()
+         tween("Tween.ScaleTo", "Scale To", In("Scale", P::Vec3), glm::vec3(1.0f),
+               [](ScriptContext& c, Entity e) { return ScriptValue(c.GetScene().GetRegistry().Get<Transform>(e).scale); },
+               [](ScriptContext& c, Entity e, const ScriptValue& a, const ScriptValue& b, float t) {
+-                  c.GetScene().EditTransform(e).scale = glm::mix(std::get<glm::vec3>(a), std::get<glm::vec3>(Convert(b, P::Vec3)), t);
++                  SetLocalScale(c, e, glm::mix(std::get<glm::vec3>(a), std::get<glm::vec3>(Convert(b, P::Vec3)), t));
+               },
+               "Scales the target (local scale) over Duration seconds");
+         NodeDesc f = Flow("Tween.Float", "Tween Float",
+diff --git a/engine/src/Script/ScriptSystem.cpp b/engine/src/Script/ScriptSystem.cpp
+index affe3bb..b5d2ac1 100644
+--- a/engine/src/Script/ScriptSystem.cpp
++++ b/engine/src/Script/ScriptSystem.cpp
+@@ -613,10 +613,17 @@ struct ScriptSystem::Impl {
+             if (!j || !j->contains(key))
+                 return std::nullopt;
+             const nlohmann::json& entry = j->at(key);
+-            const auto stored = PinTypeFromString(entry.value("type", std::string()));
++            const auto            typeIt = entry.is_object() ? entry.find("type") : entry.end();
++            if (typeIt == entry.end() || !typeIt->is_string())
++                return std::nullopt;
++            const auto stored = PinTypeFromString(typeIt->get<std::string>());
+             if (!stored || !CanConvert(*stored, type))
+                 return std::nullopt;
+-            return ConvertFrom(SaveValueFromJson(entry.value("value", nlohmann::json()), *stored, m_Scene), *stored, type);
++            try {
++                return ConvertFrom(SaveValueFromJson(entry.value("value", nlohmann::json()), *stored, m_Scene), *stored, type);
++            } catch (const nlohmann::json::exception&) { // a mistyped value in a hand-edited save
++                return std::nullopt;
++            }
+         }
+         bool SaveWrite(const std::string& slot) override { return SlotOrError(slot) && m_Impl.WriteSlot(slot); }
+         bool SaveRead(const std::string& slot) override { return ValidSlot(slot) && m_Impl.ReadSlot(slot, &m_Scene); }
+@@ -775,6 +782,8 @@ struct ScriptSystem::Impl {
+     // The save version a slot file was written with (files from before versioning: 1).
+     static std::uint32_t SlotVersionOf(const nlohmann::json& root)
+     {
++        if (!root.is_object())
++            return 1;
+         const auto it = root.find("gameVersion");
+         return it != root.end() && it->is_number_unsigned() ? std::max(it->get<std::uint32_t>(), 1u) : 1u;
+     }
+@@ -795,6 +804,17 @@ struct ScriptSystem::Impl {
+             PrintMessage("Save slot '" + slot + "' is damaged: " + e.what(), 4.0f, true);
+             return false;
+         }
++        // Valid JSON of the wrong shape is damaged as well: the root and "values" must be objects
++        // and every value an object (SaveSet/SaveGet index them by key).
++        const auto values = root.is_object() ? root.find("values") : root.end();
++        const bool shaped = root.is_object() && (values == root.end() || values->is_object()) &&
++                            (values == root.end() || std::ranges::all_of(*values, [](const nlohmann::json& entry) {
++                                 return entry.is_object();
++                             }));
++        if (!shaped) {
++            PrintMessage("Save slot '" + slot + "' is damaged: unexpected structure", 4.0f, true);
++            return false;
++        }
+         const std::uint32_t version = SlotVersionOf(root);
+         if (version > saveVersion) {
+             incompatibleSlots.insert(slot);
+@@ -804,7 +824,7 @@ struct ScriptSystem::Impl {
+             return false;
+         }
+         incompatibleSlots.erase(slot);
+-        saves[slot] = root.value("values", nlohmann::json::object());
++        saves[slot] = values != root.end() ? *values : nlohmann::json::object();
+         if (version < saveVersion && !migratingSlots.contains(slot)) {
+             pendingMigrations.emplace_back(slot, version);
+             if (scene)
+diff --git a/engine/src/Terrain/TerrainData.cpp b/engine/src/Terrain/TerrainData.cpp
+index f9553b3..7573703 100644
+--- a/engine/src/Terrain/TerrainData.cpp
++++ b/engine/src/Terrain/TerrainData.cpp
+@@ -278,11 +278,17 @@ std::optional<float> RaycastTerrain(const TerrainData& t, glm::vec3 origin, glm:
+         return p.y - TerrainHeight(t, glm::vec2(p.x, p.z));
+     };
+     const float step = t.CellSize() * 0.5f;
++    if (!(step > 0.0f) || !std::isfinite(t0) || !std::isfinite(t1))
++        return std::nullopt;
+     float       prev = t0, prevValue = above(t0);
+     if (prevValue < 0.0f && !TerrainHole(t, glm::vec2(origin.x + dir.x * t0, origin.z + dir.z * t0)))
+         return t0; // starts below the surface
+-    for (float s = t0 + step;; s += step) {
+-        const float cur   = std::min(s, t1);
++    // March with an integer index: `s += step` stalls once step < ulp(s) / 2 (a far origin), and
++    // a capped step count ends the loop for any input. The last step always lands on t1.
++    const double  span  = static_cast<double>(t1) - static_cast<double>(t0);
++    const auto    steps = static_cast<std::uint64_t>(std::min(std::ceil(span / step), 1.0e7));
++    for (std::uint64_t i = 1;; ++i) {
++        const float cur   = i >= steps ? t1 : std::min(static_cast<float>(t0 + static_cast<double>(i) * step), t1);
+         const float value = above(cur);
+         if (prevValue >= 0.0f && value < 0.0f) {
+             float a = prev, b = cur; // bisection
+@@ -296,7 +302,7 @@ std::optional<float> RaycastTerrain(const TerrainData& t, glm::vec3 origin, glm:
+         }
+         prev      = cur;
+         prevValue = value;
+-        if (cur >= t1)
++        if (cur >= t1 || i >= steps)
+             return std::nullopt;
+     }
+ }
+@@ -476,6 +482,14 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
+ 
+     const std::size_t heights = static_cast<std::size_t>(t.resolution) * t.resolution;
+     const std::size_t splat   = static_cast<std::size_t>(t.splatResolution) * t.splatResolution;
++    // The whole binary payload is checked against the file before anything is sized: a small,
++    // truncated file must not make the loader allocate the ~100 MB its header claims.
++    const std::uint64_t payload = std::uint64_t{heights} * 2 + std::uint64_t{splat} * kMaxTerrainLayers +
++                                  (holes ? std::uint64_t{heights} : 0) + std::uint64_t{splat} * t.foliage.size();
++    if (payload > remain) {
++        SetError(error, "'" + PathToUtf8(file) + "' is truncated");
++        return std::nullopt;
++    }
+     t.heights.resize(heights);
+     t.splat.resize(splat * kMaxTerrainLayers);
+     bool ok = take(t.heights.data(), heights * 2) && take(t.splat.data(), t.splat.size());
+diff --git a/tests/AudioTests.cpp b/tests/AudioTests.cpp
+index 833c180..9e68f48 100644
+--- a/tests/AudioTests.cpp
++++ b/tests/AudioTests.cpp
+@@ -13,6 +13,7 @@
+ #include "Engine/Scene/SceneSerializer.h"
+ #include "Engine/Script/ScriptGraph.h"
+ #include "Engine/Script/ScriptSystem.h"
++#include "../engine/src/Audio/SoundStream.h" // engine-private, miniaudio-free
+ 
+ #include <glm/gtc/constants.hpp>
+ #include <nlohmann/json.hpp>
+@@ -658,3 +659,109 @@ TEST_CASE(AudioSystem_BlueprintNodes)
+     system.End(scene);
+     CHECK(audio.Stats().voices == 0);
+ }
++
++// Streamed sounds: the streaming thread decodes into a ring buffer, the audio thread only copies
++// out of it. An underrun is silence (the voice keeps playing), loops are seamless, seeks take
++// effect once the producer has caught up.
++TEST_CASE(Audio_StreamRingBuffer)
++{
++    const fs::path dir = AudioTempDir("audio_ring");
++    WriteWav(dir / "tone.wav", MakeTone(440.0f, 0.5f, 22050, 0.5f));
++    const SoundData       decoded = LoadSoundFile(dir / "tone.wav", SoundLoadMode::Decode); // 16-bit quantized
++    const std::uint64_t   frames  = decoded.frames;
++    const auto            same    = [&](const std::vector<float>& got, std::uint64_t first) {
++        for (std::size_t i = 0; i < got.size(); ++i)
++            if (got[i] != decoded.samples[static_cast<std::size_t>((first + i) % frames)])
++                return false;
++        return true;
++    };
++    const auto zeros = [](const std::vector<float>& v) { return std::ranges::all_of(v, [](float x) { return x == 0.0f; }); };
++
++    // Nothing buffered: silence for the whole request (no stall, not the end).
++    auto stream = SoundStream::Open(dir / "tone.wav", 0, 4096, 0);
++    CHECK(stream && stream->Channels() == 1 && stream->SampleRate() == 22050 && stream->Length() == frames);
++    std::vector<float> out(1000, 1.0f);
++    CHECK(stream->Read(out.data(), 1000) == 1000 && zeros(out) && stream->Underruns() == 1 && stream->Cursor() == 0);
++
++    // Producer and consumer in turns: the exact samples of a full decode, then the end.
++    std::vector<float> played;
++    while (played.size() < decoded.samples.size()) {
++        stream->Fill(1500);
++        std::vector<float> chunk(700);
++        const std::uint64_t n = stream->Read(chunk.data(), 700);
++        played.insert(played.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(n));
++        if (n < 700)
++            break;
++    }
++    CHECK(played == decoded.samples && stream->Underruns() == 1);
++    CHECK(stream->Fill() == 0 && stream->Saturated() && stream->Read(out.data(), 10) == 0);
++
++    // Looping: the producer wraps without a gap.
++    auto loop = SoundStream::Open(dir / "tone.wav", 0, 4096, 4096);
++    loop->SetLooping(true);
++    played.clear();
++    const std::uint64_t total = 2 * frames + 100;
++    while (played.size() < total) {
++        std::vector<float> chunk(std::min<std::uint64_t>(900, total - played.size()));
++        CHECK(loop->Read(chunk.data(), chunk.size()) == chunk.size());
++        played.insert(played.end(), chunk.begin(), chunk.end());
++        loop->Fill();
++    }
++    CHECK(same(played, 0) && loop->Underruns() == 0 && loop->Cursor() == total % frames);
++
++    // Seek: silence until the producer has seeked, then the stream continues at the target.
++    auto seek = SoundStream::Open(dir / "tone.wav", 0, 4096, 4096);
++    seek->RequestSeek(5000);
++    CHECK(!seek->Saturated());
++    std::vector<float> before(100, 1.0f), after(100);
++    CHECK(seek->Read(before.data(), 100) == 100 && zeros(before));
++    seek->Fill();
++    CHECK(seek->Read(after.data(), 100) == 100 && same(after, 5000) && seek->Cursor() == 5100);
++    auto start = SoundStream::Open(dir / "tone.wav", 8000, 4096, 512);
++    CHECK(start->Cursor() == 8000 && start->Read(after.data(), 100) == 100 && same(after, 8000));
++
++    std::string error;
++    CHECK(!SoundStream::Open(dir / "missing.wav", 0, 4096, 0, &error) && !error.empty());
++
++    // The streaming thread fills registered streams.
++    SoundStreamer streamer;
++    auto          threaded = SoundStream::Open(dir / "tone.wav", 0, 4096, 0);
++    streamer.Add(threaded);
++    CHECK(streamer.WaitSaturated());
++    std::vector<float> first(4096);
++    CHECK(threaded->Read(first.data(), 4096) == 4096 && same(first, 0) && threaded->Underruns() == 0);
++    streamer.Remove(threaded.get());
++    CHECK(streamer.Empty());
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++}
++
++// Through the engine: a streamed voice mixes exactly the samples of the same sound decoded in
++// memory (also across loops and with a start offset).
++TEST_CASE(Audio_StreamedVoiceMatchesDecoded)
++{
++    const fs::path dir = AudioTempDir("audio_stream_match");
++    WriteWav(dir / "music.wav", MakeTone(330.0f, 1.5f, 22050, 0.5f));
++    const auto mix = [&](SoundLoadMode mode, VoiceDesc desc) {
++        AudioEngine   audio(Offline());
++        const auto    sound = Share(LoadSoundFile(dir / "music.wav", mode));
++        const VoiceId voice = audio.Play(sound, desc);
++        CHECK(voice != 0 && sound->Streamed() == (mode == SoundLoadMode::Stream));
++        std::vector<float> out;
++        for (int i = 0; i < 8; ++i) { // 4 s in uneven pieces
++            const std::vector<float> part = Mix(audio, i % 2 ? 0.3 : 0.7);
++            out.insert(out.end(), part.begin(), part.end());
++        }
++        return out;
++    };
++    VoiceDesc plain;
++    const std::vector<float> decoded = mix(SoundLoadMode::Decode, plain);
++    CHECK(Rms(decoded, 0, 0.0, 0.3) > 0.1f && mix(SoundLoadMode::Stream, plain) == decoded);
++    VoiceDesc looped;
++    looped.loop         = true;
++    looped.startSeconds = 0.4;
++    const std::vector<float> loopDecoded = mix(SoundLoadMode::Decode, looped);
++    CHECK(Rms(loopDecoded, 0, 0.9, 1.0) > 0.1f && mix(SoundLoadMode::Stream, looped) == loopDecoded);
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++}
+diff --git a/tests/Blueprint2Tests.cpp b/tests/Blueprint2Tests.cpp
+index 0f61f28..540e880 100644
+--- a/tests/Blueprint2Tests.cpp
++++ b/tests/Blueprint2Tests.cpp
+@@ -9,7 +9,11 @@
+ #include "Engine/Script/ScriptCondition.h"
+ #include "Engine/Script/ScriptRegistry.h"
+ 
++#include <nlohmann/json.hpp>
++
++#include <cstdio>
+ #include <filesystem>
++#include <fstream>
+ #include <random>
+ 
+ using namespace BlueprintTest;
+@@ -1141,3 +1145,49 @@ TEST_CASE(Blueprint2_CollapseToFunctionAndMacro)
+     CHECK(r.Printed("late") && r.scripts.Stats().errors == 0);
+     r.scripts.End(r.scene);
+ }
++
++// Save slot files that are valid JSON of the wrong shape ([] as the root, "values" not an object,
++// an entry that is no object or has a mistyped "type") count as damaged / missing values; they used
++// to throw json::type_error out of the script update. Writing the slot afterwards repairs it.
++TEST_CASE(Blueprint2_DamagedSaveSlotShapes)
++{
++    const fs::path dir = TempDir("ungine_bad_saves");
++    Graph          s;
++    s.g.variables.push_back({"found", PinType::Bool, true, false});
++    const std::uint32_t begin = s.Node("Event.BeginPlay");
++    const std::uint32_t get   = s.Node("SaveGame.GetValue", "int");
++    s.Set(get, "Slot", std::string("Save1"));
++    s.Set(get, "Key", std::string("best"));
++    const std::uint32_t found = SetVar(s, begin, "Out", "found", get, "Found");
++    const std::uint32_t set   = s.Node("SaveGame.SetValue", "int");
++    s.Set(set, "Slot", std::string("Save1"));
++    s.Set(set, "Key", std::string("best"));
++    s.Set(set, "Value", std::int32_t{5});
++    s.Link(found, "Then", set, "In");
++    const std::uint32_t save = s.Node("SaveGame.Save");
++    s.Set(save, "Slot", std::string("Save1"));
++    s.Link(set, "Then", save, "In");
++    CHECK(s.Valid());
++
++    for (const char* text : {"[]", "42", R"({"values": []})", R"({"values": {"best": 3}})",
++                             R"({"values": {"best": {"type": 4, "value": 3}}})"}) {
++        { std::ofstream(dir / "Save1.sav") << text; }
++        Runner       r;
++        r.scripts.SetSaveDirectory(dir);
++        const Entity e     = r.Add("Saver", "saver.ugraph", s.g);
++        bool         threw = false;
++        try {
++            r.scripts.Begin(r.scene);
++            r.Run(0.1f);
++        } catch (const std::exception& ex) {
++            std::printf("  '%s': %s\n", text, ex.what());
++            threw = true;
++        }
++        CHECK(!threw && !std::get<bool>(r.Var("saver.ugraph", e, "found")));
++        r.scripts.End(r.scene);
++        std::ifstream  in(dir / "Save1.sav");
++        nlohmann::json written = nlohmann::json::parse(in, nullptr, false);
++        CHECK(written.is_object() && written.contains("values") && written["values"]["best"]["value"] == 5);
++    }
++    fs::remove_all(dir);
++}
+diff --git a/tests/MalformedInputTests.cpp b/tests/MalformedInputTests.cpp
+index 7e26a0a..3dc68ec 100644
+--- a/tests/MalformedInputTests.cpp
++++ b/tests/MalformedInputTests.cpp
+@@ -4,10 +4,17 @@
+ #include "Test.h"
+ 
+ #include "Engine/Assets/ContentCooker.h"
++#include "Engine/Assets/Model.h"
+ #include "Engine/Assets/TextureCooker.h"
++#include "Engine/Particles/ParticleEffect.h"
++#include "Engine/Renderer/ShadowCascades.h"
++#include "Engine/Scene/Components.h"
++#include "Engine/Scene/Scene.h"
++#include "Engine/Scene/SceneSerializer.h"
+ #include "Engine/Terrain/TerrainData.h"
+ 
+ #include <cstdint>
++#include <cstdio>
+ #include <cstring>
+ #include <filesystem>
+ #include <format>
+@@ -215,3 +222,195 @@ TEST_CASE(Malformed_IndicesPastTheVertices)
+     (void)OptimizeMeshes(valid, settings);
+     CHECK(valid.indices.size() >= 3);
+ }
++
++// --- Phase 42: runtime robustness ---------------------------------------------------------------
++
++// Model node references index Model::nodes. A bogus index from a scene file (0xFFFFFFFF) used to
++// size a per-frame vector to 4 billion entries; the shared map builder skips it, and loading drops
++// absurd values right away.
++TEST_CASE(Malformed_ModelNodeReferences)
++{
++    Scene     scene;
++    Registry& r    = scene.GetRegistry();
++    const Entity root = scene.CreateEntity("Model");
++    r.Emplace<ModelInstance>(root, ModelInstance{.model = ModelHandle{1, 1}});
++    const Entity good = scene.CreateEntity("Node1", root);
++    r.Emplace<ModelNodeRef>(good, ModelNodeRef{.node = 1, .instanceRoot = NullEntity});
++    const Entity bad = scene.CreateEntity("Bad", root);
++    r.Emplace<ModelNodeRef>(bad, ModelNodeRef{.node = 0xFFFFFFFFu, .instanceRoot = NullEntity});
++    Model model;
++    model.nodes.resize(2);
++
++    ModelNodeEntities map;
++    AllocationProbe::Begin(kSmallLimit);
++    try {
++        map = CollectModelNodeEntities(r, [&](ModelHandle) { return &model; });
++    } catch (const std::bad_alloc&) {
++    }
++    AllocationProbe::End();
++    CHECK(!AllocationProbe::Exceeded());
++    CHECK(map.byRoot.size() == 1 && map.byRoot[root].size() == 2 && map.byRoot[root][0] == NullEntity &&
++          map.byRoot[root][1] == good && map.rootOf.contains(good) && !map.rootOf.contains(bad));
++    CHECK(CollectModelNodeEntities(r, [](ModelHandle) -> const Model* { return nullptr; }).byRoot.empty());
++    CHECK(CollectModelNodeEntities(r, [&](ModelHandle) { return &model; }, [](Entity) { return false; }).byRoot.empty());
++
++    const fs::path dir = TempDir("bad_node_refs");
++    std::ofstream(dir / "Nodes.scene.json") << R"({"version": 1, "entities": [
++      {"uuid": 1, "parent": 0, "name": "Huge", "transform": {}, "modelNode": 4294967295},
++      {"uuid": 2, "parent": 0, "name": "Text", "transform": {}, "modelNode": "3"},
++      {"uuid": 3, "parent": 0, "name": "Fine", "transform": {}, "modelNode": 3}]})";
++    Scene loaded;
++    (void)LoadSceneFile(dir / "Nodes.scene.json", loaded, nullptr);
++    const Registry& lr = loaded.GetRegistry();
++    CHECK(!lr.Has<ModelNodeRef>(loaded.FindByUuid(1)) && !lr.Has<ModelNodeRef>(loaded.FindByUuid(2)));
++    CHECK(lr.Has<ModelNodeRef>(loaded.FindByUuid(3)) && lr.Get<ModelNodeRef>(loaded.FindByUuid(3)).node == 3);
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++}
++
++namespace {
++
++ModelData RiggedTriangle()
++{
++    ModelData d = OneTriangle(2);
++    d.nodes.push_back(ModelNode{.name = "Root", .local = {}, .mesh = 0, .parent = -1, .skin = 0, .light = std::nullopt});
++    d.nodes.push_back(ModelNode{.name = "Bone", .local = {}, .mesh = -1, .parent = 0, .skin = -1, .light = std::nullopt});
++    d.skins.push_back(Skin{.name = "Skin", .skeletonRoot = 0, .joints = {SkinJoint{.node = 1}}});
++    AnimationClip clip;
++    clip.name     = "Wave";
++    clip.duration = 1.0f;
++    clip.tracks.push_back(AnimationTrack{.node = 1, .times = {0.0f}, .values = {glm::vec4(0.0f)}});
++    d.animations.push_back(std::move(clip));
++    return d;
++}
++
++} // namespace
++
++// Cooked models skip the glTF loader, which guarantees valid node, skin and track indices; the
++// cooked reader now checks them itself (instancing, skinning and animation index with them).
++TEST_CASE(Malformed_CookedModelStructure)
++{
++    const fs::path             file = fs::temp_directory_path() / "Rig.glb";
++    const MeshOptimizeSettings settings;
++    const auto deserializes = [&](const ModelData& d) {
++        try {
++            return DeserializeModelData(SerializeModelData(d, file, settings), file, settings).nodes.size() == d.nodes.size();
++        } catch (const std::runtime_error&) {
++            return false;
++        }
++    };
++    CHECK(deserializes(RiggedTriangle()));
++    const auto broken = [](auto&& edit) {
++        ModelData d = RiggedTriangle();
++        edit(d);
++        return d;
++    };
++    CHECK(!deserializes(broken([](ModelData& d) { d.nodes[1].parent = 1; })));  // itself
++    CHECK(!deserializes(broken([](ModelData& d) { d.nodes[0].parent = 1; })));  // a later node
++    CHECK(!deserializes(broken([](ModelData& d) { d.nodes[1].parent = -2; })));
++    CHECK(!deserializes(broken([](ModelData& d) { d.nodes[1].mesh = 1; })));
++    CHECK(!deserializes(broken([](ModelData& d) { d.nodes[1].skin = 1; })));
++    CHECK(!deserializes(broken([](ModelData& d) { d.skins[0].joints[0].node = 2; })));
++    CHECK(!deserializes(broken([](ModelData& d) { d.skins[0].joints[0].node = -1; })));
++    CHECK(!deserializes(broken([](ModelData& d) { d.skins[0].skeletonRoot = 7; })));
++    CHECK(!deserializes(broken([](ModelData& d) { d.animations[0].tracks[0].node = 2; })));
++    CHECK(!deserializes(broken([](ModelData& d) { d.animations[0].tracks[0].path = static_cast<AnimationPath>(9); })));
++}
++
++// Duplicate emitter names are made unique with a running suffix. "Fire 3" before two "Fire" used
++// to loop forever (the candidate suffix came from the set size, which no longer grew).
++TEST_CASE(Malformed_ParticleEmitterNames)
++{
++    const auto effect = ParseParticleEffect(R"({"emitters": [{"name": "Fire 3"}, {"name": "Fire"}, {"name": "Fire"},
++                                                             {"name": "Fire"}]})",
++                                            fs::temp_directory_path());
++    CHECK(effect.has_value());
++    if (effect) {
++        CHECK(effect->emitters.size() == 4 && effect->emitters[0].name == "Fire 3" && effect->emitters[1].name == "Fire" &&
++              effect->emitters[2].name == "Fire 2" && effect->emitters[3].name == "Fire 4");
++    }
++}
++
++// Mistyped component fields in a scene file keep their current value (as the reader's comment
++// always promised) instead of throwing json::type_error and failing the whole level.
++TEST_CASE(Malformed_SceneFieldTypes)
++{
++    const fs::path dir = TempDir("bad_scene_types");
++    std::ofstream(dir / "Types.scene.json") << R"({"version": 1, "entities": [
++      {"uuid": 1, "parent": 0, "name": "Lamp", "transform": {"position": [1, "2", 3], "rotation": [0, 0, 0, 0],
++                                                         "scale": [2, 2, 2]},
++       "light": {"intensity": "5", "range": 7, "color": [1, 0, "x"], "castShadows": 1}},
++      {"uuid": 2, "parent": 0, "name": "Box", "transform": {},
++       "rigidBody": {"mass": "heavy", "linearDamping": -3, "angularDamping": 2},
++       "collider": {"friction": -1, "restitution": 5, "halfExtents": [1, null, 1], "layer": "x"}}]})";
++    Scene scene;
++    bool  loaded = true;
++    try {
++        (void)LoadSceneFile(dir / "Types.scene.json", scene, nullptr);
++    } catch (const std::exception& e) {
++        std::printf("  load failed: %s\n", e.what());
++        loaded = false;
++    }
++    CHECK(loaded);
++    const Registry& r = scene.GetRegistry();
++    const Entity lamp = scene.FindByUuid(1), box = scene.FindByUuid(2);
++    CHECK(lamp != NullEntity && box != NullEntity);
++    if (lamp != NullEntity && box != NullEntity) {
++        const Transform& t = r.Get<Transform>(lamp);
++        CHECK(t.position == glm::vec3(0.0f) && t.rotation == glm::quat(1.0f, 0.0f, 0.0f, 0.0f) && t.scale == glm::vec3(2.0f));
++        const Light& light = r.Get<Light>(lamp);
++        CHECK(light.intensity == Light{}.intensity && light.range == 7.0f && light.color == Light{}.color);
++        const RigidBody& body = r.Get<RigidBody>(box);
++        CHECK(body.mass == RigidBody{}.mass && body.linearDamping == 0.0f && body.angularDamping == 2.0f);
++        const Collider& collider = r.Get<Collider>(box);
++        CHECK(collider.friction == 0.0f && collider.restitution == 1.0f && collider.halfExtents == Collider{}.halfExtents);
++        // In-memory entity states (undo, multi-edit) read the prefab link and construction owner.
++        ApplyEntityState(scene, box, R"({"name": "Box", "prefabLink": {"instance": "x", "source": 9},
++                                        "constructionOwned": "nobody"})");
++        CHECK(r.Get<PrefabLink>(box).instance == 0 && r.Get<PrefabLink>(box).source == 9 &&
++              r.Get<ConstructionOwned>(box).owner == 0);
++    }
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++}
++
++// The shadow cascade size from a scene file is clamped (0 made NaN cascade matrices, 2^31 an
++// impossible image); the renderer clamps again to the device limit.
++TEST_CASE(Malformed_ShadowResolution)
++{
++    ShadowSettings shadows;
++    ApplyShadowSettingsText(shadows, R"({"resolution": 0})");
++    CHECK(shadows.resolution == 256);
++    ApplyShadowSettingsText(shadows, R"({"resolution": 2147483648})");
++    CHECK(shadows.resolution == 8192);
++    ApplyShadowSettingsText(shadows, R"({"resolution": 2048, "maxDistance": "far"})");
++    CHECK(shadows.resolution == 2048 && shadows.maxDistance == ShadowSettings{}.maxDistance);
++}
++
++// A terrain header with a large resolution in a tiny file is rejected before the height, splat
++// and density maps are sized (that used to allocate ~100 MB for a few bytes).
++TEST_CASE(Malformed_TerrainPayloadSize)
++{
++    const fs::path dir  = TempDir("bad_terrain_payload");
++    const std::string text = R"({"resolution": 4097, "splatResolution": 4096, "holes": true,
++                                 "foliage": [{"name": "Grass"}, {"name": "Flowers"}]})";
++    std::vector<char> bytes{'U', 'T', 'R', 'N'};
++    Put(bytes, std::uint32_t{1});
++    Put(bytes, static_cast<std::uint32_t>(text.size()));
++    bytes.insert(bytes.end(), text.begin(), text.end());
++    bytes.resize(bytes.size() + 64, '\0');
++    WriteFile(dir / "Big.uterrain", bytes);
++
++    std::string error;
++    bool        loaded = true;
++    AllocationProbe::Begin(kSmallLimit);
++    try {
++        loaded = LoadTerrain(dir / "Big.uterrain", &error).has_value();
++    } catch (const std::bad_alloc&) {
++    }
++    AllocationProbe::End();
++    CHECK(!AllocationProbe::Exceeded());
++    CHECK(!loaded && error.find("truncated") != std::string::npos);
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++}
+diff --git a/tests/NavigationTests.cpp b/tests/NavigationTests.cpp
+index 477d5a1..acec54f 100644
+--- a/tests/NavigationTests.cpp
++++ b/tests/NavigationTests.cpp
+@@ -15,7 +15,11 @@
+ #include <glm/gtc/quaternion.hpp>
+ 
+ #include <cmath>
++#include <cstring>
+ #include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <random>
+ 
+ using namespace Engine;
+ namespace fs = std::filesystem;
+@@ -513,3 +517,52 @@ TEST_CASE(Navigation_PhysicsTemplateWanderer)
+     CHECK(traveled > 5.0f);
+     CHECK(maxSpeed > 0.5f); // Wander.ugraph drives the Fox's locomotion blend
+ }
++
++// Navmesh bake files are untrusted input: truncated files at any length and garbage after the
++// header are rejected (or loaded) without reading past the data; a tile size near 2^32 is refused
++// with an overflow-safe bounds check.
++TEST_CASE(Navigation_TruncatedAndGarbageBakeFiles)
++{
++    Scene scene;
++    Ground(scene);
++    Box(scene, "Wall", {0.0f, 1.0f, 0.0f}, {0.25f, 1.0f, 6.0f});
++    NavigationWorld nav;
++    nav.Build(scene);
++    const fs::path dir  = NavTempDir("navigation_bad_bake");
++    const fs::path file = dir / "Level.unav";
++    std::string    error;
++    CHECK(nav.SaveBaked(file, &error));
++    std::vector<char> bytes;
++    {
++        std::ifstream in(file, std::ios::binary);
++        bytes.assign(std::istreambuf_iterator<char>(in), {});
++    }
++    CHECK(bytes.size() > 64);
++    const auto loads = [&](const std::vector<char>& data) {
++        { std::ofstream(file, std::ios::binary | std::ios::trunc).write(data.data(), static_cast<std::streamsize>(data.size())); }
++        NavigationWorld other;
++        std::string     why;
++        return other.LoadBaked(file, &why);
++    };
++    CHECK(loads(bytes));
++    for (std::size_t size = 0; size < bytes.size(); size += size < 96 ? 1 : 61)
++        CHECK(!loads(std::vector<char>(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size))));
++
++    std::vector<char> huge = bytes; // the first tile's size (after magic, version, hash, profiles, count)
++    const std::uint32_t tileSize = 0xFFFFFFF0u;
++    std::memcpy(huge.data() + 24, &tileSize, sizeof(tileSize));
++    CHECK(!loads(huge));
++
++    std::mt19937 rng(42);
++    for (int round = 0; round < 8; ++round) {
++        std::vector<char> garbage = bytes;
++        for (std::size_t i = 20; i < garbage.size(); ++i)
++            garbage[i] = static_cast<char>(rng());
++        (void)loads(garbage); // must not crash or read out of bounds
++        std::vector<char> tile = bytes; // a damaged tile header
++        tile[28 + rng() % 8] = static_cast<char>(rng());
++        (void)loads(tile);
++    }
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++}
+diff --git a/tests/PhysicsToolsTests.cpp b/tests/PhysicsToolsTests.cpp
+index 7757c9d..96e3d0b 100644
+--- a/tests/PhysicsToolsTests.cpp
++++ b/tests/PhysicsToolsTests.cpp
+@@ -3,6 +3,7 @@
+ #include "Test.h"
+ 
+ #include "Engine/Assets/Model.h"
++#include "Engine/Core/MathUtil.h"
+ #include "Engine/Core/Platform.h"
+ #include "Engine/Core/ThreadPool.h"
+ #include "Engine/Events/EventBus.h"
+@@ -22,6 +23,7 @@
+ #include <filesystem>
+ #include <format>
+ #include <fstream>
++#include <limits>
+ #include <random>
+ #include <thread>
+ 
+@@ -647,3 +649,110 @@ TEST_CASE(Physics_StepsWhilePoolIsBusy)
+     w.Run(0.5f); // the stale closures run now, while the next updates queue new jobs
+     CHECK(Near(w.Position(ball).y, 0.5f, 0.1f));
+ }
++
++// Engineering rule 7: NaN / infinity from scripts (Pow(-1, 0.5), Exp(100)), transforms or
++// components never reach Jolt. Inputs are ignored, invalid transforms drop the body until valid,
++// and a pose write whose local transform is not finite leaves the transform untouched.
++TEST_CASE(Physics_RejectsNonFiniteInput)
++{
++    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
++    World       w;
++    w.Body("Ground", {0, -0.5f, 0}, BodyType::Static, World::Box({20, 0.5f, 20}));
++    const Entity ball = w.Body("Ball", {0, 2, 0}, BodyType::Dynamic, World::Sphere(0.5f));
++    w.Run(0.1f);
++    w.physics.AddImpulse(ball, {nan, 0, 0});
++    w.physics.AddImpulseAt(ball, {0, inf, 0}, {0, 2, 0});
++    w.physics.AddImpulseAt(ball, {0, 1, 0}, {nan, 2, 0});
++    w.physics.SetLinearVelocity(ball, {0, -inf, 0});
++    w.Run(0.2f);
++    CHECK(IsFinite(w.physics.LinearVelocity(ball)) && IsFinite(w.Position(ball)) && w.Position(ball).y > 1.0f);
++    CHECK(!w.physics.Raycast({nan, 5, 0}, {0, -1, 0}, 10.0f).has_value());
++    CHECK(!w.physics.Raycast({0, 5, 0}, {0, -inf, 0}, 10.0f).has_value());
++    CHECK(w.physics.Raycast({0, 5, 0}, {0, -1, 0}, 10.0f).has_value());
++
++    // A non-finite translation drops the body until the transform is valid again.
++    w.scene.EditTransform(ball).position = {nan, 2, 0};
++    w.Run(0.05f);
++    CHECK(!w.physics.HasBody(ball));
++    w.scene.EditTransform(ball).position = {0, 2, 0};
++    w.Run(0.05f);
++    CHECK(w.physics.HasBody(ball));
++
++    // Characters: no character at a non-finite position, non-finite input ignored.
++    const Entity character = w.scene.CreateEntity("Character");
++    w.scene.EditTransform(character).position = {inf, 0, 0};
++    w.scene.GetRegistry().Emplace<CharacterController>(character);
++    w.Run(0.05f);
++    CHECK(!w.physics.GetCharacterState(character).has_value());
++    w.scene.EditTransform(character).position = {3, 0, 0};
++    w.Run(0.05f);
++    CHECK(w.physics.GetCharacterState(character).has_value());
++    w.physics.SetCharacterInput(character, {nan, 0, 1}, false);
++    w.Run(0.2f);
++    CHECK(IsFinite(w.Position(character)) && IsFinite(w.physics.LinearVelocity(character)));
++
++    // Component values set from code: clamped / replaced before Jolt sees them.
++    const Entity odd = w.Body("Odd", {4, 2, 0}, BodyType::Dynamic, World::Sphere(0.5f), nan);
++    w.scene.GetRegistry().Get<RigidBody>(odd).linearDamping = -inf;
++    w.scene.GetRegistry().Get<Collider>(odd).friction       = nan;
++    w.scene.GetRegistry().Get<Collider>(odd).restitution    = inf;
++    w.Run(0.5f);
++    CHECK(w.physics.HasBody(odd) && IsFinite(w.Position(odd)) && IsFinite(w.physics.LinearVelocity(odd)));
++
++    // A parent whose inverse overflows (finite matrix, finite determinant check passes): the body
++    // simulates, but its local pose is not finite - the old code wrote NaN into the Transform
++    // before refusing the write.
++    const Entity parent = w.scene.CreateEntity("Squashed");
++    w.scene.EditTransform(parent) = Transform{.position = {-4, 3, 0}, .rotation = glm::quat(1, 0, 0, 0), .scale = {1e20f, 1e20f, 1e-32f}};
++    const Entity child = w.scene.CreateEntity("Child", parent);
++    w.scene.EditTransform(child).scale = {1e-20f, 1e-20f, 1e32f};
++    w.scene.GetRegistry().Emplace<RigidBody>(child, RigidBody{.type = BodyType::Dynamic});
++    w.scene.GetRegistry().Emplace<Collider>(child, World::Sphere(0.25f));
++    w.Run(0.3f);
++    CHECK(w.physics.HasBody(child));
++    const Transform& local = w.scene.GetRegistry().Get<Transform>(child);
++    CHECK(IsFinite(local.position) && IsFinite(local.rotation) && IsFinite(local.scale));
++}
++
++// Script math can produce NaN / infinity: transform and physics nodes refuse such vectors (node
++// error) instead of writing them into transforms or handing them to the physics engine.
++TEST_CASE(Blueprint_NonFiniteTransformAndPhysicsInputs)
++{
++    using namespace BlueprintTest;
++    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
++    ThreadPool   pool{2};
++    EventBus     bus;
++    Scene        scene;
++    PhysicsWorld physics{pool, bus};
++    ScriptSystem scripts{bus, nullptr, &physics, nullptr};
++    const Entity ball = scene.CreateEntity("Ball");
++    scene.EditTransform(ball) = Transform{.position = {1, 2, 3}, .rotation = glm::quat(1, 0, 0, 0), .scale = glm::vec3(2.0f)};
++    scene.GetRegistry().Emplace<RigidBody>(ball, RigidBody{.type = BodyType::Dynamic});
++    scene.GetRegistry().Emplace<Collider>(ball, World::Sphere(0.5f));
++    scene.GetRegistry().Emplace<ScriptComponent>(ball, ScriptComponent{"bad.ugraph"});
++
++    Graph g;
++    std::uint32_t last = g.Node("Event.BeginPlay");
++    const auto    then = [&](const char* type, const char* pin, glm::vec3 value) {
++        const std::uint32_t n = g.Node(type);
++        g.Set(n, pin, value);
++        g.Link(last, last == g.g.nodes.front().id ? "Out" : "Then", n, "In");
++        last = n;
++    };
++    then("Entity.SetPosition", "Position", {nan, 0, 0});
++    then("Entity.AddOffset", "Offset", {0, inf, 0});
++    then("Entity.SetRotation", "Rotation", {nan, 0, 0});
++    then("Entity.SetScale", "Scale", {0, 0, -inf});
++    then("Physics.AddImpulse", "Impulse", {nan, 0, 0});
++    then("Physics.SetVelocity", "Velocity", {0, inf, 0});
++    CHECK(g.Valid());
++    scripts.Provide("bad.ugraph", g.g);
++    physics.Step(scene, 1.0f / 60.0f);
++    scripts.Begin(scene);
++    physics.Step(scene, 1.0f / 60.0f);
++    const Transform& t = scene.GetRegistry().Get<Transform>(ball);
++    CHECK(IsFinite(t.position) && IsFinite(t.rotation) && t.scale == glm::vec3(2.0f));
++    CHECK(Near(t.position.x, 1.0f, 1e-3f) && Near(t.position.z, 3.0f, 1e-3f));
++    CHECK(IsFinite(physics.LinearVelocity(ball)) && scripts.Stats().errors >= 6);
++    scripts.End(scene);
++}
+diff --git a/tests/StreamingTests.cpp b/tests/StreamingTests.cpp
+index a7a4635..f433360 100644
+--- a/tests/StreamingTests.cpp
++++ b/tests/StreamingTests.cpp
+@@ -310,3 +310,42 @@ TEST_CASE(Streaming_ScriptsEndPlayAndCrossLevelReferences)
+     std::error_code ec;
+     fs::remove_all(dir, ec);
+ }
++
++// UnloadAll runs the unload hook (EndPlay) synchronously. A Load Stream Level from there used to
++// insert into the map being iterated (a rehash invalidated the loop) and was then dropped by the
++// final clear. Now the loop runs over a snapshot and such requests stay pending.
++TEST_CASE(Streaming_LoadRequestedDuringUnloadAll)
++{
++    const fs::path dir = TempDir("streaming_unload_all");
++    WriteLevel(dir / "A.scene.json", "A", 1, 1000);
++    WriteLevel(dir / "B.scene.json", "B", 1, 2000);
++    WriteLevel(dir / "C.scene.json", "C", 1, 3000);
++
++    ThreadPool    jobs(2);
++    EventBus      bus;
++    Scene         scene;
++    LevelStreamer streamer(jobs, nullptr, &bus);
++    streamer.Load(dir / "A.scene.json");
++    streamer.Load(dir / "B.scene.json");
++    CHECK(Pump(streamer, scene, [&] { return streamer.IsLoaded(dir / "A.scene.json") && streamer.IsLoaded(dir / "B.scene.json"); }));
++
++    int hooks = 0;
++    streamer.SetUnloadHook([&](Scene&, std::span<const Entity>) {
++        if (hooks++ > 0)
++            return;
++        streamer.Load(dir / "C.scene.json"); // a new level from EndPlay
++        streamer.Load(dir / "B.scene.json"); // and one that is being unloaded
++        for (int i = 0; i < 64; ++i)         // enough new entries to rehash the map
++            streamer.Load(dir / std::format("Missing{}.scene.json", i));
++        for (int i = 0; i < 64; ++i)
++            streamer.Unload(dir / std::format("Missing{}.scene.json", i));
++    });
++    streamer.UnloadAll(scene);
++    CHECK(hooks == 2 && CountNamed(scene, "A") == 0 && CountNamed(scene, "B") == 0);
++    CHECK(!streamer.IsLoaded(dir / "A.scene.json") && !streamer.IsLoaded(dir / "B.scene.json"));
++    streamer.SetUnloadHook({});
++    CHECK(Pump(streamer, scene, [&] { return streamer.IsLoaded(dir / "C.scene.json") && streamer.IsLoaded(dir / "B.scene.json"); }));
++    CHECK(!streamer.IsLoaded(dir / "A.scene.json") && CountNamed(scene, "C") == 2 && CountNamed(scene, "B") == 2);
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++}
+diff --git a/tests/TerrainTests.cpp b/tests/TerrainTests.cpp
+index 3c5fe1c..67c10ab 100644
+--- a/tests/TerrainTests.cpp
++++ b/tests/TerrainTests.cpp
+@@ -90,6 +90,11 @@ TEST_CASE(Terrain_DataQueriesFilesAndHeightmaps)
+     const auto side = RaycastTerrain(t, {-5.0f, 3.0f, 20.0f}, {1.0f, 0.0f, 0.0f}, 100.0f);
+     CHECK(side && Near(*side, 5.0f + 12.0f, 0.05f)); // height 3 at x = 12
+     CHECK(!RaycastTerrain(t, {-5.0f, 3.0f, 40.0f}, {1.0f, 0.0f, 0.0f}, 100.0f));    // misses the box
++    // A far origin: the half-cell step is below half an ulp of the distance, so `s += step` used to
++    // stall forever (editor picking with a 1e5 m ray far from the terrain); now it ends.
++    const auto far = RaycastTerrain(t, {-1.0e7f, 3.0f, 20.0f}, {1.0f, 0.0f, 0.0f}, 2.0e7f);
++    CHECK(far && Near(*far, 1.0e7f + 12.0f, 2.0f));
++    CHECK(!RaycastTerrain(t, {-1.0e7f, 3.0f, 40.0f}, {1.0f, 0.0f, 0.0f}, 2.0e7f));
+ 
+     // File round trip: layer/foliage paths relative to the file, arrays exact.
+     const fs::path dir = TerrainTempDir("terrain_files");
