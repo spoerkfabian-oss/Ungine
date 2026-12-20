@@ -154,8 +154,11 @@ and targeted tests. Still open:
    the Rename popup uses `RelocateContentAsset`; folder moves fix outward relative references; asset
    editors own Ctrl+Z/Y/S (no test: no key simulation); `path::string()` → `PathToUtf8` (Windows only,
    unverified on Windows).
-   Still open (owner decides): mid-frame texture-table entries; 8 MB transient overflow; poisoned
-   upload batches; CPU culling ignores WPO displacement; low items.
+   Renderer findings fixed (855a3c7 and the follow-up): transient spill buffers instead of a throw at
+   8 MB; mid-frame texture-table entries reach the current frame's copy; a failed upload no longer
+   poisons its batch (no test: needs a host allocation failure; the reachable path was `bad_alloc`);
+   the CPU culling path grows bounds by material `maxDisplacement` (Render_CustomMaterials).
+   Still open: low items.
 
 ## 6. Decision log (owner decisions)
 

@@ -808,16 +808,35 @@ void SceneRenderer::GatherDraws(const Frustum& frustum, const glm::vec4& sphere,
         return glm::dot(closest - glm::vec3(sphere), closest - glm::vec3(sphere)) <= sphere.w * sphere.w;
     };
     std::vector<std::pair<float, std::uint32_t>> sorted; // transparent: (distance, entry)
+    // World position offset (material Max Displacement) moves vertices outside the imported bounds:
+    // such instances are tested with grown boxes, like the GPU cull does.
+    const bool anyDisplaced = m_GpuScene->DisplacedDraws() > 0;
+    const auto displacement = [&](const GpuInstance& inst) {
+        float pad = 0.0f;
+        if (anyDisplaced)
+            for (std::uint32_t d = inst.firstDraw; d < inst.firstDraw + inst.drawCount; ++d)
+                pad = std::max(pad, m_GpuScene->DrawDisplacement(d));
+        return pad;
+    };
+    const auto grow = [](Aabb box, float pad) {
+        box.min -= glm::vec3(pad);
+        box.max += glm::vec3(pad);
+        return box;
+    };
+    std::vector<Entity> displacedSeen; // displaced meshes the BVH reported (not gathered twice)
     const auto gather = [&](const SpatialIndex::MeshProxy& proxy, bool animated) {
-        if (!animated && range && !near(proxy.bounds))
-            return;
         const GpuInstance* inst = m_GpuScene->FindInstance(proxy.entity);
         if (!inst)
             return; // model released meanwhile
         if (((inst->flags & kInstanceSkinned) != 0) != animated)
             return;
+        const float pad = displacement(*inst);
+        if (!animated && range && !near(grow(proxy.bounds, pad)))
+            return;
         // Whole meshes were culled by the BVH; multi-part meshes (and light ranges) also per submesh.
-        const bool perSubmesh = inst->drawCount > 1 || range;
+        // Displaced meshes always: the BVH tested their undisplaced bounds (or they come from the
+        // fallback loop below).
+        const bool perSubmesh = inst->drawCount > 1 || range || pad > 0.0f;
         for (std::uint32_t d = inst->firstDraw; d < inst->firstDraw + inst->drawCount; ++d) {
             const GpuSubmesh& sm    = m_GpuScene->DrawSubmesh(d);
             const bool        blend = m_GpuScene->IsBlendDraw(d);
@@ -827,7 +846,7 @@ void SceneRenderer::GatherDraws(const Frustum& frustum, const glm::vec4& sphere,
             const Aabb localBounds = animated && skinBoundsValid
                                          ? Aabb{glm::vec3(inst->skinnedBoundsMin), glm::vec3(inst->skinnedBoundsMax)}
                                          : Aabb{sm.boundsMin, sm.boundsMax};
-            const Aabb box = TransformAabb(localBounds, inst->model);
+            const Aabb box = grow(TransformAabb(localBounds, inst->model), m_GpuScene->DrawDisplacement(d));
             if (((!animated && perSubmesh) || (animated && skinBoundsValid)) &&
                 (!frustum.Intersects(box) || (range && !near(box))))
                 continue;
@@ -846,7 +865,20 @@ void SceneRenderer::GatherDraws(const Frustum& frustum, const glm::vec4& sphere,
             }
         }
     };
-    m_Spatial.QueryMeshes(frustum, [&](const SpatialIndex::MeshProxy& proxy) { gather(proxy, false); });
+    m_Spatial.QueryMeshes(frustum, [&](const SpatialIndex::MeshProxy& proxy) {
+        if (anyDisplaced)
+            if (const GpuInstance* inst = m_GpuScene->FindInstance(proxy.entity); inst && displacement(*inst) > 0.0f)
+                displacedSeen.push_back(proxy.entity);
+        gather(proxy, false);
+    });
+    if (anyDisplaced) { // displaced meshes whose undisplaced bounds the BVH rejected
+        std::ranges::sort(displacedSeen);
+        for (const SpatialIndex::MeshProxy& proxy : m_Spatial.Meshes())
+            if (const GpuInstance* inst = m_GpuScene->FindInstance(proxy.entity);
+                inst && (inst->flags & kInstanceSkinned) == 0 && displacement(*inst) > 0.0f &&
+                !std::ranges::binary_search(displacedSeen, proxy.entity))
+                gather(proxy, false);
+    }
     // Animated bounds can exceed the imported bind-pose bounds, so keep skinned instances out of
     // the static BVH/frustum/range tests until conservative pose bounds are available.
     for (const SpatialIndex::MeshProxy& proxy : m_Spatial.Meshes())

@@ -149,6 +149,9 @@ public:
     [[nodiscard]] std::uint32_t BlendDraws() const { return m_BlendDraws; } // alpha-blended draw records
     [[nodiscard]] std::uint32_t LiveBatches() const { return static_cast<std::uint32_t>(m_BatchOf.size()); } // blocks
     [[nodiscard]] bool IsBlendDraw(std::uint32_t draw) const { return Batch(Draw(draw).batch).cameraBucket == kCameraBucketBlend; }
+    // World position offset of a draw's material (Max Displacement): culling grows the bounds by it.
+    [[nodiscard]] float DrawDisplacement(std::uint32_t draw) const { return Batch(Draw(draw).batch).displacement; }
+    [[nodiscard]] std::uint32_t DisplacedDraws() const { return m_DisplacedDraws; }
 
     // Custom materials and the bucket layout (valid after Upload): commands of a view are grouped
     // by bucket, bucket b at BucketOffset (its capacity = batches in it).
@@ -224,6 +227,7 @@ private:
     std::vector<GpuSubmesh>    m_DrawSubmeshes; // CPU path: geometry of each draw
     std::uint32_t              m_LiveDraws  = 0;
     std::uint32_t              m_BlendDraws = 0;
+    std::uint32_t              m_DisplacedDraws = 0; // draws whose material displaces vertices
     bool                       m_ReportedFull = false;
 
     struct ModelUse {

@@ -506,6 +506,7 @@ void GpuScene::Upsert(const Scene& scene, const AssetManager& assets, Entity ent
             if (material)
                 WriteParams(scene, assets, entity, d, k, *material);
             m_BlendDraws += IsBlendDraw(d) ? 1u : 0u;
+            m_DisplacedDraws += DrawDisplacement(d) > 0.0f ? 1u : 0u;
             MarkDraw(d);
         }
     }
@@ -535,6 +536,7 @@ void GpuScene::ReleaseDraws(std::uint32_t instance)
     GpuInstance& data = m_InstanceData[instance];
     for (std::uint32_t d = data.firstDraw; d < data.firstDraw + data.drawCount; ++d) {
         m_BlendDraws -= IsBlendDraw(d) ? 1u : 0u;
+        m_DisplacedDraws -= DrawDisplacement(d) > 0.0f ? 1u : 0u;
         const std::uint32_t material = m_Batches[m_Draws[d].batch].material;
         ReleaseBatch(m_Draws[d].batch);
         if (material != 0)

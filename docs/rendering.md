@@ -21,6 +21,14 @@ buffers such as particle data are overwritten).
 10. Bloom and auto exposure (on the resolved image)
 11. Tonemap (+ sharpening, debug views, selection outline), text overlay
 
+Per-frame memory: `AllocateTransient` hands out ranges of the frame slot's transient buffer (8 MB
+initially). A frame that needs more continues in extra spill buffers (freed with the slot) and the
+slot's buffer grows to fit at its next `BeginFrame`; only a frame above 512 MB throws. The bindless
+texture table is copied per frame at `BeginFrame`; a texture entry allocated while a frame records
+(a texture loaded mid-frame) is also written into that frame's copy, which keeps room for it.
+Upload batches: a failed upload (staging allocation) fails only itself; the `record` callbacks do
+not throw, so a batch is never dropped with other uploads (whose tickets are out) in it.
+
 `ResetHistory()` (camera cut) resets TAA, reflections and fog history; the editor and player call it
 on Play/Stop/New/Open and level changes.
 
@@ -130,7 +138,9 @@ texels. glTF lights have no source size (cooked model lights keep 0).
   mirrored` per custom material; shadow 0/1 (alpha-masked or not), `2 + slot` per custom material,
   `kBucketNone` = casts no shadow. Bucket offsets are prefix sums uploaded for the culling shader.
 - **CPU path** (fallback/reference): BVH query → draw records → transient visible list →
-  `vkCmdDrawIndexed`. Same shaders and data; image equality with the GPU path is tested.
+  `vkCmdDrawIndexed`. Same shaders and data; image equality with the GPU path is tested. Both paths
+  grow the bounds of draws whose material has a world position offset by its `maxDisplacement`; on
+  the CPU path such meshes skip the BVH (it holds undisplaced bounds) and are tested per submesh.
 - `CullingSettings`: gpuDriven (default on), occlusion, freeze (debug), Hi-Z debug level, LODs.
   Debug views `HiZ`, `Culling` (late draws tinted orange).
 

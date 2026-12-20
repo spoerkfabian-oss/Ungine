@@ -32,6 +32,7 @@
 #include "Engine/Renderer/TextOverlay.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Decals.h"
+#include "Engine/Scene/Frustum.h"
 #include "Engine/Scene/LevelStreaming.h"
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
@@ -5421,6 +5422,31 @@ TEST_CASE(Render_CustomMaterials)
         differing += std::abs(int(cpu[i]) - int(image[i])) > 3 ? 1 : 0;
     std::printf("    GPU vs CPU path: %d differing channels\n", differing);
     CHECK(differing < 40);
+
+    // Looking up past the lifted box: its undisplaced bounds lie entirely below the view, only the
+    // displaced part is visible. Both paths must widen the bounds by Max Displacement (the CPU
+    // path's BVH and per-submesh tests used to cull it).
+    {
+        const glm::vec3  up{1.5f, 1.2f, 3.0f};
+        const float      pitch = glm::radians(17.0f);
+        const CameraData above{.view = glm::lookAt(up, up + glm::vec3(0.0f, std::sin(pitch), -std::cos(pitch)),
+                                                   glm::vec3(0.0f, 1.0f, 0.0f)),
+                               .projection = PerspectiveReverseZ(glm::radians(30.0f), 160.0f / 120.0f, 0.05f),
+                               .position   = up};
+        const Frustum view = Frustum::FromViewProjection(above.projection * above.view);
+        CHECK(!view.Intersects(Aabb{{1.0f, 0.0f, -0.5f}, {2.0f, 1.0f, 0.5f}}) &&
+              view.Intersects(Aabb{{1.0f, 0.6f, -0.5f}, {2.0f, 1.6f, 0.5f}}));
+        const glm::vec4  clip = above.projection * above.view * glm::vec4(1.5f, 1.5f, 0.5f, 1.0f);
+        const glm::vec2  ndc  = glm::vec2(clip) / clip.w;
+        const glm::ivec2 at{static_cast<int>((ndc.x * 0.5f + 0.5f) * 160.0f), static_cast<int>((0.5f - ndc.y * 0.5f) * 120.0f)};
+        for (const bool gpu : {true, false}) {
+            renderer.culling.gpuDriven = gpu;
+            const glm::ivec3 px = pixel(RenderImage(renderer, scene, above, 2), at);
+            std::printf("    displaced only (%s path): %d %d %d\n", gpu ? "GPU" : "CPU", px.r, px.g, px.b);
+            CHECK(px.r > 200 && px.g > 200 && px.b < 30);
+        }
+        renderer.culling.gpuDriven = true;
+    }
 
     // Picking through the material's own prepass.
     renderer.overlay.picking = true;

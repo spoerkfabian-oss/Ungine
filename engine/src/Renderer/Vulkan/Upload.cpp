@@ -228,8 +228,10 @@ UploadTicket UploadQueue::Record(std::span<const std::byte> data, const PendingA
             staging.Write(data.data(), data.size());
         }
     } catch (...) {
+        // Nothing was recorded for this upload: only it fails, the batch (and the uploads of other
+        // threads in it, whose tickets are already out) is still submitted. Its ring range stays
+        // reserved until the batch completes.
         std::scoped_lock lock{m_Mutex};
-        batch->failed = true;
         if (--batch->pendingWrites == 0)
             m_WritesDone.notify_all();
         throw;
@@ -241,6 +243,17 @@ UploadTicket UploadQueue::Record(std::span<const std::byte> data, const PendingA
         if (--batch->pendingWrites == 0)
             m_WritesDone.notify_all();
         throw std::runtime_error("UploadQueue batch was poisoned by another failed upload");
+    }
+    try {
+        // Everything that can throw happens before the commands are recorded: a batch with half an
+        // upload in it (copies into an image its caller then destroys) cannot be submitted.
+        batch->acquires.reserve(batch->acquires.size() + 1);
+        if (!ringOffset)
+            batch->staging.reserve(batch->staging.size() + 1);
+    } catch (...) {
+        if (--batch->pendingWrites == 0)
+            m_WritesDone.notify_all();
+        throw;
     }
     try {
         record(batch->cmd, ringOffset ? m_Ring.Handle() : staging.Handle(), ringOffset.value_or(0));
@@ -345,8 +358,13 @@ Image UploadQueue::CreateTexture(VkFormat format, std::uint32_t width, std::uint
                              .usage     = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                              .mipLevels = levels,
                              .debugName = debugName});
-    const VkImage      dst = image.Handle();
-    const UploadTicket t   = Record(data, {.image = dst, .extent = {width, height}, .mipLevels = levels, .uploadedMips = levels},
+    const VkImage                  dst = image.Handle();
+    std::vector<VkBufferImageCopy> regions(levels); // allocated before Record: its callback must not throw
+    for (std::uint32_t i = 0; i < levels; ++i) {
+        regions[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
+        regions[i].imageExtent      = {mips[i].width, mips[i].height, 1};
+    }
+    const UploadTicket t = Record(data, {.image = dst, .extent = {width, height}, .mipLevels = levels, .uploadedMips = levels},
                                     [&](VkCommandBuffer cmd, VkBuffer src, VkDeviceSize offset) {
         CmdImageBarrier(cmd, {.image     = dst,
                               .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -355,12 +373,8 @@ Image UploadQueue::CreateTexture(VkFormat format, std::uint32_t width, std::uint
                               .dstAccess = VK_ACCESS_2_TRANSFER_WRITE_BIT,
                               .baseMip   = 0,
                               .mipCount  = levels});
-        std::vector<VkBufferImageCopy> regions(levels);
-        for (std::uint32_t i = 0; i < levels; ++i) {
-            regions[i].bufferOffset     = offset + mips[i].offset;
-            regions[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
-            regions[i].imageExtent      = {mips[i].width, mips[i].height, 1};
-        }
+        for (std::uint32_t i = 0; i < levels; ++i)
+            regions[i].bufferOffset = offset + mips[i].offset;
         vkCmdCopyBufferToImage(cmd, src, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
     });
     ticket = std::max(ticket, t);

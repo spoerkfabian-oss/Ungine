@@ -126,11 +126,13 @@ private:
         VkDeviceSize                ringBytes = 0; // ring space (incl. padding) freed when the batch completes
         VkDeviceSize                ringEnd   = 0; // ring head after its last allocation
         std::uint32_t               pendingWrites = 0; // uploads copying into their staging memory (unlocked)
-        bool                        failed = false; // a recording/copy failure poisoned this batch; never submit it
+        bool                        failed = false; // a `record` callback threw mid-recording; never submit it
     };
 
     // Copies `data` into staging memory, opens / closes batches for the budget and runs `record`
-    // (under the lock) with the staging buffer and offset. Returns the batch's ticket.
+    // (under the lock) with the staging buffer and offset. Returns the batch's ticket. A failure
+    // before `record` fails only this upload; `record` itself must not throw (it would poison the
+    // batch and drop the other uploads recorded into it).
     UploadTicket Record(std::span<const std::byte> data, const PendingAcquire& acquire,
                         const std::function<void(VkCommandBuffer, VkBuffer, VkDeviceSize)>& record);
     std::unique_ptr<Batch> AcquireBatchLocked();
