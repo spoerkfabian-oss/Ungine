@@ -154,6 +154,9 @@ TEST_CASE(Particle_CurvesFilesAndValidation)
         CHECK(parsed->emitters[1].name != "A");
     }
     CHECK(!ParseParticleEffect("{ nope", dir).has_value());
+    // The first suffix candidate is taken already: the suffix counts on (used to loop forever).
+    const auto taken = ParseParticleEffect(R"({"emitters": [{"name": "X 3"}, {"name": "X"}, {"name": "X"}, {"name": "X"}]})", dir);
+    CHECK(taken && taken->emitters.size() == 4 && taken->emitters[2].name == "X 2" && taken->emitters[3].name == "X 4");
 
     // Validation: missing target, never spawns, mesh without mesh, cycle.
     ParticleEffect bad;

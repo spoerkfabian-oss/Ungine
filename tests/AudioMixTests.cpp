@@ -304,12 +304,14 @@ TEST_CASE(AudioSystem_CueSourcesOneShotsAndReload)
     CHECK(audio.Stats().voices == 2);
     CHECK(!system.Play2D(PathToUtf8(dir / "missing.ucue")));
 
-    // Hot reload: the changed file is picked up within a second.
+    // Hot reload: the changed file is picked up once it was unchanged for a check (once a second).
     cue.variants.pop_back();
     cue.volumeMin = cue.volumeMax = 0.5f;
     CHECK(SaveSoundCue(cueFile, cue));
     std::error_code ec;
     fs::last_write_time(cueFile, fs::last_write_time(cueFile, ec) + std::chrono::seconds(2), ec);
+    system.Update(scene, 1.1f);
+    CHECK(system.Cue(cuePath) && system.Cue(cuePath)->volumeMax != 0.5f);
     system.Update(scene, 1.1f);
     const auto reloaded = system.Cue(cuePath);
     CHECK(reloaded && reloaded->variants.size() == 1 && reloaded->volumeMax == 0.5f);

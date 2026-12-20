@@ -29,8 +29,12 @@ textures → `BuildModelMaterials` (materials and `GpuSubmesh` records; CPU copy
   × 0.5 from LOD 0, locked borders, absolute object-space error, stop below 10 % savings.
 - glTF support: meshes, PBR metallic-roughness materials (incl. normal/occlusion/emissive, alpha
   modes, double-sided), `KHR_lights_punctual` point/spot lights, skins (joints, inverse bind
-  matrices, JOINTS_0/WEIGHTS_0) and animation tracks (STEP/LINEAR/CUBICSPLINE). Not supported:
-  COLOR_0, samplers, UV sets > 0, morph targets, basisu/webp, specular/clearcoat/transmission.
+  matrices, JOINTS_0/WEIGHTS_0), morph targets and animation tracks (STEP/LINEAR/CUBICSPLINE).
+  Not supported: COLOR_0, samplers, UV sets > 0, basisu/webp, specular/clearcoat/transmission.
+- Morph targets are read per mesh (≤ 64; position and normal deltas, names, default weights) and
+  weight channels become one animation track per target; the optimizer's vertex reorder moves the
+  deltas with the vertices. Cooked models (version 2) keep the morph data and track targets and
+  validate morph sizes and index ranges.
 - External `.bin` files and images use UTF-8 file callbacks (Unicode paths work on Windows).
 - Physics gets a CPU copy of collision positions/indices (`Model::collisionPositions/Indices`).
 - **Placeholder:** a failed model renders as a 1 m box with the error texture (slightly emissive);
@@ -107,7 +111,7 @@ textures → `BuildModelMaterials` (materials and `GpuSubmesh` records; CPU copy
 `Content/` (except dot files and `.tmp`; symlinks whose target lies outside `Content/` are skipped
 with a warning), sorted, reproducibly:
 
-- glTF/GLB → `LoadGltf` + `OptimizeMeshes` (LODs) → `SerializeModelData` (`UMDL` v1 + hash of the
+- glTF/GLB → `LoadGltf` + `OptimizeMeshes` (LODs) → `SerializeModelData` (`UMDL` v2 + hash of the
   mesh settings) as `:cooked/models/<path>`; the raw `.gltf/.glb/.bin` files are left out.
 - Textures used by models (kind from the material), UI images, decal/terrain/particle/material
   textures with their kinds, and other images (as Color, with a warning) are encoded in parallel to
@@ -121,17 +125,29 @@ with a warning), sorted, reproducibly:
 
 ## Packaging
 
+Packaging lives in `Assets/Packaging.h` (`Core/Project` only reads and writes the project file).
+
 - `PackageProject(project, player, out, error, report)`: copies the player as `<Name>(.exe)`,
-  `shaders/` (incl. `shaders/source` for runtime material compiles) and the project file, deletes an
-  old `Content/`, cooks `Content.upak` (cache `Saved/Cache/Textures`) and writes `BuildReport.txt`.
-  It fails on cook errors or when the start scene / loading screen is not in the pak, and refuses
-  the project folder itself as target.
+  `shaders/` (incl. `shaders/source` for runtime material compiles) and the project file, replaces
+  the loose `Content/` of an earlier package, removes old patches, cooks `Content.upak` (cache
+  `Saved/Cache/Textures`) and writes `BuildReport.txt`. It fails on cook errors, on a build report
+  or a stale patch that cannot be written / removed, or when the start scene / loading screen is
+  not in the pak. Refused before anything is written: the project folder itself, a folder inside
+  its `Content/`, a folder that contains the project, and a folder with a non-empty `Content/` that
+  holds no earlier package (`Content.upak` / `BuildReport.txt`).
+- `CookPak(project, out, error, report, options)`: only the content part (`UngineCook --pak-only`)
+  with the same folder checks, stale-patch removal, build report, cancel handling and start-scene
+  check; `PackageProject` uses it.
+- The project name is a path component of the packaged game (`<Name>(.exe)`, the player's save
+  folder): `Project::Load` falls back to the file name when `name` is not a valid project name
+  (`IsValidProjectName`) and refuses the project when that is not valid either.
 - `PackageProject(..., callbacks)`: optional progress (0..1 + step) and cancel poll, both on the
   packaging thread; `CookOptions::cancelled` is polled between model files, texture jobs and pak
   entries, a cancelled cook reports `kCookCancelled` and deletes its unfinished pak.
 - **Signing:** `ProjectSettings::pakPublicKey` (hex Ed25519). Packaging then signs every pak with
-  the private key from `UserConfigDirectory()/keys/<public key>.key` (hex seed, owner-only
-  permissions; `CreatePakSigningKey` makes it, the editor's Project Settings → Pak signing too) or
+  the private key from `UserConfigDirectory()/keys/<public key>.key` (hex seed; on POSIX created
+  0600 with `O_EXCL` in a 0700 folder, the public key is set only after the seed was written
+  completely; `CreatePakSigningKey` makes it, the editor's Project Settings → Pak signing too) or
   `PackageOptions::keyFile` / `UngineCook --key`. A missing or foreign key fails before anything is
   written.
 - **Patches:** `PackagePatch(project, packagedDir)` cooks into `Patch.tmp.upak`, compares it with
@@ -141,7 +157,8 @@ with a warning), sorted, reproducibly:
   when nothing changed. A full `PackageProject` removes old patches. The player and shaders are not
   patched.
 - **UngineCook** (`apps/cook`, console): `UngineCook <project> <out> [--pak-only | --patch] [--key
-  <file>]`; exit 0 success, 1 arguments/project, 2 cooking.
+  <file>]` (`PackageProject`, `CookPak`, `PackagePatch`); exit 0 success, 1 arguments/project, 2
+  cooking.
 - The player mounts the content with `MountPackagedContent`: `<root>/Content.upak`, then
   `Patch_<n>.upak` in increasing n, all or nothing, each checked against `pakPublicKey` when set. The
   editor shows the **Package report** window after *Build → Package project…* / *Package patch…*.

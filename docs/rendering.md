@@ -2,7 +2,8 @@
 
 The `SceneRenderer` renders a `Scene` through a camera into the swapchain or into any `RenderOutput`
 (image, view, format, extent; layout `COLOR_ATTACHMENT_OPTIMAL` in and out). All scene targets
-(depth, HDR, AO, bloom, velocity, IDs) are sized to the output extent; the tonemap pipeline is
+(depth, HDR, AO, velocity, IDs) are sized to the scene resolution (the output extent, or
+`taa.renderScale` of it), TAA history and bloom to the output extent; the tonemap pipeline is
 created lazily per output format. A SceneRenderer must render at most once per frame (per-frame
 buffers such as particle data are overwritten).
 
@@ -42,7 +43,7 @@ on Play/Stop/New/Open and level changes.
 
 ### Cascaded shadow maps
 
-`ShadowSettings` (default 4 × 4096², max distance 60, λ 0.8, constant/slope bias, normal offset in
+`ShadowSettings` (default 4 × 4096², resolution clamped to 16..4096 by `ShadowMapResolution`, max distance 60, λ 0.8, constant/slope bias, normal offset in
 texels, PCF radius, 10 % blend band, debug tint). `ComputeCascades`: practical split, bounding sphere
 per slice (rotation invariant, quantized radius), texel snapping in light space, Reverse-Z ortho.
 D32 array map, layer views as attachments. Pass: no culling, depth clamp (pancaking), negative depth
@@ -66,6 +67,18 @@ rotation, cross-fade to the next cascade, geometric normal for the offset.
 - Sampling: face by major axis, normal offset scaled by texel size × distance, 16 rotated Poisson taps
   × hardware PCF, clamped to the tile.
 
+### Soft shadows (PCSS)
+
+Contact-hardening shadows (Fernando 2005), off by default: `ShadowSettings::sunAngle` (degrees,
+angular diameter; real sun 0.53) for the cascades, `Light::sourceRadius` (world units) per local
+light; `maxSoftness` (texels, ≤ 64) limits the filter in both. A 16-tap blocker search (raw depth,
+nearest sampler) over `maxSoftness` averages the occluders' depth; no occluder = lit without PCF.
+Penumbra: cascades `(blocker − receiver) × depth range × 2 tan(angle / 2)` (`Cascade::depthRange`),
+local lights `sourceRadius × (receiver − blocker) / blocker` with distances from reverse-Z depth
+(`near / depth`, `GpuShadowView::params.yz`); converted to texels and clamped to
+[`filterRadius`, `maxSoftness`]. Tiles of lights with a source radius get a border of `maxSoftness`
+texels. glTF lights have no source size (cooked model lights keep 0).
+
 ## Ambient occlusion, exposure, bloom
 
 - **Prepass + GTAO:** `depth_normal.frag` (alpha test, normal mapping, view-space normals RGBA16F);
@@ -73,6 +86,12 @@ rotation, cross-fade to the next cascade, geometric normal for the offset.
   formula, 2 slices × 4 steps per side, quadratic step distribution, falloff, IGN noise) → 5×5
   bilateral denoise. `AoSettings` (radius in world units, falloff, power, slices, steps, sharpness).
   Material AO and GTAO are combined with `min`; specular occlusion after Lagarde.
+- **Temporal AO** (`AoSettings::temporal`, default on, only with TAA): the GTAO noise rotates every
+  frame (golden ratio offset) and each frame traces half the slices, but at least 2 (one slice per
+  pixel is biased dark: its estimate clamps at 1 far more often). `gtao_temporal.comp` reprojects
+  last frame's result with the motion vectors, clamps it to the 3×3 range of this frame's raw AO
+  (no ghosting after disocclusion) and blends 85 % history; the bilateral denoise filters the
+  accumulation (ping-pong history at scene resolution, reset with `ResetHistory()` and resizes).
 - **Auto exposure:** 256-bin luminance histogram (log2 −10…+6, shared-memory atomics) → average pass
   (geometric mean without the black bin, exponential adaptation) → `ExposureState` (BDA) → tonemap.
   Key 0.3; `post.exposure` is compensation. Readback per frame slot → `Stats().exposure`.
@@ -121,7 +140,16 @@ Meshes get up to 4 LODs at import (see [assets.md](assets.md)). `SelectLod` (ide
 C++) picks the coarsest level with `error · maxScale · pixelsPerUnit / lodPixelError ≤ distance −
 radius`; all views choose by the camera. LOD changes cross-fade with a dither over a 20 % band (not in
 shadows). `CullingSettings`: lod, lodPixelError (1 px, saved in scenes), forceLod. Debug view `Lod`.
-Skinned meshes stay on LOD 0.
+Skinned meshes choose from their pose bounds (`skinnedBoundsMin/Max`, LOD 0 until those are known);
+the simplifier keeps existing vertices, so every level keeps its skin influences.
+
+## Morph targets
+
+`mesh.vert` and `shadow.vert` call `ApplyMorph` (mesh_common.glsl) for instances with
+`morphWeightOffset != ~0u`: the weighted deltas of `FrameData.morphDeltas` (pool) for the vertex's
+index inside `GpuSubmesh.morph` (first delta, targets, first vertex, count), with
+`FrameData.morphWeights` (this frame) and `prevMorphWeights` (motion vectors). See
+[scene.md](scene.md#skeletal-animation-playback).
 
 ## Transparency
 
@@ -137,6 +165,14 @@ uses the unjittered one). The prepass writes a velocity target (R16G16, UV delta
 coverage, opaque meshes and the sky do not. `taa.comp`: YCoCg variance clipping (3×3), Catmull-Rom
 history (5 taps), velocity of the nearest depth, sky by camera reprojection, Karis weights. Debug view
 `Velocity`. Pixel-exact image comparisons in tests must disable TAA.
+
+**Upscaling** (`TaaSettings::renderScale`, 0.5–1, only with TAA): depth, HDR, normals, velocity, AO,
+SSR, entity IDs, Hi-Z and the jitter use the scene resolution (`renderScale` × output per axis,
+`Stats().renderWidth/Height`); TAA history, bloom, exposure and tone mapping use the output. Each
+output pixel takes the scene sample nearest to it (jittered position), weighted by a Gaussian of the
+distance in output pixels; the 3×3 variance box comes from the texels under the pixel center (stable
+over the jitter) and the sky reprojection removes the jitter (output pixels are unjittered). The tone
+mapping pass reads IDs and debug textures at `gl_FragCoord × inputScale`; picking scales the request.
 
 ## Decals
 

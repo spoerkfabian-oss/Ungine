@@ -13,6 +13,7 @@
 #include "Engine/Core/GameOptions.h"
 #include "Engine/Core/Input.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Assets/Packaging.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Script/ScriptRegistry.h"
@@ -757,6 +758,45 @@ TEST_CASE(Cook_ProjectContentIntoPakAndPackagedView)
     fs::remove_all(dir, ec);
 }
 
+// UngineCook --pak-only (CookPak): the checks of PackageProject without the player and shaders.
+TEST_CASE(Cook_PakOnlyChecksLikePackaging)
+{
+    const fs::path dir = TempDir("cook_pak_only");
+    std::string    error;
+    std::optional<Project> project;
+    for (const ProjectTemplate& t : ProjectTemplates())
+        if (t.id == "Blank")
+            project = Project::Create(dir, "PakOnly", t, &error);
+    CHECK(project.has_value() && !project->settings.startScene.empty());
+    if (!project)
+        return;
+    // Never into the project folder, below Content/ or into a folder that contains the project.
+    CHECK(!CookPak(*project, project->Root(), &error) && error.find("project folder") != std::string::npos);
+    CHECK(!CookPak(*project, project->ContentDirectory() / "Build", &error));
+    CHECK(!CookPak(*project, dir, &error));
+    CHECK(!fs::exists(project->Root() / "Content.upak") && !fs::exists(project->ContentDirectory() / "Build") &&
+          !fs::exists(dir / "Content.upak"));
+
+    const fs::path out = dir / "Pak";
+    CookReport     report;
+    CHECK(CookPak(*project, out, &error, &report) && report.Ok());
+    CHECK(fs::exists(out / "Content.upak") && fs::exists(out / "BuildReport.txt") && !fs::exists(out / "shaders"));
+    CHECK(PakFile::Open(out / "Content.upak")->Find(project->settings.startScene) != nullptr);
+
+    // A cancelled cook fails and leaves no pak.
+    PackageOptions cancel;
+    cancel.cancelled = [] { return true; };
+    CHECK(!CookPak(*project, dir / "Cancelled", &error, nullptr, &cancel) && error == "packaging was cancelled");
+    CHECK(!fs::exists(dir / "Cancelled" / "Content.upak"));
+
+    // The start scene must be in the pak (a missing one made the old --pak-only build an unusable game).
+    Project missing = *project;
+    missing.settings.startScene = "Content/Scenes/Missing.scene.json";
+    CHECK(!CookPak(missing, dir / "Missing", &error) && error.find("Missing.scene.json") != std::string::npos);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 // A file symlink inside Content/ that points elsewhere on the machine must not be packaged (it would
 // leak that file into the game); links that stay inside Content/ are fine.
 TEST_CASE(Cook_SymlinksOutsideContentAreNotPackaged)
@@ -924,6 +964,64 @@ TEST_CASE(SaveGame_VersionMigrationAndNewerSlots)
     CHECK(old.value("gameVersion", 0) == 2 && old["values"].contains("Migrated") && old["values"].contains("Points"));
     const std::vector<std::byte> newAfter = ReadAll(dir / "New.sav");
     CHECK(std::string(reinterpret_cast<const char*>(newAfter.data()), newAfter.size()) == newBefore); // not overwritten
+    r.scripts.End(r.scene);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// Damaged save slots (valid JSON of the wrong shape) are refused or read as missing values; they
+// used to throw nlohmann type errors out of ScriptSystem::Update.
+TEST_CASE(SaveGame_DamagedSlotsDoNotThrow)
+{
+    using namespace BlueprintTest;
+    const fs::path dir = TempDir("save_damaged");
+    std::ofstream(dir / "List.sav") << "[1, 2]";
+    std::ofstream(dir / "Values.sav") << R"({"values": 5})";
+    std::ofstream(dir / "Entries.sav") << R"({"values": {"Points": 7, "Who": {"type": "entity", "value": {"$uuid": "x"}}}})";
+
+    Graph         g;
+    std::uint32_t last    = g.Node("Event.BeginPlay");
+    const char*   lastPin = "Out";
+    const auto print = [&](std::uint32_t source, const char* pin) {
+        const auto p = g.Node("Debug.Print");
+        g.Link(last, lastPin, p, "In");
+        g.Link(source, pin, p, "Text");
+        last    = p;
+        lastPin = "Then";
+    };
+    const auto chain = [&](std::uint32_t n) {
+        g.Link(last, lastPin, n, "In");
+        last    = n;
+        lastPin = "Then";
+    };
+    for (const char* slot : {"List", "Values", "Entries"}) {
+        const auto load = g.Node("SaveGame.Load");
+        g.Set(load, "Slot", std::string(slot));
+        chain(load);
+        print(load, "Success");
+    }
+    for (const char* key : {"Points", "Who"}) {
+        const auto get = g.Node("SaveGame.GetValue", key[0] == 'P' ? "int" : "entity");
+        g.Set(get, "Slot", std::string("Entries"));
+        g.Set(get, "Key", std::string(key));
+        print(get, "Found");
+    }
+    const auto set = g.Node("SaveGame.SetValue", "int");
+    g.Set(set, "Slot", std::string("Values"));
+    g.Set(set, "Key", std::string("Points"));
+    chain(set);
+    CHECK(g.Valid());
+
+    Runner r;
+    r.scripts.SetSaveDirectory(dir);
+    r.Add("Loader", "loader.ugraph", g.g);
+    r.scripts.Begin(r.scene);
+    r.Run(0.2f);
+    std::vector<std::string> printed;
+    for (const ScriptMessage& m : r.scripts.Messages())
+        if (m.text == "true" || m.text == "false")
+            printed.push_back(m.text);
+    CHECK(printed == (std::vector<std::string>{"false", "false", "true", "false", "true"})); // Who: a null entity
     r.scripts.End(r.scene);
     std::error_code ec;
     fs::remove_all(dir, ec);

@@ -50,6 +50,8 @@ struct FrameUniforms { // mirrors FrameData in frame.glsl
     glm::uvec4 shadowMaps;
     glm::vec4  shadowParams;
     glm::uvec4 shadowInfo;
+    glm::vec4  softShadow;   // x: sun penumbra per unit of depth (0 = fixed PCF), y: sun max radius, z: local max radius (texels)
+    glm::vec4  cascadeDepth; // world units of each cascade's depth range
     glm::uvec4 aoInfo;
     glm::vec4  clusterParams; // x: slice scale, y: slice bias, zw: clusters per pixel
     glm::vec4  clusterDepth;  // x: near, y: far
@@ -83,7 +85,27 @@ struct FrameUniforms { // mirrors FrameData in frame.glsl
     VkDeviceAddress decalClusters;
     VkDeviceAddress fogVolumes;
     VkDeviceAddress materialParams; // GPU scene: custom material parameter blocks
+    VkDeviceAddress morphDeltas;    // geometry pool
+    VkDeviceAddress morphWeights;   // GPU scene: per-instance weights (GpuInstance::morphWeightOffset)
+    VkDeviceAddress prevMorphWeights;
 };
+
+// Scene resolution for an output: renderScale (0.5..1) of it per axis, at least 1 texel.
+VkExtent2D ScaledExtent(VkExtent2D output, float scale)
+{
+    scale = std::isfinite(scale) ? std::clamp(scale, 0.5f, 1.0f) : 1.0f;
+    const auto axis = [&](std::uint32_t v) {
+        return std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<float>(v) * scale)));
+    };
+    return {axis(output.width), axis(output.height)};
+}
+
+// PCSS filter radius limit (texels): at least the PCF radius, at most 64 (tile borders grow with it).
+float PcssMaxRadius(float maxSoftness, float filterRadius)
+{
+    const float r = std::max(maxSoftness, filterRadius);
+    return std::isfinite(r) ? std::clamp(r, 0.0f, 64.0f) : 0.0f;
+}
 
 struct MeshPush { // mirrors MeshPush in mesh_common.glsl
     VkDeviceAddress frame;
@@ -105,7 +127,8 @@ struct TaaPush { // mirrors TaaPush in taa.comp
     float           feedback;
     std::uint32_t   valid;
     std::uint32_t   pad;
-    glm::uvec2      size;
+    glm::uvec2      size;      // output (history)
+    glm::uvec2      inputSize; // scene targets (current, depth, velocity)
 };
 
 // Halton (2, 3) jitter positions in pixels, [-0.5, 0.5).
@@ -181,6 +204,8 @@ struct TonemapPush { // mirrors TonemapPush in tonemap.frag
     VkDeviceAddress outline;
     glm::vec4       outlineColor;
     float           sharpness; // TAA unsharp mask, 0 = off
+    float           inputScaleX; // scene targets (IDs, debug views) / output size
+    float           inputScaleY;
 };
 
 struct LightCullPush { // mirrors CullPush in light_cull.comp
@@ -205,6 +230,19 @@ struct GtaoPush { // mirrors GtaoPush in gtao.comp
     float         falloff;
     float         power;
     std::uint32_t stepsPerSide;
+    float         noiseOffset; // temporal AO: rotates the noise every frame (0 = fixed)
+};
+
+struct AoTemporalPush { // mirrors AoTemporalPush in gtao_temporal.comp
+    std::uint32_t current;
+    std::uint32_t history;
+    std::uint32_t target;
+    std::uint32_t velocity;
+    std::uint32_t depth;
+    std::uint32_t valid;
+    float         feedback;
+    std::uint32_t pad;
+    glm::uvec2    size;
 };
 
 struct DenoisePush { // mirrors DenoisePush in gtao_denoise.comp
@@ -365,7 +403,7 @@ void SceneRenderer::CreatePipelines()
     // Built completely before anything is replaced: a failure keeps the old pipelines.
     struct {
         Pipeline Prepass, PrepassPicking, Mesh, Sky, Shadow, ShadowMasked, LocalShadow, LocalShadowMasked, BloomDown,
-            BloomUp, Gtao, GtaoDenoise, Histogram, ExposureAverage, LightCull, MeshBlend, Taa, SsrHiZ, SsrTrace, SsrResolve,
+            BloomUp, Gtao, GtaoDenoise, GtaoTemporal, Histogram, ExposureAverage, LightCull, MeshBlend, Taa, SsrHiZ, SsrTrace, SsrResolve,
             SsrBlur, FogInject, FogIntegrate;
     } built;
     const VkDevice         device = m_Renderer.GetContext().Device();
@@ -461,6 +499,7 @@ void SceneRenderer::CreatePipelines()
     built.BloomUp         = compute("bloom_upsample.comp.spv", "BloomUpsample");
     built.Gtao            = compute("gtao.comp.spv", "Gtao");
     built.GtaoDenoise     = compute("gtao_denoise.comp.spv", "GtaoDenoise");
+    built.GtaoTemporal    = compute("gtao_temporal.comp.spv", "GtaoTemporal");
     built.Histogram       = compute("luminance_histogram.comp.spv", "LuminanceHistogram");
     built.ExposureAverage = compute("exposure_average.comp.spv", "ExposureAverage");
     built.LightCull       = compute("light_cull.comp.spv", "LightCull");
@@ -490,6 +529,7 @@ void SceneRenderer::CreatePipelines()
     replace(m_BloomUp, built.BloomUp);
     replace(m_Gtao, built.Gtao);
     replace(m_GtaoDenoise, built.GtaoDenoise);
+    replace(m_GtaoTemporal, built.GtaoTemporal);
     replace(m_Histogram, built.Histogram);
     replace(m_ExposureAverage, built.ExposureAverage);
     replace(m_LightCull, built.LightCull);
@@ -535,7 +575,7 @@ SceneRenderer::~SceneRenderer()
     for (auto& [format, pipeline] : m_Tonemap)
         m_Renderer.DeferRelease(std::move(pipeline));
     for (Pipeline* p : {&m_Mesh, &m_Sky, &m_Shadow, &m_ShadowMasked, &m_BloomDown, &m_BloomUp,
-                        &m_Prepass, &m_Gtao, &m_GtaoDenoise, &m_Histogram, &m_ExposureAverage, &m_LightCull,
+                        &m_Prepass, &m_Gtao, &m_GtaoDenoise, &m_GtaoTemporal, &m_Histogram, &m_ExposureAverage, &m_LightCull,
                         &m_LocalShadow, &m_LocalShadowMasked, &m_PrepassPicking, &m_MeshBlend, &m_Taa, &m_SsrHiZ,
                         &m_SsrTrace, &m_SsrResolve, &m_SsrBlur, &m_FogInject, &m_FogIntegrate})
         m_Renderer.DeferRelease(std::move(*p));
@@ -568,9 +608,10 @@ void SceneRenderer::ReleaseTargets()
     std::vector<std::uint32_t> storage = m_BloomStorage;
     sampled.insert(sampled.end(), {m_DepthSlot, m_HdrSlot, m_NormalSlot, m_AoRawSampled, m_AoSampled, m_VelocitySlot,
                                    m_HistorySampled[0], m_HistorySampled[1], m_SsrRawSampled, m_SsrTempSampled,
-                                   m_SsrHistorySampled[0], m_SsrHistorySampled[1]});
+                                   m_SsrHistorySampled[0], m_SsrHistorySampled[1], m_AoHistorySampled[0], m_AoHistorySampled[1]});
     storage.insert(storage.end(), {m_AoRawStorage, m_AoStorage, m_HistoryStorage[0], m_HistoryStorage[1], m_SsrRawStorage,
-                                   m_SsrTempStorage, m_SsrHistoryStorage[0], m_SsrHistoryStorage[1]});
+                                   m_SsrTempStorage, m_SsrHistoryStorage[0], m_SsrHistoryStorage[1], m_AoHistoryStorage[0],
+                                   m_AoHistoryStorage[1]});
     r->DeferCall([r, sampled = std::move(sampled), storage = std::move(storage)] {
         BindlessRegistry& b = r->GetBindless();
         for (std::uint32_t s : sampled)
@@ -580,8 +621,10 @@ void SceneRenderer::ReleaseTargets()
     });
     r->DeferRelease(std::move(m_BloomViews));
     for (Image* image : {&m_Depth, &m_Bloom, &m_Hdr, &m_Normals, &m_AoRaw, &m_Ao, &m_Velocity, &m_History[0], &m_History[1],
-                         &m_SsrRaw, &m_SsrTemp, &m_SsrHistory[0], &m_SsrHistory[1]})
+                         &m_SsrRaw, &m_SsrTemp, &m_SsrHistory[0], &m_SsrHistory[1], &m_AoHistory[0], &m_AoHistory[1]})
         r->DeferRelease(std::move(*image));
+    m_AoHistoryValid       = false;
+    m_AoHistoryLayoutReady = false;
     m_HistoryValid       = false;
     m_HistoryLayoutReady = false;
     m_PrevHdrValid       = false;
@@ -606,9 +649,10 @@ void SceneRenderer::ReleaseShadowMap()
     m_ShadowViews.clear();
 }
 
-void SceneRenderer::EnsureTargets(VkExtent2D extent)
+void SceneRenderer::EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent)
 {
-    if (m_Hdr && m_Hdr.Extent().width == extent.width && m_Hdr.Extent().height == extent.height)
+    if (m_Hdr && m_Hdr.Extent().width == extent.width && m_Hdr.Extent().height == extent.height &&
+        m_History[0].Extent().width == outputExtent.width && m_History[0].Extent().height == outputExtent.height)
         return;
     ReleaseTargets();
 
@@ -655,7 +699,7 @@ void SceneRenderer::EnsureTargets(VkExtent2D extent)
     m_SsrHistory[1] = makeSsr("SsrHistory", m_SsrHistorySampled[1], m_SsrHistoryStorage[1]);
 
     for (std::uint32_t i = 0; i < 2; ++i) { // TAA history: storage writes, sampled reads, always GENERAL
-        m_History[i]        = Image(ctx, {.extent    = {extent.width, extent.height, 1},
+        m_History[i]        = Image(ctx, {.extent    = {outputExtent.width, outputExtent.height, 1},
                                           .format    = kHdrFormat,
                                           .usage     = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                           .debugName = "TaaHistory"});
@@ -676,9 +720,14 @@ void SceneRenderer::EnsureTargets(VkExtent2D extent)
     m_AoRawStorage = bindless.AddStorageImage(m_AoRaw.View());
     m_AoSampled    = bindless.AddSampledImage(m_Ao.View(), VK_IMAGE_LAYOUT_GENERAL);
     m_AoStorage    = bindless.AddStorageImage(m_Ao.View());
+    for (std::uint32_t i = 0; i < 2; ++i) {
+        m_AoHistory[i]        = makeAo("AmbientOcclusionHistory");
+        m_AoHistorySampled[i] = bindless.AddSampledImage(m_AoHistory[i].View(), VK_IMAGE_LAYOUT_GENERAL);
+        m_AoHistoryStorage[i] = bindless.AddStorageImage(m_AoHistory[i].View());
+    }
 
-    // Bloom chain at half resolution, down to at least 1x1 per level.
-    const VkExtent2D    half = MipExtent(extent, 1);
+    // Bloom chain at half the output resolution (it reads the TAA resolve), down to at least 1x1.
+    const VkExtent2D    half = MipExtent(outputExtent, 1);
     const std::uint32_t mips =
         std::min(kMaxBloomMips, static_cast<std::uint32_t>(std::bit_width(std::min(half.width, half.height))));
     m_Bloom = Image(ctx, {.extent    = {half.width, half.height, 1},
@@ -696,7 +745,7 @@ void SceneRenderer::EnsureTargets(VkExtent2D extent)
 
 void SceneRenderer::EnsureShadowMap()
 {
-    const std::uint32_t resolution = std::max(shadows.resolution, 16u);
+    const std::uint32_t resolution = ShadowMapResolution(shadows);
     if (m_ShadowMap && m_ShadowMap.Extent().width == resolution)
         return;
     ReleaseShadowMap();
@@ -782,7 +831,10 @@ void SceneRenderer::GatherDraws(const Frustum& frustum, const glm::vec4& sphere,
             if (((!animated && perSubmesh) || (animated && skinBoundsValid)) &&
                 (!frustum.Intersects(box) || (range && !near(box))))
                 continue;
-            const LodChoice lod   = animated ? LodChoice{} : SelectLod(sm, inst->model, m_LodCamera, m_LodForced);
+            // Skinned meshes pick their LOD from the pose bounds (LOD 0 until those are known).
+            const LodChoice lod = animated && !skinBoundsValid
+                                      ? LodChoice{}
+                                      : SelectLod(sm, localBounds.min, localBounds.max, inst->model, m_LodCamera, m_LodForced);
             const std::uint32_t e = d | (lod.lod << kVisibleLodShift);
             if (mode == Gather::Transparent) {
                 sorted.emplace_back(glm::distance(glm::vec3(m_LodCamera), (box.min + box.max) * 0.5f), e); // xyz: camera
@@ -1232,8 +1284,12 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
     ReadPick(scene, frame.frameIndex);
     m_GpuCulling->ReadStats(frame.frameIndex);
 
-    const VkExtent2D extent = output.extent;
-    EnsureTargets(extent);
+    const VkExtent2D outputExtent = output.extent;
+    const VkExtent2D extent       = taa.enabled ? ScaledExtent(outputExtent, taa.renderScale) : outputExtent;
+    m_OutputExtent                = outputExtent;
+    m_Stats.renderWidth           = extent.width;
+    m_Stats.renderHeight          = extent.height;
+    EnsureTargets(extent, outputExtent);
     EnsurePickingTarget(extent);
     EnsureShadowMap();
     GpuProfiler* profiler = &m_Renderer.Profiler();
@@ -1362,6 +1418,10 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
           .shadowParams    = glm::vec4(static_cast<float>(cascadeCount), shadows.normalBias, shadows.filterRadius,
                                        shadows.cascadeBlend),
           .shadowInfo      = glm::uvec4(m_ShadowMap.Extent().width, shadows.debugCascades ? 1u : 0u, 0u, 0u),
+          .softShadow      = glm::vec4(2.0f * std::tan(0.5f * glm::radians(std::clamp(shadows.sunAngle, 0.0f, 10.0f))),
+                                       PcssMaxRadius(shadows.maxSoftness, shadows.filterRadius),
+                                       PcssMaxRadius(localShadows.maxSoftness, localShadows.filterRadius), 0.0f),
+          .cascadeDepth    = glm::vec4(0.0f),
           .aoInfo          = glm::uvec4(m_AoSampled, ao.enabled ? 1u : 0u, 0u, 0u),
           .clusterParams   = glm::vec4(sliceScale, sliceBias, static_cast<float>(kClusterGridX) / static_cast<float>(extent.width),
                                        static_cast<float>(kClusterGridY) / static_cast<float>(extent.height)),
@@ -1401,12 +1461,17 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
           .decals          = decalAddress,
           .decalClusters   = m_DecalClusters.Address(),
           .fogVolumes      = fogVolumeAddress,
-          .materialParams  = m_GpuScene->MaterialParamAddress()};
+          .materialParams  = m_GpuScene->MaterialParamAddress(),
+          .morphDeltas     = m_Renderer.Geometry().Address(GeometryKind::Morphs),
+          .morphWeights    = m_GpuScene->MorphWeightAddress(),
+          .prevMorphWeights = m_GpuScene->PrevMorphWeightAddress() ? m_GpuScene->PrevMorphWeightAddress()
+                                                                   : m_GpuScene->MorphWeightAddress()};
     ++m_FrameCounter;
     for (std::uint32_t c = 0; c < kMaxCascades; ++c) {
         uniforms.cascadeViewProj[c] = cascades[c].viewProj;
         uniforms.cascadeSplits[c]   = cascades[c].splitFar;
         uniforms.cascadeTexel[c]    = cascades[c].texelWorldSize;
+        uniforms.cascadeDepth[c]    = cascades[c].depthRange;
     }
     const VkDeviceAddress frameAddress = m_Renderer.PushTransient(uniforms);
 
@@ -1469,7 +1534,7 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
     m_ResolvedSlot = m_HdrSlot;
     if (taa.enabled) {
         GpuScope scope(profiler, cmd, "TAA");
-        RenderTaa(cmd, extent, frameAddress);
+        RenderTaa(cmd, extent, outputExtent, frameAddress);
     }
     const bool bloom = post.bloom && post.bloomStrength > 0.0f;
     if (bloom) {
@@ -1514,9 +1579,9 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
     const auto& bindless  = m_Renderer.GetBindless();
     GpuScope    tonemapScope(profiler, cmd, "Tone mapping");
     const auto  target = Attachment(output.view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
-    BeginRendering(cmd, extent, &target, nullptr);
+    BeginRendering(cmd, outputExtent, &target, nullptr);
     bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
-    SetViewportScissor(cmd, extent);
+    SetViewportScissor(cmd, outputExtent);
     const auto [outlineAddress, outlineWords] = PushOutlineBits();
     const TonemapPush tonemap{.state         = m_ExposureState.Address(),
                               .hdrTexture    = m_ResolvedSlot,
@@ -1532,7 +1597,9 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
                               .outlineWords  = outlineWords,
                               .outline       = outlineAddress,
                               .outlineColor  = overlay.outlineColor,
-                              .sharpness     = taa.enabled ? std::max(taa.sharpness, 0.0f) : 0.0f};
+                              .sharpness     = taa.enabled ? std::max(taa.sharpness, 0.0f) : 0.0f,
+                              .inputScaleX   = static_cast<float>(extent.width) / static_cast<float>(outputExtent.width),
+                              .inputScaleY   = static_cast<float>(extent.height) / static_cast<float>(outputExtent.height)};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, TonemapPipeline(output.format).Handle());
     vkCmdPushConstants(cmd, bindless.PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(tonemap), &tonemap);
     vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -1690,7 +1757,8 @@ void SceneRenderer::AssignLocalShadows(const CameraData& camera)
     }
 
     // Views of every light with tiles; unchanged matrices keep the cached map.
-    const float border = std::ceil(localShadows.filterRadius) + 2.0f; // PCF taps stay in the tile
+    const float pcfBorder  = std::ceil(localShadows.filterRadius) + 2.0f; // PCF taps stay in the tile
+    const float pcssBorder = std::ceil(PcssMaxRadius(localShadows.maxSoftness, localShadows.filterRadius)) + 2.0f;
     for (const Want& w : wants) {
         const auto it = entryOf(m_LightEntities[w.light]);
         if (it == m_ShadowCache.end())
@@ -1700,6 +1768,8 @@ void SceneRenderer::AssignLocalShadows(const CameraData& camera)
         entry.position          = l.position;
         entry.range             = l.range;
         l.shadow                = static_cast<std::uint32_t>(m_ShadowTiles.size());
+        const float sourceRadius = m_LightSourceRadius[w.light];
+        const float border       = sourceRadius > 0.0f ? pcssBorder : pcfBorder;
 
         // Reverse-Z perspective with an infinite far plane; the range bounds the casters instead.
         const float nearPlane = std::max(l.range * 0.005f, 1e-4f);
@@ -1715,6 +1785,8 @@ void SceneRenderer::AssignLocalShadows(const CameraData& camera)
                                      .lightPosition = l.position,
                                      .lightRange    = l.range,
                                      .texelScale    = 2.0f * tanHalf / static_cast<float>(entry.size),
+                                     .sourceRadius  = sourceRadius,
+                                     .nearPlane     = nearPlane,
                                      .render        = !entry.valid[face],
                                      .cacheEntry    = static_cast<std::uint32_t>(it - m_ShadowCache.begin()),
                                      .face          = face});
@@ -1738,7 +1810,7 @@ void SceneRenderer::AssignLocalShadows(const CameraData& camera)
         m_ShadowViewData.push_back({.viewProj = tile.viewProj,
                                     .rect     = glm::vec4(glm::vec2(tile.offset) * invAtlas,
                                                           glm::vec2(static_cast<float>(tile.size) * invAtlas)),
-                                    .params   = glm::vec4(tile.texelScale, 0.0f, 0.0f, 0.0f)});
+                                    .params   = glm::vec4(tile.texelScale, tile.sourceRadius, tile.nearPlane, 0.0f)});
         m_Stats.shadowTilesRendered += tile.render ? 1u : 0u;
     }
     m_Stats.shadowTiles = static_cast<std::uint32_t>(m_ShadowTiles.size());
@@ -1817,6 +1889,7 @@ void SceneRenderer::CollectLights(Scene& scene, const Frustum& frustum)
     m_Lights.clear();
     m_LightCastsShadows.clear();
     m_LightEntities.clear();
+    m_LightSourceRadius.clear();
     m_Stats.lightsTotal      = static_cast<std::uint32_t>(m_Spatial.LightCount());
     const Registry& registry = scene.GetRegistry();
     m_Spatial.QueryLights(frustum, [&](Entity entity) { // light BVH: only candidates near the view
@@ -1838,6 +1911,7 @@ void SceneRenderer::CollectLights(Scene& scene, const Frustum& frustum)
 
         m_LightCastsShadows.push_back(light.castShadows);
         m_LightEntities.push_back(entity);
+        m_LightSourceRadius.push_back(std::isfinite(light.sourceRadius) ? std::clamp(light.sourceRadius, 0.0f, range) : 0.0f);
         GpuLight& gpu = m_Lights.emplace_back();
         gpu.position  = position;
         gpu.range     = range;
@@ -2205,7 +2279,12 @@ void SceneRenderer::RenderPrepass(VkCommandBuffer cmd, VkExtent2D extent, VkDevi
 
     if (picking) {
         // Requested pixel -> this slot's readback buffer (read when the slot comes around again).
-        const bool copy = m_PickRequest && m_PickRequest->x < extent.width && m_PickRequest->y < extent.height;
+        // The request is in output pixels; the ID target has the scene resolution (renderScale).
+        std::optional<glm::uvec2> pick;
+        if (m_PickRequest && m_PickRequest->x < m_OutputExtent.width && m_PickRequest->y < m_OutputExtent.height)
+            pick = glm::uvec2(static_cast<std::uint32_t>(static_cast<std::uint64_t>(m_PickRequest->x) * extent.width / m_OutputExtent.width),
+                              static_cast<std::uint32_t>(static_cast<std::uint64_t>(m_PickRequest->y) * extent.height / m_OutputExtent.height));
+        const bool copy = pick.has_value();
         CmdImageBarrier(cmd, {.image     = m_EntityIds.Handle(),
                               .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                               .newLayout = copy ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
@@ -2217,8 +2296,7 @@ void SceneRenderer::RenderPrepass(VkCommandBuffer cmd, VkExtent2D extent, VkDevi
         if (copy) {
             VkBufferImageCopy region{};
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-            region.imageOffset      = {static_cast<std::int32_t>(m_PickRequest->x),
-                                       static_cast<std::int32_t>(m_PickRequest->y), 0};
+            region.imageOffset      = {static_cast<std::int32_t>(pick->x), static_cast<std::int32_t>(pick->y), 0};
             region.imageExtent      = {1, 1, 1};
             vkCmdCopyImageToBuffer(cmd, m_EntityIds.Handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                    m_PickReadback[frameIndex].Handle(), 1, &region);
@@ -2295,24 +2373,68 @@ void SceneRenderer::RenderAmbientOcclusion(VkCommandBuffer cmd, VkExtent2D exten
     dep.pImageMemoryBarriers    = toGeneral.data();
     vkCmdPipelineBarrier2(cmd, &dep);
 
+    // Temporal AO (with TAA): half the slices per frame, noise rotated by the golden ratio.
+    const bool temporal = ao.temporal && taa.enabled;
+    if (!temporal)
+        m_AoHistoryValid = false;
+    if (temporal && !m_AoHistoryLayoutReady) { // both stay in GENERAL from here on
+        for (const Image& history : m_AoHistory)
+            CmdImageBarrier(cmd, {.image     = history.Handle(),
+                                  .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+                                  .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                  .srcStage  = kCompute,
+                                  .dstStage  = kCompute,
+                                  .dstAccess = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT});
+        m_AoHistoryLayoutReady = true;
+        m_AoHistoryValid       = false;
+    }
+    // A single slice per pixel is biased dark (its estimate clamps at 1 far more often), so the
+    // temporal path keeps at least 2.
+    const std::uint32_t slices = std::max(temporal ? std::max(ao.sliceCount / 2u, 2u) : ao.sliceCount, 1u);
+
     bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
     const GtaoPush gtao{.depth        = m_DepthSlot,
                         .normals      = m_NormalSlot,
                         .dst          = m_AoRawStorage,
-                        .sliceCount   = std::max(ao.sliceCount, 1u),
+                        .sliceCount   = slices,
                         .invSize      = invSize,
                         .tanHalfFov   = {1.0f / camera.projection[0][0], 1.0f / camera.projection[1][1]},
                         .nearPlane    = camera.nearPlane,
                         .radius       = ao.radius,
                         .falloff      = std::clamp(ao.falloff, 0.05f, 1.0f),
                         .power        = ao.power,
-                        .stepsPerSide = std::max(ao.stepsPerSide, 1u)};
+                        .stepsPerSide = std::max(ao.stepsPerSide, 1u),
+                        .noiseOffset  = temporal ? std::fmod(static_cast<float>(m_FrameCounter % 1024) * 0.618034f, 1.0f)
+                                                 : 0.0f};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Gtao.Handle());
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(gtao), &gtao);
     vkCmdDispatch(cmd, groupsX, groupsY, 1);
-    MemoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    // Raw AO is read next; the accumulation target was read by earlier frames' passes (WAR).
+    MemoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute,
+                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
-    const DenoisePush denoise{.src       = m_AoRawSampled,
+    std::uint32_t denoiseSource = m_AoRawSampled;
+    if (temporal) {
+        const std::uint32_t target = m_AoHistoryIndex;
+        const AoTemporalPush push{.current  = m_AoRawSampled,
+                                  .history  = m_AoHistorySampled[target ^ 1u],
+                                  .target   = m_AoHistoryStorage[target],
+                                  .velocity = m_VelocitySlot,
+                                  .depth    = m_DepthSlot,
+                                  .valid    = m_AoHistoryValid ? 1u : 0u,
+                                  .feedback = 0.85f,
+                                  .pad      = 0,
+                                  .size     = {extent.width, extent.height}};
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_GtaoTemporal.Handle());
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
+        vkCmdDispatch(cmd, groupsX, groupsY, 1);
+        MemoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        denoiseSource    = m_AoHistorySampled[target];
+        m_AoHistoryIndex = target ^ 1u;
+        m_AoHistoryValid = true;
+    }
+
+    const DenoisePush denoise{.src       = denoiseSource,
                               .depth     = m_DepthSlot,
                               .dst       = m_AoStorage,
                               .pad       = 0,
@@ -2393,7 +2515,7 @@ void SceneRenderer::RenderMain(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceA
                           .dstAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT});
 }
 
-void SceneRenderer::RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAddress frameAddress)
+void SceneRenderer::RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkExtent2D outputExtent, VkDeviceAddress frameAddress)
 {
     const auto&    bindless = m_Renderer.GetBindless();
     constexpr auto kCompute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -2423,11 +2545,12 @@ void SceneRenderer::RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAd
                        .feedback = std::clamp(taa.feedback, 0.0f, 0.98f),
                        .valid    = m_HistoryValid ? 1u : 0u,
                        .pad      = 0,
-                       .size     = {extent.width, extent.height}};
+                       .size      = {outputExtent.width, outputExtent.height},
+                       .inputSize = {extent.width, extent.height}};
     bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Taa.Handle());
     vkCmdPushConstants(cmd, bindless.PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, (extent.width + 7) / 8, (extent.height + 7) / 8, 1);
+    vkCmdDispatch(cmd, (outputExtent.width + 7) / 8, (outputExtent.height + 7) / 8, 1);
     MemoryBarrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     m_ResolvedSlot = m_HistorySampled[target];
@@ -2703,7 +2826,7 @@ void SceneRenderer::RenderBloom(VkCommandBuffer cmd)
 
     // Downsample: HDR -> mip 0 -> mip 1 -> ...
     for (std::uint32_t mip = 0; mip < mips; ++mip) {
-        const VkExtent2D src = mip == 0 ? m_Hdr.Extent2D() : MipExtent(base, mip - 1);
+        const VkExtent2D src = mip == 0 ? m_OutputExtent : MipExtent(base, mip - 1); // mip 0 reads the resolve
         const VkExtent2D dst = MipExtent(base, mip);
         dispatch(m_BloomDown, {.src      = mip == 0 ? m_ResolvedSlot : m_BloomSampled[mip - 1],
                                .dst      = m_BloomStorage[mip],
@@ -2750,7 +2873,7 @@ void SceneRenderer::RenderExposure(VkCommandBuffer cmd, std::uint32_t frameIndex
                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
                   kCompute | VK_PIPELINE_STAGE_2_COPY_BIT, kRW | VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
-    const VkExtent2D size     = m_Hdr.Extent2D();
+    const VkExtent2D size     = m_OutputExtent; // the resolved image
     const float      logRange = std::max(post.maxLogLuminance - post.minLogLuminance, 1e-3f);
     bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
 

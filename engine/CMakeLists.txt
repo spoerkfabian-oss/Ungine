@@ -2,6 +2,7 @@ add_library(Engine STATIC
     src/Assets/Animation.cpp
     src/Assets/AssetManager.cpp
     src/Assets/ContentCooker.cpp
+    src/Assets/Packaging.cpp
     src/Audio/AudioEngine.cpp
     src/Audio/AudioSystem.cpp
     src/Audio/Sound.cpp
@@ -12,6 +13,7 @@ add_library(Engine STATIC
     src/Assets/TextureCooker.cpp
     src/Assets/MeshOptimizer.cpp
     src/Core/Application.cpp
+    src/Core/FileReloadCache.cpp
     src/Core/FileSystem.cpp
     src/Core/GameOptions.cpp
     src/Core/Input.cpp
@@ -67,6 +69,7 @@ add_library(Engine STATIC
     src/Animation/AnimGraph.cpp
     src/Animation/AnimGraphPlayer.cpp
     src/Animation/AnimIk.cpp
+    src/Animation/AnimRetarget.cpp
     src/Animation/AnimationSystem.cpp
     src/Physics/PhysicsMaterial.cpp
     src/Physics/PhysicsWorld.cpp
@@ -150,6 +153,7 @@ engine_add_shaders(Engine SOURCES
     shaders/gtao.comp
     shaders/gpu_cull.comp
     shaders/gtao_denoise.comp
+    shaders/gtao_temporal.comp
     shaders/hiz.comp
     shaders/ibl_brdf.comp
     shaders/ibl_irradiance.comp

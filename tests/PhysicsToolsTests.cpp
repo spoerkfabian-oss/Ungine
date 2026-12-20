@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <format>
@@ -139,14 +140,21 @@ TEST_CASE(Physics_MaterialsAndSurfaces)
         CHECK((ballIsA ? begin->contact.surfaceB : begin->contact.surfaceA) == "Rubber");
     }
 
-    // Hot reload: the file changes, the next Sync (checks once a second) uses the new values.
-    World h;
+    // Hot reload: the file changes; Sync checks once a second of the (injected) clock and reloads it
+    // once the change was stable for one check.
+    World  h;
+    double now = 0.0;
+    h.physics.SetHotReloadClock([&] { return now; });
     h.Body("Floor", {0.0f, -0.5f, 0.0f}, BodyType::Static, World::Box({50.0f, 0.5f, 50.0f}, PathToUtf8(ice)));
     const Entity box = h.Body("Box", {0.0f, 0.25f, 0.0f}, BodyType::Dynamic, World::Box(glm::vec3(0.25f), PathToUtf8(ice)));
     h.physics.Sync(h.scene);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     CHECK(SavePhysicsMaterial(ice, {.friction = 2.0f, .restitution = 0.0f, .surface = "Ice"}));
-    h.physics.Sync(h.scene);
+    std::error_code timeError;
+    fs::last_write_time(ice, fs::last_write_time(ice, timeError) + std::chrono::seconds(2), timeError);
+    now = 1.1;
+    h.physics.Sync(h.scene); // sees the change
+    now = 2.2;
+    h.physics.Sync(h.scene); // reloads it
     h.physics.SetLinearVelocity(box, {5.0f, 0.0f, 0.0f});
     h.Run(1.5f);
     CHECK(h.Position(box).x < 3.0f);
@@ -611,4 +619,31 @@ TEST_CASE(Blueprint_PhysicsToolsNodes)
     scripts.End(scene);
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+// Regression (TSan data race): EngineJobSystem::WaitForJobs drains the pool's job queue itself.
+// With every pool worker blocked, steps must still complete (the main thread runs all jobs) and
+// the queued closures must find nothing left to run once they are unblocked.
+TEST_CASE(Physics_StepsWhilePoolIsBusy)
+{
+    World             w;
+    std::atomic<bool> release{false};
+    std::atomic<int>  blocked{0};
+    for (std::uint32_t i = 0; i < w.pool.ThreadCount(); ++i)
+        w.pool.Enqueue([&] {
+            blocked.fetch_add(1);
+            while (!release.load())
+                std::this_thread::yield();
+        });
+    while (blocked.load() != static_cast<int>(w.pool.ThreadCount()))
+        std::this_thread::yield();
+
+    w.Body("Ground", {0, -0.5f, 0}, BodyType::Static, World::Box({20, 0.5f, 20}));
+    const Entity ball = w.Body("Ball", {0, 5, 0}, BodyType::Dynamic, World::Sphere(0.5f));
+    w.Run(2.0f);
+    CHECK(Near(w.Position(ball).y, 0.5f, 0.1f));
+
+    release.store(true);
+    w.Run(0.5f); // the stale closures run now, while the next updates queue new jobs
+    CHECK(Near(w.Position(ball).y, 0.5f, 0.1f));
 }

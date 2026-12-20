@@ -584,9 +584,7 @@ void AppendHandles(const Acquired& acquired, std::vector<ModelHandle>& models)
 
 std::string RelativeTo(const std::string& absolute, const std::filesystem::path& dir)
 {
-    std::error_code             ec;
-    const std::filesystem::path relative = std::filesystem::relative(FromUtf8(absolute), dir, ec);
-    return ec || relative.empty() ? absolute : ToUtf8(relative);
+    return SceneJson::RelativeFile(absolute, dir);
 }
 
 // A prefab instance inside the subtree a prefab is written from: stored as a nested instance.
@@ -779,19 +777,8 @@ std::shared_ptr<const PrefabAsset> WriteAndLink(const std::filesystem::path& fil
 
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    std::filesystem::path temp = FromUtf8(target);
-    temp += ".tmp";
-    {
-        std::ofstream stream(temp, std::ios::binary | std::ios::trunc);
-        if (!stream)
-            throw std::runtime_error("Prefab: cannot write '" + ToUtf8(temp) + "'");
-        stream << document.dump(2) << '\n';
-        if (!stream)
-            throw std::runtime_error("Prefab: write failed: '" + ToUtf8(temp) + "'");
-    }
-    std::filesystem::rename(temp, FromUtf8(target), ec);
-    if (ec)
-        throw std::runtime_error("Prefab: cannot replace '" + target + "': " + ec.message());
+    if (std::string error; !WriteFileAtomic(FromUtf8(target), document.dump(2) + '\n', &error))
+        throw std::runtime_error("Prefab: " + error);
     InvalidatePrefab(target);
 
     auto asset = LoadPrefabOrThrow(target);
@@ -1110,10 +1097,8 @@ void CreatePrefabVariant(const std::filesystem::path& file, const std::filesyste
     const json document{{"version", kPrefabVersion}, {"prefab", true}, {"root", root}, {"entities", json::array({entity})}};
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
-    std::ofstream stream(FromUtf8(target), std::ios::binary | std::ios::trunc);
-    if (!stream || !(stream << document.dump(2) << '\n'))
-        throw std::runtime_error("Prefab: cannot write '" + target + "'");
-    stream.close();
+    if (std::string error; !WriteFileAtomic(FromUtf8(target), document.dump(2) + '\n', &error))
+        throw std::runtime_error("Prefab: " + error);
     InvalidatePrefab(target);
 }
 

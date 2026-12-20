@@ -10,11 +10,13 @@
 #include <cctype>
 #include <cstring>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <mutex>
 #include <random>
 #include <shared_mutex>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace Engine {
 
@@ -29,6 +31,74 @@ std::uint64_t Fnv1a64(std::span<const std::byte> bytes, std::uint64_t hash)
         hash *= 0x100000001b3ull;
     }
     return hash;
+}
+
+// --- Atomic file writes ----------------------------------------------------------------------------
+
+bool WriteFileAtomic(const fs::path& file, const std::function<void(std::ostream&)>& write, std::string* error)
+{
+    fs::path temp = file; // never PathToUtf8(file) + ".tmp": non-ANSI paths on Windows
+    temp += ".tmp";
+    const auto fail = [&](std::string message) {
+        std::error_code ignored;
+        fs::remove(temp, ignored);
+        if (error)
+            *error = std::move(message);
+        return false;
+    };
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out)
+            return fail("cannot write '" + PathToUtf8(temp) + "'");
+        try {
+            write(out);
+        } catch (const std::exception& e) {
+            out.close();
+            return fail("cannot write '" + PathToUtf8(temp) + "': " + e.what());
+        }
+        out.close(); // flushes the last buffered chunk: only now is a full disk / quota visible
+        if (out.fail())
+            return fail("write failed: '" + PathToUtf8(temp) + "'");
+    }
+    std::error_code ec;
+    fs::rename(temp, file, ec);
+    if (ec)
+        return fail("cannot replace '" + PathToUtf8(file) + "': " + ec.message());
+    return true;
+}
+
+bool WriteFileAtomic(const fs::path& file, std::span<const std::byte> bytes, std::string* error)
+{
+    return WriteFileAtomic(
+        file, [&](std::ostream& out) { out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())); },
+        error);
+}
+
+bool WriteFileAtomic(const fs::path& file, std::string_view text, std::string* error)
+{
+    return WriteFileAtomic(file, std::as_bytes(std::span(text.data(), text.size())), error);
+}
+
+// --- Paths stored in asset files -------------------------------------------------------------------
+
+std::string StoreRelativePath(std::string_view target, const fs::path& ownerDir)
+{
+    if (target.empty() || ownerDir.empty())
+        return std::string(target);
+    const fs::path absolute = PathFromUtf8(std::string(target)).lexically_normal();
+    const fs::path relative = absolute.lexically_relative(ownerDir.lexically_normal());
+    if (!absolute.is_absolute() || relative.empty())
+        return std::string(target);
+    const std::u8string generic = relative.generic_u8string();
+    return {generic.begin(), generic.end()};
+}
+
+std::string ResolveStoredPath(std::string_view stored, const fs::path& ownerDir)
+{
+    if (stored.empty())
+        return {};
+    const fs::path p = PathFromUtf8(std::string(stored));
+    return PathToUtf8((p.is_absolute() || ownerDir.empty() ? p : ownerDir / p).lexically_normal());
 }
 
 namespace {
@@ -523,14 +593,6 @@ std::optional<std::vector<std::byte>> Read(const fs::path& path)
     return bytes;
 }
 
-std::vector<std::byte> ReadOrThrow(const fs::path& path)
-{
-    std::optional<std::vector<std::byte>> bytes = Read(path);
-    if (!bytes)
-        throw std::runtime_error("cannot read '" + PathToUtf8(path) + "'");
-    return std::move(*bytes);
-}
-
 std::optional<std::string> ReadText(const fs::path& path)
 {
     std::optional<std::vector<std::byte>> bytes = Read(path);
@@ -601,7 +663,8 @@ std::vector<fs::path> ListFiles(const fs::path& directory, bool recursive)
                 add(*it);
     }
     // Newest mount first: a deleted entry (patch) hides the same file in older mounts.
-    std::vector<std::string>      hidden; // LookupKey of absolute generic paths
+    std::unordered_set<std::string> hidden;  // LookupKey of absolute generic paths
+    std::unordered_set<std::string> deleted; // the same, for deleted entries (also hide disk files)
     const std::vector<MountPoint> mounts = Mounts();
     for (auto mount = mounts.rbegin(); mount != mounts.rend(); ++mount) {
         const auto relative = Relative(dir, mount->root);
@@ -616,16 +679,17 @@ std::vector<fs::path> ListFiles(const fs::path& directory, bool recursive)
             const fs::path file = (mount->root / PathFromUtf8(e.path)).lexically_normal();
             if (!Relative(file, mount->root)) // entry paths are validated on open; never list outside the root
                 continue;
-            const std::string key = LookupKey(GenericUtf8(file));
-            if (std::ranges::find(hidden, key) != hidden.end())
-                continue;
-            hidden.push_back(key); // the newest mount decides
+            std::string key = LookupKey(GenericUtf8(file));
+            if (!hidden.insert(key).second)
+                continue; // the newest mount decides
             if (!e.Deleted())
                 files.push_back(file);
             else
-                std::erase(files, file); // a disk file of the same name stays deleted too
+                deleted.insert(std::move(key));
         }
     }
+    if (!deleted.empty()) // a disk file of the same name stays deleted too
+        std::erase_if(files, [&](const fs::path& file) { return deleted.contains(LookupKey(GenericUtf8(file))); });
     std::ranges::sort(files);
     files.erase(std::unique(files.begin(), files.end()), files.end());
     return files;

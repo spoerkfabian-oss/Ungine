@@ -1,6 +1,7 @@
 #include "Engine/Terrain/TerrainData.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/MathUtil.h"
 #include "Engine/Core/Platform.h"
 
 #include <nlohmann/json.hpp>
@@ -29,28 +30,6 @@ void SetError(std::string* error, std::string text)
         *error = std::move(text);
 }
 
-float Finite(float v, float fallback) { return std::isfinite(v) ? v : fallback; }
-
-// Relative to the terrain file (also "../Textures/x.png"); absolute only without a relative path.
-std::string StorePath(const std::string& path, const fs::path& folder)
-{
-    if (path.empty())
-        return path;
-    const fs::path absolute = PathFromUtf8(path).lexically_normal();
-    const fs::path relative = absolute.lexically_relative(folder);
-    if (!absolute.is_absolute() || relative.empty())
-        return path;
-    const std::u8string generic = relative.generic_u8string();
-    return {generic.begin(), generic.end()};
-}
-
-std::string LoadPath(const std::string& path, const fs::path& folder)
-{
-    if (path.empty())
-        return path;
-    const fs::path p = PathFromUtf8(path);
-    return PathToUtf8((p.is_absolute() ? p : folder / p).lexically_normal());
-}
 
 json Vec3Json(const glm::vec3& v) { return json::array({v.x, v.y, v.z}); }
 
@@ -338,9 +317,9 @@ bool SaveTerrain(const fs::path& file, const TerrainData& input, std::string* er
     j["layers"]          = json::array();
     for (const TerrainLayer& l : t.layers)
         j["layers"].push_back({{"name", l.name},
-                               {"albedo", StorePath(l.albedo, folder)},
-                               {"normal", StorePath(l.normal, folder)},
-                               {"orm", StorePath(l.orm, folder)},
+                               {"albedo", StoreRelativePath(l.albedo, folder)},
+                               {"normal", StoreRelativePath(l.normal, folder)},
+                               {"orm", StoreRelativePath(l.orm, folder)},
                                {"tint", Vec3Json(l.tint)},
                                {"tiling", l.tiling},
                                {"roughness", l.roughness},
@@ -350,8 +329,8 @@ bool SaveTerrain(const fs::path& file, const TerrainData& input, std::string* er
     for (const FoliageLayer& f : t.foliage)
         j["foliage"].push_back({{"name", f.name},
                                 {"kind", ToString(f.kind)},
-                                {"texture", StorePath(f.texture, folder)},
-                                {"mesh", StorePath(f.mesh, folder)},
+                                {"texture", StoreRelativePath(f.texture, folder)},
+                                {"mesh", StoreRelativePath(f.mesh, folder)},
                                 {"meshIndex", f.meshIndex},
                                 {"density", f.density},
                                 {"width", f.width},
@@ -367,15 +346,7 @@ bool SaveTerrain(const fs::path& file, const TerrainData& input, std::string* er
                                 {"castShadows", f.castShadows},
                                 {"seed", f.seed}});
     const std::string text = j.dump();
-
-    fs::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            SetError(error, "cannot write '" + PathToUtf8(temp) + "'");
-            return false;
-        }
+    return WriteFileAtomic(file, [&](std::ostream& out) {
         const std::uint32_t version = kFileVersion, jsonSize = static_cast<std::uint32_t>(text.size());
         out.write(kMagic, 4);
         out.write(reinterpret_cast<const char*>(&version), 4);
@@ -387,18 +358,7 @@ bool SaveTerrain(const fs::path& file, const TerrainData& input, std::string* er
             out.write(reinterpret_cast<const char*>(t.holes.data()), static_cast<std::streamsize>(t.holes.size()));
         for (const FoliageLayer& f : t.foliage)
             out.write(reinterpret_cast<const char*>(f.densityMap.data()), static_cast<std::streamsize>(f.densityMap.size()));
-        if (!out) {
-            SetError(error, "write failed: '" + PathToUtf8(temp) + "'");
-            return false;
-        }
-    }
-    std::error_code ec;
-    fs::rename(temp, file, ec);
-    if (ec) {
-        SetError(error, "cannot replace '" + PathToUtf8(file) + "': " + ec.message());
-        return false;
-    }
-    return true;
+    }, error);
 }
 
 std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
@@ -479,7 +439,7 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
             Read(l, "metallic", layer.metallic);
             Read(l, "normalStrength", layer.normalStrength);
             for (std::string* p : {&layer.albedo, &layer.normal, &layer.orm})
-                *p = LoadPath(*p, folder);
+                *p = ResolveStoredPath(*p, folder);
             t.layers.push_back(std::move(layer));
         }
     if (const auto it = j.find("foliage"); it != j.end() && it->is_array())
@@ -505,8 +465,8 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
             Read(f, "alignToNormal", layer.alignToNormal);
             Read(f, "castShadows", layer.castShadows);
             Read(f, "seed", layer.seed);
-            layer.texture = LoadPath(layer.texture, folder);
-            layer.mesh    = LoadPath(layer.mesh, folder);
+            layer.texture = ResolveStoredPath(layer.texture, folder);
+            layer.mesh    = ResolveStoredPath(layer.mesh, folder);
             t.foliage.push_back(std::move(layer));
         }
     if (t.layers.size() > kMaxTerrainLayers)
@@ -582,22 +542,10 @@ bool ImportHeightmap(TerrainData& terrain, const fs::path& file, std::string* er
 
 bool ExportHeightmap(const TerrainData& terrain, const fs::path& file, std::string* error)
 {
-    std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        SetError(error, "cannot write '" + PathToUtf8(file) + "'");
-        return false;
-    }
-    if (LowerExtension(file, {".raw", ".r16"})) {
-        out.write(reinterpret_cast<const char*>(terrain.heights.data()), static_cast<std::streamsize>(terrain.heights.size() * 2));
-    } else {
-        const std::vector<std::uint8_t> png = EncodePng16(terrain.heights, terrain.resolution, terrain.resolution);
-        out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
-    }
-    if (!out) {
-        SetError(error, "write failed: '" + PathToUtf8(file) + "'");
-        return false;
-    }
-    return true;
+    if (LowerExtension(file, {".raw", ".r16"}))
+        return WriteFileAtomic(file, std::as_bytes(std::span(terrain.heights)), error);
+    const std::vector<std::uint8_t> png = EncodePng16(terrain.heights, terrain.resolution, terrain.resolution);
+    return WriteFileAtomic(file, std::as_bytes(std::span(png)), error);
 }
 
 // --- TerrainStore ---------------------------------------------------------------------------------

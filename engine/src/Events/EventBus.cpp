@@ -11,7 +11,7 @@ void EventBus::Dispatch(std::type_index type, const void* event)
         return;
 
     // Map and vectors are never mutated while depth > 0 (adds/removals are deferred),
-    // so `handlers` and the running std::function stay valid even under re-entrancy.
+    // so `handlers` and the running MoveOnlyFunction stay valid even under re-entrancy.
     struct DepthGuard {
         EventBus& bus;
         ~DepthGuard()
@@ -41,7 +41,7 @@ void EventBus::Unsubscribe(std::type_index type, std::uint64_t id) noexcept
     if (const auto it = m_Handlers.find(type); it != m_Handlers.end()) {
         for (auto& h : it->second) {
             if (h.id == id) {
-                h.alive = false; // never destroy a std::function that might be executing
+                h.alive = false; // never destroy a handler that might be executing
                 break;
             }
         }

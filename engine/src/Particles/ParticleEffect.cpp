@@ -1,5 +1,6 @@
 #include "Engine/Particles/ParticleEffect.h"
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Core/MathUtil.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Particles/ParticleFields.h"
 
@@ -198,7 +199,6 @@ bool IsParticleEffectFile(const fs::path& file)
 
 namespace {
 
-float Finite(float value, float fallback) { return std::isfinite(value) ? value : fallback; }
 
 json ToJson(const glm::vec3& v) { return json::array({v.x, v.y, v.z}); }
 json ToJson(const glm::vec4& v) { return json::array({v.x, v.y, v.z, v.w}); }
@@ -344,28 +344,6 @@ struct Reader {
     }
 };
 
-// Relative to the effect file (also "../Textures/x.png", like scene files: the project moves and
-// packages as a whole); absolute only when there is no relative path (another drive).
-std::string StorePath(const std::string& path, const fs::path& folder)
-{
-    if (path.empty())
-        return path;
-    const fs::path absolute = PathFromUtf8(path).lexically_normal();
-    const fs::path relative = absolute.lexically_relative(folder);
-    if (!absolute.is_absolute() || relative.empty())
-        return path;
-    const std::u8string generic = relative.generic_u8string();
-    return {generic.begin(), generic.end()};
-}
-
-std::string LoadPath(const std::string& path, const fs::path& folder)
-{
-    if (path.empty())
-        return path;
-    const fs::path p = PathFromUtf8(path);
-    return PathToUtf8((p.is_absolute() ? p : folder / p).lexically_normal());
-}
-
 } // namespace
 
 std::string ParticleEffectToJson(const ParticleEffect& effect, const fs::path& folderIn)
@@ -384,7 +362,7 @@ std::string ParticleEffectToJson(const ParticleEffect& effect, const fs::path& f
         const ParticleRender& r = e.render;
         json render{{"type", ToString(r.type)},
                     {"blend", ToString(r.blend)},
-                    {"texture", StorePath(r.texture, folder)},
+                    {"texture", StoreRelativePath(r.texture, folder)},
                     {"columns", r.columns},
                     {"rows", r.rows},
                     {"facing", ToString(r.facing)},
@@ -393,7 +371,7 @@ std::string ParticleEffectToJson(const ParticleEffect& effect, const fs::path& f
                     {"softness", r.softness},
                     {"cameraFade", r.cameraFade},
                     {"sort", r.sort},
-                    {"mesh", StorePath(r.mesh, folder)},
+                    {"mesh", StoreRelativePath(r.mesh, folder)},
                     {"meshIndex", r.meshIndex},
                     {"alignToVelocity", r.alignToVelocity},
                     {"shade", r.shade},
@@ -426,13 +404,11 @@ std::optional<ParticleEffect> ParseParticleEffect(std::string_view text, const f
                 continue;
             ParticleEmitter e;
             e.name = je.value("name", std::string("Emitter"));
-            for (std::string base = e.name, candidate = base; ; ) { // unique names (sub-emitter targets)
-                if (names.insert(candidate).second) {
-                    e.name = candidate;
-                    break;
-                }
-                candidate = base + " " + std::to_string(names.size() + 1);
-            }
+            // Unique names (sub-emitter targets); the suffix counts up until a free one is found.
+            std::string candidate = e.name;
+            for (std::size_t n = 2; !names.insert(candidate).second; ++n)
+                candidate = e.name + " " + std::to_string(n);
+            e.name = std::move(candidate);
             e.enabled      = je.value("enabled", true);
             e.maxParticles = std::clamp(je.value("maxParticles", e.maxParticles), 1u, kMaxParticlesPerEmitter);
             e.localSpace   = je.value("localSpace", false);
@@ -454,7 +430,7 @@ std::optional<ParticleEffect> ParseParticleEffect(std::string_view text, const f
             ParticleRender& r = e.render;
             r.type     = FromNames<ParticleRenderType>(jr.value("type", std::string("sprite")), kRenderNames).value_or(r.type);
             r.blend    = FromNames<ParticleBlend>(jr.value("blend", std::string("alpha")), kBlendNames).value_or(r.blend);
-            r.texture  = LoadPath(jr.value("texture", std::string()), folder);
+            r.texture  = ResolveStoredPath(jr.value("texture", std::string()), folder);
             r.columns  = std::clamp(jr.value("columns", 1u), 1u, 64u);
             r.rows     = std::clamp(jr.value("rows", 1u), 1u, 64u);
             r.facing   = FromNames<ParticleFacing>(jr.value("facing", std::string("camera")), kFacingNames).value_or(r.facing);
@@ -464,7 +440,7 @@ std::optional<ParticleEffect> ParseParticleEffect(std::string_view text, const f
             r.softness   = std::max(Finite(jr.value("softness", r.softness), r.softness), 0.0f);
             r.cameraFade = std::max(Finite(jr.value("cameraFade", 0.0f), 0.0f), 0.0f);
             r.sort       = jr.value("sort", true);
-            r.mesh       = LoadPath(jr.value("mesh", std::string()), folder);
+            r.mesh       = ResolveStoredPath(jr.value("mesh", std::string()), folder);
             r.meshIndex  = jr.value("meshIndex", 0u);
             r.alignToVelocity = jr.value("alignToVelocity", false);
             r.shade      = jr.value("shade", true);
@@ -500,21 +476,7 @@ bool SaveParticleEffect(const fs::path& file, const ParticleEffect& effect, std:
     std::error_code ec;
     if (file.has_parent_path())
         fs::create_directories(file.parent_path(), ec);
-    fs::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        out << ParticleEffectToJson(effect, file.parent_path());
-        if (!out) {
-            if (error)
-                *error = "cannot write '" + PathToUtf8(temp) + "'";
-            return false;
-        }
-    }
-    fs::rename(temp, file, ec);
-    if (ec && error)
-        *error = "cannot write '" + PathToUtf8(file) + "': " + ec.message();
-    return !ec;
+    return WriteFileAtomic(file, ParticleEffectToJson(effect, file.parent_path()), error);
 }
 
 std::vector<std::string> ValidateParticleEffect(const ParticleEffect& effect)

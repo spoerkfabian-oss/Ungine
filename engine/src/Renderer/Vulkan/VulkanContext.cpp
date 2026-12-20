@@ -1,4 +1,5 @@
 #include "Engine/Renderer/Vulkan/VulkanContext.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Window.h"
 #include "Engine/Renderer/Vulkan/Pipeline.h"
 #include "Renderer/Vulkan/VkbUtil.h"
@@ -227,14 +228,7 @@ void VulkanContext::SavePipelineCache() const
         return;
     std::error_code ec;
     std::filesystem::create_directories(m_PipelineCachePath.parent_path(), ec);
-    const std::filesystem::path tmp = std::filesystem::path(m_PipelineCachePath) += ".tmp";
-    {
-        std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
-        file.write(data.data(), static_cast<std::streamsize>(size));
-        if (!file)
-            return;
-    }
-    std::filesystem::rename(tmp, m_PipelineCachePath, ec);
+    (void)WriteFileAtomic(m_PipelineCachePath, std::string_view(data.data(), size)); // best effort
 }
 
 void VulkanContext::Shutdown() noexcept

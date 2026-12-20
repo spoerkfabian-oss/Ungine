@@ -71,6 +71,9 @@ struct TaaSettings {
     bool  enabled   = true;
     float feedback  = 0.9f;  // history weight: higher = smoother, more ghosting on fast changes
     float sharpness = 0.25f; // unsharp mask in the tone mapping pass (0 = off)
+    // Upscaling: the scene renders at renderScale x the output size (0.5..1, per axis) and TAA
+    // reconstructs the output resolution; post-processing runs at the output size. Ignored without TAA.
+    float renderScale = 1.0f;
 };
 
 // Screen-space reflections: mirror rays through a closest-depth pyramid (half resolution), color
@@ -117,6 +120,9 @@ struct AoSettings {
     std::uint32_t sliceCount   = 2;     // directions per pixel
     std::uint32_t stepsPerSide = 4;     // horizon samples per direction and side
     float         sharpness    = 20.0f; // denoise edge stopping (relative depth difference)
+    // With TAA: accumulate over frames (reprojected, clamped to the current range) with the noise
+    // rotating every frame; each frame then traces half the slices (at least 2: one slice is biased).
+    bool          temporal     = true;
 };
 
 // Clustered forward shading of punctual lights (Light components).
@@ -143,6 +149,7 @@ struct LocalShadowSettings {
     float         slopeBias    = 2.0f; // rasterizer slope-scaled bias
     float         normalBias   = 1.5f; // receiver offset along its normal, in shadow texels
     float         filterRadius = 1.5f; // PCF radius, in shadow texels
+    float         maxSoftness  = 12.0f; // PCSS (lights with a source radius): largest filter radius, in texels
 };
 
 // Visibility determination and draw submission.
@@ -206,7 +213,7 @@ static_assert(sizeof(GpuFogVolume) == 128);
 struct GpuShadowView {
     glm::mat4 viewProj{1.0f};
     glm::vec4 rect{0.0f};   // atlas UV offset + size
-    glm::vec4 params{0.0f}; // x: texel world size per unit distance
+    glm::vec4 params{0.0f}; // x: texel world size per unit distance, y: PCSS source radius, z: near plane
 };
 static_assert(sizeof(GpuShadowView) == 96);
 
@@ -234,6 +241,8 @@ struct SelectionOverlay {
 };
 
 struct SceneRenderStats {
+    std::uint32_t renderWidth  = 0; // scene resolution (TaaSettings::renderScale of the output)
+    std::uint32_t renderHeight = 0;
     std::uint32_t drawCalls   = 0; // CPU: draw commands recorded; GPU: indirect multi-draws recorded
     std::uint32_t culled      = 0; // submeshes rejected by frustum (and occlusion) culling (camera)
     std::uint32_t shadowDraws = 0; // over all cascades (GPU: draws emitted by the culling pass)
@@ -345,6 +354,9 @@ public:
     {
         m_HistoryValid    = false;
         m_FogHistoryValid = false;
+        m_AoHistoryValid  = false;
+        m_SsrHistoryValid = false; // without TAA, SSR would blend the frames before the cut
+        m_PrevHdrValid    = false;
     }
     // Bounds of the rendered scene (BVH), synced at the start of every Render: queries and raycasts.
     [[nodiscard]] const SpatialIndex&     Spatial() const { return m_Spatial; }
@@ -356,7 +368,7 @@ private:
         VkDeviceAddress            address = 0;
     };
 
-    void EnsureTargets(VkExtent2D extent);
+    void EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent); // scene targets, output-sized history + bloom
     void EnsureShadowMap();
     // CPU path: draws of the meshes the BVH finds in the frustum (+ within `sphere` if radius > 0).
     void CreatePipelines();  // all but the per-format tone mapping ones (TonemapPipeline)
@@ -419,7 +431,7 @@ private:
     void RenderAmbientOcclusion(VkCommandBuffer cmd, VkExtent2D extent, const CameraData& camera);
     void RenderMain(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAddress frameAddress, std::uint32_t frameIndex);
     const Pipeline& TonemapPipeline(VkFormat outputFormat);
-    void RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAddress frameAddress);
+    void RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkExtent2D outputExtent, VkDeviceAddress frameAddress);
     // Before the lighting pass: needs depth, normals + roughness, motion vectors, last frame's image.
     void RenderSsr(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAddress frameAddress);
     void RenderBloom(VkCommandBuffer cmd);
@@ -438,7 +450,7 @@ private:
     std::vector<std::pair<VkFormat, Pipeline>> m_Tonemap; // one per output format, built on demand
     Pipeline            m_Shadow, m_ShadowMasked; // depth only / alpha-tested
     Pipeline            m_BloomDown, m_BloomUp;
-    Pipeline            m_Prepass, m_Gtao, m_GtaoDenoise, m_Histogram, m_ExposureAverage;
+    Pipeline            m_Prepass, m_Gtao, m_GtaoDenoise, m_GtaoTemporal, m_Histogram, m_ExposureAverage;
     Pipeline            m_LightCull;
     Pipeline            m_Taa;
     Pipeline            m_SsrHiZ, m_SsrTrace, m_SsrResolve, m_SsrBlur;
@@ -467,6 +479,7 @@ private:
     double                       m_MaterialTime = 0.0; // custom materials (Time node)
     std::optional<glm::mat4>     m_PrevViewProj; // last frame's camera without jitter
     bool                         m_PrevHdrValid = false; // m_Hdr holds last frame's image (SSR without TAA)
+    VkExtent2D                   m_OutputExtent{};       // this frame's output (scene targets: renderScale of it)
     // Screen-space reflections (half resolution, GENERAL): raw rays, temporal history ping-pong,
     // blur temp; the result ends up in m_SsrRaw (sampled by the lighting pass).
     Image                        m_SsrRaw, m_SsrTemp;
@@ -495,6 +508,11 @@ private:
     Image                      m_AoRaw, m_Ao;
     std::uint32_t              m_NormalSlot = 0;
     std::uint32_t              m_AoRawSampled = 0, m_AoRawStorage = 0, m_AoSampled = 0, m_AoStorage = 0;
+    Image                      m_AoHistory[2];  // temporal AO accumulation (ping-pong, GENERAL)
+    std::uint32_t              m_AoHistorySampled[2]{}, m_AoHistoryStorage[2]{};
+    std::uint32_t              m_AoHistoryIndex       = 0; // written this frame
+    bool                       m_AoHistoryValid       = false;
+    bool                       m_AoHistoryLayoutReady = false;
 
     // Auto exposure: histogram + adapted state (GPU), per-frame-slot readback for the stats.
     Buffer                                    m_LuminanceHistogram, m_ExposureState;
@@ -543,6 +561,7 @@ private:
     std::vector<GpuLight> m_Lights; // this frame's visible lights
     std::vector<bool>     m_LightCastsShadows; // parallel to m_Lights
     std::vector<Entity>   m_LightEntities;     // parallel to m_Lights
+    std::vector<float>    m_LightSourceRadius; // parallel to m_Lights (PCSS)
 
     // Local light shadow atlas. Views are chosen and packed every frame.
     struct ShadowTile {
@@ -552,6 +571,8 @@ private:
         glm::vec3     lightPosition{0.0f};
         float         lightRange = 0.0f;
         float         texelScale = 0.0f; // texel world size per unit distance
+        float         sourceRadius = 0.0f; // PCSS light size (0 = fixed PCF)
+        float         nearPlane    = 0.0f;
         bool          render     = true; // not cached: draw this frame
         std::uint32_t cacheEntry = 0;
         std::uint32_t face       = 0;

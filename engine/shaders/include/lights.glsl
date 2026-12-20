@@ -32,7 +32,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Li
 struct GpuShadowView {
     mat4 viewProj; // reverse-Z, infinite far
     vec4 rect;     // atlas UV: xy offset, zw size
-    vec4 params;   // x: world size of one texel per unit of distance along the view axis
+    vec4 params;   // x: world size of one texel per unit of distance along the view axis,
+                   // y: light source radius (PCSS, 0 = fixed PCF), z: near plane (reverse-Z: depth = near / distance)
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ShadowViewBuffer { GpuShadowView v[]; };

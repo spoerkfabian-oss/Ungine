@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -76,33 +77,50 @@ UiWidgetType UiWidgetTypeFromName(const std::string& name)
     return UiWidgetType::Panel;
 }
 
+// The value as T, or nothing when the JSON holds another type (hand-edited or damaged files).
+template <class T>
+std::optional<T> As(const json& j)
+{
+    try {
+        return j.get<T>();
+    } catch (const json::exception&) {
+        return std::nullopt;
+    }
+}
+
 // Missing or mistyped fields keep their current value (older or hand-edited files).
 template <class T>
 void Read(const json& j, const char* key, T& value)
 {
     if (const auto it = j.find(key); it != j.end() && !it->is_null())
-        value = it->get<T>();
+        if (auto v = As<T>(*it))
+            value = std::move(*v);
 }
-void Read(const json& j, const char* key, glm::vec2& v)
+template <glm::length_t N>
+std::optional<glm::vec<N, float, glm::defaultp>> ReadVector(const json& j, const char* key)
 {
-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 2)
-        v = {(*it)[0].get<float>(), (*it)[1].get<float>()};
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_array() || it->size() != N)
+        return std::nullopt;
+    glm::vec<N, float, glm::defaultp> v;
+    for (glm::length_t i = 0; i < N; ++i) {
+        const auto c = As<float>((*it)[static_cast<std::size_t>(i)]);
+        if (!c)
+            return std::nullopt;
+        v[i] = *c;
+    }
+    return v;
 }
-void Read(const json& j, const char* key, glm::vec3& v)
+template <glm::length_t N>
+void Read(const json& j, const char* key, glm::vec<N, float, glm::defaultp>& v)
 {
-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 3)
-        v = {(*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>()};
-}
-void Read(const json& j, const char* key, glm::vec4& v)
-{
-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 4)
-        v = {(*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>(), (*it)[3].get<float>()};
+    if (const auto read = ReadVector<N>(j, key))
+        v = *read;
 }
 void Read(const json& j, const char* key, glm::quat& q)
 {
-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 4)
-        q = glm::normalize(glm::quat((*it)[3].get<float>(), (*it)[0].get<float>(), (*it)[1].get<float>(),
-                                     (*it)[2].get<float>()));
+    if (const auto v = ReadVector<4>(j, key))
+        q = glm::normalize(glm::quat(v->w, v->x, v->y, v->z));
 }
 template <class E>
 void ReadEnum(const json& j, const char* key, E& value)
@@ -124,7 +142,8 @@ json LightToJson(const Light& l)
             {"range", l.range},
             {"innerCone", l.innerConeAngle},
             {"outerCone", l.outerConeAngle},
-            {"castShadows", l.castShadows}};
+            {"castShadows", l.castShadows},
+            {"sourceRadius", l.sourceRadius}};
 }
 
 Light LightFromJson(const json& j)
@@ -139,6 +158,7 @@ Light LightFromJson(const json& j)
     Read(j, "innerCone", l.innerConeAngle);
     Read(j, "outerCone", l.outerConeAngle);
     Read(j, "castShadows", l.castShadows);
+    Read(j, "sourceRadius", l.sourceRadius);
     return l;
 }
 
@@ -322,8 +342,8 @@ void PhysicsSettingsFromJson(const json& j, PhysicsSettings& p)
     if (const auto it = j.find("layerCollision"); it != j.end() && it->is_array() && it->size() == kPhysicsLayers)
         for (std::uint32_t a = 0; a < kPhysicsLayers; ++a)
             for (std::uint32_t b = 0; b < kPhysicsLayers; ++b) // symmetric by construction
-                p.SetLayerCollision(a, b, ((it->at(a).get<std::uint32_t>() >> b) & 1u) != 0 &&
-                                              ((it->at(b).get<std::uint32_t>() >> a) & 1u) != 0);
+                p.SetLayerCollision(a, b, ((As<std::uint32_t>(it->at(a)).value_or(~0u) >> b) & 1u) != 0 &&
+                                              ((As<std::uint32_t>(it->at(b)).value_or(~0u) >> a) & 1u) != 0);
 }
 
 json CharacterToJson(const CharacterController& c)
@@ -776,6 +796,10 @@ std::string NormalizedFile(const std::filesystem::path& path)
     const std::filesystem::path result   = std::filesystem::weakly_canonical(base, ec);
     return ToUtf8(ec ? base.lexically_normal() : result);
 }
+std::string RelativeFile(const std::string& file, const std::filesystem::path& dir)
+{
+    return StoreRelativePath(NormalizedFile(FromUtf8(file)), FromUtf8(NormalizedFile(dir)));
+}
 
 json CanonicalModelRef(const json& model)
 {
@@ -799,9 +823,7 @@ json ModelRefs::Write(ModelHandle handle)
         if (!source.file.empty()) {
             if (mode == PathMode::Absolute)
                 return {{"file", NormalizedFile(source.file)}};
-            std::error_code             ec;
-            const std::filesystem::path relative = std::filesystem::relative(source.file, baseDir, ec);
-            return {{"file", ToUtf8(ec || relative.empty() ? source.file : relative)}};
+            return {{"file", RelativeFile(ToUtf8(source.file), baseDir)}};
         }
     }
     if (warned.insert(handle.index).second)
@@ -817,10 +839,7 @@ std::string ModelRefs::WritePath(const std::string& path) const
         return path;
     if (mode == PathMode::Absolute)
         return NormalizedFile(FromUtf8(path));
-    std::error_code             ec;
-    const std::filesystem::path absolute = std::filesystem::absolute(FromUtf8(path), ec);
-    const std::filesystem::path relative = std::filesystem::relative(absolute, baseDir, ec);
-    return ToUtf8(ec || relative.empty() ? absolute : relative);
+    return RelativeFile(path, baseDir);
 }
 std::string ModelRefs::ReadPath(const std::string& path) const
 {
@@ -847,7 +866,7 @@ ModelHandle ModelRefs::Read(const json& j)
             slot->second = assets->CreatePrimitive(desc);
         return slot->second;
     }
-    std::filesystem::path file = FromUtf8(j.at("file").get<std::string>());
+    std::filesystem::path file = FromUtf8(j.at("file").get<std::string>()); // a broken reference fails the level
     if (file.is_relative() && mode == PathMode::File)
         file = baseDir / file;
     auto [slot, added] = acquired->try_emplace(NormalizedFile(file));
@@ -876,6 +895,8 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
         if (!model.is_null())
             j["modelInstance"] = {{"model", std::move(model)}};
     }
+    if (const auto* morph = r.TryGet<MorphWeights>(e))
+        j["morphWeights"] = morph->weights;
     if (const auto* animator = r.TryGet<Animator>(e)) {
         j["animator"] = {{"clipIndex", animator->clipIndex},
                           {"blendClipIndex", animator->blendClipIndex},
@@ -1033,6 +1054,14 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
         r.EmplaceOrReplace<ModelInstance>(e, ModelInstance{.model = models.Read(it->at("model"))});
     else
         r.Remove<ModelInstance>(e);
+    ApplyOptional<MorphWeights>(r, e, j, "morphWeights", [](const json& data) {
+        MorphWeights morph;
+        if (data.is_array())
+            for (const json& w : data)
+                if (morph.weights.size() < kMaxMorphTargets)
+                    morph.weights.push_back(w.is_number() && std::isfinite(w.get<float>()) ? w.get<float>() : 0.0f);
+        return morph;
+    });
     ApplyOptional<Animator>(r, e, j, "animator", [](const json& data) {
         Animator animator;
         Read(data, "clipIndex", animator.clipIndex);
@@ -1096,7 +1125,7 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
         return widget;
     });
     if (const auto it = j.find("modelNode"); it != j.end())
-        r.EmplaceOrReplace<ModelNodeRef>(e, ModelNodeRef{.node = it->get<std::uint32_t>()});
+        r.EmplaceOrReplace<ModelNodeRef>(e, ModelNodeRef{.node = As<std::uint32_t>(*it).value_or(~0u)});
     else
         r.Remove<ModelNodeRef>(e);
     ApplyOptional<RigidBody>(r, e, j, "rigidBody", RigidBodyFromJson);
@@ -1211,10 +1240,13 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
             r.Remove<PrefabInstance>(e);
         }
         ApplyOptional<PrefabLink>(r, e, j, "prefabLink", [](const json& l) {
-            return PrefabLink{.instance = l.value("instance", std::uint64_t{0}), .source = l.value("source", std::uint64_t{0})};
+            PrefabLink link;
+            Read(l, "instance", link.instance);
+            Read(l, "source", link.source);
+            return link;
         });
         ApplyOptional<ConstructionOwned>(r, e, j, "constructionOwned",
-                                         [](const json& o) { return ConstructionOwned{o.get<std::uint64_t>()}; });
+                                         [](const json& o) { return ConstructionOwned{As<std::uint64_t>(o).value_or(0)}; });
     }
     scene.MarkChanged(e); // bounds / shadow caches
 }
@@ -1282,18 +1314,21 @@ json RendererToJson(const SceneRenderer& sr)
          {{"enabled", s.enabled}, {"cascadeCount", s.cascadeCount}, {"resolution", s.resolution},
           {"maxDistance", s.maxDistance}, {"splitLambda", s.splitLambda}, {"depthBias", s.depthBias},
           {"slopeBias", s.slopeBias}, {"normalBias", s.normalBias}, {"filterRadius", s.filterRadius},
-          {"cascadeBlend", s.cascadeBlend}}},
+          {"cascadeBlend", s.cascadeBlend}, {"sunAngle", s.sunAngle}, {"maxSoftness", s.maxSoftness}}},
         {"ao",
          {{"enabled", ao.enabled}, {"radius", ao.radius}, {"falloff", ao.falloff}, {"power", ao.power},
-          {"sliceCount", ao.sliceCount}, {"stepsPerSide", ao.stepsPerSide}, {"sharpness", ao.sharpness}}},
+          {"sliceCount", ao.sliceCount}, {"stepsPerSide", ao.stepsPerSide}, {"sharpness", ao.sharpness},
+          {"temporal", ao.temporal}}},
         {"lights", {{"enabled", sr.lights.enabled}, {"clusterFar", sr.lights.clusterFar}}},
         {"localShadows",
          {{"enabled", ls.enabled}, {"atlasSize", ls.atlasSize}, {"maxLights", ls.maxLights},
           {"maxTileSize", ls.maxTileSize}, {"minTileSize", ls.minTileSize}, {"depthBias", ls.depthBias},
-          {"slopeBias", ls.slopeBias}, {"normalBias", ls.normalBias}, {"filterRadius", ls.filterRadius}}},
+          {"slopeBias", ls.slopeBias}, {"normalBias", ls.normalBias}, {"filterRadius", ls.filterRadius},
+          {"maxSoftness", ls.maxSoftness}}},
         {"culling", {{"gpuDriven", sr.culling.gpuDriven}, {"occlusion", sr.culling.occlusion}, {"lod", sr.culling.lod},
                      {"lodPixelError", sr.culling.lodPixelError}}}, // no debug state
-        {"taa", {{"enabled", sr.taa.enabled}, {"feedback", sr.taa.feedback}, {"sharpness", sr.taa.sharpness}}},
+        {"taa", {{"enabled", sr.taa.enabled}, {"feedback", sr.taa.feedback}, {"sharpness", sr.taa.sharpness},
+                 {"renderScale", sr.taa.renderScale}}},
         {"ssr",
          {{"enabled", sr.ssr.enabled}, {"intensity", sr.ssr.intensity}, {"maxRoughness", sr.ssr.maxRoughness},
           {"thickness", sr.ssr.thickness}, {"maxDistance", sr.ssr.maxDistance}, {"maxSteps", sr.ssr.maxSteps},
@@ -1342,6 +1377,8 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "normalBias", s.normalBias);
         Read(*it, "filterRadius", s.filterRadius);
         Read(*it, "cascadeBlend", s.cascadeBlend);
+        Read(*it, "sunAngle", s.sunAngle);
+        Read(*it, "maxSoftness", s.maxSoftness);
     }
     if (const auto it = j.find("ao"); it != j.end()) {
         AoSettings& ao = sr.ao;
@@ -1352,6 +1389,7 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "sliceCount", ao.sliceCount);
         Read(*it, "stepsPerSide", ao.stepsPerSide);
         Read(*it, "sharpness", ao.sharpness);
+        Read(*it, "temporal", ao.temporal);
     }
     if (const auto it = j.find("lights"); it != j.end()) {
         Read(*it, "enabled", sr.lights.enabled);
@@ -1368,6 +1406,7 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "slopeBias", ls.slopeBias);
         Read(*it, "normalBias", ls.normalBias);
         Read(*it, "filterRadius", ls.filterRadius);
+        Read(*it, "maxSoftness", ls.maxSoftness);
     }
     if (const auto it = j.find("culling"); it != j.end()) {
         Read(*it, "gpuDriven", sr.culling.gpuDriven);
@@ -1380,8 +1419,10 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "enabled", sr.taa.enabled);
         Read(*it, "feedback", sr.taa.feedback);
         Read(*it, "sharpness", sr.taa.sharpness);
+        Read(*it, "renderScale", sr.taa.renderScale);
         finite(sr.taa.feedback, 0.9f, 0.0f, 0.98f);
         finite(sr.taa.sharpness, 0.25f, 0.0f, 2.0f);
+        finite(sr.taa.renderScale, 1.0f, 0.5f, 1.0f);
     }
     if (const auto it = j.find("ssr"); it != j.end()) {
         SsrSettings& r = sr.ssr;
@@ -1513,20 +1554,8 @@ void SaveSceneFile(const std::filesystem::path& file, const Scene& scene, const 
         root["physics"] = PhysicsSettingsToJson(*options.physics);
 
     // Write next to the target, then replace it: a failed save never truncates the old file.
-    std::filesystem::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out)
-            throw std::runtime_error("cannot write '" + ToUtf8(temp) + "'");
-        out << root.dump(2) << '\n';
-        if (!out)
-            throw std::runtime_error("write failed: '" + ToUtf8(temp) + "'");
-    }
-    std::error_code ec;
-    std::filesystem::rename(temp, file, ec);
-    if (ec)
-        throw std::runtime_error("cannot replace '" + ToUtf8(file) + "': " + ec.message());
+    if (std::string error; !WriteFileAtomic(file, root.dump(2) + '\n', &error))
+        throw std::runtime_error(error);
 }
 
 std::vector<ModelHandle> LoadSceneFile(const std::filesystem::path& file, Scene& scene, AssetManager& assets,
@@ -1558,7 +1587,7 @@ std::shared_ptr<const PreparedScene> PrepareSceneFile(const std::filesystem::pat
         }
     }
     const json& root    = prepared->root;
-    const int   version = root.is_object() ? root.value("version", 0) : 0;
+    const int   version = root.is_object() && root.contains("version") ? As<int>(root["version"]).value_or(0) : 0;
     if (version < 1 || version > kSceneVersion)
         throw std::runtime_error("'" + ToUtf8(file) + "': unsupported scene version " + std::to_string(version));
     const auto entities = root.find("entities");
@@ -1653,11 +1682,14 @@ std::vector<Entity> InstantiatePreparedScene(const PreparedScene& prepared, Scen
     std::unordered_map<std::uint64_t, Entity> byFileUuid;
     try {
         for (const json& j : root.at("entities")) {
-            const std::uint64_t uuid       = j.value<std::uint64_t>("uuid", 0);
-            const std::uint64_t parentUuid = j.value<std::uint64_t>("parent", 0);
+            std::uint64_t uuid = 0, parentUuid = 0;
+            Read(j, "uuid", uuid);
+            Read(j, "parent", parentUuid);
             const auto          parentIt   = byFileUuid.find(parentUuid);
             const Entity        parent     = parentIt != byFileUuid.end() ? parentIt->second : NullEntity;
-            const Entity        e = scene.CreateEntity(j.value("name", std::string("Entity")), parent, uuid);
+            std::string         name = "Entity";
+            Read(j, "name", name);
+            const Entity        e = scene.CreateEntity(name, parent, uuid);
             created.push_back(e);
             if (parent == NullEntity)
                 roots.push_back(e);

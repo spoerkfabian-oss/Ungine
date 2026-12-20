@@ -1,4 +1,5 @@
 #include "Engine/Core/GameOptions.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Project.h"
@@ -112,16 +113,7 @@ bool GameOptions::Save() const
     std::error_code ec;
     if (m_File.has_parent_path())
         fs::create_directories(m_File.parent_path(), ec);
-    fs::path temp = m_File;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        out << root.dump(2) << '\n';
-        if (!out)
-            return false;
-    }
-    fs::rename(temp, m_File, ec);
-    return !ec;
+    return WriteFileAtomic(m_File, root.dump(2) + '\n');
 }
 
 void GameOptions::ResetToDefaults() { m_Values = m_Defaults; }

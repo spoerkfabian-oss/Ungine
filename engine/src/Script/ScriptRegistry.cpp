@@ -83,20 +83,8 @@ json ReadJson(const std::filesystem::path& file)
 
 void WriteJson(const std::filesystem::path& file, const json& j)
 {
-    std::filesystem::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out)
-            throw std::runtime_error("cannot write '" + ToUtf8(temp) + "'");
-        out << j.dump(2) << '\n';
-        if (!out)
-            throw std::runtime_error("write failed: '" + ToUtf8(temp) + "'");
-    }
-    std::error_code ec;
-    std::filesystem::rename(temp, file, ec);
-    if (ec)
-        throw std::runtime_error("cannot replace '" + ToUtf8(file) + "': " + ec.message());
+    if (std::string error; !WriteFileAtomic(file, j.dump(2) + '\n', &error))
+        throw std::runtime_error(error);
 }
 } // namespace
 
@@ -121,22 +109,6 @@ void AddLibrary(ScriptLibrary def)
     const std::string name = def.name;
     S().libraries[name]    = std::move(def);
     ++S().revision;
-}
-
-void RemoveInterface(std::string_view name)
-{
-    if (const auto it = S().interfaces.find(name); it != S().interfaces.end()) {
-        S().interfaces.erase(it);
-        ++S().revision;
-    }
-}
-
-void RemoveLibrary(std::string_view name)
-{
-    if (const auto it = S().libraries.find(name); it != S().libraries.end()) {
-        S().libraries.erase(it);
-        ++S().revision;
-    }
 }
 
 const ScriptInterface* FindInterface(std::string_view name)
@@ -249,22 +221,6 @@ void AddStruct(ScriptStructDef def)
     const std::string name = def.name;
     S().structs[name]      = std::move(def);
     ++S().revision;
-}
-
-void RemoveEnum(std::string_view name)
-{
-    if (const auto it = S().enums.find(name); it != S().enums.end()) {
-        S().enums.erase(it);
-        ++S().revision;
-    }
-}
-
-void RemoveStruct(std::string_view name)
-{
-    if (const auto it = S().structs.find(name); it != S().structs.end()) {
-        S().structs.erase(it);
-        ++S().revision;
-    }
 }
 
 const ScriptEnum* FindEnum(std::string_view name)

@@ -914,20 +914,8 @@ ScriptGraph ScriptGraphFromJson(const std::string& text)
 
 void SaveScriptGraph(const std::filesystem::path& file, const ScriptGraph& graph)
 {
-    std::filesystem::path temp = file;
-    temp += ".tmp";
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out)
-            throw std::runtime_error("cannot write '" + ToUtf8(temp) + "'");
-        out << ScriptGraphToJson(graph) << '\n';
-        if (!out)
-            throw std::runtime_error("write failed: '" + ToUtf8(temp) + "'");
-    }
-    std::error_code ec;
-    std::filesystem::rename(temp, file, ec);
-    if (ec)
-        throw std::runtime_error("cannot replace '" + ToUtf8(file) + "': " + ec.message());
+    if (std::string error; !WriteFileAtomic(file, ScriptGraphToJson(graph) + '\n', &error))
+        throw std::runtime_error(error);
 }
 
 ScriptGraph LoadScriptGraph(const std::filesystem::path& file)

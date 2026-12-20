@@ -97,8 +97,9 @@ particles, navigation, animation, streaming, assets, IsA, Construct, …).
   already held.
 - **Save games:** slots `<dir>/<slot>.sav` (JSON `{version, gameVersion, values}`), in-memory cache
   across level changes, entities by UUID. `SetSaveVersion`: older slots fire `Event.MigrateSaveGame`
-  synchronously, newer slots are refused (not read, not overwritten). Slot Version / Game Version
-  nodes.
+  synchronously, newer slots are refused (not read, not overwritten). Damaged slots (not JSON, or not
+  an object with an object `values`) are refused with a message; damaged entries read as missing.
+  Slot Version / Game Version nodes.
 - **Levels:** Open Level / Quit through `TakeLevelRequest()`; Load/Unload Stream Level (latent),
   Is Level Loaded, level events; `EndPlayFor` when a level unloads.
 - `Provide(file, graph)` runs unsaved editor versions (drops all programs, child classes included).

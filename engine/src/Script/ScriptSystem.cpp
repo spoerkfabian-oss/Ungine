@@ -1,5 +1,6 @@
 #include "Engine/Script/ScriptSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/UI/UiLayout.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Core/Input.h"
@@ -92,8 +93,10 @@ ScriptValue SaveValueFromJson(const nlohmann::json& j, PinType type, Scene& scen
                     SetStructField(value, def->name, f.name, SaveValueFromJson(*it, f.type, scene));
         return value;
     }
-    if (type.kind == PinKind::Entity)
-        return j.is_object() && j.contains("$uuid") ? scene.FindByUuid(j["$uuid"].get<std::uint64_t>()) : NullEntity;
+    if (type.kind == PinKind::Entity) {
+        const auto uuid = j.is_object() ? j.find("$uuid") : j.end();
+        return uuid != j.end() && uuid->is_number_unsigned() ? scene.FindByUuid(uuid->get<std::uint64_t>()) : NullEntity;
+    }
     return ScriptValueFromJson(j, type);
 }
 
@@ -612,6 +615,8 @@ struct ScriptSystem::Impl {
             if (!j || !j->contains(key))
                 return std::nullopt;
             const nlohmann::json& entry = j->at(key);
+            if (!entry.is_object())
+                return std::nullopt; // damaged entry
             const auto stored = PinTypeFromString(entry.value("type", std::string()));
             if (!stored || !CanConvert(*stored, type))
                 return std::nullopt;
@@ -794,6 +799,11 @@ struct ScriptSystem::Impl {
             PrintMessage("Save slot '" + slot + "' is damaged: " + e.what(), 4.0f, true);
             return false;
         }
+        if (const auto values = root.is_object() ? root.find("values") : root.end();
+            !root.is_object() || (values != root.end() && !values->is_object())) {
+            PrintMessage("Save slot '" + slot + "' is damaged: not a save game", 4.0f, true);
+            return false;
+        }
         const std::uint32_t version = SlotVersionOf(root);
         if (version > saveVersion) {
             incompatibleSlots.insert(slot);
@@ -841,15 +851,8 @@ struct ScriptSystem::Impl {
             return true; // memory only
         std::error_code ec;
         std::filesystem::create_directories(saveDirectory, ec);
-        const std::filesystem::path file = SlotFile(slot), temp = file.string() + ".tmp";
-        {
-            std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-            out << nlohmann::json{{"version", 1}, {"gameVersion", saveVersion}, {"values", Slot(slot, nullptr)}}.dump(2);
-            if (!out)
-                return false;
-        }
-        std::filesystem::rename(temp, file, ec);
-        return !ec;
+        return WriteFileAtomic(SlotFile(slot),
+                               nlohmann::json{{"version", 1}, {"gameVersion", saveVersion}, {"values", Slot(slot, nullptr)}}.dump(2));
     }
 
     // --- Programs ---

@@ -1,6 +1,7 @@
 #include "Engine/Assets/TextureCooker.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/Platform.h"
 
 #include <bc7decomp.h>
 #include <bc7enc.h>
@@ -100,15 +101,6 @@ T Get(std::span<const std::byte> bytes, std::size_t offset)
 
 // --- Hashing / cache ------------------------------------------------------------------------------
 
-std::uint64_t Fnv1a(std::span<const std::byte> bytes, std::uint64_t hash = 0xcbf29ce484222325ull)
-{
-    for (std::byte b : bytes) {
-        hash ^= static_cast<std::uint64_t>(b);
-        hash *= 0x100000001b3ull;
-    }
-    return hash;
-}
-
 std::vector<std::byte> ReadWholeFile(const std::filesystem::path& path)
 {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -132,15 +124,17 @@ void WriteCacheFile(const std::filesystem::path& path, const std::vector<std::by
     {
         std::ofstream file(tmp, std::ios::binary | std::ios::trunc);
         file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        if (!file) {
-            ENGINE_WARN("Texture cache: cannot write '{}'", tmp.string());
+        file.close(); // the last buffered chunk is written here (full disk)
+        if (file.fail()) {
+            std::filesystem::remove(tmp, ec);
+            ENGINE_WARN("Texture cache: cannot write '{}'", PathToUtf8(tmp));
             return;
         }
     }
     std::filesystem::rename(tmp, path, ec);
     if (ec) {
         std::filesystem::remove(tmp, ec);
-        ENGINE_WARN("Texture cache: cannot store '{}'", path.string());
+        ENGINE_WARN("Texture cache: cannot store '{}'", PathToUtf8(path));
     }
 }
 
@@ -358,10 +352,10 @@ std::uint64_t LevelBytes(VkFormat format, std::uint32_t width, std::uint32_t hei
 
 std::string TextureCookKey(std::span<const std::byte> source, TextureKind kind, const TextureCookSettings& settings)
 {
-    std::uint64_t       hash    = Fnv1a(source);
+    std::uint64_t       hash    = Fnv1a64(source);
     const std::uint32_t salt[4] = {kCookerVersion, static_cast<std::uint32_t>(kind), settings.compress ? 1u : 0u,
                                    settings.quality};
-    hash = Fnv1a(std::as_bytes(std::span{salt}), hash);
+    hash = Fnv1a64(std::as_bytes(std::span{salt}), hash);
     return std::format("{:016x}", hash);
 }
 

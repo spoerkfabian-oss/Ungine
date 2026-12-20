@@ -25,6 +25,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Fr
     uvec4 shadowMaps;     // bindless texture2D slot per cascade
     vec4  shadowParams;   // x: cascade count (0 = shadows off), y: normal bias, z: PCF radius (texels), w: blend
     uvec4 shadowInfo;     // x: resolution, y: debug cascade tint
+    vec4  softShadow;     // x: sun penumbra per unit of depth (0 = fixed PCF), y: sun max radius, z: local max radius (texels)
+    vec4  cascadeDepth;   // world units of each cascade's depth range
 
     uvec4 aoInfo;         // x: AO texture slot (full resolution), y: enabled
 
@@ -69,6 +71,9 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Fr
     DecalClusterBuffer decalClusters;
     FogVolumeBuffer    fogVolumes;
     MaterialParamBuffer materialParams; // GPU scene: custom material parameter blocks
+    MorphDeltaBuffer   morphDeltas;      // geometry pool: (position, normal) delta pairs
+    MorphWeightBuffer  morphWeights;     // per instance (GpuInstance.morphWeightOffset)
+    MorphWeightBuffer  prevMorphWeights; // last frame's (GpuInstance.prevMorphWeightOffset)
 };
 
 #endif

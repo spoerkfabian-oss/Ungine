@@ -1,0 +1,53 @@
+#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+#include "bindless.glsl"
+
+// Temporal accumulation of GTAO (with TAA): last frame's result, reprojected by the motion vectors
+// and clamped to the 3x3 range of this frame's raw AO (rejects disocclusions), blended with this
+// frame's sample (its noise rotates every frame). Output feeds the bilateral denoise.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(push_constant) uniform AoTemporalPush {
+    uint  current;  // raw GTAO (sampled, GENERAL)
+    uint  history;  // last accumulation (sampled, GENERAL)
+    uint  target;   // this accumulation (storage, GENERAL)
+    uint  velocity; // UV delta to last frame
+    uint  depth;    // 0 = sky
+    uint  valid;    // 0: no usable history (first frame, resize, cut)
+    float feedback; // history weight
+    uint  pad;
+    uvec2 size;
+} pc;
+
+float Fetch(uint slot, ivec2 p)
+{
+    p = clamp(p, ivec2(0), ivec2(pc.size) - 1);
+    return texelFetch(sampler2D(uTextures[nonuniformEXT(slot)], uSamplers[SAMPLER_NEAREST_CLAMP]), p, 0).r;
+}
+
+void main()
+{
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(uvec2(pixel), pc.size)))
+        return;
+    const float current = Fetch(pc.current, pixel);
+    float       result  = current;
+    if (pc.valid != 0u && Fetch(pc.depth, pixel) > 0.0) {
+        const vec2 uv       = (vec2(pixel) + 0.5) / vec2(pc.size);
+        const vec2 velocity = texelFetch(sampler2D(uTextures[nonuniformEXT(pc.velocity)], uSamplers[SAMPLER_NEAREST_CLAMP]),
+                                         pixel, 0).rg;
+        const vec2 previous = uv - velocity;
+        if (all(greaterThanEqual(previous, vec2(0.0))) && all(lessThanEqual(previous, vec2(1.0)))) {
+            float lo = current, hi = current;
+            for (int y = -1; y <= 1; ++y)
+                for (int x = -1; x <= 1; ++x) {
+                    const float v = Fetch(pc.current, pixel + ivec2(x, y));
+                    lo            = min(lo, v);
+                    hi            = max(hi, v);
+                }
+            const float history = clamp(SampleTextureLod(pc.history, SAMPLER_LINEAR_CLAMP, previous, 0.0).r, lo, hi);
+            result              = mix(current, history, pc.feedback);
+        }
+    }
+    imageStore(uStorageImages[nonuniformEXT(pc.target)], pixel, vec4(result, 0.0, 0.0, 1.0));
+}

@@ -213,7 +213,13 @@ TEST_CASE(Streaming_VolumesRequestsAndHysteresis)
     }
     CHECK(CountNamed(scene, "C") == 0 && streamer.State(dir / "C.scene.json") == LevelState::Unloaded);
 
-    // UnloadAll empties the scene of streamed levels at once.
+    // UnloadAll empties the scene of streamed levels at once. Its hook (scripts' End Play) may
+    // request levels meanwhile: that used to rehash the map under the loop; the requests are dropped.
+    streamer.SetUnloadHook([&](Scene&, std::span<const Entity> roots) {
+        hooked.push_back(roots.size());
+        for (int i = 0; i < 64; ++i)
+            streamer.Load(dir / std::format("Requested{}.scene.json", i));
+    });
     streamer.UnloadAll(scene);
     CHECK(CountNamed(scene, "A") == 0 && streamer.Levels().empty());
 
