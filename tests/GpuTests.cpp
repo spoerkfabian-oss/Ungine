@@ -1651,6 +1651,60 @@ TEST_CASE(Upload_RingBudgetAndLargeUploads)
 
 // A frame that needs more than kTransientBufferSize continues in extra buffers (it used to throw in
 // the middle of recording); the slot's buffer grows for the next time.
+TEST_CASE(Upload_InjectedFailuresKeepTicketsHonest)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    // Own queue: a small ring so a 2 MB upload needs a dedicated staging buffer, a budget that
+    // keeps every upload of this test in one batch.
+    UploadQueue                  q(*F().context, UploadQueueDesc{.stagingRingSize = 1ull << 20, .frameBudget = 64ull << 20});
+    const std::vector<std::byte> small(4096, std::byte{7}), big(2ull << 20, std::byte{9});
+    const VkBufferUsageFlags     usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    const auto                   fails = [&](std::span<const std::byte> data) {
+        try {
+            UploadTicket t = 0;
+            Buffer       buffer = q.CreateBuffer(data, usage, t);
+        } catch (const std::exception&) {
+            return true;
+        }
+        return false;
+    };
+
+    // A failed staging allocation records nothing: the batch with the other uploads still runs.
+    UploadTicket tA = 0, tB = 0;
+    Buffer       a = q.CreateBuffer(small, usage, tA);
+    q.InjectFailuresForTesting(1, 0);
+    CHECK(fails(big));
+    Buffer b = q.CreateBuffer(small, usage, tB);
+    CHECK(tA != 0 && tA == tB);
+    q.Flush();
+    CHECK(q.IsReady(tA) && q.IsReady(tB));
+
+    // A failed recording discards its batch: tickets already handed out for it never become ready,
+    // although later batches complete.
+    UploadTicket tC = 0, tD = 0;
+    Buffer       c = q.CreateBuffer(small, usage, tC);
+    q.InjectFailuresForTesting(0, 1);
+    CHECK(fails(small));
+    Buffer d = q.CreateBuffer(small, usage, tD);
+    CHECK(tD > tC);
+    q.Flush();
+    CHECK(q.IsReady(tD) && !q.IsReady(tC));
+
+    // A failed batch that cannot be discarded yet (a batch is in flight) is not submitted either.
+    UploadTicket tE = 0, tF = 0;
+    Buffer       e = q.CreateBuffer(small, usage, tE);
+    q.Submit(); // tE in flight
+    Buffer f = q.CreateBuffer(small, usage, tF); // ring memory in the new batch
+    q.InjectFailuresForTesting(0, 1);
+    CHECK(fails(small));
+    q.Submit();
+    CHECK(q.Stats().submittedLastFrame == 0);
+    q.Flush();
+    CHECK(q.IsReady(tE) && !q.IsReady(tF));
+    F().context->WaitIdle();
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Renderer_TransientOverflowAndMidFrameTextureEntries)
 {
     const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();

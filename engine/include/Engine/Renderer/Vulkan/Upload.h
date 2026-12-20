@@ -87,11 +87,18 @@ public:
     void WriteBuffer(VkBuffer dst, VkDeviceSize dstOffset, std::span<const std::byte> data, UploadTicket& ticket);
 
     // True once the graphics-side acquire has been recorded into a frame: usable in that
-    // frame's commands and every later graphics submission.
+    // frame's commands and every later graphics submission. Never true for the ticket of a batch
+    // that was discarded because recording into it failed (its copies never ran).
     [[nodiscard]] bool IsReady(UploadTicket ticket) const
     {
-        return ticket <= m_AcquiredValue.load(std::memory_order_acquire);
+        if (ticket > m_AcquiredValue.load(std::memory_order_acquire))
+            return false;
+        return !m_AnyDiscarded.load(std::memory_order_acquire) || !IsDiscarded(ticket);
     }
+
+    // Tests: the next `stagingAllocations` dedicated staging buffers / `recordings` copy
+    // recordings fail with an exception (failure injection).
+    void InjectFailuresForTesting(std::uint32_t stagingAllocations, std::uint32_t recordings);
 
     // --- Main thread ---------------------------------------------------------------------
     void Submit();
@@ -140,6 +147,8 @@ private:
     [[nodiscard]] std::optional<VkDeviceSize> RingAllocateLocked(VkDeviceSize size, Batch& batch);
     void SubmitBatches(bool all);
     void SubmitBatch(std::unique_ptr<Batch> batch);
+    [[nodiscard]] bool IsDiscarded(UploadTicket ticket) const;
+    void               ReleaseReservationLocked(Batch& batch, VkDeviceSize bytes);
     void RecycleBatch(std::unique_ptr<Batch> batch);
 
     void RecordBatchEndBarriers(const Batch& batch) const;      // transfer queue: release / visibility
@@ -163,6 +172,11 @@ private:
 
     std::deque<std::unique_ptr<Batch>> m_InFlight; // main thread only, ascending values
     std::atomic<std::uint64_t>         m_AcquiredValue{0};
+    // Values of batches discarded because a recording into them failed (never submitted): their
+    // tickets never become ready although later values are acquired. Guarded by m_Mutex.
+    std::vector<std::uint64_t> m_DiscardedValues;
+    std::atomic<bool>          m_AnyDiscarded{false};
+    std::atomic<std::uint32_t> m_InjectStagingFailures{0}, m_InjectRecordFailures{0};
 
     // Graphics-queue one-shot submissions (ImmediateSubmit / Flush).
     VkCommandPool   m_ImmediatePool  = VK_NULL_HANDLE;
