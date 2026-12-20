@@ -3184,6 +3184,21 @@ TEST_CASE(Editor_ContentImportAndReferenceRepair)
             CHECK(editor.Blueprints().Save() && editor.DeleteContent(gate) && editor.Blueprints().Count() == 0);
         }
 
+        // Sound paths typed into Blueprint pins (project-root relative, like the player resolves
+        // them) follow a rename of the sound.
+        {
+            fs::create_directories(content / "Audio", ec);
+            WriteFile(content / "Audio" / "Beep.wav", std::vector<std::byte>(64));
+            ScriptGraph         sfx;
+            const std::uint32_t play = sfx.AddNode("Audio.PlaySound", {});
+            sfx.FindNode(play)->defaults["Sound"] = std::string("Content/Audio/Beep.wav");
+            const fs::path sfxFile = content / "Scripts" / "Sfx.ugraph";
+            SaveScriptGraph(sfxFile, sfx);
+            CHECK(editor.RenameContent(content / "Audio" / "Beep.wav", "Boop.wav"));
+            CHECK(fileText(sfxFile).find("Content/Audio/Boop.wav") != std::string::npos &&
+                  fileText(sfxFile).find("Beep.wav") == std::string::npos);
+        }
+
         // Moves are refused while playing (Stop would restore the old paths).
         editor.Play();
         runFrames(2);

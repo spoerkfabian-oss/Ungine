@@ -209,6 +209,29 @@ void RewriteStoredPaths(nlohmann::json& value, const fs::path& ownerDirectory,
             const bool classNode = it.key() == "param" && it.value().is_string() &&
                                    (value.value("type", std::string{}) == "Class.IsA" ||
                                     value.value("type", std::string{}) == "Class.CastTo");
+            // Blueprint pin defaults (Play Sound's "Sound", ...): string values are file paths
+            // relative to the project root (the working directory the editor and player run in).
+            if (it.key() == "defaults" && it.value().is_object() && value.contains("type")) {
+                std::error_code ec;
+                const fs::path  root = projectRoot.empty() ? fs::current_path(ec) : projectRoot;
+                for (auto& [pin, entry] : it.value().items()) {
+                    if (!entry.is_object() || entry.value("type", std::string{}) != "string")
+                        continue;
+                    const auto stored = entry.find("value");
+                    if (stored == entry.end() || !stored->is_string() || stored->get<std::string>().empty())
+                        continue;
+                    fs::path reference = PathFromUtf8(stored->get<std::string>());
+                    const bool wasRelative = reference.is_relative();
+                    if (wasRelative)
+                        reference = root / reference;
+                    if (const auto relocated = RelocateReference(PathToUtf8(reference.lexically_normal()), from, to, directory)) {
+                        const fs::path rel = wasRelative ? fs::path(*relocated).lexically_relative(root) : fs::path{};
+                        *stored            = PathToUtf8(rel.empty() ? fs::path(*relocated) : rel);
+                        ++count;
+                    }
+                }
+                continue;
+            }
             if (classNode) {
                 std::error_code ec;
                 const fs::path  root      = projectRoot.empty() ? fs::current_path(ec) : projectRoot;
@@ -439,15 +462,23 @@ struct TrashMove {
     fs::path from, to; // content file, its place in Saved/Trash
 };
 
-// Rename, or copy + remove when source and target are on different volumes.
+// Rename, or copy + remove when source and target are on different volumes. Either the whole
+// source moves or it stays as it was: a removal that stops halfway (a locked file) is undone from
+// the copy, and only a cross-volume rename falls back to copying (other rename errors, such as an
+// existing target, must not merge into or delete foreign files).
 bool MovePath(const fs::path& from, const fs::path& to, std::error_code& ec)
 {
+    if (fs::exists(to, ec) || ec) {
+        if (!ec)
+            ec = std::make_error_code(std::errc::file_exists);
+        return false;
+    }
     fs::create_directories(to.parent_path(), ec);
     if (ec)
         return false;
     fs::rename(from, to, ec);
-    if (!ec)
-        return true;
+    if (!ec || ec != std::errc::cross_device_link)
+        return !ec;
     ec.clear();
     fs::copy(from, to, fs::copy_options::recursive, ec);
     if (ec) {
@@ -456,7 +487,16 @@ bool MovePath(const fs::path& from, const fs::path& to, std::error_code& ec)
         return false;
     }
     fs::remove_all(from, ec);
-    return !ec;
+    if (!ec)
+        return true;
+    // Part of the source is gone: bring it back from the complete copy, then drop the copy.
+    std::error_code restore;
+    fs::copy(to, from, fs::copy_options::recursive | fs::copy_options::skip_existing, restore);
+    if (!restore)
+        fs::remove_all(to, restore);
+    else
+        ENGINE_ERROR("Content move: '{}' is incomplete; the full copy stays at '{}'", PathToUtf8(from), PathToUtf8(to));
+    return false;
 }
 
 } // namespace
