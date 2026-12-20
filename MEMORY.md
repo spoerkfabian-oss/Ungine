@@ -4,7 +4,7 @@ Leading handover file: current state, decisions, lessons and priorities. Technic
 [docs/](docs/README.md); working rules in [CLAUDE.md](CLAUDE.md). Update this file whenever the
 project state materially changes.
 
-- Last updated: 2026-11-17
+- Last updated: 2026-12-20
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
 - Version: 0.37.0 (`CMakeLists.txt`)
 
@@ -25,11 +25,11 @@ project state materially changes.
   [docs/history.md](docs/history.md)).
 - **Phase 40 Content** (skinned-mesh LODs, morph targets incl. animation/Blueprint/inspector,
   retargeted clips from animation sources) is built on `branch` and goes up as a new PR.
-- **PR #27** (on `branch`): phase 40, the debug pass and the one-click release (green CI incl. the
-  release packages; a test .exe was built from it). Waiting for the owner's merge.
-- **Phase 41 Rendering** (owner choice 2026-11-17, stacked locally on `phase-41`, PR after #27):
-  PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling (`taa.renderScale`),
-  temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred to a later phase (owner decision).
+- **PR #27** (on `branch`): phase 40, the debug pass, the one-click release, phase 41 (stacked at the
+  owner's request) and the fixes of the 3x3 review (section 5). Waiting for the owner's merge.
+- **Phase 41 Rendering** (owner choice 2026-11-17, in PR #27): PCSS (`ShadowSettings::sunAngle`,
+  `Light::sourceRadius`), TAA upscaling (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view
+  Hi-Z deferred to a later phase (owner decision).
 - **Debug pass** (owner request 2026-11-16, now in PR #27):
   ASan/UBSan over CPU, GPU and smoke suites, TSan over the CPU suite. Found and fixed: physics job
   closures outliving `PhysicsSystem::Update` (TSan), alloc-dealloc mismatch in the test
@@ -143,17 +143,18 @@ and targeted tests. Still open:
    reload + release.
 
 5. 3x3 team review of 7ef2251 (renderer, runtime, editor/tools; each finding confirmed by two reviewers).
-   Not fixed yet, owner decides. High: writers check `!out` before close (full disk replaces a good file
-   with an empty one; 12 writers incl. the pak signing key); Content Browser rename/move/delete ignores
-   documents open in the asset editors; the Rename popup copies `RelocateContentAsset` without its guards;
-   folder moves break outward relative references. Medium: unchecked `modelNode` (32 GB resize per frame),
-   cooked model node indices, duplicate emitter names loop forever, one mistyped scene field fails the
-   level, damaged save slot throws out of `ScriptSystem::Update`, shadow resolution unbounded, NaN/Inf from
-   scripts into Jolt, mid-frame texture-table entries, 8 MB transient overflow, poisoned upload batches,
-   CPU culling ignores WPO displacement, `ResetHistory` keeps SSR history, double hotkeys in asset
-   editors, unvalidated project name, `PackageProject` wipes `out/Content`, `UnloadAll` iterator
-   invalidation, Windows `path::string()` in UI/save paths, `--pak-only` unguarded, smokes without
-   `FAIL_REGULAR_EXPRESSION`. Plus low items and doc drift.
+   Fixed (818cdcf, f264386, 4a8b128, each with a regression test): atomic writes for every writer incl.
+   the pak signing key; project name validation; `PackageProject` no longer wipes foreign folders;
+   `--pak-only` guarded; smokes with `FAIL_REGULAR_EXPRESSION`; unchecked `modelNode` (RecordModelNode);
+   cooked model cross references; duplicate emitter names looping; damaged save slots throwing out of
+   `ScriptSystem::Update`; mistyped scene fields failing the level (a mesh without a file still fails on
+   purpose); shadow resolution (16..4096); NaN/Inf into Jolt; `ResetHistory` keeps SSR history;
+   `UnloadAll` iterator invalidation (the test shows it only under ASan).
+   Still open (owner decides): Content Browser rename/move/delete ignores documents open in the asset
+   editors; the Rename popup copies `RelocateContentAsset` without its guards; folder moves break
+   outward relative references; mid-frame texture-table entries; 8 MB transient overflow; poisoned
+   upload batches; CPU culling ignores WPO displacement; double hotkeys in asset editors; Windows
+   `path::string()` in UI/save paths; low items.
 
 ## 6. Decision log (owner decisions)
 

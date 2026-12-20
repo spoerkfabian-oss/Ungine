@@ -43,7 +43,7 @@ on Play/Stop/New/Open and level changes.
 
 ### Cascaded shadow maps
 
-`ShadowSettings` (default 4 × 4096², max distance 60, λ 0.8, constant/slope bias, normal offset in
+`ShadowSettings` (default 4 × 4096², resolution clamped to 16..4096 by `ShadowMapResolution`, max distance 60, λ 0.8, constant/slope bias, normal offset in
 texels, PCF radius, 10 % blend band, debug tint). `ComputeCascades`: practical split, bounding sphere
 per slice (rotation invariant, quantized radius), texel snapping in light space, Reverse-Z ortho.
 D32 array map, layer views as attachments. Pass: no culling, depth clamp (pancaking), negative depth

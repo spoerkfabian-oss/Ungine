@@ -11,7 +11,8 @@
   local shadows, culling, TAA, SSR, decals, fog — no debug flags), physics settings and the editor
   camera. Writes go through `WriteFileAtomic` (`.tmp`, closed and checked, then renamed). A failed
   load is rolled back completely; every model is acquired once and the handles belong to the caller.
-  Missing JSON fields keep their defaults.
+  Missing JSON fields, and fields of the wrong JSON type, keep their defaults (a model reference
+  without a file still fails the file).
 - Loading is split for streaming: `PrepareSceneFile(path)` (any thread: read, parse, collect model
   references incl. prefab files/overrides → `shared_ptr<const PreparedScene>`),
   `AcquireSceneModels` and `InstantiatePreparedScene` (main thread; returns the roots, destroys
