@@ -194,6 +194,19 @@ jobs:
             "$($loader.DirectoryName)" | Out-File -FilePath $env:GITHUB_PATH -Append
           }
           Get-ChildItem C:\VulkanSDK\Bin -Filter 'VkLayer_khronos_validation*' | ForEach-Object { Write-Host "Layer: $($_.Name)" }
+          Get-ChildItem mesa\x64 | ForEach-Object { Write-Host "Mesa file: $($_.Name)" }
+
+      - name: Vulkan diagnostics
+        if: >-
+          github.event_name == 'pull_request' || github.ref == 'refs/heads/main' ||
+          (github.event_name == 'workflow_dispatch' && inputs.gpu)
+        shell: pwsh
+        env:
+          VK_LOADER_DEBUG: error,warn,driver
+        run: |
+          $info = Get-ChildItem C:\VulkanSDK\Bin -Filter 'vulkaninfo*.exe' | Select-Object -First 1
+          if ($info) { & $info.FullName --summary 2>&1 | Select-Object -First 80 } else { Write-Host 'vulkaninfo not installed' }
+          exit 0
           Remove-Item -Recurse -Force mesa-dl
 
       - name: GPU tests (lavapipe + validation)
