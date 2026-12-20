@@ -4,6 +4,7 @@
 #include "Engine/Assets/Primitives.h"
 #include "Engine/Audio/AudioSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
+#include "Engine/Core/Platform.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Scene/Decals.h"
@@ -586,7 +587,7 @@ private:
         if (!m_StartScript.empty()) {
             std::error_code             ec;
             const std::filesystem::path graph = std::filesystem::absolute(m_StartScript, ec);
-            registry.Emplace<Engine::ScriptComponent>(root, Engine::ScriptComponent{graph.string()});
+            registry.Emplace<Engine::ScriptComponent>(root, Engine::ScriptComponent{Engine::PathToUtf8(graph)});
             if (m_Editor && m_Editor->Blueprints().Open(graph)) // ready to edit in the Blueprint tab
                 m_Editor->Blueprints().Focus();
         }
@@ -732,7 +733,7 @@ int main(int argc, char** argv)
         ENGINE_ERROR("Model not found: '{}'. Usage: Sandbox [path/to/model.gltf|.glb] [--frames N] [--editor] [--lights N] "
                      "[--instances N] [--physics N] [--cpu-culling] [--debug-view N] [--hot-reload] [--uncompressed] "
                      "[--script graph.ugraph]",
-                     modelPath.string());
+                     Engine::PathToUtf8(modelPath));
         return 1;
     }
 

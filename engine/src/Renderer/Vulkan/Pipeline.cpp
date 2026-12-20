@@ -1,4 +1,5 @@
 #include "Engine/Renderer/Vulkan/Pipeline.h"
+#include "Engine/Core/Platform.h"
 #include "Engine/Renderer/Vulkan/VkUtils.h"
 
 #include <cstdint>
@@ -36,11 +37,11 @@ VkShaderModule LoadShaderModule(VkDevice device, const std::filesystem::path& pa
 {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file)
-        throw std::runtime_error(std::format("Cannot open shader '{}'", path.string()));
+        throw std::runtime_error(std::format("Cannot open shader '{}'", PathToUtf8(path)));
 
     const auto size = static_cast<std::size_t>(file.tellg());
     if (size == 0 || size % sizeof(std::uint32_t) != 0)
-        throw std::runtime_error(std::format("Invalid SPIR-V file '{}'", path.string()));
+        throw std::runtime_error(std::format("Invalid SPIR-V file '{}'", PathToUtf8(path)));
 
     std::vector<std::uint32_t> code(size / sizeof(std::uint32_t));
     file.seekg(0);

@@ -44,6 +44,8 @@ public:
     void Open(const std::filesystem::path& file);
     void Close(); // drops unsaved edits (the scene shows the file again)
     [[nodiscard]] bool IsOpen() const { return m_Open; }
+    // Its window had the keyboard focus last frame: Ctrl+Z / Y / S belong to the document then.
+    [[nodiscard]] bool Focused() const { return m_Focused; }
     [[nodiscard]] bool IsInstance() const { return m_IsInstance; }
     [[nodiscard]] const std::filesystem::path& File() const { return m_File; }
     [[nodiscard]] bool Dirty() const;
@@ -94,6 +96,7 @@ private:
 
     Context                     m_Ctx;
     bool                        m_Open       = false;
+    bool                        m_Focused = false;
     bool                        m_IsInstance = false;
     bool                        m_Exists     = false; // the file existed when opened / was saved
     std::filesystem::path       m_File;

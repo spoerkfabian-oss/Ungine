@@ -1,5 +1,6 @@
 #include "Engine/Script/ScriptRegistry.h"
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Core/Platform.h"
 #include "Engine/Script/ScriptGraph.h"
 #include "ScriptJson.h"
 
@@ -329,7 +330,7 @@ std::vector<std::string> LoadDirectory(const std::filesystem::path& root)
     std::vector<std::string>             problems;
     std::vector<std::filesystem::path>   structFiles;
     for (const std::filesystem::path& path : Vfs::ListFiles(root, true)) { // pak entries and disk files
-        const std::string            ext  = path.extension().string();
+        const std::string            ext  = Engine::PathToUtf8(path.extension());
         try {
             if (ext == ".uenum") {
                 ScriptEnum e = LoadEnumFile(path);
@@ -350,7 +351,7 @@ std::vector<std::string> LoadDirectory(const std::filesystem::path& root)
                 if (text.find("\"library\"") != std::string::npos) {
                     ScriptGraph graph = ScriptGraphFromJson(text);
                     if (graph.library) {
-                        const std::string name = path.stem().string();
+                        const std::string name = Engine::PathToUtf8(path.stem());
                         if (!IsValidScriptName(name))
                             problems.push_back("'" + ToUtf8(path) + "': invalid library name '" + name + "'");
                         else if (FindLibrary(name))

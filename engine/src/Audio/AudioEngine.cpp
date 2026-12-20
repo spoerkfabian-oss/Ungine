@@ -1,5 +1,6 @@
 #include "Engine/Audio/AudioEngine.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/Platform.h"
 
 #include <miniaudio.h>
 #include <verblib.h>
@@ -656,7 +657,7 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
         const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
         const ma_result         result = InitFileDecoder(v.data->streamFile, config, v.decoder); // pak or disk
         if (result != MA_SUCCESS) {
-            ENGINE_WARN("Audio: cannot stream '{}' ({})", v.data->streamFile.string(), ma_result_description(result));
+            ENGINE_WARN("Audio: cannot stream '{}' ({})", Engine::PathToUtf8(v.data->streamFile), ma_result_description(result));
             return 0;
         }
         v.decoderInit = true;

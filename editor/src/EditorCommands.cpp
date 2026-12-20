@@ -578,9 +578,9 @@ bool Editor::OpenScene(const std::filesystem::path& file)
     m_ScenePath = file;
     LoadNavigation(file); // its baked navmesh (tiles of later changes are rebuilt)
     ResetSettingsBaselines(); // the scene's renderer / physics settings and camera: no undo step
-    m_Status    = "Opened " + file.filename().string();
+    m_Status    = "Opened " + PathToUtf8(file.filename());
     m_Ctx.scene.UpdateTransforms();
-    ENGINE_INFO("Opened scene '{}'", file.string());
+    ENGINE_INFO("Opened scene '{}'", PathToUtf8(file));
     return true;
 }
 
@@ -610,8 +610,8 @@ bool Editor::SaveScene(const std::filesystem::path& file)
         m_Status = "Terrain save failed (see log)";
     SaveNavigation(file); // baked next to the scene (with what the construction scripts built)
     m_History->MarkSaved();
-    m_Status = "Saved " + file.filename().string();
-    ENGINE_INFO("Saved scene '{}'", file.string());
+    m_Status = "Saved " + PathToUtf8(file.filename());
+    ENGINE_INFO("Saved scene '{}'", PathToUtf8(file));
     return true;
 }
 

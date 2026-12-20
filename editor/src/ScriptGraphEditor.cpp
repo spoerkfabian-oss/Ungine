@@ -720,7 +720,7 @@ bool ScriptGraphEditor::New(const std::filesystem::path& file)
     const std::uint32_t begin = graph.AddNode("Event.BeginPlay", {0.0f, 0.0f});
     const std::uint32_t tick  = graph.AddNode("Event.Tick", {0.0f, 140.0f});
     const std::uint32_t print = graph.AddNode("Debug.Print", {260.0f, 0.0f});
-    graph.FindNode(print)->defaults["Text"] = std::string("Hello from ") + file.stem().string();
+    graph.FindNode(print)->defaults["Text"] = std::string("Hello from ") + PathToUtf8(file.stem());
     graph.Connect(begin, "Out", print, "In");
     (void)tick;
     try {
@@ -1475,7 +1475,7 @@ void ScriptGraphEditor::Draw(bool* open, ScriptSystem* debug, Scene* scene)
         for (std::size_t i = 0; i < m_Docs.size(); ++i) {
             Document&         d     = *m_Docs[i];
             bool              keep  = true;
-            const std::string label = d.path.filename().string() + "###" + d.path.string();
+            const std::string label = PathToUtf8(d.path.filename()) + "###" + PathToUtf8(d.path);
             ImGuiTabItemFlags flags = d.revision != d.savedRevision ? ImGuiTabItemFlags_UnsavedDocument : 0;
             if (std::exchange(d.selectTab, false))
                 flags |= ImGuiTabItemFlags_SetSelected;
@@ -1488,7 +1488,7 @@ void ScriptGraphEditor::Draw(bool* open, ScriptSystem* debug, Scene* scene)
                 ImGui::EndTabItem();
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", d.path.string().c_str());
+                ImGui::SetTooltip("%s", PathToUtf8(d.path).c_str());
             if (!keep)
                 close = i;
         }
@@ -1545,7 +1545,7 @@ void ScriptGraphEditor::Draw(bool* open, ScriptSystem* debug, Scene* scene)
         ImGui::OpenPopup("Close blueprint?");
     if (ImGui::BeginPopupModal("Close blueprint?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         const std::size_t index = m_Drag->confirmClose.value_or(0);
-        ImGui::Text("'%s' has unsaved changes.", index < m_Docs.size() ? m_Docs[index]->path.filename().string().c_str() : "");
+        ImGui::Text("'%s' has unsaved changes.", index < m_Docs.size() ? PathToUtf8(m_Docs[index]->path.filename()).c_str() : "");
         if (ImGui::Button("Save and close")) {
             m_Active = index;
             if (Save())
@@ -1591,7 +1591,7 @@ void ScriptGraphEditor::DrawToolbar(ScriptSystem* debug, Scene* scene)
     if (ImGui::Button("Save As...")) {
         m_DialogPurpose = DialogPurpose::SaveAs;
         m_Dialog->Open("Save blueprint as", FileDialog::Mode::Save, dir, {".ugraph"},
-                       ActiveDoc() ? ActiveDoc()->path.filename().string() : std::string());
+                       ActiveDoc() ? PathToUtf8(ActiveDoc()->path.filename()) : std::string());
     }
     ImGui::SameLine();
     const std::size_t errors = ActiveDoc() ? static_cast<std::size_t>(std::ranges::count_if(
@@ -1704,7 +1704,7 @@ void ScriptGraphEditor::DrawClass(Document& doc)
         return;
     std::string chain;
     for (const std::filesystem::path& f : ScriptParentChain(g))
-        chain += (chain.empty() ? "" : " > ") + f.stem().string();
+        chain += (chain.empty() ? "" : " > ") + PathToUtf8(f.stem());
     ImGui::TextDisabled("Inherits: %s", chain.c_str());
 
     const glm::vec2   center = -doc.scroll + glm::vec2(80.0f, 80.0f);
@@ -4066,7 +4066,7 @@ void ScriptGraphEditor::DrawSearch()
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(h.scope.empty() ? "Event Graph" : h.scope.c_str());
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(h.file.filename().string().c_str());
+            ImGui::TextUnformatted(PathToUtf8(h.file.filename()).c_str());
         }
         ImGui::EndTable();
     }

@@ -467,7 +467,7 @@ void Editor::DrawMenuBar()
             m_FileDialog->Open("Save scene", FileDialog::Mode::Save,
                                m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
                                {".scene.json", ".json"},
-                               m_ScenePath.empty() ? "untitled.scene.json" : m_ScenePath.filename().string());
+                               m_ScenePath.empty() ? "untitled.scene.json" : PathToUtf8(m_ScenePath.filename()));
         }
         if (ImGui::MenuItem("Save all"))
             SaveAll();
@@ -554,7 +554,7 @@ void Editor::DrawMenuBar()
             Stop();
         ImGui::Separator();
     }
-    const std::string scene = m_ScenePath.empty() ? "untitled" : m_ScenePath.filename().string();
+    const std::string scene = m_ScenePath.empty() ? "untitled" : PathToUtf8(m_ScenePath.filename());
     ImGui::TextDisabled("  %s%s  %s", scene.c_str(), HasUnsavedChanges() ? "*" : "", m_Status.c_str());
     ImGui::EndMainMenuBar();
 }
@@ -593,7 +593,7 @@ void Editor::DrawViewport()
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("UNGINE_CONTENT")) {
             const std::filesystem::path file = PathFromUtf8(static_cast<const char*>(payload->Data));
-            const std::string           ext  = file.extension().string();
+            const std::string           ext  = PathToUtf8(file.extension());
             if (ext == ".ugraph") {
                 if (Selected() != NullEntity)
                     AssignScript(Selected(), file);
@@ -1765,7 +1765,9 @@ void Editor::HandleHotkeys()
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantTextInput || m_Ctx.camera.IsCaptured() || ImGui::IsAnyItemActive() || m_FileDialog->IsOpen())
         return;
-    if (m_Graphs->Focused()) { // the graph editor has its own undo / copy / delete keys
+    // The graph and asset editors have their own undo / save keys (and the graph editor copy /
+    // delete): the scene must not react to the same press.
+    if (m_Graphs->Focused() || m_ParticleEditor->Focused() || m_AnimGraphEditor->Focused() || m_MaterialEditor->Focused()) {
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
             if (m_PlayState == PlayState::Edit)
                 Play();
@@ -1810,7 +1812,7 @@ void Editor::HandleHotkeys()
                 m_FileDialog->Open("Save scene", FileDialog::Mode::Save,
                                    m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
                                    {".scene.json", ".json"},
-                                   m_ScenePath.empty() ? "untitled.scene.json" : m_ScenePath.filename().string());
+                                   m_ScenePath.empty() ? "untitled.scene.json" : PathToUtf8(m_ScenePath.filename()));
             } else {
                 SaveScene(m_ScenePath);
             }

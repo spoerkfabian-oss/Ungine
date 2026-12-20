@@ -50,6 +50,8 @@ public:
     void Open(const std::filesystem::path& file);
     void Close();
     [[nodiscard]] bool IsOpen() const { return m_Open; }
+    // Its window had the keyboard focus last frame: Ctrl+Z / Y / S belong to the document then.
+    [[nodiscard]] bool Focused() const { return m_Focused; }
     [[nodiscard]] const std::filesystem::path& File() const { return m_File; }
     [[nodiscard]] bool Dirty() const;
     bool Save(std::string* error = nullptr);
@@ -99,6 +101,7 @@ private:
 
     Context                   m_Ctx;
     bool                      m_Open = false;
+    bool                      m_Focused = false;
     std::filesystem::path     m_File;
     AnimGraph                 m_Graph, m_Committed, m_Saved;
     std::optional<AnimGraph>  m_Applied;

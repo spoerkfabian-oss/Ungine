@@ -909,7 +909,7 @@ struct ScriptSystem::Impl {
                         : !o->second.library.empty()
                             ? ScriptDiagnostic{o->second.use, "Library '" + o->second.library + "': " + d.message, d.error}
                         : !o->second.file.empty()
-                            ? ScriptDiagnostic{0, "Parent class '" + std::filesystem::path(o->second.file).filename().string() + "': " + d.message, d.error}
+                            ? ScriptDiagnostic{0, "Parent class '" + PathToUtf8(PathFromUtf8(o->second.file).filename()) + "': " + d.message, d.error}
                             : ScriptDiagnostic{o->second.node, d.message, d.error};
                     if (std::ranges::none_of(diagnostics, [&](const ScriptDiagnostic& x) {
                             return x.node == mapped.node && x.message == mapped.message;
@@ -932,7 +932,7 @@ struct ScriptSystem::Impl {
                 if (d.error)
                     ENGINE_ERROR("[Script] {}: {}{}", graphPath, d.node ? "node " + std::to_string(d.node) + ": " : "",
                                  d.message);
-            PrintMessage("Script '" + std::filesystem::path(graphPath).filename().string() + "' has errors (not run)",
+            PrintMessage("Script '" + PathToUtf8(PathFromUtf8(graphPath).filename()) + "' has errors (not run)",
                          5.0f, true);
         }
         programs[key] = program;
@@ -1685,7 +1685,7 @@ struct ScriptSystem::Impl {
         const CompiledNode& c    = inst.program->nodes[static_cast<std::size_t>(node)];
         const std::string&  file = inst.program->files[static_cast<std::size_t>(c.file)];
         debug[file].diagnostics.push_back({c.id, message, true});
-        PrintMessage(std::filesystem::path(file).filename().string() + ": " +
+        PrintMessage(PathToUtf8(PathFromUtf8(file).filename()) + ": " +
                          inst.program->nodes[static_cast<std::size_t>(node)].desc->title + ": " + message,
                      4.0f, true);
     }

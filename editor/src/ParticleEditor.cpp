@@ -479,6 +479,7 @@ bool ParticleEditor::PathField(const char* label, std::string& path, const std::
 
 void ParticleEditor::Draw(float dt)
 {
+    m_Focused = false;
     m_PreviewVisible = false;
     if (!m_Open)
         return;
@@ -508,7 +509,8 @@ void ParticleEditor::Draw(float dt)
         Commit();
     else
         Apply();
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput) {
+    m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    if (m_Focused && !ImGui::GetIO().WantTextInput) {
         const bool ctrl = ImGui::GetIO().KeyCtrl;
         if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
             ImGui::GetIO().KeyShift ? Redo() : Undo();

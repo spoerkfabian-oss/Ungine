@@ -213,7 +213,7 @@ void VulkanContext::CreatePipelineCache()
     VK_CHECK(vkCreatePipelineCache(m_Device.device, &info, nullptr, &m_PipelineCache));
     RegisterPipelineCache(m_Device.device, m_PipelineCache);
     if (!data.empty())
-        ENGINE_INFO("Pipeline cache: {} KB from '{}'", data.size() >> 10, m_PipelineCachePath.string());
+        ENGINE_INFO("Pipeline cache: {} KB from '{}'", data.size() >> 10, PathToUtf8(m_PipelineCachePath));
 }
 
 void VulkanContext::SavePipelineCache() const
