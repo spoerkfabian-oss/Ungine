@@ -239,9 +239,19 @@ TEST_CASE(Malformed_CookedModelReferences)
     };
     const auto valid = [] {
         ModelData d = OneTriangle(2);
-        d.nodes     = {ModelNode{.name = "Root", .mesh = 0}, ModelNode{.name = "Child", .parent = 0}};
-        d.skins     = {Skin{.name = "Skin", .skeletonRoot = 0, .joints = {SkinJoint{.node = 1}}}};
-        d.animations.push_back(AnimationClip{.name = "Clip", .duration = 1.0f, .tracks = {AnimationTrack{.node = 1}}});
+        d.nodes.resize(2);
+        d.nodes[0].name   = "Root";
+        d.nodes[0].mesh   = 0;
+        d.nodes[1].name   = "Child";
+        d.nodes[1].parent = 0;
+        d.skins.resize(1);
+        d.skins[0].skeletonRoot = 0;
+        d.skins[0].joints.resize(1);
+        d.skins[0].joints[0].node = 1;
+        d.animations.resize(1);
+        d.animations[0].duration = 1.0f;
+        d.animations[0].tracks.resize(1);
+        d.animations[0].tracks[0].node = 1;
         return d;
     };
     CHECK(deserializes(valid()));
@@ -255,7 +265,8 @@ TEST_CASE(Malformed_CookedModelReferences)
     CHECK(broken([](ModelData& d) { d.nodes[1].parent = -2; }));
     CHECK(broken([](ModelData& d) { d.nodes[1].mesh = 1; }));
     CHECK(broken([](ModelData& d) { d.nodes[1].skin = 1; }));
-    CHECK(broken([](ModelData& d) { d.nodes[1].light = Light{.type = static_cast<LightType>(7)}; }));
+    CHECK(broken([](ModelData& d) { d.nodes[1].light = Light{};
+        d.nodes[1].light->type = static_cast<LightType>(7); }));
     CHECK(broken([](ModelData& d) { d.skins[0].skeletonRoot = 2; }));
     CHECK(broken([](ModelData& d) { d.skins[0].joints[0].node = 2; }));
     CHECK(broken([](ModelData& d) { d.animations[0].tracks[0].node = 2; }));

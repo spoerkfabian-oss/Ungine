@@ -245,6 +245,21 @@ TEST_CASE(Cascades_CoverTheirFrustumSlice)
     }
 }
 
+// Scene files may carry any resolution: the shadow map and the texel snapping both use the clamped
+// size (a 4-billion-texel request used to reach the image allocation).
+TEST_CASE(Cascades_ResolutionIsClamped)
+{
+    CHECK(ShadowMapResolution(ShadowSettings{.resolution = 0}) == 16u);
+    CHECK(ShadowMapResolution(ShadowSettings{.resolution = 2048}) == 2048u);
+    CHECK(ShadowMapResolution(ShadowSettings{.resolution = 0xFFFFFFFFu}) == 4096u);
+    const glm::vec3  light{-0.4f, -0.8f, -0.3f};
+    const CameraData camera = TestCamera({3.0f, 2.0f, 5.0f}, 0.7f);
+    const auto huge   = ComputeCascades(camera, light, ShadowSettings{.resolution = 0xFFFFFFFFu});
+    const auto capped = ComputeCascades(camera, light, ShadowSettings{.resolution = 4096});
+    for (std::uint32_t c = 0; c < kMaxCascades; ++c)
+        CHECK(huge[c].texelWorldSize == capped[c].texelWorldSize && huge[c].viewProj == capped[c].viewProj);
+}
+
 TEST_CASE(Cascades_StableUnderCameraMotion)
 {
     const ShadowSettings settings{.resolution = 2048, .maxDistance = 80.0f};
@@ -1331,6 +1346,36 @@ TEST_CASE(Physics_InvalidScaleDropsBody)
     CHECK(f.physics.HasBody(ball));
     f.Run(2.0f);
     CHECK(std::abs(f.WorldPosition(ball).y - 0.5f) < 0.03f); // falls and rests on the ground
+}
+
+// NaN / Inf from scripts (impulses, velocities, character input, query arguments, transforms)
+// never reach Jolt: the calls are ignored and bodies with a non-finite pose are not created.
+TEST_CASE(Physics_NonFiniteInputsAreRefused)
+{
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    PhysicsFixture  f;
+    f.Ground();
+    const Entity ball  = f.Body("Ball", {0.0f, 3.0f, 0.0f}, BodyType::Dynamic, PhysicsFixture::Sphere(0.5f));
+    const Entity stray = f.Body("Stray", {nan, 3.0f, 0.0f}, BodyType::Dynamic, PhysicsFixture::Sphere(0.5f));
+    f.physics.Sync(f.scene);
+    CHECK(f.physics.HasBody(ball) && !f.physics.HasBody(stray));
+
+    f.physics.AddImpulse(ball, glm::vec3(nan));
+    f.physics.AddImpulseAt(ball, glm::vec3(1.0f), glm::vec3(inf));
+    f.physics.SetLinearVelocity(ball, glm::vec3(0.0f, inf, 0.0f));
+    CHECK(!f.physics.Raycast(glm::vec3(nan), {0.0f, -1.0f, 0.0f}, 10.0f));
+    CHECK(!f.physics.Raycast({0.0f, 3.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, inf));
+    CHECK(!f.physics.SphereCast({0.0f, 3.0f, 0.0f}, inf, {0.0f, -1.0f, 0.0f}, 10.0f));
+    CHECK(f.physics.Raycast({0.0f, 3.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 10.0f).has_value());
+    f.Run(2.0f);
+    const glm::vec3 rest = f.WorldPosition(ball);
+    CHECK(std::isfinite(rest.x) && std::isfinite(rest.z) && std::abs(rest.y - 0.5f) < 0.03f);
+
+    // A valid position brings the refused body in.
+    f.scene.EditTransform(stray).position = {3.0f, 3.0f, 0.0f};
+    f.physics.Sync(f.scene);
+    CHECK(f.physics.HasBody(stray));
 }
 
 TEST_CASE(Physics_LayerMatrixValidation)

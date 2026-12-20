@@ -14,6 +14,7 @@
 #include <future>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace Engine {
 
@@ -382,7 +383,10 @@ void LevelStreamer::Update(Scene& scene, std::optional<glm::vec3> fallbackSource
 void LevelStreamer::UnloadAll(Scene& scene)
 {
     Impl& w = *m_Impl;
-    for (auto& [key, level] : w.levels) {
+    // The unload hook runs scripts that may request levels (inserting into `levels` would invalidate
+    // the loop's iterators): walk a moved-out map, then drop whatever was requested meanwhile.
+    auto levels = std::exchange(w.levels, {});
+    for (auto& [key, level] : levels) {
         level.requested = level.byVolume = false;
         if (level.state == LevelState::Loaded)
             w.Deactivate(scene, level);
@@ -390,6 +394,8 @@ void LevelStreamer::UnloadAll(Scene& scene)
             level.prep.Reset(w.assets, w.orphans);
         level.state = LevelState::Unloaded;
     }
+    for (auto& [key, level] : w.levels)
+        level.prep.Reset(w.assets, w.orphans);
     w.levels.clear();
 }
 

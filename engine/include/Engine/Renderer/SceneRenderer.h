@@ -355,6 +355,8 @@ public:
         m_HistoryValid    = false;
         m_FogHistoryValid = false;
         m_AoHistoryValid  = false;
+        m_SsrHistoryValid = false; // without TAA, SSR would blend the frames before the cut
+        m_PrevHdrValid    = false;
     }
     // Bounds of the rendered scene (BVH), synced at the start of every Render: queries and raycasts.
     [[nodiscard]] const SpatialIndex&     Spatial() const { return m_Spatial; }

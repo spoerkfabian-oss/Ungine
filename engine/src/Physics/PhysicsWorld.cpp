@@ -914,16 +914,16 @@ struct PhysicsWorld::Impl {
         const Registry& registry = scene.GetRegistry();
         const Pose      pose     = Decompose(registry.Get<WorldTransform>(e).matrix);
 
-        // Degenerate scales (near-zero, NaN/Inf) would poison Jolt with non-finite shape data:
-        // drop the body until the scale is valid again (retried every Sync, like pending meshes).
-        if (!ValidPhysicsScale(pose.scale)) {
+        // Degenerate scales (near-zero, NaN/Inf) or a non-finite pose (e.g. written by a script) would
+        // poison Jolt: drop the body until the transform is valid again (retried every Sync).
+        if (!ValidPhysicsScale(pose.scale) || !IsFinite(pose.position) || !IsFinite(pose.rotation)) {
             if (auto it = bodies.find(Key(e)); it != bodies.end()) {
                 RemoveBody(it->second);
                 bodies.erase(it);
                 ++stats.removed;
             }
             if (invalidScale.insert(Key(e)).second)
-                ENGINE_WARN("Physics: refusing body for entity {} with invalid scale", static_cast<std::uint64_t>(e));
+                ENGINE_WARN("Physics: refusing body for entity {} with an invalid transform", static_cast<std::uint64_t>(e));
             return;
         }
         invalidScale.erase(Key(e));
@@ -1114,6 +1114,8 @@ struct PhysicsWorld::Impl {
     {
         const glm::mat4& world    = scene.GetRegistry().Get<WorldTransform>(e).matrix;
         const glm::vec3  position = world[3];
+        if (!IsFinite(position))
+            return; // not visited: removed until the transform is valid again
         auto             it       = characters.find(Key(e));
         if (it != characters.end() && it->second.settings == cc) {
             CharacterRecord& r = it->second;
@@ -1975,6 +1977,8 @@ void PhysicsWorld::Impl::SyncAll(Scene& scene, bool stepping)
         if (!data)
             return;
         const glm::vec3 origin = glm::vec3(world.matrix[3]) - glm::vec3(0.5f * data->size, 0.0f, 0.5f * data->size);
+        if (!IsFinite(origin))
+            return; // not visited: removed until the transform is valid again
         w.SyncTerrain(e, terrain.data, std::move(data), origin, stepping);
     });
     for (auto it = w.terrains.begin(); it != w.terrains.end();) {
@@ -2140,7 +2144,7 @@ std::optional<PhysicsHit> PhysicsWorld::Raycast(const glm::vec3& origin, const g
                                                 Entity ignore, std::uint16_t layerMask) const
 {
     const float length = glm::length(dir);
-    if (!(length > 0.0f) || !(maxDistance > 0.0f))
+    if (!(length > 0.0f) || !(maxDistance > 0.0f) || !IsFinite(origin) || !IsFinite(dir / length * maxDistance))
         return std::nullopt;
     const glm::vec3 direction = dir / length;
     const Impl&     w         = *m_Impl;
@@ -2172,7 +2176,8 @@ std::optional<PhysicsHit> PhysicsWorld::SphereCast(const glm::vec3& origin, floa
                                                    float maxDistance, Entity ignore, std::uint16_t layerMask) const
 {
     const float length = glm::length(dir);
-    if (!(length > 0.0f) || !(maxDistance > 0.0f) || !(radius > 0.0f))
+    if (!(length > 0.0f) || !(maxDistance > 0.0f) || !(radius > 0.0f) || !IsFinite(radius) || !IsFinite(origin) ||
+        !IsFinite(dir / length * maxDistance))
         return std::nullopt;
     const glm::vec3 direction = dir / length;
     const Impl&     w         = *m_Impl;
@@ -2207,18 +2212,24 @@ std::optional<PhysicsHit> PhysicsWorld::SphereCast(const glm::vec3& origin, floa
 
 void PhysicsWorld::AddImpulse(Entity entity, const glm::vec3& impulse)
 {
+    if (!IsFinite(impulse))
+        return;
     if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
         m_Impl->Bodies().AddImpulse(it->second.id, ToJolt(impulse));
 }
 
 void PhysicsWorld::AddImpulseAt(Entity entity, const glm::vec3& impulse, const glm::vec3& worldPoint)
 {
+    if (!IsFinite(impulse) || !IsFinite(worldPoint))
+        return;
     if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
         m_Impl->Bodies().AddImpulse(it->second.id, ToJolt(impulse), JPH::RVec3(ToJolt(worldPoint)));
 }
 
 void PhysicsWorld::SetLinearVelocity(Entity entity, const glm::vec3& velocity)
 {
+    if (!IsFinite(velocity))
+        return;
     if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
         m_Impl->Bodies().SetLinearVelocity(it->second.id, ToJolt(velocity));
 }
@@ -2235,7 +2246,8 @@ glm::vec3 PhysicsWorld::LinearVelocity(Entity entity) const
 void PhysicsWorld::SetCharacterInput(Entity entity, const glm::vec3& moveVelocity, bool jump)
 {
     if (const auto it = m_Impl->characters.find(Key(entity)); it != m_Impl->characters.end()) {
-        it->second.input = moveVelocity;
+        if (IsFinite(moveVelocity))
+            it->second.input = moveVelocity;
         it->second.jump  = it->second.jump || jump; // consumed by the next Step
     }
 }

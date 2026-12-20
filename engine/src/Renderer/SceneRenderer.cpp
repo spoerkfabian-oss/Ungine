@@ -745,7 +745,7 @@ void SceneRenderer::EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent)
 
 void SceneRenderer::EnsureShadowMap()
 {
-    const std::uint32_t resolution = std::max(shadows.resolution, 16u);
+    const std::uint32_t resolution = ShadowMapResolution(shadows);
     if (m_ShadowMap && m_ShadowMap.Extent().width == resolution)
         return;
     ReleaseShadowMap();

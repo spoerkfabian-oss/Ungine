@@ -13,7 +13,7 @@ inline constexpr std::uint32_t kMaxCascades = 4; // mirrored in frame.glsl
 struct ShadowSettings {
     bool          enabled       = true;
     std::uint32_t cascadeCount  = 4;     // 1..kMaxCascades
-    std::uint32_t resolution    = 4096;  // per cascade (square); changing it recreates the map
+    std::uint32_t resolution    = 4096;  // per cascade (square, see ShadowMapResolution); changing it recreates the map
     float         maxDistance   = 60.0f; // view distance covered by the last cascade (world units)
     float         splitLambda   = 0.8f;  // 0 = uniform, 1 = logarithmic split distribution
     float         depthBias     = 1.0f;  // rasterizer constant bias, in depth units
@@ -25,6 +25,13 @@ struct ShadowSettings {
     float         sunAngle      = 0.0f;  // degrees, angular diameter of the sun (real: 0.53); > 0 = PCSS
     float         maxSoftness   = 12.0f; // PCSS: largest filter radius, in shadow texels
 };
+
+// The cascade size actually used: 16..4096 (4096 is the smallest maxImageDimension2D Vulkan
+// guarantees). Scene files are not trusted to stay in that range.
+[[nodiscard]] inline std::uint32_t ShadowMapResolution(const ShadowSettings& s)
+{
+    return s.resolution < 16u ? 16u : s.resolution > 4096u ? 4096u : s.resolution;
+}
 
 struct Cascade {
     glm::mat4 viewProj{1.0f};     // world -> light clip space (reverse-Z orthographic)

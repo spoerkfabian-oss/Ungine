@@ -866,10 +866,7 @@ ModelHandle ModelRefs::Read(const json& j)
             slot->second = assets->CreatePrimitive(desc);
         return slot->second;
     }
-    const auto stored = j.find("file");
-    if (stored == j.end() || !stored->is_string())
-        return {};
-    std::filesystem::path file = FromUtf8(stored->get<std::string>());
+    std::filesystem::path file = FromUtf8(j.at("file").get<std::string>()); // a broken reference fails the level
     if (file.is_relative() && mode == PathMode::File)
         file = baseDir / file;
     auto [slot, added] = acquired->try_emplace(NormalizedFile(file));

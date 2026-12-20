@@ -73,7 +73,7 @@ std::array<Cascade, kMaxCascades> ComputeCascades(const CameraData& camera, cons
         radius = std::ceil(radius * 16.0f) / 16.0f; // quantize: float noise must not resize the map
 
         // Snap the center to whole texels in light space.
-        const float texel = 2.0f * radius / static_cast<float>(settings.resolution);
+        const float texel = 2.0f * radius / static_cast<float>(ShadowMapResolution(settings));
         glm::vec3   lc    = glm::vec3(lightView * glm::vec4(center, 1.0f));
         lc.x              = std::floor(lc.x / texel) * texel;
         lc.y              = std::floor(lc.y / texel) * texel;
