@@ -5,9 +5,15 @@
 
 #include "Engine/Assets/ContentCooker.h"
 #include "Engine/Assets/TextureCooker.h"
+#include "Engine/Scene/Components.h"
+#include "Engine/Scene/Scene.h"
+#include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Terrain/TerrainData.h"
 
+#include <nlohmann/json.hpp>
+
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -214,4 +220,87 @@ TEST_CASE(Malformed_IndicesPastTheVertices)
     ModelData valid = OneTriangle(2);
     (void)OptimizeMeshes(valid, settings);
     CHECK(valid.indices.size() >= 3);
+}
+
+// Cross references in a cooked model (node parents, meshes, skins, joints, animation targets,
+// material textures) must name existing elements; InstantiateModel indexed its entity table with
+// an unchecked parent and the GPU scene with an unchecked mesh index.
+TEST_CASE(Malformed_CookedModelReferences)
+{
+    const fs::path             file = fs::temp_directory_path() / "Ref.glb";
+    const MeshOptimizeSettings settings;
+    const auto deserializes = [&](const ModelData& d) {
+        try {
+            (void)DeserializeModelData(SerializeModelData(d, file, settings), file, settings);
+            return true;
+        } catch (const std::runtime_error&) {
+            return false;
+        }
+    };
+    const auto valid = [] {
+        ModelData d = OneTriangle(2);
+        d.nodes     = {ModelNode{.name = "Root", .mesh = 0}, ModelNode{.name = "Child", .parent = 0}};
+        d.skins     = {Skin{.name = "Skin", .skeletonRoot = 0, .joints = {SkinJoint{.node = 1}}}};
+        d.animations.push_back(AnimationClip{.name = "Clip", .duration = 1.0f, .tracks = {AnimationTrack{.node = 1}}});
+        return d;
+    };
+    CHECK(deserializes(valid()));
+
+    const auto broken = [&](auto&& damage) {
+        ModelData d = valid();
+        damage(d);
+        return !deserializes(d);
+    };
+    CHECK(broken([](ModelData& d) { d.nodes[0].parent = 1; }));  // child before its parent (or a cycle)
+    CHECK(broken([](ModelData& d) { d.nodes[1].parent = -2; }));
+    CHECK(broken([](ModelData& d) { d.nodes[1].mesh = 1; }));
+    CHECK(broken([](ModelData& d) { d.nodes[1].skin = 1; }));
+    CHECK(broken([](ModelData& d) { d.nodes[1].light = Light{.type = static_cast<LightType>(7)}; }));
+    CHECK(broken([](ModelData& d) { d.skins[0].skeletonRoot = 2; }));
+    CHECK(broken([](ModelData& d) { d.skins[0].joints[0].node = 2; }));
+    CHECK(broken([](ModelData& d) { d.animations[0].tracks[0].node = 2; }));
+    CHECK(broken([](ModelData& d) { d.animations[0].tracks[0].path = static_cast<AnimationPath>(9); }));
+    CHECK(broken([](ModelData& d) {
+        d.materials.push_back(MaterialData{});
+        d.materials[0].normalTexture = 0;
+    }));
+}
+
+// A field of the wrong JSON type keeps its default instead of failing the whole level (nlohmann
+// type errors used to escape the field readers and abort LoadSceneFile).
+TEST_CASE(Malformed_SceneFieldTypes)
+{
+    const fs::path dir = fs::temp_directory_path() / std::format("ungine_scene_types_{}", std::random_device{}());
+    fs::create_directories(dir);
+    Scene        scene;
+    const Entity lamp = scene.CreateEntity("Lamp");
+    scene.GetRegistry().Emplace<Light>(lamp, Light{.intensity = 3.0f});
+    SaveSceneFile(dir / "Level.scene.json", scene, nullptr);
+
+    nlohmann::json root;
+    std::ifstream(dir / "Level.scene.json") >> root;
+    nlohmann::json& entity = root["entities"][0];
+    entity["name"]                   = 5;
+    entity["uuid"]                   = "not a number";
+    entity["transform"]["position"]  = nlohmann::json::array({"a", 1, 2});
+    entity["light"]["intensity"]     = "bright";
+    entity["light"]["castShadows"]   = nlohmann::json::array();
+    entity["modelNode"]              = "first";
+    entity["prefabLink"]             = {{"instance", "x"}, {"source", -1.5}};
+    std::ofstream(dir / "Level.scene.json") << root.dump();
+
+    Scene loaded;
+    bool  ok = true;
+    try {
+        (void)LoadSceneFile(dir / "Level.scene.json", loaded, nullptr);
+    } catch (const std::exception& e) {
+        std::printf("    %s\n", e.what());
+        ok = false;
+    }
+    CHECK(ok);
+    const Light* light = nullptr;
+    loaded.GetRegistry().ViewOf<Light>().Each([&](Entity, Light& l) { light = &l; });
+    CHECK(light && light->intensity == Light{}.intensity);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }

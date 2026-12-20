@@ -93,8 +93,10 @@ ScriptValue SaveValueFromJson(const nlohmann::json& j, PinType type, Scene& scen
                     SetStructField(value, def->name, f.name, SaveValueFromJson(*it, f.type, scene));
         return value;
     }
-    if (type.kind == PinKind::Entity)
-        return j.is_object() && j.contains("$uuid") ? scene.FindByUuid(j["$uuid"].get<std::uint64_t>()) : NullEntity;
+    if (type.kind == PinKind::Entity) {
+        const auto uuid = j.is_object() ? j.find("$uuid") : j.end();
+        return uuid != j.end() && uuid->is_number_unsigned() ? scene.FindByUuid(uuid->get<std::uint64_t>()) : NullEntity;
+    }
     return ScriptValueFromJson(j, type);
 }
 
@@ -613,6 +615,8 @@ struct ScriptSystem::Impl {
             if (!j || !j->contains(key))
                 return std::nullopt;
             const nlohmann::json& entry = j->at(key);
+            if (!entry.is_object())
+                return std::nullopt; // damaged entry
             const auto stored = PinTypeFromString(entry.value("type", std::string()));
             if (!stored || !CanConvert(*stored, type))
                 return std::nullopt;
@@ -793,6 +797,11 @@ struct ScriptSystem::Impl {
             root = nlohmann::json::parse(in);
         } catch (const std::exception& e) {
             PrintMessage("Save slot '" + slot + "' is damaged: " + e.what(), 4.0f, true);
+            return false;
+        }
+        if (const auto values = root.is_object() ? root.find("values") : root.end();
+            !root.is_object() || (values != root.end() && !values->is_object())) {
+            PrintMessage("Save slot '" + slot + "' is damaged: not a save game", 4.0f, true);
             return false;
         }
         const std::uint32_t version = SlotVersionOf(root);

@@ -255,6 +255,16 @@ Entity FindModelInstanceRoot(const Registry& registry, Entity node)
     return NullEntity;
 }
 
+bool RecordModelNode(std::vector<Entity>& nodes, std::size_t nodeCount, std::uint32_t node, Entity entity)
+{
+    if (node >= nodeCount)
+        return false;
+    if (nodes.size() <= node)
+        nodes.resize(static_cast<std::size_t>(node) + 1, NullEntity);
+    nodes[node] = entity;
+    return true;
+}
+
 std::size_t RefreshModelInstances(Scene& scene, ModelHandle handle, const Model& model)
 {
     Registry&           registry = scene.GetRegistry();

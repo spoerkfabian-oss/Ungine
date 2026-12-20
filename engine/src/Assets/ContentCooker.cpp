@@ -222,6 +222,41 @@ void ValidateGeometry(const ModelData& d)
         }
 }
 
+// Cross references between the sections: the glTF importer guarantees them (parents precede their
+// children, every index names an existing element), the rest of the engine relies on that, and
+// cooked models bypass the importer.
+void ValidateStructure(const ModelData& d)
+{
+    const auto index = [](std::int32_t i, std::size_t count) { return i >= -1 && (i < 0 || static_cast<std::size_t>(i) < count); };
+    for (const TextureData& t : d.textures)
+        if (t.kind >= TextureKind::Count)
+            throw std::runtime_error("cooked model: invalid texture kind");
+    for (const MaterialData& m : d.materials)
+        for (const std::int32_t t : {m.baseColorTexture, m.normalTexture, m.metallicRoughnessTexture, m.emissiveTexture,
+                                     m.occlusionTexture})
+            if (!index(t, d.textures.size()))
+                throw std::runtime_error("cooked model: material texture index out of range");
+    for (std::size_t i = 0; i < d.nodes.size(); ++i) {
+        const ModelNode& n = d.nodes[i];
+        if (!index(n.mesh, d.meshes.size()) || !index(n.skin, d.skins.size()) || !index(n.parent, i))
+            throw std::runtime_error("cooked model: node references out of range");
+        if (n.light && n.light->type != LightType::Point && n.light->type != LightType::Spot)
+            throw std::runtime_error("cooked model: invalid light type");
+    }
+    for (const Skin& s : d.skins) {
+        if (!index(s.skeletonRoot, d.nodes.size()))
+            throw std::runtime_error("cooked model: skeleton root out of range");
+        for (const SkinJoint& j : s.joints)
+            if (j.node < 0 || static_cast<std::size_t>(j.node) >= d.nodes.size())
+                throw std::runtime_error("cooked model: joint node out of range");
+    }
+    for (const AnimationClip& a : d.animations)
+        for (const AnimationTrack& t : a.tracks)
+            if (t.node >= d.nodes.size() || t.path > AnimationPath::Weights ||
+                t.interpolation > AnimationInterpolation::CubicSpline)
+                throw std::runtime_error("cooked model: invalid animation track");
+}
+
 Light ReadLight(Reader& r)
 {
     Light l;
@@ -431,6 +466,7 @@ ModelData DeserializeModelData(std::span<const std::byte> bytes, const fs::path&
     if (!r.AtEnd())
         throw std::runtime_error("cooked model: trailing data");
     ValidateGeometry(d);
+    ValidateStructure(d);
     d.optimized = true;
     return d;
 }

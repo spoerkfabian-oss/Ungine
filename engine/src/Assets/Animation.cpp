@@ -262,10 +262,8 @@ void UpdateAnimations(Scene& scene, AssetManager& assets, float deltaSeconds)
         reference.instanceRoot = FindModelInstanceRoot(registry, entity); // refresh the hint
         if (reference.instanceRoot == NullEntity)
             return;
-        auto& nodes = nodeEntitiesByRoot[reference.instanceRoot];
-        if (nodes.size() <= reference.node)
-            nodes.resize(static_cast<std::size_t>(reference.node) + 1, NullEntity);
-        nodes[reference.node] = entity;
+        const Model* model = assets.Get(registry.Get<ModelInstance>(reference.instanceRoot).model);
+        RecordModelNode(nodeEntitiesByRoot[reference.instanceRoot], model ? model->nodes.size() : 0, reference.node, entity);
     });
 
     registry.ViewOf<Animator, ModelInstance>().Each([&](Entity root, Animator& animator, ModelInstance& instance) {

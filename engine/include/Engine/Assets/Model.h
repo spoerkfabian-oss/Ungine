@@ -290,4 +290,9 @@ std::size_t RefreshModelInstances(Scene& scene, ModelHandle handle, const Model&
 // instances, undo, duplicates) or re-parented carry a null or stale handle there.
 [[nodiscard]] Entity FindModelInstanceRoot(const Registry& registry, Entity node);
 
+// Records `entity` as node `node` of a model instance in `nodes` (grown on demand). References at or
+// past `nodeCount` (the model's node count; 0 while it is not loaded) come from damaged or edited
+// scene files and are ignored, so a stray index cannot grow the table to gigabytes.
+bool RecordModelNode(std::vector<Entity>& nodes, std::size_t nodeCount, std::uint32_t node, Entity entity);
+
 } // namespace Engine

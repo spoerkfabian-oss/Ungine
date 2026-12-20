@@ -372,12 +372,10 @@ void AnimationSystem::Impl::Update(Scene& scene, float dt, bool fireActions)
         collected = true;
         registry.ViewOf<ModelNodeRef>().Each([&](Entity entity, ModelNodeRef& reference) {
             const Entity root = FindModelInstanceRoot(registry, entity);
-            if (root == NullEntity || !instances.contains(root))
+            const auto   it   = root == NullEntity ? instances.end() : instances.find(root);
+            if (it == instances.end() || !it->second.model)
                 return;
-            auto& nodes = nodeEntities[root];
-            if (nodes.size() <= reference.node)
-                nodes.resize(static_cast<std::size_t>(reference.node) + 1, NullEntity);
-            nodes[reference.node] = entity;
+            RecordModelNode(nodeEntities[root], it->second.model->nodes.size(), reference.node, entity);
         });
     };
 

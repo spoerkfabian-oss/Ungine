@@ -2656,6 +2656,12 @@ TEST_CASE(Render_SkinnedAnimationInstancesAndPrefabs)
     RevertPrefabOverrides(scene, F().assets.get(), root, {}, models);
     checkSkinned(root, "reverted prefab instance");
 
+    // A node reference past the model (damaged scene file) is ignored instead of growing the node
+    // table to the index (used to request ~32 GB per frame).
+    const Entity stray = scene.CreateEntity("Stray", root);
+    scene.GetRegistry().Emplace<ModelNodeRef>(stray, ModelNodeRef{.node = 0xFFFFFFF0u});
+    checkSkinned(root, "with a stray node reference");
+
     scene.Clear();
     for (ModelHandle h : models)
         F().assets->Release(h);

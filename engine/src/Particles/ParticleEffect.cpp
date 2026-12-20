@@ -404,13 +404,11 @@ std::optional<ParticleEffect> ParseParticleEffect(std::string_view text, const f
                 continue;
             ParticleEmitter e;
             e.name = je.value("name", std::string("Emitter"));
-            for (std::string base = e.name, candidate = base; ; ) { // unique names (sub-emitter targets)
-                if (names.insert(candidate).second) {
-                    e.name = candidate;
-                    break;
-                }
-                candidate = base + " " + std::to_string(names.size() + 1);
-            }
+            // Unique names (sub-emitter targets); the suffix counts up until a free one is found.
+            std::string candidate = e.name;
+            for (std::size_t n = 2; !names.insert(candidate).second; ++n)
+                candidate = e.name + " " + std::to_string(n);
+            e.name = std::move(candidate);
             e.enabled      = je.value("enabled", true);
             e.maxParticles = std::clamp(je.value("maxParticles", e.maxParticles), 1u, kMaxParticlesPerEmitter);
             e.localSpace   = je.value("localSpace", false);

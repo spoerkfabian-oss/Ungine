@@ -204,10 +204,8 @@ void GpuScene::UpdateJointPalettes(const Scene& scene, const AssetManager& asset
         if (root == NullEntity)
             return;
         rootOf.emplace(entity, root);
-        auto& nodes = nodeEntitiesByRoot[root];
-        if (nodes.size() <= reference.node)
-            nodes.resize(static_cast<std::size_t>(reference.node) + 1, NullEntity);
-        nodes[reference.node] = entity;
+        const Model* model = assets.Get(registry.Get<ModelInstance>(root).model);
+        RecordModelNode(nodeEntitiesByRoot[root], model ? model->nodes.size() : 0, reference.node, entity);
     });
 
     m_JointMatrixData.clear();
