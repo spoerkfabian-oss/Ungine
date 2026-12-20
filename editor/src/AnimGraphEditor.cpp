@@ -153,6 +153,34 @@ void AnimGraphEditor::Close()
     m_ModelPath.clear();
 }
 
+void AnimGraphEditor::Relocate(const std::filesystem::path& file, const DocumentRewrite& rewrite)
+{
+    if (!m_Open)
+        return;
+    const std::filesystem::path target    = std::filesystem::absolute(file).lexically_normal();
+    const std::filesystem::path oldFolder = m_File.parent_path(), newFolder = target.parent_path();
+    const auto                  map       = [&](AnimGraph& graph) {
+        if (const auto text = rewrite(AnimGraphToJson(graph, oldFolder), oldFolder, newFolder))
+            if (auto parsed = ParseAnimGraph(*text, newFolder))
+                graph = std::move(*parsed);
+    };
+    for (AnimGraph* graph : {&m_Graph, &m_Committed, &m_Saved})
+        map(*graph);
+    for (std::vector<AnimGraph>* list : {&m_Undo, &m_Redo})
+        for (AnimGraph& graph : *list)
+            map(graph);
+    if (target != m_File) {
+        const std::string oldKey = PathToUtf8(m_File);
+        if (m_Preview)
+            m_Preview->Provide(oldKey, nullptr);
+        if (m_Ctx.sceneAnimation)
+            m_Ctx.sceneAnimation->Provide(oldKey, nullptr);
+        m_File = target;
+    }
+    m_Applied.reset();
+    Apply();
+}
+
 bool AnimGraphEditor::Dirty() const { return m_Open && m_Graph != m_Saved; }
 
 bool AnimGraphEditor::Save(std::string* error)
@@ -382,8 +410,8 @@ void AnimGraphEditor::RenameState(AnimLayer& layer, const std::string& from, con
 
 void AnimGraphEditor::Draw(float dt)
 {
-    m_Focused = false;
     m_PreviewVisible = false;
+    m_Focused        = false;
     if (!m_Open)
         return;
     ImGui::SetNextWindowSize(ImVec2(1200.0f, 700.0f), ImGuiCond_FirstUseEver);

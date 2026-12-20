@@ -1,4 +1,5 @@
 #pragma once
+#include "Editor/DocumentRewrite.h"
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/Particles/ParticleEffect.h"
 #include "Engine/Renderer/Renderer.h"
@@ -44,10 +45,13 @@ public:
     void Open(const std::filesystem::path& file);
     void Close(); // drops unsaved edits (the scene shows the file again)
     [[nodiscard]] bool IsOpen() const { return m_Open; }
-    // Its window had the keyboard focus last frame: Ctrl+Z / Y / S belong to the document then.
-    [[nodiscard]] bool Focused() const { return m_Focused; }
     [[nodiscard]] const std::filesystem::path& File() const { return m_File; }
     [[nodiscard]] bool Dirty() const;
+    // Content browser move / rename: the window edits `file` from now on (the same file when only
+    // files it uses moved); every state goes through `rewrite`, so unsaved edits stay unsaved.
+    void Relocate(const std::filesystem::path& file, const DocumentRewrite& rewrite);
+    // The window has keyboard focus: Ctrl+Z / Y / S belong to it, not to the scene.
+    [[nodiscard]] bool Focused() const { return m_Focused; }
     bool Save(std::string* error = nullptr);
     void Revert();
 

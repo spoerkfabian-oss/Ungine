@@ -1,4 +1,5 @@
 #include "Engine/Assets/ContentCooker.h"
+#include "Engine/Assets/AssetPaths.h"
 #include "Engine/Terrain/TerrainData.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Audio/SoundCue.h"
@@ -885,30 +886,21 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                 addTexture(readShared(target), *image, PathToUtf8(target.filename()));
             }
         };
-        for (json entity : *list) {
-            if (!entity.is_object())
-                continue;
-            if (const auto ui = entity.find("uiWidget"); ui != entity.end() && ui->is_object())
-                if (const auto image = ui->find("image"); image != ui->end() && image->is_string() && !image->get<std::string>().empty()) {
-                    check(image->get<std::string>(), TextureKind::Color);
-                    ui->erase("image"); // checked: TransformPaths below skips it
-                }
-            if (const auto decal = entity.find("decal"); decal != entity.end() && decal->is_object()) // each with its kind
-                for (const auto& [key, kind] : {std::pair{"albedo", TextureKind::Color}, std::pair{"normal", TextureKind::Normal},
-                                                std::pair{"mask", TextureKind::Linear}, std::pair{"emissive", TextureKind::Color}})
-                    if (const auto texture = decal->find(key); texture != decal->end() && texture->is_string()) {
-                        if (!texture->get<std::string>().empty())
-                            check(texture->get<std::string>(), kind);
-                        decal->erase(key);
-                    }
-            SceneJson::TransformPaths(entity, [&](const std::string& p) {
-                check(p, std::nullopt);
-                return p;
-            });
-            if (const auto prefab = entity.find("prefab"); prefab != entity.end() && prefab->is_object())
-                if (const auto f = prefab->find("file"); f != prefab->end() && f->is_string() && !f->get<std::string>().empty())
+        // Every stored path (AssetPaths.h: entities, prefab records and their overrides); images
+        // with the kind they are cooked as.
+        VisitDocumentPaths(StoredPathDocument::Scene, doc, [&](json& value, const StoredPathInfo& info) {
+            switch (info.kind) {
+            case StoredPathKind::Model:
+                if (const auto f = value.find("file"); f != value.end() && f->is_string() && !f->get<std::string>().empty())
                     check(f->get<std::string>(), std::nullopt);
-        }
+                break;
+            case StoredPathKind::ColorImage: check(value.get<std::string>(), TextureKind::Color); break;
+            case StoredPathKind::NormalImage: check(value.get<std::string>(), TextureKind::Normal); break;
+            case StoredPathKind::LinearImage: check(value.get<std::string>(), TextureKind::Linear); break;
+            case StoredPathKind::File:
+            case StoredPathKind::Uri: check(value.get<std::string>(), std::nullopt); break;
+            }
+        });
     }
 
     // Other images: cooked as color (UI images used from blueprints).

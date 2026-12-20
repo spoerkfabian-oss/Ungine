@@ -26,6 +26,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <system_error>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
@@ -83,7 +84,8 @@ struct EditorContext {
     // Optional: the open project (Content browser root, project settings, Build & Run, packaging).
     Project* project = nullptr;
     // Optional: level streaming. Edit mode: sub-levels previewed from the Levels panel (not saved,
-    // read-only); play mode: streaming volumes and Load Stream Level as in the player.
+    // read-only); play mode: streaming volumes and Load Stream Level as in the player. Its wiring
+    // to `scripts` (SetLevelStreamer, unload hook) is the owner's: GameSystems does it.
     LevelStreamer* streaming = nullptr;
     // Optional: particle effects. Simulated every frame (edit mode too, like a live viewport),
     // restarted on Play / Stop; the particle effect window edits them live.
@@ -169,7 +171,8 @@ public:
     void                    Pause();
     void                    Stop();     // back to the snapshot
     // UI automation (tests): input for the next frame, in window pixels. Keys: "Enter", "Escape",
-    // "Delete", "Tab". Double clicks may be slow (several frames apart).
+    // "Delete", "Tab", "Ctrl" (the modifier) and the letters "A".."Z". Double clicks may be slow
+    // (several frames apart).
     void SimulateMouse(glm::vec2 position, int button = -1, bool down = false);
     void SimulateKey(std::string_view key, bool down);
     void SimulateText(std::string_view utf8);
@@ -244,17 +247,22 @@ public:
     // a .gltf brings its external files along): false if rejected, see Status().
     bool ImportContent(const std::filesystem::path& source, const std::filesystem::path& directory);
     [[nodiscard]] bool ContentImportBusy() const { return m_ImportWorker.joinable(); } // until its result is shown
-    // Move / rename a file or folder; references in stored scenes, prefabs, blueprints and glTF
-    // files, the open scene (undoable) and the start scene follow. False: nothing changed.
+    // Move / rename a file or folder below ContentRoot() (the target too). References follow: the
+    // stored files (AssetPaths.h: scenes, prefabs, blueprints, glTF, materials, effects, ...), the
+    // open scene, open documents (unsaved edits kept), the start scene and loading screen. One
+    // undo step (Undo moves it back and reverts the repairs). Refused while playing. False: nothing
+    // changed (see Status()).
     bool MoveContent(const std::filesystem::path& source, const std::filesystem::path& target)
     {
         return RelocateContentAsset(source, target);
     }
-    // Rename in place (the Rename popup): `name` must be a plain file name; otherwise MoveContent.
-    bool RenameContent(const std::filesystem::path& source, const std::string& name);
+    // Rename in place (the content browser's Rename): a plain name, no separators, "." or "..".
+    // A name differing only in case works on case-insensitive file systems too.
+    bool RenameContent(const std::filesystem::path& item, const std::string& newName);
     // Delete a file or folder below ContentRoot() (a scene takes its baked navmesh along). With a
     // project it moves to Saved/Trash (kept for kTrashDays) and Undo restores it, the start scene
-    // included; without a project it is deleted for good. False: nothing changed (see Status()).
+    // included; without a project it is deleted for good. Open documents of deleted files are
+    // closed; one with unsaved changes refuses the delete. False: nothing changed (see Status()).
     bool DeleteContent(const std::filesystem::path& target);
     static constexpr int kTrashDays = 7;
     [[nodiscard]] const std::string& Status() const { return m_Status; } // last file operation
@@ -357,18 +365,13 @@ private:
     void UpdatePackaging();         // collects a finished background packaging
     void DrawPackagingProgress();
     bool RelocateContentAsset(const std::filesystem::path& source, const std::filesystem::path& target);
-    // Documents of the asset editors at or below `path` (a content file or folder about to be moved
-    // or deleted). Unsaved changes block the change (m_Status says which document); the other
-    // documents are closed and listed in `closed` (script graphs only with `scriptGraphs`: a move
-    // keeps them open and rebinds them instead).
-    struct ClosedDocument {
-        enum class Kind { Particle, AnimGraph, Material, ScriptGraph } kind;
-        std::filesystem::path file;
-    };
-    bool CloseDocumentsUnder(const std::filesystem::path& path, const char* action, bool scriptGraphs,
-                             std::vector<ClosedDocument>& closed);
-    void ReopenDocuments(const std::vector<ClosedDocument>& closed,
-                         const std::function<std::filesystem::path(const std::filesystem::path&)>& where);
+    // The move and every repair (Undo / Redo run it in either direction). sceneChanged: entities
+    // of the open scene were repaired. False: nothing changed.
+    bool PerformRelocation(const std::filesystem::path& source, const std::filesystem::path& target, bool& sceneChanged);
+    void RelocateOpenDocuments(const std::filesystem::path& from, const std::filesystem::path& to, bool directory);
+    // Closes the open documents of `target` (a file, or the files below a folder); false (nothing
+    // closed) when one of them has unsaved changes.
+    bool CloseDocumentsOf(const std::filesystem::path& target);
     void PurgeTrash(); // Saved/Trash entries older than kTrashDays
     void DrawProjectSettings();
     void DrawPackageReport();
@@ -645,5 +648,9 @@ private:
     Entity                      m_AnimGraphTarget = NullEntity; // entity whose Animation Controller the dialog fills
     std::string                 m_LoadPath = "assets/models/BoxTextured.glb";
 };
+
+// Content browser file moves (trash, restore): a rename; copy + remove only across volumes (a
+// partly failed remove is restored from the copy). False: ec says why.
+bool MoveContentPath(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec);
 
 } // namespace Engine

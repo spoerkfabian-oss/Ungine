@@ -208,6 +208,43 @@ void MaterialEditor::Close()
         }
 }
 
+void MaterialEditor::Relocate(const std::filesystem::path& file, const DocumentRewrite& rewrite)
+{
+    if (!m_Open)
+        return;
+    const std::filesystem::path target    = std::filesystem::absolute(file).lexically_normal();
+    const std::filesystem::path oldFolder = m_File.parent_path(), newFolder = target.parent_path();
+    const auto                  map       = [&](State& state) {
+        if (m_IsInstance) {
+            if (const auto text = rewrite(MaterialInstanceToJson(state.instance, oldFolder), oldFolder, newFolder))
+                if (auto parsed = ParseMaterialInstance(*text, newFolder))
+                    state.instance = std::move(*parsed);
+        } else if (const auto text = rewrite(MaterialGraphToJson(state.graph, oldFolder), oldFolder, newFolder)) {
+            if (auto parsed = ParseMaterialGraph(*text, newFolder))
+                state.graph = std::move(*parsed);
+        }
+    };
+    State current = Current();
+    map(current);
+    Restore(current);
+    for (State* state : {&m_Committed, &m_Saved})
+        map(*state);
+    for (std::vector<State>* list : {&m_Undo, &m_Redo})
+        for (State& state : *list)
+            map(state);
+    if (target != m_File) { // the scene reads the file under its new name again
+        if (m_IsInstance)
+            m_Ctx.assets.ProvideMaterialInstance(m_File, std::nullopt);
+        else
+            m_Ctx.assets.ProvideMaterial(m_File, std::nullopt);
+        m_File = target;
+    }
+    m_ParentCache.reset();
+    m_ParentCacheKey.clear();
+    m_Applied.reset();
+    Apply();
+}
+
 bool MaterialEditor::Dirty() const { return m_Open && (!m_Exists || Current() != m_Saved); }
 
 bool MaterialEditor::Save(std::string* error)
@@ -369,9 +406,9 @@ bool MaterialEditor::TextureField(const char* label, std::string& path, TextureK
 
 void MaterialEditor::Draw(float dt)
 {
-    m_Focused = false;
     (void)dt;
     m_PreviewVisible = false;
+    m_Focused        = false;
     if (!m_Open)
         return;
     ImGui::SetNextWindowPos(ImVec2(40.0f, 40.0f), ImGuiCond_FirstUseEver);

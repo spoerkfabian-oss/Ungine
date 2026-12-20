@@ -19,6 +19,7 @@
 #include "Engine/Audio/SoundCue.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
+#include "Engine/Core/GameSystems.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Core/Window.h"
@@ -125,7 +126,8 @@ const fs::path  kSpheres  = fs::path(ENGINE_ASSET_DIR) / "models" / "MetalRoughS
 
 Fixture& F() { return *g_Fixture; }
 
-bool Settled(ModelHandle h)
+template <class Handle>
+bool Settled(Handle h)
 {
     const AssetState s = F().assets->State(h);
     return s != AssetState::Loading && s != AssetState::Uploading;
@@ -3214,8 +3216,8 @@ TEST_CASE(Editor_ContentImportAndReferenceRepair)
         CHECK(fileText(content / "Prefabs" / "Box.uprefab").find("Moved/Crate.glb") != std::string::npos);
         CHECK(editor.RenameContent(content / "Models" / "Moved" / "Crate.glb", "Box.glb") && fs::exists(moved));
 
-        // Documents open in the asset editors: a clean one follows the rename, one with unsaved
-        // edits blocks rename and delete (saving it later would recreate the old file).
+        // Documents open in the asset editors follow a rename (with their edits); one with unsaved
+        // edits blocks a delete (saving it later would recreate the file).
         {
             fs::create_directories(content / "Effects", ec);
             const fs::path effect = content / "Effects" / "Fire.uparticle";
@@ -3234,7 +3236,7 @@ TEST_CASE(Editor_ContentImportAndReferenceRepair)
             editor.Blueprints().Edit("Add node", [](ScriptGraph& g) { g.AddNode("Debug.Print", {}); });
             CHECK(editor.Blueprints().Dirty());
             const fs::path gate = content / "Scripts" / "Gate.ugraph";
-            CHECK(!editor.DeleteContent(gate) && fs::exists(gate) && editor.Status().find("Save or revert") != std::string::npos);
+            CHECK(!editor.DeleteContent(gate) && fs::exists(gate) && editor.Status().find("unsaved changes") != std::string::npos);
             CHECK(editor.Blueprints().Save() && editor.DeleteContent(gate) && editor.Blueprints().Count() == 0);
         }
 
@@ -3267,6 +3269,323 @@ TEST_CASE(Editor_ContentImportAndReferenceRepair)
     F().context->WaitIdle();
     fs::remove_all(root, ec);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_ContentRelocationRepairsEverything)
+{
+    // Rename / move through the content browser: blueprint pin defaults holding asset paths, outward
+    // references of files inside a moved folder (another depth), open documents (their file follows,
+    // unsaved edits stay unsaved, Save writes the new place), entities (particle systems), name
+    // checks, case-only renames, one undo step that moves the file back and reverts the repairs, and
+    // deletes that close clean documents but refuse dirty ones.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      root = fs::temp_directory_path() / std::format("ungine_relocate_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(root, ec);
+    const auto templates = ProjectTemplates();
+    const auto blank     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Blank"; });
+    CHECK(blank != templates.end());
+    if (blank == templates.end())
+        return;
+    std::optional<Project> project = Project::Create(root / "Game", "RelocateGame", *blank);
+    CHECK(project.has_value());
+    if (!project)
+        return;
+    const fs::path content = fs::absolute(project->ContentDirectory()).lexically_normal();
+    const auto     text    = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    for (const char* folder : {"Textures", "Sounds", "Scripts", "Effects", "Materials", "Pack"})
+        fs::create_directories(content / folder, ec);
+    const fs::path wood = content / "Textures" / "wood.png";
+    WriteFile(wood, SolidPng(120, 80, 40));
+    fs::copy_file(fs::path(ENGINE_ASSET_DIR) / "sounds" / "chime.wav", content / "Sounds" / "impact.wav", ec);
+    // A blueprint playing a sound by its project-relative path (like the Physics template's ImpactSound).
+    const fs::path impact = content / "Scripts" / "Impact.ugraph";
+    {
+        ScriptGraph         graph;
+        const std::uint32_t play = graph.AddNode("Audio.PlaySoundAt", {0.0f, 0.0f}, "world");
+        graph.FindNode(play)->defaults["Sound"] = std::string("Content/Sounds/impact.wav");
+        SaveScriptGraph(impact, graph);
+    }
+    const fs::path spark = content / "Effects" / "Spark.uparticle";
+    {
+        ParticleEffect effect                = MakeDefaultParticleEffect();
+        effect.emitters.front().render.texture = PathToUtf8(wood);
+        CHECK(SaveParticleEffect(spark, effect));
+    }
+    const fs::path paint = content / "Materials" / "Paint.umat";
+    {
+        MaterialGraph graph = MakeDefaultMaterialGraph();
+        graph.parameters.push_back({.name = "Grain", .type = MaterialParameterType::Texture, .texture = PathToUtf8(wood)});
+        CHECK(SaveMaterialGraph(paint, graph));
+    }
+    WriteFile(content / "Pack" / "quad.gltf", QuadGltf(0.5f, "../Textures/wood.png")); // outward reference
+
+    Scene                    scene;
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    {
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .project       = &*project,
+                       .layoutFile    = {}});
+        const Entity fx = scene.CreateEntity("FX");
+        ParticleSystem system;
+        system.effect = PathToUtf8(spark);
+        scene.GetRegistry().Emplace<ParticleSystem>(fx, system);
+        const std::uint64_t fxUuid = scene.GetRegistry().Get<Uuid>(fx).value;
+        const auto          fxEffect = [&] { return scene.GetRegistry().Get<ParticleSystem>(scene.FindByUuid(fxUuid)).effect; };
+
+        // Names: separators, "..", "." and targets outside Content/ are refused; nothing changes.
+        const fs::path sound = content / "Sounds" / "impact.wav";
+        for (const char* bad : {"../impact.wav", "sub/impact.wav", "..", ".", "a\\b.wav", "c:x.wav"})
+            CHECK(!editor.RenameContent(sound, bad) && fs::exists(sound));
+        CHECK(!editor.MoveContent(sound, root / "impact.wav") && fs::exists(sound) && !fs::exists(root / "impact.wav"));
+        CHECK(!editor.MoveContent(content / "Pack", content / "Pack" / "Inner"));
+        CHECK(!editor.CanUndo());
+
+        // A blueprint pin default holding a project-relative sound path follows a rename.
+        CHECK(editor.RenameContent(sound, "hit.wav"));
+        CHECK(editor.UndoLabel() == "Rename impact.wav");
+        CHECK(LoadScriptGraph(impact).nodes.front().defaults.at("Sound") == ScriptValue(std::string("Content/Sounds/hit.wav")));
+        // Undo moves the file back and reverts the repair; Redo does both again.
+        CHECK(editor.Undo());
+        CHECK(fs::exists(sound) && !fs::exists(content / "Sounds" / "hit.wav"));
+        CHECK(LoadScriptGraph(impact).nodes.front().defaults.at("Sound") == ScriptValue(std::string("Content/Sounds/impact.wav")));
+        CHECK(editor.Redo());
+        CHECK(!fs::exists(sound) && fs::exists(content / "Sounds" / "hit.wav"));
+        CHECK(LoadScriptGraph(impact).nodes.front().defaults.at("Sound") == ScriptValue(std::string("Content/Sounds/hit.wav")));
+
+        // A rename reaches entities (particle systems were skipped by the old rename path) and undoes.
+        CHECK(editor.RenameContent(spark, "Sparks.uparticle"));
+        CHECK(PathFromUtf8(fxEffect()) == content / "Effects" / "Sparks.uparticle");
+        CHECK(editor.Undo() && PathFromUtf8(fxEffect()) == spark && fs::exists(spark));
+        CHECK(editor.Redo() && PathFromUtf8(fxEffect()) == content / "Effects" / "Sparks.uparticle");
+        const fs::path sparks = content / "Effects" / "Sparks.uparticle";
+
+        // A case-only rename (a temporary name on case-insensitive file systems).
+        CHECK(editor.RenameContent(wood, "Wood.png"));
+        const fs::path woodUpper = content / "Textures" / "Wood.png";
+        CHECK(fs::exists(woodUpper));
+        CHECK(text(sparks).find("../Textures/Wood.png") != std::string::npos);
+        CHECK(text(content / "Pack" / "quad.gltf").find("../Textures/Wood.png") != std::string::npos);
+
+        // A folder moved to another depth: outward references inside it are rebased.
+        fs::create_directories(content / "Deep" / "Er", ec);
+        CHECK(editor.MoveContent(content / "Pack", content / "Deep" / "Er" / "Pack"));
+        CHECK(editor.UndoLabel() == "Move Pack");
+        const fs::path movedGltf = content / "Deep" / "Er" / "Pack" / "quad.gltf";
+        CHECK(text(movedGltf).find("\"../../../Textures/Wood.png\"") != std::string::npos);
+        const ModelHandle quad = F().assets->LoadModel(movedGltf);
+        CHECK(F().Pump([&] { return Settled(quad); }) && F().assets->State(quad) == AssetState::Ready);
+        if (const Model* model = F().assets->Get(quad); model && !model->textures.empty())
+            CHECK(F().Pump([&] { return Settled(model->textures.front()); }) &&
+                  F().assets->State(model->textures.front()) == AssetState::Ready); // the texture is found
+        F().assets->Release(quad);
+        CHECK(editor.Undo() && fs::exists(content / "Pack" / "quad.gltf"));
+        CHECK(text(content / "Pack" / "quad.gltf").find("\"../Textures/Wood.png\"") != std::string::npos);
+        CHECK(editor.Redo() && fs::exists(movedGltf));
+
+        // Open documents: a dirty particle effect whose folder moves keeps its edits and saves there.
+        ParticleEditor& particles = editor.Particles();
+        particles.Open(sparks);
+        particles.Effect().warmup = 1.5f;
+        particles.Commit();
+        CHECK(particles.Dirty());
+        fs::create_directories(content / "Fx", ec);
+        CHECK(editor.MoveContent(content / "Effects", content / "Fx" / "Effects"));
+        const fs::path movedSparks = content / "Fx" / "Effects" / "Sparks.uparticle";
+        CHECK(particles.File() == movedSparks && particles.Dirty());
+        CHECK(PathFromUtf8(particles.Effect().emitters.front().render.texture) == woodUpper);
+        CHECK(particles.Save() && !fs::exists(sparks) && LoadParticleEffect(movedSparks).value().warmup == 1.5f);
+        CHECK(text(movedSparks).find("../../Textures/Wood.png") != std::string::npos);
+        CHECK(PathFromUtf8(fxEffect()) == movedSparks);
+
+        // A dirty material using a texture that is renamed: the edit stays, the reference follows.
+        MaterialEditor& material = editor.MaterialWindow();
+        material.Open(paint);
+        material.Graph().FindParameter("BaseColor")->value = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f);
+        material.Commit();
+        CHECK(editor.RenameContent(woodUpper, "Oak.png"));
+        const fs::path oak = content / "Textures" / "Oak.png";
+        CHECK(material.Dirty() && PathFromUtf8(material.Graph().FindParameter("Grain")->texture) == oak);
+        CHECK(material.Save());
+        CHECK(PathFromUtf8(LoadMaterialGraph(paint).value().FindParameter("Grain")->texture) == oak);
+        CHECK(LoadMaterialGraph(paint).value().FindParameter("BaseColor")->value == glm::vec4(0.0f, 0.0f, 1.0f, 1.0f));
+        CHECK(editor.Undo() && PathFromUtf8(material.Graph().FindParameter("Grain")->texture) == woodUpper);
+        CHECK(editor.Redo());
+
+        // A dirty blueprint: a renamed sound reaches its pin default in memory, Save keeps it.
+        ScriptGraphEditor& blueprints = editor.Blueprints();
+        CHECK(blueprints.Open(impact));
+        blueprints.Edit("Add", [](ScriptGraph& g) { (void)g.AddNode("Debug.Print", {300.0f, 0.0f}); });
+        CHECK(blueprints.Dirty());
+        CHECK(editor.RenameContent(content / "Sounds" / "hit.wav", "boom.wav"));
+        CHECK(blueprints.Dirty() && blueprints.Graph()->nodes.front().defaults.at("Sound") ==
+                                        ScriptValue(std::string("Content/Sounds/boom.wav")));
+
+        // Delete: a dirty open document refuses, a clean one is closed.
+        CHECK(!editor.DeleteContent(content / "Scripts") && fs::exists(impact) && blueprints.Count() == 1);
+        CHECK(blueprints.Save());
+        CHECK(LoadScriptGraph(impact).nodes.size() == 2);
+        CHECK(editor.DeleteContent(content / "Scripts") && !fs::exists(impact) && blueprints.Count() == 0);
+        CHECK(editor.Undo() && fs::exists(impact));
+        material.Close();
+        particles.Close();
+    }
+    for (ModelHandle h : modelRefs)
+        F().assets->Release(h);
+    F().context->WaitIdle();
+    fs::remove_all(root, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_MoveContentPathKeepsDataOnErrors)
+{
+    // Trash moves: a rename that fails for another reason than a different volume (here: the target
+    // is a non-empty folder) leaves both sides alone instead of copying into the target and deleting
+    // the source.
+    const fs::path  dir = fs::temp_directory_path() / std::format("ungine_movepath_{}", std::random_device{}());
+    std::error_code ec;
+    fs::create_directories(dir / "from", ec);
+    fs::create_directories(dir / "to", ec);
+    WriteFile(dir / "from" / "a.txt", std::string_view("a"));
+    WriteFile(dir / "to" / "b.txt", std::string_view("b"));
+    CHECK(!MoveContentPath(dir / "from", dir / "to", ec) && ec);
+    CHECK(fs::exists(dir / "from" / "a.txt") && !fs::exists(dir / "to" / "a.txt") && fs::exists(dir / "to" / "b.txt"));
+    // A plain move works (and creates the parent folders).
+    CHECK(MoveContentPath(dir / "from", dir / "x" / "y" / "from", ec) && fs::exists(dir / "x" / "y" / "from" / "a.txt"));
+    // Across volumes (when the temp folder and /dev/shm differ): copy + remove.
+    const fs::path shm = "/dev/shm";
+    if (fs::is_directory(shm, ec)) {
+        const fs::path other = shm / std::format("ungine_movepath_{}", std::random_device{}());
+        CHECK(MoveContentPath(dir / "x" / "y" / "from", other, ec));
+        CHECK(fs::exists(other / "a.txt") && !fs::exists(dir / "x" / "y" / "from"));
+        fs::remove_all(other, ec);
+    }
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Editor_DocumentWindowsOwnTheirShortcuts)
+{
+    // Ctrl+Z in a focused material window undoes the material edit only: the scene's undo step
+    // (here: the material assignment) stays.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / std::format("ungine_gpu_shortcuts_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    const fs::path file = dir / "Paint.umat";
+    CHECK(SaveMaterialGraph(file, MakeDefaultMaterialGraph()));
+    int width = 0, height = 0;
+    glfwGetWindowSize(F().window->Native(), &width, &height);
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+
+    Scene                    scene;
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    {
+        Editor     editor({.window        = *F().window,
+                           .renderer      = *F().renderer,
+                           .scene         = scene,
+                           .assets        = *F().assets,
+                           .sceneRenderer = sceneRenderer,
+                           .camera        = camera,
+                           .modelRefs     = modelRefs,
+                           .layoutFile    = {}});
+        const auto runFrames = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                F().window->PollEvents();
+                F().events.Flush();
+                F().assets->Update();
+                editor.Update(1.0f / 60.0f);
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame, 0.5f);
+                    F().renderer->EndFrame(*frame);
+                }
+            }
+        };
+        const ModelHandle box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+        modelRefs.push_back(box);
+        CHECK(F().Pump([&] { return Settled(box); }));
+        const Entity e = scene.CreateEntity("Box");
+        scene.GetRegistry().Emplace<MeshRenderer>(e, MeshRenderer{.model = box});
+        runFrames(2);
+        CHECK(editor.AssignMaterial(e, file)); // the scene's undo step
+        MaterialEditor& material = editor.MaterialWindow();
+        material.Open(file);
+        runFrames(6);
+        const glm::vec4 canvas = material.CanvasRect();
+        CHECK(canvas.z > 100.0f && canvas.w > 100.0f);
+        const glm::vec2 inside(canvas.x + canvas.z * 0.85f, canvas.y + canvas.w * 0.15f);
+        for (int i = 0; i < 2; ++i) { // under Xvfb the pointer reaches ImGui a frame later
+            editor.SimulateMouse(inside);
+            runFrames(1);
+        }
+        editor.SimulateMouse(inside, 0, true);
+        runFrames(1);
+        editor.SimulateMouse(inside, 0, false);
+        runFrames(2);
+        CHECK(material.Focused());
+        material.Graph().FindParameter("BaseColor")->value = glm::vec4(1.0f, 0.0f, 0.0f, 1.0f);
+        material.Commit();
+        CHECK(material.Dirty());
+        editor.SimulateKey("Ctrl", true);
+        editor.SimulateKey("Z", true);
+        runFrames(1);
+        editor.SimulateKey("Z", false);
+        editor.SimulateKey("Ctrl", false);
+        runFrames(2);
+        CHECK(!material.Dirty());                                  // the window's own undo
+        CHECK(scene.GetRegistry().Has<MaterialOverrides>(e));      // the scene's step is untouched
+        CHECK(editor.CanUndo());
+        material.Close();
+        runFrames(2);
+    }
+    glfwSetWindowSize(F().window->Native(), width, height);
+    for (ModelHandle h : modelRefs)
+        F().assets->Release(h);
+    F().context->WaitIdle();
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(GameSystems_WiringAndTeardown)
+{
+    // One owner builds physics, audio, scripts, streaming, particles, navigation and animation,
+    // hands the particles to the scene renderer and takes everything back in reverse order.
+    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+    AudioEngine   engine(AudioEngineDesc{.device = false});
+    Scene         scene;
+    {
+        GameSystems systems({.jobs = *F().jobs, .events = F().events, .assets = *F().assets, .audio = engine,
+                             .sceneRenderer = &sceneRenderer});
+        CHECK(sceneRenderer.particles == &systems.Particles());
+        const Entity e = scene.CreateEntity("Thing");
+        (void)e;
+        systems.Audio().Begin(scene);
+        systems.Scripts().Begin(scene);
+        for (int i = 0; i < 3; ++i) {
+            systems.Scripts().Update(scene, 1.0f / 60.0f);
+            systems.Animation().Update(scene, 1.0f / 60.0f);
+            systems.Particles().Update(scene, 1.0f / 60.0f);
+            systems.Navigation().Update(scene, 1.0f / 60.0f);
+            systems.Streamer().Update(scene, glm::vec3(0.0f));
+            systems.Physics().Step(scene, 1.0f / 60.0f);
+        }
+        systems.Scripts().End(scene);
+        systems.Audio().End(scene);
+    }
+    CHECK(sceneRenderer.particles == nullptr);
+    scene.Clear();
 }
 
 TEST_CASE(Asset_LifecycleStress)
@@ -3490,6 +3809,9 @@ TEST_CASE(Editor_LevelStreamingPreviewAndPlay)
     camera.position = glm::vec3(0.0f, 1.0f, 3.0f); // inside the volume
     std::vector<ModelHandle> modelRefs;
     LevelStreamer            streamer(*F().jobs, F().assets.get(), &F().events);
+    // Wired like GameSystems does (the editor leaves that to the owner).
+    streamer.SetUnloadHook([&](Scene& s, std::span<const Entity> roots) { scripts.EndPlayFor(s, roots); });
+    scripts.SetLevelStreamer(&streamer);
     {
         Editor     editor({.window        = *F().window,
                            .renderer      = *F().renderer,
@@ -3572,6 +3894,8 @@ TEST_CASE(Editor_LevelStreamingPreviewAndPlay)
         CHECK(!streamer.IsLoaded(level) && FindNamed(scene, "SubBox") == NullEntity && FindNamed(scene, "Volume") != NullEntity);
         CHECK(scene.GetRegistry().AliveCount() == entities);
     }
+    scripts.SetLevelStreamer(nullptr);
+    streamer.SetUnloadHook({});
     scene.Clear();
     for (ModelHandle h : modelRefs)
         F().assets->Release(h);

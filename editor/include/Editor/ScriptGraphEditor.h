@@ -1,4 +1,5 @@
 #pragma once
+#include "Editor/DocumentRewrite.h"
 #include "Engine/Script/ScriptGraph.h"
 #include "Engine/Script/ScriptSystem.h"
 
@@ -57,13 +58,15 @@ public:
     [[nodiscard]] const std::filesystem::path* Path() const;
     [[nodiscard]] bool                         Dirty() const; // active has unsaved changes
     [[nodiscard]] bool                         AnyDirty() const;
-    // Open documents, for content moves and deletes: the file and whether it has unsaved changes.
-    [[nodiscard]] const std::filesystem::path& PathAt(std::size_t index) const;
-    [[nodiscard]] bool                         DirtyAt(std::size_t index) const;
-    // Content was moved on disk: `moved` maps an old file to its new one (nullopt: not moved). The
-    // documents follow, with their edits and undo history; relative parent paths are rewritten.
-    void Relocated(const std::function<std::optional<std::filesystem::path>(const std::filesystem::path&)>& moved);
     [[nodiscard]] const std::string&           LastError() const { return m_LastError; }
+    // Open document `index` (Count()): its file and whether it has unsaved changes.
+    [[nodiscard]] const std::filesystem::path& DocumentPath(std::size_t index) const;
+    [[nodiscard]] bool                         DocumentDirty(std::size_t index) const;
+    // Content browser move / rename: documents whose file moved follow it (`moved`: the new file,
+    // nullopt if it stays); every graph and undo / redo state goes through `rewrite`. Unsaved edits
+    // stay unsaved.
+    void Relocate(const std::function<std::optional<std::filesystem::path>(const std::filesystem::path&)>& moved,
+                  const DocumentRewrite& rewrite);
 
     // Undoable change of the active graph (validated afterwards).
     void Edit(const char* label, const std::function<void(ScriptGraph&)>& change);

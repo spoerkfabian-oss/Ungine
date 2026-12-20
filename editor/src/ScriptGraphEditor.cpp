@@ -786,6 +786,37 @@ void ScriptGraphEditor::Close(std::size_t index)
 }
 
 std::size_t                  ScriptGraphEditor::Count() const { return m_Docs.size(); }
+const std::filesystem::path& ScriptGraphEditor::DocumentPath(std::size_t index) const { return m_Docs.at(index)->path; }
+bool ScriptGraphEditor::DocumentDirty(std::size_t index) const
+{
+    return m_Docs.at(index)->revision != m_Docs.at(index)->savedRevision;
+}
+
+void ScriptGraphEditor::Relocate(const std::function<std::optional<std::filesystem::path>(const std::filesystem::path&)>& moved,
+                                 const DocumentRewrite& rewrite)
+{
+    for (const auto& doc : m_Docs) {
+        std::error_code             ec;
+        const std::filesystem::path target    = std::filesystem::absolute(moved(doc->path).value_or(doc->path), ec).lexically_normal();
+        const std::filesystem::path oldFolder = doc->path.parent_path(), newFolder = target.parent_path();
+        if (const auto text = rewrite(ScriptGraphToJson(doc->graph), oldFolder, newFolder)) {
+            try {
+                doc->graph = ScriptGraphFromJson(*text);
+            } catch (const std::exception& e) {
+                ENGINE_WARN("Blueprint: references of '{}' not updated: {}", PathToUtf8(doc->path), e.what());
+            }
+        }
+        for (auto* list : {&doc->undo, &doc->redo})
+            for (auto& [json, revision] : *list)
+                if (auto text = rewrite(json, oldFolder, newFolder))
+                    json = std::move(*text);
+        doc->path      = target;
+        doc->diagnosed = ~std::uint64_t{0};
+    }
+    m_WidgetSession.reset();
+    for (const auto& doc : m_Docs) // parents may have moved too
+        ResolveParent(*doc);
+}
 std::optional<std::size_t>   ScriptGraphEditor::Active() const { return m_Docs.empty() ? std::nullopt : std::optional(m_Active); }
 ScriptGraph*                 ScriptGraphEditor::Graph() { return ActiveDoc() ? &ActiveDoc()->graph : nullptr; }
 const ScriptGraph* ScriptGraphEditor::Find(const std::filesystem::path& file) const
@@ -989,28 +1020,6 @@ std::string ScriptGraphEditor::MoveToParentClass(bool function, const std::strin
 
 const std::filesystem::path* ScriptGraphEditor::Path() const { return ActiveDoc() ? &ActiveDoc()->path : nullptr; }
 bool ScriptGraphEditor::Dirty() const { return ActiveDoc() && ActiveDoc()->revision != ActiveDoc()->savedRevision; }
-const std::filesystem::path& ScriptGraphEditor::PathAt(std::size_t index) const { return m_Docs.at(index)->path; }
-bool ScriptGraphEditor::DirtyAt(std::size_t index) const
-{
-    return index < m_Docs.size() && m_Docs[index]->revision != m_Docs[index]->savedRevision;
-}
-void ScriptGraphEditor::Relocated(const std::function<std::optional<std::filesystem::path>(const std::filesystem::path&)>& moved)
-{
-    for (auto& doc : m_Docs) {
-        const std::filesystem::path oldParent =
-            doc->graph.parent.empty() ? std::filesystem::path{}
-                                      : (doc->path.parent_path() / PathFromUtf8(doc->graph.parent)).lexically_normal();
-        const auto newPath   = moved(doc->path);
-        const auto newParent = oldParent.empty() ? std::nullopt : moved(oldParent);
-        if (!newPath && !newParent)
-            continue;
-        if (newPath)
-            doc->path = newPath->lexically_normal();
-        if (!oldParent.empty())
-            doc->graph.parent = ScriptParentPath(doc->path, newParent.value_or(oldParent));
-        doc->parentStamp = ~std::uint64_t{0}; // resolve the parent again
-    }
-}
 bool ScriptGraphEditor::AnyDirty() const
 {
     return std::ranges::any_of(m_Docs, [](const auto& d) { return d->revision != d->savedRevision; });
