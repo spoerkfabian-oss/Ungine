@@ -24,7 +24,8 @@ class Window;
 
 inline constexpr std::uint32_t kFramesInFlight      = 2;
 inline constexpr VkFormat      kDepthFormat         = VK_FORMAT_D32_SFLOAT; // reverse-Z: clear to 0 (scene targets)
-inline constexpr VkDeviceSize  kTransientBufferSize = 8ull << 20;          // per frame in flight
+inline constexpr VkDeviceSize  kTransientBufferSize = 8ull << 20;          // per frame in flight, initially (grows)
+inline constexpr VkDeviceSize  kMaxTransientBytes   = 512ull << 20;        // per frame: more is a bug (throws)
 
 // Textures used when a material slot is empty (1x1) or its texture failed to load (Error: checker).
 // Their texture table entries are fixed: table index == enum value.
@@ -118,6 +119,9 @@ public:
     [[nodiscard]] std::uint32_t TextureEntryCount() const { return static_cast<std::uint32_t>(m_TextureTable.size()); }
     // uint[] of this frame (BeginFrame .. EndFrame): FrameUniforms::textureTable.
     [[nodiscard]] VkDeviceAddress TextureTableAddress() const;
+    // This frame's copy of an entry (tests): entries allocated during the frame are in it too.
+    [[nodiscard]] std::optional<std::uint32_t> FrameTextureEntry(std::uint32_t entry) const;
+    [[nodiscard]] VkDeviceSize TransientCapacity() const { return m_Frames[m_FrameIndex].transient.Size(); } // this slot's
 
     // Shader hot reload (development): BeginFrame polls the GLSL sources and recompiles changed
     // shaders; owners of pipelines rebuild them when ShaderGeneration() changes. Main thread.
@@ -139,6 +143,11 @@ private:
         std::vector<std::function<void()>>   deferred;
         Buffer                               transient;
         VkDeviceSize                         transientOffset = 0;
+        // A frame that outgrows `transient` continues in extra buffers; the next BeginFrame of the
+        // slot (its GPU work done) replaces `transient` with one large enough for all of it.
+        std::vector<Buffer>                  transientSpill;
+        VkDeviceSize                         spillOffset = 0; // in transientSpill.back()
+        VkDeviceSize                         transientUsed = 0; // whole frame, alignment included
         std::uint64_t                        uploadWait      = 0; // upload timeline value to wait on
         std::uint32_t                        frameScope      = ~0u;
         Buffer                               textureTable;         // copy of m_TextureTable

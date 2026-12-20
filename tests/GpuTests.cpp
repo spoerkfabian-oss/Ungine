@@ -1648,6 +1648,61 @@ TEST_CASE(Upload_RingBudgetAndLargeUploads)
     F().context->WaitIdle();
 }
 
+// A frame that needs more than kTransientBufferSize continues in extra buffers (it used to throw in
+// the middle of recording); the slot's buffer grows for the next time.
+TEST_CASE(Renderer_TransientOverflowAndMidFrameTextureEntries)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    Renderer&           renderer     = *F().renderer;
+    VkDeviceSize        grownSlot    = 0;
+    bool                overflowed   = false;
+    for (int i = 0; i < 2 + static_cast<int>(kFramesInFlight) && !overflowed; ++i)
+        if (auto frame = renderer.BeginFrame()) {
+            std::vector<VkDeviceAddress> addresses;
+            try {
+                for (int chunk = 0; chunk < 3; ++chunk) {
+                    const TransientAllocation a = renderer.AllocateTransient(6ull << 20, 256);
+                    std::memset(a.cpu, chunk, 6ull << 20);
+                    addresses.push_back(a.gpu);
+                }
+                overflowed = true;
+            } catch (const std::exception& e) {
+                std::printf("    %s\n", e.what());
+            }
+            CHECK(overflowed && addresses.size() == 3 && addresses[0] != 0 && addresses[1] != addresses[2]);
+            grownSlot = frame->frameIndex;
+            renderer.EndFrame(*frame);
+        }
+    CHECK(overflowed);
+    bool grown = false;
+    for (int i = 0; i < 2 * static_cast<int>(kFramesInFlight); ++i)
+        if (auto frame = renderer.BeginFrame()) {
+            if (frame->frameIndex == grownSlot)
+                grown = renderer.TransientCapacity() >= (18ull << 20);
+            renderer.EndFrame(*frame);
+        }
+    CHECK(grown);
+
+    // A texture loaded while a frame is recorded: this frame's copy of the table has its entry.
+    const fs::path dir = fs::temp_directory_path() / std::format("ungine_midframe_{}", std::random_device{}());
+    fs::create_directories(dir);
+    WriteFile(dir / "late.png", SolidPng(0, 0, 255));
+    TextureHandle late{};
+    if (auto frame = renderer.BeginFrame()) {
+        // Normal kind: its placeholder is FlatNormal, not slot 0, so stale zeroes do not pass.
+        late = F().assets->LoadTexture(dir / "late.png", TextureKind::Normal);
+        const std::uint32_t entry = F().assets->TableEntry(late);
+        CHECK(entry >= static_cast<std::uint32_t>(DefaultTexture::Count) && renderer.TextureEntry(entry) != 0 &&
+              renderer.FrameTextureEntry(entry) == renderer.TextureEntry(entry));
+        renderer.EndFrame(*frame);
+    }
+    CHECK(F().Pump([&] { return F().assets->State(late) != AssetState::Loading; }));
+    F().assets->Release(late);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Renderer_ResizeWithoutDeviceWait)
 {
     // With swapchain maintenance the old swapchain is retired (no device wait) and destroyed
