@@ -150,11 +150,12 @@ and targeted tests. Still open:
    `ScriptSystem::Update`; mistyped scene fields failing the level (a mesh without a file still fails on
    purpose); shadow resolution (16..4096); NaN/Inf into Jolt; `ResetHistory` keeps SSR history;
    `UnloadAll` iterator invalidation (the test shows it only under ASan).
-   Still open (owner decides): Content Browser rename/move/delete ignores documents open in the asset
-   editors; the Rename popup copies `RelocateContentAsset` without its guards; folder moves break
-   outward relative references; mid-frame texture-table entries; 8 MB transient overflow; poisoned
-   upload batches; CPU culling ignores WPO displacement; double hotkeys in asset editors; Windows
-   `path::string()` in UI/save paths; low items.
+   Editor findings fixed (8192994, ce886ef): rename/move/delete respect open asset-editor documents;
+   the Rename popup uses `RelocateContentAsset`; folder moves fix outward relative references; asset
+   editors own Ctrl+Z/Y/S (no test: no key simulation); `path::string()` → `PathToUtf8` (Windows only,
+   unverified on Windows).
+   Still open (owner decides): mid-frame texture-table entries; 8 MB transient overflow; poisoned
+   upload batches; CPU culling ignores WPO displacement; low items.
 
 ## 6. Decision log (owner decisions)
 

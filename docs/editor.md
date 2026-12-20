@@ -75,7 +75,13 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   with its baked navmesh, moves to `Saved/Trash/<time>-<n>/` and Ctrl+Z restores it and the start
   scene; restores never overwrite a name taken again; trash folders older than 7 days are purged when
   the editor opens the project; without a project the delete is permanent); set as start scene; assign to
-  selection; create child blueprint/variant/instance.
+  selection; create child blueprint/variant/instance. Rename (`RenameContent`, plain names only) and
+  move share `RelocateContentAsset`; folder moves also fix relative paths from inside the folder to
+  files outside it. Documents open in the Particle, Animation Graph and Material editors block a
+  move or delete while they have unsaved changes; clean ones are reopened at the new place (closed
+  on delete). Blueprint tabs follow a move with their edits; unsaved ones block a delete.
+- Shortcuts: while the Blueprint, Particle, Animation Graph or Material window has the focus, Ctrl+Z /
+  Ctrl+Y / Ctrl+S belong to that document only (Ctrl+P still plays).
 - Other windows: Blueprint, Blueprint types, Find in Blueprints, Particle Effect, Animation Graph,
   Material, Sound Cue, Physics material, Terrain, Navigation, Levels, Project Settings (incl. input,
   navigation, loading screen, save version), Package report, file dialog (filters, places, overwrite
