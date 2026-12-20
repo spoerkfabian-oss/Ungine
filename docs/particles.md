@@ -43,7 +43,8 @@ Modules are a `std::variant` of 22 parameter structs in four stages:
 - API: `Play / Stop(immediate) / IsActive / ParticleCount`, `SpawnAt` (one-shot, returns an ID) /
   `StopOneShot`, `Reset`, `SetPaused`, `Effect(path)` (cache, `FileReloadCache` mtime check once per second
   of game time after the change was stable for one check, restart only when content changed), `Provide` (unsaved editor version), `Stats()`. Textures and models are
-  acquired once per path until the destructor (destroy before the AssetManager).
+  acquired once per path (`AssetLeaseCache`) and released after 300 updates in which no emitter used
+  them, the rest in the destructor (destroy before the AssetManager).
 
 ## Rendering (`ParticleRenderer`, private to the SceneRenderer)
 

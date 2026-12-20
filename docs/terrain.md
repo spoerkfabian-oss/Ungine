@@ -39,7 +39,7 @@ rect)` (heights/splat/holes/foliage/settings; kinds 0 = only "edited" for live v
   holes from an R8 map (`texelFetch`, `discard`).
 - Passes: early prepass (feeds Hi-Z; picking returns the terrain entity), cascades (nodes per cascade
   frustum, LOD by camera), lighting (depth `EQUAL`). Only changed rectangles are uploaded (own staging
-  buffers with a reuse barrier).
+  buffers with a reuse barrier); splat changes convert only the rectangle (rectangle-sized buffers).
 - `terrain.frag`: weighted layers, triplanar projection above `triplanarSlope` (three projections with
   detail normals), then the shared `ShadeSurface`. Layer textures come from the texture table and are
   released after 300 unused frames.

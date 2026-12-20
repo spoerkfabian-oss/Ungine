@@ -21,11 +21,16 @@ Audio uses miniaudio 0.11.22 (only `AudioEngine.cpp`, `Sound.cpp` and `SoundFile
   level (`BusLevel`), ducking, continuous processing (runs without input). The engine starts only
   after the graph is built.
 - **Voices:** data source (`ma_audio_buffer_ref` on shared PCM kept alive by `shared_ptr`, or a
-  `ma_decoder` for streaming with a synchronous start-offset seek) → `ma_sound` (pitch, loop, 3D
+  `SoundStream` for streaming) → `ma_sound` (pitch, loop, 3D
   attenuation model, min/max distance, rolloff, Doppler, position/velocity) → `VoiceNode` (volume
   ramps for fades and `SetVolume(fade)`, occlusion = one-pole low-pass 20 kHz → 800 Hz plus up to
   −12 dB, 30 ms smoothing) → bus. `Stop(fade)`; `IsPlaying` is false right after Stop; `Update()`
   reaps finished voices.
+- **Streaming** (`src/Audio/SoundStream.h`): `Play` opens the file (pak or disk), seeks to the start
+  offset and decodes 0.25 s on the calling thread; the `SoundStreamer` thread keeps a 1 s
+  single-producer/single-consumer ring buffer per stream filled. The audio thread only copies frames
+  out (no file access, locks or allocation); an underrun is silence, loops wrap in the producer,
+  seeks drop the stale frames. Offline `Render` waits until the streams are buffered per 0.25 s block.
 - Gains are atomics with 10 ms ramps (miniaudio's smoothed `ma_sound` volume is not thread-safe);
   the listener's world-up is fixed to +Y (`ma_engine_listener_set_world_up` is not synchronized).
 - **Priority and limits:** `VoiceDesc::priority / group / groupLimit / groupLimitMode`. `Admit` checks

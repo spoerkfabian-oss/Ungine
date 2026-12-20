@@ -1,10 +1,13 @@
-# Build and test on every push and pull request. The GPU tests (lavapipe software Vulkan with the
-# Khronos validation + synchronization validation layers, under Xvfb) run for pull requests, on
-# main and on manual runs - they take ~30 minutes.
+# Build and test pull requests, pushes to main and manual runs. The GPU tests (lavapipe software
+# Vulkan with the Khronos validation + synchronization validation layers, under Xvfb) run for pull
+# requests, on main and on manual runs - they take ~30 minutes. Pushes to other branches do not run
+# CI: a branch with a pull request is tested through it (a push used to start both a push and a
+# pull_request run of every job), other branches can be tested with "Run workflow".
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:

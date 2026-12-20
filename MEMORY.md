@@ -159,7 +159,20 @@ and targeted tests. Still open:
    poisons its batch (no test: needs a host allocation failure; the reachable path was `bad_alloc`);
    the CPU culling path grows bounds by material `maxDisplacement` (Render_CustomMaterials) and picks
    LODs from the grown bounds like the GPU path (Render_DisplacedLodSelection).
-   Still open: low items.
+   Low findings (rebuilt from the review report and the phase-42 WIP patches on
+   `claude/friendly-mccarthy-33nhl0`, 7d290e4), fixed: Jolt body values (negative/NaN damping,
+   friction, restitution, mass, gravity) and non-finite character transforms; script transform nodes
+   refuse NaN; terrain raycast hang (far origin) and truncated terrain files; navmesh bake reader
+   (shared `BinaryReader`, damaged tiles; its test also passes without the change - the old reader was
+   safe on 64-bit); anim graph mask parents; save entries with a mistyped `type`; shader cache files
+   (header + checksum, unique temporaries); particle assets leased (`AssetLeaseCache`); terrain brush
+   uploads rectangle-sized; cull dispatch over x/y (`DispatchGrid`); Blueprint pin sound paths follow
+   renames; safe cross-volume content moves (no test: needs a failing removal, impossible as root);
+   streamed audio decoded on a streaming thread (`SoundStream`); CI runs once per PR push; release
+   publishes with `gh` and only tags on main; doc drift (frame order, ResetHistory, geometry pool).
+   Not taken over from the WIP patches (refactors, owner decides): `GameSystems` shared by the three
+   apps, generated `engine_shared.h` constants, `AssetPaths`/`DocumentRewrite` path helpers,
+   `Frustum::Expanded`, decal textures on `AssetLeaseCache`, upload failure injection for tests.
 
 ## 6. Decision log (owner decisions)
 

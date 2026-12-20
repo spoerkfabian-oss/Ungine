@@ -292,7 +292,7 @@ std::optional<float> RaycastTerrain(const TerrainData& t, glm::vec3 origin, glm:
         const float value = above(cur);
         if (prevValue >= 0.0f && value < 0.0f) {
             float a = prev, b = cur; // bisection
-            for (int i = 0; i < 20; ++i) {
+            for (int iteration = 0; iteration < 20; ++iteration) {
                 const float m = 0.5f * (a + b);
                 (above(m) >= 0.0f ? a : b) = m;
             }
