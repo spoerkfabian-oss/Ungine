@@ -13,6 +13,7 @@
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Script/ScriptGraph.h"
 #include "Engine/Script/ScriptSystem.h"
+#include "../engine/src/Audio/SoundStream.h" // engine-private, miniaudio-free
 
 #include <glm/gtc/constants.hpp>
 #include <nlohmann/json.hpp>
@@ -657,4 +658,110 @@ TEST_CASE(AudioSystem_BlueprintNodes)
     scripts.End(scene);
     system.End(scene);
     CHECK(audio.Stats().voices == 0);
+}
+
+// Streamed sounds: the streaming thread decodes into a ring buffer, the audio thread only copies
+// out of it. An underrun is silence (the voice keeps playing), loops are seamless, seeks take
+// effect once the producer has caught up.
+TEST_CASE(Audio_StreamRingBuffer)
+{
+    const fs::path dir = AudioTempDir("audio_ring");
+    WriteWav(dir / "tone.wav", MakeTone(440.0f, 0.5f, 22050, 0.5f));
+    const SoundData       decoded = LoadSoundFile(dir / "tone.wav", SoundLoadMode::Decode); // 16-bit quantized
+    const std::uint64_t   frames  = decoded.frames;
+    const auto            same    = [&](const std::vector<float>& got, std::uint64_t first) {
+        for (std::size_t i = 0; i < got.size(); ++i)
+            if (got[i] != decoded.samples[static_cast<std::size_t>((first + i) % frames)])
+                return false;
+        return true;
+    };
+    const auto zeros = [](const std::vector<float>& v) { return std::ranges::all_of(v, [](float x) { return x == 0.0f; }); };
+
+    // Nothing buffered: silence for the whole request (no stall, not the end).
+    auto stream = SoundStream::Open(dir / "tone.wav", 0, 4096, 0);
+    CHECK(stream && stream->Channels() == 1 && stream->SampleRate() == 22050 && stream->Length() == frames);
+    std::vector<float> out(1000, 1.0f);
+    CHECK(stream->Read(out.data(), 1000) == 1000 && zeros(out) && stream->Underruns() == 1 && stream->Cursor() == 0);
+
+    // Producer and consumer in turns: the exact samples of a full decode, then the end.
+    std::vector<float> played;
+    while (played.size() < decoded.samples.size()) {
+        stream->Fill(1500);
+        std::vector<float> chunk(700);
+        const std::uint64_t n = stream->Read(chunk.data(), 700);
+        played.insert(played.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(n));
+        if (n < 700)
+            break;
+    }
+    CHECK(played == decoded.samples && stream->Underruns() == 1);
+    CHECK(stream->Fill() == 0 && stream->Saturated() && stream->Read(out.data(), 10) == 0);
+
+    // Looping: the producer wraps without a gap.
+    auto loop = SoundStream::Open(dir / "tone.wav", 0, 4096, 4096);
+    loop->SetLooping(true);
+    played.clear();
+    const std::uint64_t total = 2 * frames + 100;
+    while (played.size() < total) {
+        std::vector<float> chunk(std::min<std::uint64_t>(900, total - played.size()));
+        CHECK(loop->Read(chunk.data(), chunk.size()) == chunk.size());
+        played.insert(played.end(), chunk.begin(), chunk.end());
+        loop->Fill();
+    }
+    CHECK(same(played, 0) && loop->Underruns() == 0 && loop->Cursor() == total % frames);
+
+    // Seek: silence until the producer has seeked, then the stream continues at the target.
+    auto seek = SoundStream::Open(dir / "tone.wav", 0, 4096, 4096);
+    seek->RequestSeek(5000);
+    CHECK(!seek->Saturated());
+    std::vector<float> before(100, 1.0f), after(100);
+    CHECK(seek->Read(before.data(), 100) == 100 && zeros(before));
+    seek->Fill();
+    CHECK(seek->Read(after.data(), 100) == 100 && same(after, 5000) && seek->Cursor() == 5100);
+    auto start = SoundStream::Open(dir / "tone.wav", 8000, 4096, 512);
+    CHECK(start->Cursor() == 8000 && start->Read(after.data(), 100) == 100 && same(after, 8000));
+
+    std::string error;
+    CHECK(!SoundStream::Open(dir / "missing.wav", 0, 4096, 0, &error) && !error.empty());
+
+    // The streaming thread fills registered streams.
+    SoundStreamer streamer;
+    auto          threaded = SoundStream::Open(dir / "tone.wav", 0, 4096, 0);
+    streamer.Add(threaded);
+    CHECK(streamer.WaitSaturated());
+    std::vector<float> first(4096);
+    CHECK(threaded->Read(first.data(), 4096) == 4096 && same(first, 0) && threaded->Underruns() == 0);
+    streamer.Remove(threaded.get());
+    CHECK(streamer.Empty());
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// Through the engine: a streamed voice mixes exactly the samples of the same sound decoded in
+// memory (also across loops and with a start offset).
+TEST_CASE(Audio_StreamedVoiceMatchesDecoded)
+{
+    const fs::path dir = AudioTempDir("audio_stream_match");
+    WriteWav(dir / "music.wav", MakeTone(330.0f, 1.5f, 22050, 0.5f));
+    const auto mix = [&](SoundLoadMode mode, VoiceDesc desc) {
+        AudioEngine   audio(Offline());
+        const auto    sound = Share(LoadSoundFile(dir / "music.wav", mode));
+        const VoiceId voice = audio.Play(sound, desc);
+        CHECK(voice != 0 && sound->Streamed() == (mode == SoundLoadMode::Stream));
+        std::vector<float> out;
+        for (int i = 0; i < 8; ++i) { // 4 s in uneven pieces
+            const std::vector<float> part = Mix(audio, i % 2 ? 0.3 : 0.7);
+            out.insert(out.end(), part.begin(), part.end());
+        }
+        return out;
+    };
+    VoiceDesc plain;
+    const std::vector<float> decoded = mix(SoundLoadMode::Decode, plain);
+    CHECK(Rms(decoded, 0, 0.0, 0.3) > 0.1f && mix(SoundLoadMode::Stream, plain) == decoded);
+    VoiceDesc looped;
+    looped.loop         = true;
+    looped.startSeconds = 0.4;
+    const std::vector<float> loopDecoded = mix(SoundLoadMode::Decode, looped);
+    CHECK(Rms(loopDecoded, 0, 0.9, 1.0) > 0.1f && mix(SoundLoadMode::Stream, looped) == loopDecoded);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }
