@@ -144,7 +144,9 @@ texels. glTF lights have no source size (cooked model lights keep 0).
 - **CPU path** (fallback/reference): BVH query → draw records → transient visible list →
   `vkCmdDrawIndexed`. Same shaders and data; image equality with the GPU path is tested. Both paths
   grow the bounds of draws whose material has a world position offset by its `maxDisplacement`; on
-  the CPU path such meshes skip the BVH (it holds undisplaced bounds) and are tested per submesh.
+  the CPU path the BVH (undisplaced bounds) is queried with `Frustum::Expanded` by the largest
+  displacement × √3, displaced meshes are then tested per submesh with grown boxes and the others
+  against the real frustum.
 - `CullingSettings`: gpuDriven (default on), occlusion, freeze (debug), Hi-Z debug level, LODs.
   Debug views `HiZ`, `Culling` (late draws tinted orange).
 
@@ -195,8 +197,8 @@ roughness/metallic + material opacity, normal strength, angle fade, edge fade, s
 lifetime/fade-out/age). CPU frustum culling, sorted by sort order then UUID, up to 1024 visible;
 `light_cull.comp` fills per-cluster decal lists (32 per cluster, order preserved); `decals.glsl`
 applies them in `ShadeSurface` before lighting (opaque only). Textures come from the AssetManager
-texture table and are released after 300 unused frames (terrain layers, foliage meshes and particle
-assets do the same through `AssetLeaseCache`). `UpdateDecals(scene, dt)` ages and destroys
+texture table and are released after 300 unused frames through `AssetLeaseCache` (like terrain
+layers, foliage meshes and particle assets). `UpdateDecals(scene, dt)` ages and destroys
 decals (player, editor Play, sandbox).
 
 ## Screen-space reflections

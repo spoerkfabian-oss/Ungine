@@ -7,6 +7,7 @@
 #include "Engine/Renderer/Vulkan/Buffer.h"
 #include "Engine/Renderer/Vulkan/Pipeline.h"
 
+#include <algorithm>
 #include <glm/glm.hpp>
 
 #include <array>
@@ -171,6 +172,14 @@ public:
     // World position offset of a draw's material (Max Displacement): culling grows the bounds by it.
     [[nodiscard]] float DrawDisplacement(std::uint32_t draw) const { return Batch(Draw(draw).batch).displacement; }
     [[nodiscard]] std::uint32_t DisplacedDraws() const { return m_DisplacedDraws; }
+    // Largest displacement of any batch (also free ones: conservative). O(batches).
+    [[nodiscard]] float MaxDisplacement() const
+    {
+        float pad = 0.0f;
+        for (const GpuBatch& b : m_Batches)
+            pad = std::max(pad, b.displacement);
+        return pad;
+    }
 
     // Custom materials and the bucket layout (valid after Upload): commands of a view are grouped
     // by bucket, bucket b at BucketOffset (its capacity = batches in it).

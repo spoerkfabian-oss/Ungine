@@ -1,5 +1,6 @@
 #pragma once
 #include "Engine/Assets/AssetHandle.h"
+#include "Engine/Assets/AssetLeaseCache.h"
 #include "Engine/Assets/Texture.h"
 #include "Engine/ECS/Entity.h"
 #include "Engine/Material/MaterialAsset.h"
@@ -409,7 +410,6 @@ private:
     void CollectLights(Scene& scene, const Frustum& frustum);
     void CollectDecals(Scene& scene, const Frustum& frustum);
     [[nodiscard]] std::uint32_t DecalTexture(const std::string& path, TextureKind kind); // table entry, ~0u: none
-    void ReleaseUnusedDecalTextures();
     void CullLights(VkCommandBuffer cmd, VkDeviceAddress frameAddress);
     void CollectFogVolumes(Scene& scene, const Frustum& frustum, const glm::vec3& cameraPosition);
     void EnsureFogVolumes(VkExtent2D extent); // froxel grid for this output size
@@ -550,11 +550,7 @@ private:
 
     std::vector<GpuDecal> m_Decals; // this frame's visible decals, in sort order
     Buffer                m_DecalClusters; // per-cluster counts + decal index lists (light_cull.comp)
-    struct DecalTextureEntry {
-        TextureHandle handle;
-        std::uint64_t lastUsed = 0; // m_FrameCounter
-    };
-    std::unordered_map<std::string, DecalTextureEntry> m_DecalTextures; // kind + '|' + path
+    AssetLeaseCache<TextureHandle> m_DecalTextures; // kind + '|' + path; one tick per CollectDecals
     std::unordered_map<std::uint64_t, MaterialPipelines> m_MaterialPipelines; // MaterialShaders::key
     std::vector<MaterialPipelines*>                      m_SlotPipelines;     // per GpuScene material slot, this frame
     std::unordered_map<std::string, MaterialHandle>      m_MaterialRefs;      // MaterialOverrides paths held
