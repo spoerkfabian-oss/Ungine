@@ -199,7 +199,7 @@ void AnimGraphPlayer::Bind(std::shared_ptr<const AnimGraph> graph, const Model* 
             inside[static_cast<std::size_t>(bone)] = 1;
             for (std::size_t i = static_cast<std::size_t>(bone) + 1; m.includeChildren && i < nodes; ++i) {
                 const int parent = m_Model->nodes[i].parent;
-                if (parent >= 0 && inside[static_cast<std::size_t>(parent)])
+                if (parent >= 0 && static_cast<std::size_t>(parent) < i && inside[static_cast<std::size_t>(parent)])
                     inside[i] = 1;
             }
             for (std::size_t i = 0; i < nodes; ++i)

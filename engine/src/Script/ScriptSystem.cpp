@@ -617,10 +617,17 @@ struct ScriptSystem::Impl {
             const nlohmann::json& entry = j->at(key);
             if (!entry.is_object())
                 return std::nullopt; // damaged entry
-            const auto stored = PinTypeFromString(entry.value("type", std::string()));
+            const auto typeName = entry.find("type");
+            if (typeName == entry.end() || !typeName->is_string())
+                return std::nullopt; // damaged entry
+            const auto stored = PinTypeFromString(typeName->get<std::string>());
             if (!stored || !CanConvert(*stored, type))
                 return std::nullopt;
-            return ConvertFrom(SaveValueFromJson(entry.value("value", nlohmann::json()), *stored, m_Scene), *stored, type);
+            try {
+                return ConvertFrom(SaveValueFromJson(entry.value("value", nlohmann::json()), *stored, m_Scene), *stored, type);
+            } catch (const nlohmann::json::exception&) {
+                return std::nullopt; // a mistyped value: damaged entry
+            }
         }
         bool SaveWrite(const std::string& slot) override { return SlotOrError(slot) && m_Impl.WriteSlot(slot); }
         bool SaveRead(const std::string& slot) override { return ValidSlot(slot) && m_Impl.ReadSlot(slot, &m_Scene); }

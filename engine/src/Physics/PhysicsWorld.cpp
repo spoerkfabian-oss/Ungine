@@ -488,6 +488,9 @@ Pose Decompose(const glm::mat4& m)
     return p;
 }
 
+// A finite, non-negative value (friction, damping, restitution); `fallback` for NaN / infinity.
+float NonNegative(float value, float fallback) { return std::max(Finite(value, fallback), 0.0f); }
+
 bool ValidPhysicsScale(const glm::vec3& scale)
 {
     constexpr float kMinPhysicsScale = 1e-5f;
@@ -678,7 +681,7 @@ struct PhysicsWorld::Impl {
         pairs.clear();
         meshShapes.clear();
         removedBodies.clear();
-        invalidScale.clear();
+        invalidPose.clear();
         contacts.Take();
         pendingEvents.clear();
         pendingPersist.clear();
@@ -854,16 +857,17 @@ struct PhysicsWorld::Impl {
                                                                                    : JPH::EMotionQuality::Discrete;
         bodySettings.mUserData       = Key(r.entity);
         const SurfaceMaterial* material = Material(r.collider.material);
-        bodySettings.mFriction       = material ? material->friction : r.collider.friction;
-        bodySettings.mRestitution    = material ? material->restitution : r.collider.restitution;
+        // Component values may come from files, scripts or the editor: finite and in range only.
+        bodySettings.mFriction       = NonNegative(material ? material->friction : r.collider.friction, 0.5f);
+        bodySettings.mRestitution    = std::min(NonNegative(material ? material->restitution : r.collider.restitution, 0.0f), 1.0f);
         bodySettings.mIsSensor       = r.collider.trigger;
-        bodySettings.mLinearDamping  = r.body.linearDamping;
-        bodySettings.mAngularDamping = r.body.angularDamping;
-        bodySettings.mGravityFactor  = r.body.gravityFactor;
+        bodySettings.mLinearDamping  = NonNegative(r.body.linearDamping, 0.05f);
+        bodySettings.mAngularDamping = NonNegative(r.body.angularDamping, 0.05f);
+        bodySettings.mGravityFactor  = Finite(r.body.gravityFactor, 1.0f);
         bodySettings.mAllowSleeping  = r.body.allowSleeping;
         if (r.type == BodyType::Dynamic) {
             bodySettings.mOverrideMassProperties       = JPH::EOverrideMassProperties::CalculateInertia;
-            bodySettings.mMassPropertiesOverride.mMass = std::max(r.body.mass, 1e-3f);
+            bodySettings.mMassPropertiesOverride.mMass = std::max(Finite(r.body.mass, 1.0f), 1e-3f);
         }
         r.id = Bodies().CreateAndAddBody(bodySettings, r.type == BodyType::Static ? JPH::EActivation::DontActivate
                                                                                : JPH::EActivation::Activate);
@@ -914,19 +918,20 @@ struct PhysicsWorld::Impl {
         const Registry& registry = scene.GetRegistry();
         const Pose      pose     = Decompose(registry.Get<WorldTransform>(e).matrix);
 
-        // Degenerate scales (near-zero, NaN/Inf) or a non-finite pose (e.g. written by a script) would
-        // poison Jolt: drop the body until the transform is valid again (retried every Sync).
+        // Degenerate scales (near-zero, NaN/Inf) and non-finite positions or rotations would poison
+        // Jolt (shape data, broad phase): drop the body until the transform is valid again (retried
+        // every Sync, like pending meshes). This also guards CreateBody and Teleport below.
         if (!ValidPhysicsScale(pose.scale) || !IsFinite(pose.position) || !IsFinite(pose.rotation)) {
             if (auto it = bodies.find(Key(e)); it != bodies.end()) {
                 RemoveBody(it->second);
                 bodies.erase(it);
                 ++stats.removed;
             }
-            if (invalidScale.insert(Key(e)).second)
+            if (invalidPose.insert(Key(e)).second)
                 ENGINE_WARN("Physics: refusing body for entity {} with an invalid transform", static_cast<std::uint64_t>(e));
             return;
         }
-        invalidScale.erase(Key(e));
+        invalidPose.erase(Key(e));
 
         const MeshRenderer* renderer = collider.shape == ColliderShape::Mesh ? registry.TryGet<MeshRenderer>(e) : nullptr;
         const Model*        model    = renderer && assets ? assets->Get(renderer->model) : nullptr;
@@ -1114,9 +1119,14 @@ struct PhysicsWorld::Impl {
     {
         const glm::mat4& world    = scene.GetRegistry().Get<WorldTransform>(e).matrix;
         const glm::vec3  position = world[3];
-        if (!IsFinite(position))
-            return; // not visited: removed until the transform is valid again
         auto             it       = characters.find(Key(e));
+        // A non-finite transform never reaches Jolt: the character stays where it was (or is not
+        // created) until the transform is valid again.
+        if (!IsFinite(position) || !std::isfinite(YawOf(Decompose(world).rotation))) {
+            if (it != characters.end())
+                it->second.visit = visit;
+            return;
+        }
         if (it != characters.end() && it->second.settings == cc) {
             CharacterRecord& r = it->second;
             r.visit            = visit;
@@ -1495,16 +1505,20 @@ struct PhysicsWorld::Impl {
                             static_cast<std::uint64_t>(w.entity));
                 continue;
             }
-            Transform& t = scene.EditTransform(w.entity);
-            t.position = glm::vec3(glm::inverse(parentWorld) * glm::vec4(w.position, 1.0f));
+            // Computed into a copy and committed only when finite: EditTransform marks the entity
+            // changed, and a refused write must leave the transform as it was.
+            Transform local = registry.Get<Transform>(w.entity);
+            local.position  = glm::vec3(glm::inverse(parentWorld) * glm::vec4(w.position, 1.0f));
             if (w.rotation)
-                t.rotation = parent != NullEntity ? glm::normalize(glm::conjugate(Decompose(parentWorld).rotation) * *w.rotation)
-                                                  : *w.rotation;
-            if (!IsFinite(t.position) || !IsFinite(t.rotation)) {
+                local.rotation = parent != NullEntity
+                                     ? glm::normalize(glm::conjugate(Decompose(parentWorld).rotation) * *w.rotation)
+                                     : *w.rotation;
+            if (!IsFinite(local.position) || !IsFinite(local.rotation)) {
                 ENGINE_WARN("Physics: refusing non-finite local pose for entity {}", static_cast<std::uint64_t>(w.entity));
                 continue;
             }
-            fresh[Key(w.entity)] = parentWorld * t.LocalMatrix();
+            scene.EditTransform(w.entity) = local;
+            fresh[Key(w.entity)] = parentWorld * local.LocalMatrix();
         }
 
         scene.UpdateTransforms();
@@ -1547,7 +1561,7 @@ struct PhysicsWorld::Impl {
     FileReloadCache                                  materialFiles{1.0}; // steady clock unless injected
     std::uint32_t                                    materialGeneration = 1;
     std::unordered_set<JPH::uint32>              removedBodies; // since the last EndRemovedPairs
-    std::unordered_set<std::uint64_t>            invalidScale; // entities refused for a degenerate scale (warned once)
+    std::unordered_set<std::uint64_t>            invalidPose; // entities refused for a degenerate transform (warned once)
     std::vector<CollisionEvent>                  pendingEvents;
     std::vector<CollisionPersistEvent>           pendingPersist;
     std::vector<JointBrokenEvent>                pendingBroken;
@@ -2210,6 +2224,8 @@ std::optional<PhysicsHit> PhysicsWorld::SphereCast(const glm::vec3& origin, floa
     return hit;
 }
 
+// Script and game-code inputs (a Blueprint Pow(-1, 0.5) or Exp(100) is NaN / infinite) never
+// reach Jolt: non-finite vectors are ignored.
 void PhysicsWorld::AddImpulse(Entity entity, const glm::vec3& impulse)
 {
     if (!IsFinite(impulse))

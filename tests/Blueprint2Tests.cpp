@@ -9,7 +9,11 @@
 #include "Engine/Script/ScriptCondition.h"
 #include "Engine/Script/ScriptRegistry.h"
 
+#include <nlohmann/json.hpp>
+
+#include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <random>
 
 using namespace BlueprintTest;
@@ -1140,4 +1144,50 @@ TEST_CASE(Blueprint2_CollapseToFunctionAndMacro)
     r.Run(0.3f);
     CHECK(r.Printed("late") && r.scripts.Stats().errors == 0);
     r.scripts.End(r.scene);
+}
+
+// Save slot files that are valid JSON of the wrong shape ([] as the root, "values" not an object,
+// an entry that is no object or has a mistyped "type") count as damaged / missing values; they used
+// to throw json::type_error out of the script update. Writing the slot afterwards repairs it.
+TEST_CASE(Blueprint2_DamagedSaveSlotShapes)
+{
+    const fs::path dir = TempDir("ungine_bad_saves");
+    Graph          s;
+    s.g.variables.push_back({"found", PinType::Bool, true, false});
+    const std::uint32_t begin = s.Node("Event.BeginPlay");
+    const std::uint32_t get   = s.Node("SaveGame.GetValue", "int");
+    s.Set(get, "Slot", std::string("Save1"));
+    s.Set(get, "Key", std::string("best"));
+    const std::uint32_t found = SetVar(s, begin, "Out", "found", get, "Found");
+    const std::uint32_t set   = s.Node("SaveGame.SetValue", "int");
+    s.Set(set, "Slot", std::string("Save1"));
+    s.Set(set, "Key", std::string("best"));
+    s.Set(set, "Value", std::int32_t{5});
+    s.Link(found, "Then", set, "In");
+    const std::uint32_t save = s.Node("SaveGame.Save");
+    s.Set(save, "Slot", std::string("Save1"));
+    s.Link(set, "Then", save, "In");
+    CHECK(s.Valid());
+
+    for (const char* text : {"[]", "42", R"({"values": []})", R"({"values": {"best": 3}})",
+                             R"({"values": {"best": {"type": 4, "value": 3}}})"}) {
+        { std::ofstream(dir / "Save1.sav") << text; }
+        Runner       r;
+        r.scripts.SetSaveDirectory(dir);
+        const Entity e     = r.Add("Saver", "saver.ugraph", s.g);
+        bool         threw = false;
+        try {
+            r.scripts.Begin(r.scene);
+            r.Run(0.1f);
+        } catch (const std::exception& ex) {
+            std::printf("  '%s': %s\n", text, ex.what());
+            threw = true;
+        }
+        CHECK(!threw && !std::get<bool>(r.Var("saver.ugraph", e, "found")));
+        r.scripts.End(r.scene);
+        std::ifstream  in(dir / "Save1.sav");
+        nlohmann::json written = nlohmann::json::parse(in, nullptr, false);
+        CHECK(written.is_object() && written.contains("values") && written["values"]["best"]["value"] == 5);
+    }
+    fs::remove_all(dir);
 }

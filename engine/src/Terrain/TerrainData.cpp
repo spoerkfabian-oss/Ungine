@@ -278,11 +278,17 @@ std::optional<float> RaycastTerrain(const TerrainData& t, glm::vec3 origin, glm:
         return p.y - TerrainHeight(t, glm::vec2(p.x, p.z));
     };
     const float step = t.CellSize() * 0.5f;
+    if (!(step > 0.0f) || !std::isfinite(t0) || !std::isfinite(t1))
+        return std::nullopt;
     float       prev = t0, prevValue = above(t0);
     if (prevValue < 0.0f && !TerrainHole(t, glm::vec2(origin.x + dir.x * t0, origin.z + dir.z * t0)))
         return t0; // starts below the surface
-    for (float s = t0 + step;; s += step) {
-        const float cur   = std::min(s, t1);
+    // March with an integer index: `s += step` stalls once step < ulp(s) / 2 (a far origin), and
+    // a capped step count ends the loop for any input. The last step always lands on t1.
+    const double  span  = static_cast<double>(t1) - static_cast<double>(t0);
+    const auto    steps = static_cast<std::uint64_t>(std::min(std::ceil(span / step), 1.0e7));
+    for (std::uint64_t i = 1;; ++i) {
+        const float cur   = i >= steps ? t1 : std::min(static_cast<float>(t0 + static_cast<double>(i) * step), t1);
         const float value = above(cur);
         if (prevValue >= 0.0f && value < 0.0f) {
             float a = prev, b = cur; // bisection
@@ -296,7 +302,7 @@ std::optional<float> RaycastTerrain(const TerrainData& t, glm::vec3 origin, glm:
         }
         prev      = cur;
         prevValue = value;
-        if (cur >= t1)
+        if (cur >= t1 || i >= steps)
             return std::nullopt;
     }
 }
@@ -476,6 +482,14 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
 
     const std::size_t heights = static_cast<std::size_t>(t.resolution) * t.resolution;
     const std::size_t splat   = static_cast<std::size_t>(t.splatResolution) * t.splatResolution;
+    // The whole binary payload is checked against the file before anything is sized: a small,
+    // truncated file must not make the loader allocate the ~100 MB its header claims.
+    const std::uint64_t payload = std::uint64_t{heights} * 2 + std::uint64_t{splat} * kMaxTerrainLayers +
+                                  (holes ? std::uint64_t{heights} : 0) + std::uint64_t{splat} * t.foliage.size();
+    if (payload > remain) {
+        SetError(error, "'" + PathToUtf8(file) + "' is truncated");
+        return std::nullopt;
+    }
     t.heights.resize(heights);
     t.splat.resize(splat * kMaxTerrainLayers);
     bool ok = take(t.heights.data(), heights * 2) && take(t.splat.data(), t.splat.size());
