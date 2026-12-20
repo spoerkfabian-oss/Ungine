@@ -92,7 +92,7 @@ LodChoice SelectLod(const GpuSubmesh& submesh, const glm::mat4& model, const glm
 }
 
 LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const glm::vec3& boundsMax, const glm::mat4& model,
-                    const glm::vec4& lodCamera, std::uint32_t forced)
+                    const glm::vec4& lodCamera, std::uint32_t forced, float displacement)
 {
     constexpr float kFadeBand = 0.2f; // LOD_FADE_BAND
     if (submesh.lodCount <= 1)
@@ -105,7 +105,8 @@ LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const
     const glm::vec3 e      = (boundsMax - boundsMin) * 0.5f;
     const glm::vec3 center = glm::vec3(model * glm::vec4(c, 1.0f));
     const glm::vec3 extent = glm::mat3(glm::abs(glm::vec3(model[0])), glm::abs(glm::vec3(model[1])),
-                                       glm::abs(glm::vec3(model[2]))) * e;
+                                       glm::abs(glm::vec3(model[2]))) * e +
+                             glm::vec3(displacement);
     const float scale    = std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
                                      glm::length(glm::vec3(model[2]))});
     const float distance = glm::length(glm::vec3(lodCamera) - center) - glm::length(extent);

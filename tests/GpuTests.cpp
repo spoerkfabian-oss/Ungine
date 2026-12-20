@@ -5524,6 +5524,50 @@ TEST_CASE(Render_CustomMaterials)
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
 
+// LOD choice of a displaced material: both paths measure the distance to the grown bounds (the CPU
+// path used the undisplaced ones and picked a coarser level than the GPU path).
+TEST_CASE(Render_DisplacedLodSelection)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / std::format("ungine_gpu_displaced_lod_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    CHECK(SaveMaterialGraph(dir / "Wide.umat", UnlitColorMaterial({1.0f, 1.0f, 1.0f, 1.0f}, {.maxDisplacement = 395.0f})));
+    const ModelHandle h = F().assets->CreateModel(
+        MakeCapsule("LodBall", 1.0f, 0.0f, MaterialData{.name = "Ball", .metallic = 0.0f, .roughness = 0.5f}, 128, 64));
+    CHECK(F().Pump([&] { return Settled(h); }));
+    const Model* model = F().assets->Get(h);
+    CHECK(model != nullptr && model->meshes[0].submeshes[0].lodCount > 1);
+    if (!model)
+        return;
+    const std::uint64_t full = model->meshes[0].submeshes[0].indexCount / 3;
+
+    Scene        scene;
+    const Entity e = scene.CreateEntity("Ball");
+    scene.GetRegistry().Emplace<MeshRenderer>(e, MeshRenderer{.model = h, .meshIndex = 0});
+    scene.GetRegistry().Emplace<MaterialOverrides>(e, MaterialOverrides{.materials = {PathToUtf8(dir / "Wide.umat")}});
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.post.autoExposure = false;
+    for (int i = 0; i < 400; ++i) { // the material compiles in the background
+        (void)RenderImage(renderer, scene, FrontCamera(400.0f), 1);
+        F().assets->Update();
+        const std::vector<MaterialInfo> infos = F().assets->Materials();
+        if (!infos.empty() && infos[0].state != AssetState::Loading && i > 3)
+            break;
+    }
+    for (const bool gpu : {true, false}) { // 400 m away, but the grown bounds reach the camera: LOD 0
+        renderer.culling.gpuDriven = gpu;
+        (void)RenderImage(renderer, scene, FrontCamera(400.0f), gpu ? 5 : 1);
+        std::printf("    %s path: %llu triangles (full %llu)\n", gpu ? "GPU" : "CPU",
+                    static_cast<unsigned long long>(renderer.Stats().triangles), static_cast<unsigned long long>(full));
+        CHECK(renderer.Stats().triangles == full && renderer.Stats().lodDraws == 0);
+    }
+    F().assets->Release(h);
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Editor_MaterialEditorAndAssignment)
 {
     // Assigning a material (undoable), the material window with its preview, live edits reaching

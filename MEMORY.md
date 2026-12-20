@@ -157,7 +157,8 @@ and targeted tests. Still open:
    Renderer findings fixed (855a3c7 and the follow-up): transient spill buffers instead of a throw at
    8 MB; mid-frame texture-table entries reach the current frame's copy; a failed upload no longer
    poisons its batch (no test: needs a host allocation failure; the reachable path was `bad_alloc`);
-   the CPU culling path grows bounds by material `maxDisplacement` (Render_CustomMaterials).
+   the CPU culling path grows bounds by material `maxDisplacement` (Render_CustomMaterials) and picks
+   LODs from the grown bounds like the GPU path (Render_DisplacedLodSelection).
    Still open: low items.
 
 ## 6. Decision log (owner decisions)
