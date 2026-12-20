@@ -250,6 +250,8 @@ public:
     {
         return RelocateContentAsset(source, target);
     }
+    // Rename in place (the Rename popup): `name` must be a plain file name; otherwise MoveContent.
+    bool RenameContent(const std::filesystem::path& source, const std::string& name);
     // Delete a file or folder below ContentRoot() (a scene takes its baked navmesh along). With a
     // project it moves to Saved/Trash (kept for kTrashDays) and Undo restores it, the start scene
     // included; without a project it is deleted for good. False: nothing changed (see Status()).
@@ -355,6 +357,18 @@ private:
     void UpdatePackaging();         // collects a finished background packaging
     void DrawPackagingProgress();
     bool RelocateContentAsset(const std::filesystem::path& source, const std::filesystem::path& target);
+    // Documents of the asset editors at or below `path` (a content file or folder about to be moved
+    // or deleted). Unsaved changes block the change (m_Status says which document); the other
+    // documents are closed and listed in `closed` (script graphs only with `scriptGraphs`: a move
+    // keeps them open and rebinds them instead).
+    struct ClosedDocument {
+        enum class Kind { Particle, AnimGraph, Material, ScriptGraph } kind;
+        std::filesystem::path file;
+    };
+    bool CloseDocumentsUnder(const std::filesystem::path& path, const char* action, bool scriptGraphs,
+                             std::vector<ClosedDocument>& closed);
+    void ReopenDocuments(const std::vector<ClosedDocument>& closed,
+                         const std::function<std::filesystem::path(const std::filesystem::path&)>& where);
     void PurgeTrash(); // Saved/Trash entries older than kTrashDays
     void DrawProjectSettings();
     void DrawPackageReport();

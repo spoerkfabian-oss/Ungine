@@ -3090,6 +3090,44 @@ TEST_CASE(Editor_ContentImportAndReferenceRepair)
                 CHECK(F().assets->State(t) == AssetState::Ready); // the dependency was found
         F().assets->Release(quad);
 
+        // A folder move: relative paths from inside the moved folder to files outside it follow
+        // (the scene one folder deeper needs one more "../").
+        fs::create_directories(content / "Levels", ec);
+        CHECK(editor.MoveContent(content / "Scenes", content / "Levels" / "Scenes"));
+        CHECK(fileText(content / "Levels" / "Scenes" / "Main.scene.json").find("../../Models/Moved/Box.glb") != std::string::npos);
+
+        // Rename takes plain names only and goes through the full move (play guard, references).
+        CHECK(!editor.RenameContent(moved, "../Box.glb") && fs::exists(moved));
+        CHECK(!editor.RenameContent(moved, "Sub/Box.glb") && fs::exists(moved));
+        CHECK(!editor.RenameContent(moved, "..") && fs::exists(moved));
+        CHECK(editor.RenameContent(moved, "Crate.glb") && fs::exists(content / "Models" / "Moved" / "Crate.glb"));
+        CHECK(fileText(content / "Prefabs" / "Box.uprefab").find("Moved/Crate.glb") != std::string::npos);
+        CHECK(editor.RenameContent(content / "Models" / "Moved" / "Crate.glb", "Box.glb") && fs::exists(moved));
+
+        // Documents open in the asset editors: a clean one follows the rename, one with unsaved
+        // edits blocks rename and delete (saving it later would recreate the old file).
+        {
+            fs::create_directories(content / "Effects", ec);
+            const fs::path effect = content / "Effects" / "Fire.uparticle";
+            ParticleEffect fire;
+            fire.emitters.push_back(MakeDefaultParticleEmitter("Flame"));
+            CHECK(SaveParticleEffect(effect, fire));
+            editor.Particles().Open(effect);
+            CHECK(editor.RenameContent(effect, "Smoke.uparticle"));
+            CHECK(editor.Particles().IsOpen() && editor.Particles().File().filename() == "Smoke.uparticle");
+            CHECK(editor.DeleteContent(content / "Effects" / "Smoke.uparticle") && !editor.Particles().IsOpen());
+
+            const fs::path graph = content / "Scripts" / "Door.ugraph";
+            CHECK(editor.Blueprints().New(graph));
+            CHECK(editor.RenameContent(graph, "Gate.ugraph")); // clean or not, the tab follows
+            CHECK(editor.Blueprints().Path() && editor.Blueprints().Path()->filename() == "Gate.ugraph");
+            editor.Blueprints().Edit("Add node", [](ScriptGraph& g) { g.AddNode("Debug.Print", {}); });
+            CHECK(editor.Blueprints().Dirty());
+            const fs::path gate = content / "Scripts" / "Gate.ugraph";
+            CHECK(!editor.DeleteContent(gate) && fs::exists(gate) && editor.Status().find("Save or revert") != std::string::npos);
+            CHECK(editor.Blueprints().Save() && editor.DeleteContent(gate) && editor.Blueprints().Count() == 0);
+        }
+
         // Moves are refused while playing (Stop would restore the old paths).
         editor.Play();
         runFrames(2);
