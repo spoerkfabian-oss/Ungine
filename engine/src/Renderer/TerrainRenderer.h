@@ -1,5 +1,6 @@
 #pragma once
 #include "Engine/Assets/AssetHandle.h"
+#include "Engine/Assets/AssetLeaseCache.h"
 #include "Engine/Assets/Texture.h"
 #include "Engine/ECS/Entity.h"
 #include "Engine/Renderer/Renderer.h"
@@ -165,20 +166,13 @@ private:
         float                        foliageDensity = 1.0f, foliageDistance = 1.0f;
         std::vector<FoliageState>    foliage;
     };
-    struct LayerTexture {
-        TextureHandle handle;
-        std::uint64_t lastUsed = 0;
-    };
-    struct FoliageModel {
-        ModelHandle   handle;
-        std::uint64_t lastUsed = 0;
-    };
 
     void Sync(VkCommandBuffer cmd, Instance& instance);
     void CreateTextures(Instance& instance);
     void ReleaseTextures(Instance& instance);
-    void Upload(VkCommandBuffer cmd, Texture& texture, std::uint32_t texelBytes, std::uint32_t width,
-                const void* rows, std::uint32_t rowPitch, glm::uvec4 rect);
+    // `rows` points at texel (rect.x, rect.y) of the source; rows are `rowPitch` bytes apart.
+    void Upload(VkCommandBuffer cmd, Texture& texture, std::uint32_t texelBytes, const void* rows,
+                std::uint32_t rowPitch, glm::uvec4 rect);
     void UpdateMinMax(Instance& instance, glm::uvec4 heightRect);
     [[nodiscard]] glm::vec2 NodeMinMax(const Instance& instance, glm::uvec2 firstPatch, std::uint32_t patches) const;
     void Select(const Instance& instance, const glm::vec3& camera, const Frustum& frustum, std::vector<GpuTerrainNode>& out) const;
@@ -203,8 +197,9 @@ private:
     Buffer        m_Indices;
     std::uint32_t m_IndexCount = 0;
     std::vector<std::unique_ptr<Instance>>        m_Instances;
-    std::unordered_map<std::string, LayerTexture> m_LayerTextures;
-    std::unordered_map<std::string, FoliageModel> m_FoliageModels;
+    static constexpr std::uint64_t kKeepUnusedFrames = 300;
+    AssetLeaseCache<TextureHandle>                m_LayerTextures; // kind + '|' + path
+    AssetLeaseCache<ModelHandle>                  m_FoliageModels; // path
     std::array<Buffer, kFramesInFlight>           m_FoliageBuffers; // instances of all views, per frame slot
     std::vector<GpuFoliageInstance>               m_FoliageScratch;
     std::uint32_t                                 m_FrameIndex = 0;

@@ -1,4 +1,5 @@
 #include "Engine/Particles/ParticleWorld.h"
+#include "Engine/Assets/AssetLeaseCache.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Core/FileReloadCache.h"
 #include "Engine/Core/FileSystem.h"
@@ -29,6 +30,9 @@ namespace Engine {
 namespace {
 
 constexpr float kEffectCheckSeconds = 1.0f;
+// Textures / meshes no emitter used for this many updates are released (effects that stopped
+// for a moment keep theirs).
+constexpr std::uint64_t kKeepUnusedUpdates = 300;
 constexpr float kWarmupStep         = 1.0f / 30.0f;
 constexpr float kMaxStep            = 0.1f; // longer frames are split (stable forces / collisions)
 
@@ -241,6 +245,7 @@ struct EmitterState {
     bool                       spawning   = true;
     TextureHandle              texture;
     ModelHandle                mesh;
+    std::string                textureKey, meshKey; // leases in ParticleWorld::Impl (kept while the emitter lives)
 };
 
 struct Counters {
@@ -806,8 +811,8 @@ struct ParticleWorld::Impl {
         bool                                  failed  = false;
     };
     std::unordered_map<std::string, EffectRef>     effects;
-    std::unordered_map<std::string, TextureHandle> textures;
-    std::unordered_map<std::string, ModelHandle>   models;
+    AssetLeaseCache<TextureHandle>                 textures; // Key(path)
+    AssetLeaseCache<ModelHandle>                   models;
     std::vector<std::unique_ptr<Instance>>         instances;
     std::unordered_map<std::uint64_t, std::size_t> byEntity; // entity value -> instance index (rebuilt per Update)
     std::unordered_set<std::uint64_t>              playRequests;
@@ -819,21 +824,12 @@ struct ParticleWorld::Impl {
     ParticleRenderData                             render;
     ParticleWorldStats                             stats;
 
-    Impl(ThreadPool* j, AssetManager* a, PhysicsWorld* p) : jobs(j), assets(a), physics(p)
+    Impl(ThreadPool* j, AssetManager* a, PhysicsWorld* p)
+        : jobs(j), assets(a), physics(p),
+          textures([a](TextureHandle h) { if (a && h) a->Release(h); }, kKeepUnusedUpdates),
+          models([a](ModelHandle h) { if (a && h) a->Release(h); }, kKeepUnusedUpdates)
     {
         seedCounter = std::random_device{}();
-    }
-
-    ~Impl()
-    {
-        if (assets) {
-            for (auto& [path, handle] : textures)
-                if (handle)
-                    assets->Release(handle);
-            for (auto& [path, handle] : models)
-                if (handle)
-                    assets->Release(handle);
-        }
     }
 
     void Load(const std::string& key, EffectRef& ref)
@@ -878,24 +874,32 @@ struct ParticleWorld::Impl {
                 Load(key, it->second);
     }
 
-    TextureHandle Texture(const std::string& path)
+    TextureHandle Texture(const std::string& key)
     {
-        if (!assets || path.empty())
+        if (!assets || key.empty())
             return {};
-        auto [it, inserted] = textures.try_emplace(Key(path));
-        if (inserted)
-            it->second = assets->LoadTexture(PathFromUtf8(it->first), TextureKind::Color);
-        return it->second;
+        return textures.Acquire(key, [&] { return assets->LoadTexture(PathFromUtf8(key), TextureKind::Color); });
     }
 
-    ModelHandle Model(const std::string& path)
+    ModelHandle Model(const std::string& key)
     {
-        if (!assets || path.empty())
+        if (!assets || key.empty())
             return {};
-        auto [it, inserted] = models.try_emplace(Key(path));
-        if (inserted)
-            it->second = assets->LoadModel(PathFromUtf8(it->first));
-        return it->second;
+        return models.Acquire(key, [&] { return assets->LoadModel(PathFromUtf8(key)); });
+    }
+
+    // Keeps the assets of living emitters, releases the rest after kKeepUnusedUpdates updates.
+    void TickLeases()
+    {
+        for (const auto& inst : instances)
+            for (const EmitterState& s : inst->emitters) {
+                if (!s.textureKey.empty())
+                    textures.Touch(s.textureKey);
+                if (!s.meshKey.empty())
+                    models.Touch(s.meshKey);
+            }
+        textures.Tick();
+        models.Tick();
     }
 
     std::uint32_t NextSeed(std::uint32_t requested)
@@ -933,9 +937,12 @@ struct ParticleWorld::Impl {
             s.burstsDone.assign(s.modules.burstCount, 0u);
             s.delayLeft  = e.delay;
             s.particles.reserve(std::min<std::uint32_t>(e.maxParticles, 256u));
-            s.texture    = Texture(e.render.texture);
-            if (e.render.type == ParticleRenderType::Mesh)
-                s.mesh = Model(e.render.mesh);
+            s.textureKey = Key(e.render.texture);
+            s.texture    = Texture(s.textureKey);
+            if (e.render.type == ParticleRenderType::Mesh) {
+                s.meshKey = Key(e.render.mesh);
+                s.mesh    = Model(s.meshKey);
+            }
             inst.emitters.push_back(std::move(s));
         }
         return true;
@@ -1051,6 +1058,7 @@ struct ParticleWorld::Impl {
         }
         stats.simulateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         Gather();
+        TickLeases();
     }
 
     void Gather()

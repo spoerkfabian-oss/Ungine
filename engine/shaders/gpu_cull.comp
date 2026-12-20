@@ -206,8 +206,9 @@ void BuildCommand(uint batchIndex, uint viewIndex)
 
 void main()
 {
-    const uint index = gl_GlobalInvocationID.x;
-    const uint viewIndex = pc.firstView + gl_GlobalInvocationID.y;
+    // Records / batches over x and y (x <= 65535 groups, see DispatchGrid in GpuScene.h), the view in z.
+    const uint index = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    const uint viewIndex = pc.firstView + gl_WorkGroupID.z;
     if (pc.phase == 2u) { // uniform per dispatch: no shared memory below is touched
         BuildCommand(index, viewIndex);
         return;

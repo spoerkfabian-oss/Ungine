@@ -121,11 +121,12 @@ void GpuCulling::Dispatch(VkCommandBuffer cmd, std::uint32_t phase, std::uint32_
                           std::uint32_t threads)
 {
     const CullPush push{.data = m_CullData, .phase = phase, .firstView = firstView};
-    const std::uint32_t groups = (threads + kGroupSize - 1) / kGroupSize;
-    assert(groups <= 65535 && "More draw records than one dispatch covers");
+    // kMaxDrawRecords / kGroupSize = 65536 groups and the batch count is not capped: over x and y
+    // (x stays within the guaranteed 65535), the view in z.
+    const DispatchSize grid = DispatchGrid((std::uint64_t{threads} + kGroupSize - 1) / kGroupSize);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Cull.Handle());
     vkCmdPushConstants(cmd, m_Renderer.GetBindless().PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, std::max(groups, 1u), viewCount, 1);
+    vkCmdDispatch(cmd, grid.x, grid.y, viewCount);
 }
 
 void GpuCulling::CullEarly(VkCommandBuffer cmd, const GpuScene& scene, std::span<const GpuCullView> views,

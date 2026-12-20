@@ -3948,6 +3948,16 @@ TEST_CASE(Render_ParticlesSpritesRibbonsMeshes)
                                                                                       static_cast<std::streamsize>(png.size()));
     }
     renderer.particles = nullptr;
+
+    // Assets the world loaded for its emitters are released once no emitter used them for a while
+    // (they used to stay until the world was destroyed: every texture/mesh any effect ever showed).
+    const std::uint32_t held = F().assets->RefCount(box);
+    CHECK(held >= 2); // the test's + the world's
+    scene.DestroyEntity(fx);
+    for (int i = 0; i < 320; ++i)
+        world.Update(scene, 1.0f / 60.0f);
+    CHECK(world.Stats().instances == 0 && F().assets->RefCount(box) == held - 1);
+
     F().context->WaitIdle();
     F().assets->Release(wall);
     F().assets->Release(box);

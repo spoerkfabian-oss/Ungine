@@ -86,6 +86,23 @@ inline constexpr std::uint32_t kVisibleFadeShift  = 24;
 inline constexpr std::uint32_t kVisibleFadeIn     = 0x80000000u;
 inline constexpr std::uint32_t kMaxDrawRecords    = kVisibleRecordMask + 1;
 
+// Workgroup grid for a 1-D dispatch of `groups` groups: x stays within the guaranteed
+// maxComputeWorkGroupCount (65535), the rest goes to y. Shaders index with
+// (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x); groups past the end must exit early.
+struct DispatchSize {
+    std::uint32_t x = 1;
+    std::uint32_t y = 1;
+};
+[[nodiscard]] constexpr DispatchSize DispatchGrid(std::uint64_t groups)
+{
+    constexpr std::uint64_t kMaxGroups = 65535;
+    const std::uint64_t     x          = groups < 1 ? 1 : (groups < kMaxGroups ? groups : kMaxGroups);
+    const std::uint64_t     y          = (groups + x - 1) / x;
+    return {static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y < 1 ? 1 : y)};
+}
+static_assert(DispatchGrid(65536).x <= 65535 && std::uint64_t{DispatchGrid(65536).x} * DispatchGrid(65536).y >= 65536);
+static_assert(DispatchGrid(0).x == 1 && DispatchGrid(0).y == 1 && DispatchGrid(10).y == 1);
+
 struct LodChoice {
     std::uint32_t lod  = 0;
     std::uint32_t fade = 0; // 0..127 towards lod + 1 (camera views draw both, dithered)

@@ -6,6 +6,7 @@
 #include <zstd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cctype>
 #include <cstring>
@@ -35,10 +36,10 @@ std::uint64_t Fnv1a64(std::span<const std::byte> bytes, std::uint64_t hash)
 
 // --- Atomic file writes ----------------------------------------------------------------------------
 
-bool WriteFileAtomic(const fs::path& file, const std::function<void(std::ostream&)>& write, std::string* error)
+namespace {
+bool WriteThroughTemporary(const fs::path& file, const fs::path& temp, const std::function<void(std::ostream&)>& write,
+                           std::string* error)
 {
-    fs::path temp = file; // never PathToUtf8(file) + ".tmp": non-ANSI paths on Windows
-    temp += ".tmp";
     const auto fail = [&](std::string message) {
         std::error_code ignored;
         fs::remove(temp, ignored);
@@ -65,6 +66,27 @@ bool WriteFileAtomic(const fs::path& file, const std::function<void(std::ostream
     if (ec)
         return fail("cannot replace '" + PathToUtf8(file) + "': " + ec.message());
     return true;
+}
+} // namespace
+
+bool WriteFileAtomic(const fs::path& file, const std::function<void(std::ostream&)>& write, std::string* error)
+{
+    fs::path temp = file; // never PathToUtf8(file) + ".tmp": non-ANSI paths on Windows
+    temp += ".tmp";
+    return WriteThroughTemporary(file, temp, write, error);
+}
+
+bool WriteFileAtomicShared(const fs::path& file, std::span<const std::byte> bytes, std::string* error)
+{
+    // Per process: random (no platform process id needed); per call: a counter.
+    static const std::uint64_t        processTag = (std::uint64_t{std::random_device{}()} << 32) ^ std::random_device{}();
+    static std::atomic<std::uint64_t> counter{0};
+    fs::path temp = file;
+    temp += std::format(".{:016x}.{}.tmp", processTag, counter.fetch_add(1, std::memory_order_relaxed));
+    return WriteThroughTemporary(
+        file, temp,
+        [&](std::ostream& out) { out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())); },
+        error);
 }
 
 bool WriteFileAtomic(const fs::path& file, std::span<const std::byte> bytes, std::string* error)
