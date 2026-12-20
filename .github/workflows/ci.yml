@@ -1,8 +1,9 @@
 # Build and test pull requests, pushes to main and manual runs. The GPU tests (lavapipe software
 # Vulkan with the Khronos validation + synchronization validation layers; under Xvfb on Linux, with
-# Mesa's Windows build on Windows) run for pull requests, on main and on manual runs - they take ~30 minutes. Pushes to other branches do not run
-# CI: a branch with a pull request is tested through it (a push used to start both a push and a
-# pull_request run of every job), other branches can be tested with "Run workflow".
+# Mesa's Windows build on Windows) run for pull requests, on main and on manual runs - they take ~30
+# minutes. Pushes to other branches do not run CI: a branch with a pull request is tested through it
+# (a push used to start both a push and a pull_request run of every job), other branches can be
+# tested with "Run workflow".
 name: CI
 
 on:
@@ -172,12 +173,27 @@ jobs:
           "VK_DRIVER_FILES=$($icd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           "VK_ICD_FILENAMES=$($icd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           "VK_ADD_LAYER_PATH=C:\VulkanSDK\Bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          # The runner has no Vulkan loader and the SDK installer does not install one: take it from
+          # LunarG's runtime components archive of the same SDK version.
           if (-not (Test-Path C:\Windows\System32\vulkan-1.dll)) {
-            $loader = Get-ChildItem C:\VulkanSDK -Recurse -Filter vulkan-1.dll | Select-Object -First 1
-            if (-not $loader) { throw 'No Vulkan loader (vulkan-1.dll) found' }
+            $ProgressPreference = 'SilentlyContinue'
+            $v = '${{ steps.vulkan.outputs.version }}'
+            $urls = @("https://sdk.lunarg.com/sdk/download/$v/windows/VulkanRT-X64-$v-Components.zip",
+                      "https://sdk.lunarg.com/sdk/download/$v/windows/vulkan-runtime-components.zip")
+            $downloaded = $false
+            foreach ($url in $urls) {
+              try { Invoke-WebRequest -Uri $url -OutFile vulkan-rt.zip; $downloaded = $true; Write-Host "Downloaded $url"; break }
+              catch { Write-Host "Not available: $url" }
+            }
+            if (-not $downloaded) { throw "Vulkan runtime components $v not found" }
+            Expand-Archive vulkan-rt.zip -DestinationPath vulkan-rt
+            $loader = Get-ChildItem vulkan-rt -Recurse -Filter vulkan-1.dll | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+            if (-not $loader) { $loader = Get-ChildItem vulkan-rt -Recurse -Filter vulkan-1.dll | Select-Object -First 1 }
+            if (-not $loader) { throw 'vulkan-1.dll missing in the runtime components' }
             Write-Host "Loader: $($loader.FullName)"
             "$($loader.DirectoryName)" | Out-File -FilePath $env:GITHUB_PATH -Append
           }
+          Get-ChildItem C:\VulkanSDK\Bin -Filter 'VkLayer_khronos_validation*' | ForEach-Object { Write-Host "Layer: $($_.Name)" }
           Remove-Item -Recurse -Force mesa-dl
 
       - name: GPU tests (lavapipe + validation)
