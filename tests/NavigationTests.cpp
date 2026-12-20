@@ -553,6 +553,10 @@ TEST_CASE(Navigation_TruncatedAndGarbageBakeFiles)
     std::memcpy(huge.data() + 24, &tileSize, sizeof(tileSize));
     CHECK(!loads(huge));
 
+    std::vector<char> badMagic = bytes; // the first tile's layer header (magic) is damaged
+    badMagic[28] = static_cast<char>(badMagic[28] ^ 0x5A);
+    CHECK(!loads(badMagic)); // rejected as a whole, not loaded with that tile missing
+
     std::mt19937 rng(42);
     for (int round = 0; round < 8; ++round) {
         std::vector<char> garbage = bytes;

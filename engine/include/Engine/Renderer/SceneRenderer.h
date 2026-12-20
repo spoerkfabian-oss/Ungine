@@ -12,6 +12,8 @@
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/SpatialIndex.h"
 
+#include "engine_shared.h" // constants shared with the shaders (engine/shaders/include)
+
 #include <glm/glm.hpp>
 
 #include <array>
@@ -127,10 +129,10 @@ struct AoSettings {
 };
 
 // Clustered forward shading of punctual lights (Light components).
-inline constexpr std::uint32_t kClusterGridX         = 16; // mirrored in lights.glsl
-inline constexpr std::uint32_t kClusterGridY         = 9;
-inline constexpr std::uint32_t kClusterGridZ         = 24; // logarithmic depth slices
-inline constexpr std::uint32_t kClusterMaxLights     = 256; // per cluster; longer lists are truncated
+inline constexpr std::uint32_t kClusterGridX         = ENGINE_CLUSTER_GRID_X; // engine_shared.h (lights.glsl)
+inline constexpr std::uint32_t kClusterGridY         = ENGINE_CLUSTER_GRID_Y;
+inline constexpr std::uint32_t kClusterGridZ         = ENGINE_CLUSTER_GRID_Z; // logarithmic depth slices
+inline constexpr std::uint32_t kClusterMaxLights     = ENGINE_CLUSTER_MAX_LIGHTS; // per cluster; longer lists are truncated
 inline constexpr std::uint32_t kMaxVisibleLights     = 4096; // after CPU frustum culling
 
 struct LightSettings {
@@ -174,7 +176,7 @@ struct CullingSettings {
 
 // Projected decals (Decal components): clustered like the lights, applied to opaque surfaces
 // before lighting, in sort order.
-inline constexpr std::uint32_t kClusterMaxDecals = 32;   // per cluster, mirrored in lights.glsl
+inline constexpr std::uint32_t kClusterMaxDecals = ENGINE_CLUSTER_MAX_DECALS; // per cluster (engine_shared.h)
 inline constexpr std::uint32_t kMaxVisibleDecals = 1024; // after CPU frustum culling
 
 struct DecalSettings {
@@ -197,7 +199,7 @@ static_assert(sizeof(GpuDecal) == 192);
 
 // Volumetric fog boxes (FogVolume components).
 inline constexpr std::uint32_t kMaxFogVolumes  = 64;  // visible per frame
-inline constexpr std::uint32_t kFogTileSize    = 16;  // froxel width / height in pixels, mirrored in fog.glsl
+inline constexpr std::uint32_t kFogTileSize    = ENGINE_FOG_TILE_SIZE; // froxel width / height in pixels (engine_shared.h)
 inline constexpr std::uint32_t kFogSlices      = 64;  // depth slices (quadratic distribution)
 
 // Mirrors GpuFogVolume in fog.glsl.

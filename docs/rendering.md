@@ -147,6 +147,11 @@ texels. glTF lights have no source size (cooked model lights keep 0).
   the CPU path the BVH (undisplaced bounds) is queried with `Frustum::Expanded` by the largest
   displacement × √3, displaced meshes are then tested per submesh with grown boxes and the others
   against the real frustum.
+- **Shared constants:** `engine/shaders/include/engine_shared.h` holds the constants both sides use
+  (cluster grid, cull group size, view flags, visible-entry bits, instance/material flags, buckets,
+  cascades, fog tile size) as plain `#define`s, included by the C++ headers and the GLSL includes
+  (also for runtime material and hot-reload compilation). Mirrored structs have exact-size
+  `static_assert`s.
 - `CullingSettings`: gpuDriven (default on), occlusion, freeze (debug), Hi-Z debug level, LODs.
   Debug views `HiZ`, `Culling` (late draws tinted orange).
 

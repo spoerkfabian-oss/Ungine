@@ -3461,6 +3461,10 @@ TEST_CASE(Editor_MoveContentPathKeepsDataOnErrors)
     WriteFile(dir / "to" / "b.txt", std::string_view("b"));
     CHECK(!MoveContentPath(dir / "from", dir / "to", ec) && ec);
     CHECK(fs::exists(dir / "from" / "a.txt") && !fs::exists(dir / "to" / "a.txt") && fs::exists(dir / "to" / "b.txt"));
+    // An existing empty folder is no target either (a POSIX rename would silently replace it).
+    fs::create_directories(dir / "empty", ec);
+    CHECK(!MoveContentPath(dir / "from", dir / "empty", ec) && ec && fs::exists(dir / "from" / "a.txt") &&
+          fs::is_empty(dir / "empty"));
     // A plain move works (and creates the parent folders).
     CHECK(MoveContentPath(dir / "from", dir / "x" / "y" / "from", ec) && fs::exists(dir / "x" / "y" / "from" / "a.txt"));
     // Across volumes (when the temp folder and /dev/shm differ): copy + remove.

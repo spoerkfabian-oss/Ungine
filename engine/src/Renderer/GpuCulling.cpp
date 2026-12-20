@@ -8,8 +8,8 @@
 namespace Engine {
 
 namespace {
-constexpr std::uint32_t kGroupSize     = 64; // gpu_cull.comp
-constexpr std::uint32_t kStatCount     = 10;
+constexpr std::uint32_t kGroupSize     = ENGINE_CULL_GROUP_SIZE; // engine_shared.h: gpu_cull.comp's local size
+constexpr std::uint32_t kStatCount     = ENGINE_CULL_STAT_COUNT;
 constexpr std::uint32_t kCommandStride = sizeof(VkDrawIndexedIndirectCommand);
 static_assert(kCommandStride == 20);
 
@@ -18,6 +18,8 @@ struct CullPush { // mirrors CullPush in gpu_cull.comp
     std::uint32_t   phase;
     std::uint32_t   firstView;
 };
+static_assert(sizeof(CullPush) == 16);
+static_assert(sizeof(GpuCullStats) == kStatCount * sizeof(std::uint32_t), "one counter per STAT_* (engine_shared.h)");
 
 struct HiZPush { // mirrors HiZPush in hiz.comp
     VkDeviceAddress src;

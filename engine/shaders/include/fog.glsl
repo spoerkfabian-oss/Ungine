@@ -3,7 +3,8 @@
 // Height fog (analytic) + volumetric fog (froxel grid, fog_inject.comp / fog_integrate.comp).
 // Requires bindless.glsl + frame.glsl.
 
-#define FOG_TILE_SIZE 16.0 // pixels per froxel, mirrors Engine::kFogTileSize
+#include "engine_shared.h"
+#define FOG_TILE_SIZE float(ENGINE_FOG_TILE_SIZE) // pixels per froxel (Engine::kFogTileSize)
 
 // Henyey-Greenstein phase function (normalized over the sphere). cosTheta: between the light's
 // travel direction and the direction towards the viewer.

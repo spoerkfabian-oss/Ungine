@@ -776,11 +776,10 @@ void GpuScene::Scatter(VkCommandBuffer cmd, VkDeviceAddress dst, const void* dat
                            .strideWords = static_cast<std::uint32_t>(elementBytes / 4),
                            .useIndices  = indices.empty() ? 0u : 1u};
     const std::uint64_t threads = std::uint64_t{count} * push.strideWords;
-    const auto          groups  = static_cast<std::uint32_t>((threads + 63) / 64);
-    const std::uint32_t x       = std::min(groups, 65535u);
+    const DispatchSize  grid    = DispatchGrid((threads + ENGINE_SCATTER_GROUP_SIZE - 1) / ENGINE_SCATTER_GROUP_SIZE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Scatter.Handle());
     vkCmdPushConstants(cmd, m_Renderer.GetBindless().PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, x, (groups + x - 1) / x, 1);
+    vkCmdDispatch(cmd, grid.x, grid.y, 1);
 }
 
 void GpuScene::Upload(VkCommandBuffer cmd)
