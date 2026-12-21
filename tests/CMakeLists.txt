@@ -1,4 +1,4 @@
-add_executable(EngineTests AllocationProbe.cpp AllocationProbe.h CoreTests.cpp MalformedInputTests.cpp ScriptTests.cpp LifecycleTests.cpp StreamingTests.cpp CookTests.cpp PhysicsToolsTests.cpp AudioMixTests.cpp ParticleTests.cpp NavigationTests.cpp AnimationTests.cpp RenderingTests.cpp TerrainTests.cpp MaterialTests.cpp MorphTests.cpp MorphTestUtil.h ProjectTests.cpp AudioTests.cpp BlueprintTests.cpp Blueprint2Tests.cpp Blueprint3Tests.cpp BlueprintTestUtil.h Test.h)
+add_executable(EngineTests AllocationProbe.cpp AllocationProbe.h CoreTests.cpp MalformedInputTests.cpp ScriptTests.cpp LifecycleTests.cpp StreamingTests.cpp CookTests.cpp PhysicsToolsTests.cpp AudioMixTests.cpp ParticleTests.cpp NavigationTests.cpp AnimationTests.cpp RenderingTests.cpp TerrainTests.cpp MaterialTests.cpp MorphTests.cpp MorphTestUtil.h ProjectTests.cpp AudioTests.cpp BlueprintTests.cpp Blueprint2Tests.cpp Blueprint3Tests.cpp BlueprintTestUtil.h Test.h CrashReport.cpp)
 target_compile_definitions(EngineTests PRIVATE ENGINE_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(EngineTests PRIVATE Engine stb nlohmann_json::nlohmann_json)
 target_compile_definitions(EngineTests PRIVATE ENGINE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
@@ -9,7 +9,7 @@ add_test(NAME EngineTests COMMAND EngineTests)
 # Needs a Vulkan 1.3 device and a display (CI: Xvfb + Mesa lavapipe).
 option(ENGINE_GPU_TESTS "Register GPU integration tests with CTest" OFF)
 
-add_executable(EngineGpuTests GpuTests.cpp Test.h)
+add_executable(EngineGpuTests GpuTests.cpp Test.h CrashReport.cpp)
 target_link_libraries(EngineGpuTests PRIVATE Engine Editor stb)
 target_compile_definitions(EngineGpuTests PRIVATE ENGINE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
 engine_set_warnings(EngineGpuTests)

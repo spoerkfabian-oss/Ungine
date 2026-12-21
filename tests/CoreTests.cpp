@@ -523,6 +523,7 @@ TEST_CASE(Gltf_BasicTemplateAnimatedBanner)
 
 int main(int argc, char** argv)
 {
+    Test::InstallCrashReport();
     return Test::RunAll(argc > 1 ? argv[1] : "");
 }
 
