@@ -56,6 +56,10 @@ project state materially changes.
   session branch). Phase 41 existed only locally once and had to be replayed from the session transcript.
 
 Build and CI
+- Windows threads have 1 MB of stack (Linux 8 MB): no large buffers on the stack of worker threads.
+- The Windows CI runner is elevated: the Vulkan loader ignores `VK_DRIVER_FILES`/`VK_ADD_LAYER_PATH`
+  there, so drivers and layers are registered in `HKLM\SOFTWARE\Khronos\Vulkan`. Ubuntu's glslc is
+  older than the Windows SDK's: SPIR-V differences (e.g. demote for `discard`) only show on Windows.
 - Compile the real targets with production warning flags; `-fsyntax-only` misses
   `-Wunused-function` (ValidPhysicsScale incident).
 - MSVC-only failures seen repeatedly: C4458/C4456 shadowing (also a local in a nested `Impl` hiding a
@@ -179,6 +183,11 @@ and targeted tests. Still open:
    CI job now also runs the GPU suite and smokes on Mesa lavapipe (mesa-dist-win + LunarG runtime
    loader). Still without a failing test: cull `DispatchGrid` (static_asserts; > 4M draws needed),
    restore after a half-failed cross-volume move (root ignores permissions), audio streaming (new API).
+   The first Windows GPU runs found two real Windows-only bugs, fixed: the current SDK's glslc
+   compiles `discard` to OpDemoteToHelperInvocation (feature now enabled at device creation; every
+   shader module failed validation), and the content import worker kept a 1 MB buffer on its stack
+   (Windows threads have 1 MB: every import crashed the editor). Test executables print the running
+   case and a symbolized stack on a Windows crash (`tests/CrashReport.cpp`).
 
 ## 6. Decision log (owner decisions)
 
