@@ -21,21 +21,14 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–39 and the audit hardening are merged (PR #26, merge e781101; see
-  [docs/history.md](docs/history.md)).
-- **Phase 40 Content** (skinned-mesh LODs, morph targets incl. animation/Blueprint/inspector,
-  retargeted clips from animation sources) is built on `branch` and goes up as a new PR.
-- **PR #27** (on `branch`): phase 40, the debug pass, the one-click release, phase 41 (stacked at the
-  owner's request) and the fixes of the 3x3 review (section 5). Waiting for the owner's merge.
-- **Phase 41 Rendering** (owner choice 2026-11-17, in PR #27): PCSS (`ShadowSettings::sunAngle`,
-  `Light::sourceRadius`), TAA upscaling (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view
-  Hi-Z deferred to a later phase (owner decision).
-- **Debug pass** (owner request 2026-11-16, now in PR #27):
-  ASan/UBSan over CPU, GPU and smoke suites, TSan over the CPU suite. Found and fixed: physics job
-  closures outliving `PhysicsSystem::Update` (TSan), alloc-dealloc mismatch in the test
-  `AllocationProbe`. Commands in [docs/build-and-test.md](docs/build-and-test.md).
-- **One-click release workflow** (same PR): "Run workflow" with a version builds, tests and
-  publishes the Windows setup/ZIP and Linux TGZ (README, "Making a release").
+- Phases 1–41, the debug pass, the one-click release and the fixes of the 3x3 review are merged
+  (PR #27, a90a1e3; PR #28, f001be4; see [docs/history.md](docs/history.md)).
+- Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
+  (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
+- **Phase 43** (owner request 2026-12-21, on `branch`): fixes of the second team review of
+  818cdcf..6250183 (27 findings, all confirmed by two reviewers): editor content operations, runtime
+  (audio streaming, uploads, `GameSystems`), renderer cleanup and shared constants, CI/release
+  pinning and test hygiene. See section 5, item 6.
 - No GitHub release published yet; the one-click release workflow replaces pushing tags by hand.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.
 
@@ -80,7 +73,8 @@ Vulkan and lavapipe
   address 0 for lists read in loops (use a dummy element).
 - Reused staging/readback memory needs execution barriers (sync-validation WAR); a swapchain pass that
   loads the image needs READ in the acquire barrier.
-- glslang with SPIR-V 1.6 turns `discard` into DemoteToHelperInvocation → target SPIR-V 1.5.
+- Newer glslc turns `discard` into OpDemoteToHelperInvocation; shaders target `vulkan1.3` and the
+  device enables `shaderDemoteToHelperInvocation` (dab41fc).
 - TAA jitter breaks pixel-exact comparisons → disable TAA in such tests. Fog history must reset on
   settings changes.
 - Push constants must be re-pushed after switching from a depth-only to a fragment pipeline (lavapipe).
@@ -160,7 +154,7 @@ and targeted tests. Still open:
    unverified on Windows).
    Renderer findings fixed (855a3c7 and the follow-up): transient spill buffers instead of a throw at
    8 MB; mid-frame texture-table entries reach the current frame's copy; a failed upload no longer
-   poisons its batch (no test: needs a host allocation failure; the reachable path was `bad_alloc`);
+   poisons its batch (GPU `Upload_InjectedFailuresKeepTicketsHonest`, via upload failure injection);
    the CPU culling path grows bounds by material `maxDisplacement` (Render_CustomMaterials) and picks
    LODs from the grown bounds like the GPU path (Render_DisplacedLodSelection).
    Low findings (rebuilt from the review report and the phase-42 WIP patches on
@@ -182,7 +176,8 @@ and targeted tests. Still open:
    close/reopen design), `GameSystems` for the three apps, `engine_shared.h` constants. The Windows
    CI job now also runs the GPU suite and smokes on Mesa lavapipe (mesa-dist-win + LunarG runtime
    loader). Still without a failing test: cull `DispatchGrid` (static_asserts; > 4M draws needed),
-   restore after a half-failed cross-volume move (root ignores permissions), audio streaming (new API).
+   restore after a half-failed cross-volume move (root ignores permissions). Audio streaming is covered
+   by `Audio_StreamRingBuffer` and `Audio_StreamedVoiceMatchesDecoded` (new API, no "before" to fail).
    The first Windows GPU runs found two real Windows-only bugs, fixed: the current SDK's glslc
    compiles `discard` to OpDemoteToHelperInvocation (feature now enabled at device creation; every
    shader module failed validation), and the content import worker kept a 1 MB buffer on its stack
@@ -255,3 +250,5 @@ and targeted tests. Still open:
 | #24 | Phases 35–37 Blueprints, installers | fc5e213, 2026-11-05 |
 | #25 | NSIS fix + documentation overhaul | c917f0a, 2026-11-09 |
 | #26 | Hardening after the external audit (BUG-002…008) + phases 38 (tools) and 39 (paks) | e781101, 2026-11-09 |
+| #27 | Phases 40 + 41, debug pass, one-click release, 3x3 review fixes (package A + hardening) | a90a1e3, 2026-12-20 |
+| #28 | Remaining 3x3 review fixes and refactors, Windows GPU CI on lavapipe | f001be4, 2026-12-21 |
