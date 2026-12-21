@@ -1840,6 +1840,8 @@ TEST_CASE(Render_TransparentAndShadowOcclusion)
 
 int main(int argc, char** argv)
 {
+    // Unbuffered: a crash keeps the log up to its last line (piped stdout is fully buffered on Windows).
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     int result = 1;
     try {
         Fixture fixture;
