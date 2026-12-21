@@ -3068,9 +3068,18 @@ TEST_CASE(Editor_ContentImportAndReferenceRepair)
     // Content browser: background import (unique names, glTF with its external files, target
     // outside Content refused), then moves that repair stored and open-scene references.
     const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
-    const fs::path      root = fs::temp_directory_path() / std::format("ungine_import_{}", std::random_device{}());
+    const fs::path      real = fs::temp_directory_path() / std::format("ungine_import_{}", std::random_device{}());
     std::error_code     ec;
-    fs::create_directories(root / "source", ec);
+    fs::create_directories(real / "source", ec);
+    // The project is opened through a symlink (on the Windows runner the temp folder comes with an
+    // 8.3 short name): the AssetManager keeps canonical paths, moves must still match them.
+    fs::path root = real;
+#ifndef _WIN32
+    const fs::path link = real.string() + "_link";
+    fs::create_directory_symlink(real, link, ec);
+    if (!ec)
+        root = link;
+#endif
     const auto templates = ProjectTemplates();
     const auto blank     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Blank"; });
     CHECK(blank != templates.end());
@@ -3270,7 +3279,9 @@ TEST_CASE(Editor_ContentImportAndReferenceRepair)
     for (ModelHandle h : modelRefs)
         F().assets->Release(h);
     F().context->WaitIdle();
-    fs::remove_all(root, ec);
+    if (root != real)
+        fs::remove(root, ec); // the symlink
+    fs::remove_all(real, ec);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
 

@@ -186,7 +186,10 @@ and targeted tests. Still open:
    The first Windows GPU runs found two real Windows-only bugs, fixed: the current SDK's glslc
    compiles `discard` to OpDemoteToHelperInvocation (feature now enabled at device creation; every
    shader module failed validation), and the content import worker kept a 1 MB buffer on its stack
-   (Windows threads have 1 MB: every import crashed the editor). Test executables print the running
+   (Windows threads have 1 MB: every import crashed the editor). A third one also affected Linux:
+   content moves compared paths lexically while the AssetManager keeps weakly_canonical ones, so a
+   project opened through an 8.3 short name or a symlink lost its model references on a move
+   (`RelocateReference` canonicalizes now; the test opens its project through a symlink on Linux). Test executables print the running
    case and a symbolized stack on a Windows crash (`tests/CrashReport.cpp`).
 
 ## 6. Decision log (owner decisions)

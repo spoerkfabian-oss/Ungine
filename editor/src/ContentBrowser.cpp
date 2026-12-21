@@ -355,16 +355,21 @@ std::optional<fs::path> RelocateReference(const std::string& reference, const fs
     if (reference.empty())
         return std::nullopt;
     std::error_code ec;
-    fs::path path = PathFromUtf8(reference);
-    if (path.is_relative()) {
-        path = fs::absolute(path, ec);
+    // Compared like the AssetManager stores paths (weakly_canonical): a project opened through a
+    // short 8.3 name (Windows temp folders) or a symlink still matches the loaded models' files.
+    const auto canonical = [&ec](const fs::path& p) {
+        const fs::path absolutePath = fs::absolute(p, ec);
         if (ec)
-            return std::nullopt;
-    }
-    const fs::path absolute = fs::absolute(from, ec).lexically_normal();
-    if (ec)
+            return fs::path{};
+        const fs::path resolved = fs::weakly_canonical(absolutePath, ec);
+        return (ec ? absolutePath : resolved).lexically_normal();
+    };
+    fs::path path = canonical(PathFromUtf8(reference));
+    if (path.empty())
         return std::nullopt;
-    path = path.lexically_normal();
+    const fs::path absolute = canonical(from);
+    if (absolute.empty())
+        return std::nullopt;
 #ifdef _WIN32
     const bool samePath = Lower(PathToUtf8(path)) == Lower(PathToUtf8(absolute));
 #else
