@@ -170,9 +170,15 @@ and targeted tests. Still open:
    renames; safe cross-volume content moves (no test: needs a failing removal, impossible as root);
    streamed audio decoded on a streaming thread (`SoundStream`); CI runs once per PR push; release
    publishes with `gh` and only tags on main; doc drift (frame order, ResetHistory, geometry pool).
-   Not taken over from the WIP patches (refactors, owner decides): `GameSystems` shared by the three
-   apps, generated `engine_shared.h` constants, `AssetPaths`/`DocumentRewrite` path helpers,
-   `Frustum::Expanded`, decal textures on `AssetLeaseCache`, upload failure injection for tests.
+   WIP refactors taken over on the owner's request (PR #28): upload failure injection (found two
+   real bugs: tickets of a discarded batch read as ready; a failed batch waiting behind one in flight
+   was submitted), `Frustum::Expanded` for the CPU BVH query of displaced meshes, decal textures on
+   `AssetLeaseCache`, `AssetPaths` (one list of stored paths) with undoable content moves and
+   `DocumentRewrite` (open documents keep unsaved edits across a move; it replaced the 8192994
+   close/reopen design), `GameSystems` for the three apps, `engine_shared.h` constants. The Windows
+   CI job now also runs the GPU suite and smokes on Mesa lavapipe (mesa-dist-win + LunarG runtime
+   loader). Still without a failing test: cull `DispatchGrid` (static_asserts; > 4M draws needed),
+   restore after a half-failed cross-volume move (root ignores permissions), audio streaming (new API).
 
 ## 6. Decision log (owner decisions)
 

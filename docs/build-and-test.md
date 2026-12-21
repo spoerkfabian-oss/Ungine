@@ -99,8 +99,11 @@ frame (hold end positions for two frames). See [folders/tests.md](folders/tests.
   through their PR, so a push no longer runs every job twice): Linux GCC and Clang Debug with
   `-DENGINE_WARNINGS_AS_ERRORS=ON` + `EngineTests`; the GPU suite (lavapipe, Xvfb, synchronization
   validation, CTest without `EngineTests`) on GCC for PRs, main and manual runs; Windows VS 2022 Debug
-  with `/W4 /WX` + `EngineTests` (latest Vulkan SDK only for glslc; version from
-  `vulkan.lunarg.com/sdk/latest/windows.txt`, cached per version). FetchContent sources are cached in
+  with `/W4 /WX` + `EngineTests` (latest Vulkan SDK for glslc and the validation layer; version from
+  `vulkan.lunarg.com/sdk/latest/windows.txt`, cached per version), and for PRs, main and manual runs
+  the same GPU suite and smokes on Mesa's lavapipe (`pal1000/mesa-dist-win`, the loader from LunarG's
+  runtime components). The runner is elevated, so the loader ignores `VK_DRIVER_FILES`: driver and
+  layer are registered under `HKLM\SOFTWARE\Khronos\Vulkan`. FetchContent sources are cached in
   `.deps` (build folders removed before saving).
 - **`.github/workflows/release.yml`**: one-click releases — *Run workflow* on `main` with `version`
   (empty: `CMakeLists.txt`), `publish` (default on) and `prerelease` builds and tests both platforms,

@@ -170,9 +170,14 @@ jobs:
           $icd = Get-ChildItem mesa\x64 -Filter 'lvp_icd*.json' | Select-Object -First 1
           if (-not $icd) { throw 'lavapipe ICD manifest missing' }
           Get-Content $icd.FullName
-          "VK_DRIVER_FILES=$($icd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "VK_ICD_FILENAMES=$($icd.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "VK_ADD_LAYER_PATH=C:\VulkanSDK\Bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          # The runner runs elevated, and an elevated loader ignores VK_DRIVER_FILES / VK_ADD_LAYER_PATH:
+          # driver and validation layer are registered like an installer does.
+          $drivers = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          $layers  = 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers'
+          New-Item -Path $drivers -Force | Out-Null
+          New-Item -Path $layers -Force | Out-Null
+          New-ItemProperty -Path $drivers -Name $icd.FullName -PropertyType DWord -Value 0 -Force | Out-Null
+          New-ItemProperty -Path $layers -Name 'C:\VulkanSDK\Bin\VkLayer_khronos_validation.json' -PropertyType DWord -Value 0 -Force | Out-Null
           # The runner has no Vulkan loader and the SDK installer does not install one: take it from
           # LunarG's runtime components archive of the same SDK version.
           if (-not (Test-Path C:\Windows\System32\vulkan-1.dll)) {
@@ -202,7 +207,7 @@ jobs:
           (github.event_name == 'workflow_dispatch' && inputs.gpu)
         shell: pwsh
         env:
-          VK_LOADER_DEBUG: error,warn,driver
+          VK_LOADER_DEBUG: error,warn
         run: |
           $info = Get-ChildItem C:\VulkanSDK\Bin -Filter 'vulkaninfo*.exe' | Select-Object -First 1
           if ($info) { & $info.FullName --summary 2>&1 | Select-Object -First 80 } else { Write-Host 'vulkaninfo not installed' }
