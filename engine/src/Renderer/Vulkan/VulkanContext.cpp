@@ -90,6 +90,9 @@ void VulkanContext::SelectPhysicalDevice()
     f13.sType            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     f13.dynamicRendering = VK_TRUE; // no VkRenderPass/VkFramebuffer objects
     f13.synchronization2 = VK_TRUE; // vkCmdPipelineBarrier2, vkQueueSubmit2
+    // Newer glslang (Vulkan SDK 1.4.3xx) compiles `discard` for Vulkan 1.3 to
+    // OpDemoteToHelperInvocation; the feature is mandatory in 1.3 but must still be enabled.
+    f13.shaderDemoteToHelperInvocation = VK_TRUE;
 
     VkPhysicalDeviceVulkan12Features f12{};
     f12.sType                                        = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;

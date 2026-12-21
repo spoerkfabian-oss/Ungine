@@ -45,6 +45,7 @@ inline int RunAll(std::string_view filter = {})
         const bool ok = Failures() == before;
         failedCases += ok ? 0 : 1;
         std::printf("[%s] %s\n", ok ? " OK " : "FAIL", c.name);
+        std::fflush(stdout); // piped stdout is fully buffered (Windows): a crash would lose the log
     }
     std::printf("%d case(s) failed\n", failedCases);
     std::fflush(stdout); // sanitizers may _exit() before stdio is flushed
