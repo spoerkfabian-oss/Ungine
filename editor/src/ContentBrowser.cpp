@@ -1042,7 +1042,7 @@ void Editor::ImportContentFile(const fs::path& source)
                 result = "Cannot open import source or temporary file: " + PathToUtf8(copy.source.filename());
                 break;
             }
-            std::array<char, 1024 * 1024> buffer{};
+            std::vector<char> buffer(1024 * 1024); // heap: a worker thread has 1 MB of stack on Windows
             while (!stop.stop_requested()) {
                 input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
                 const std::streamsize count = input.gcount();
