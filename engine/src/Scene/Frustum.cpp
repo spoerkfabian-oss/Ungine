@@ -31,6 +31,15 @@ Frustum Frustum::FromViewProjection(const glm::mat4& vp, bool clipNear)
     return f;
 }
 
+Frustum Frustum::Expanded(float distance) const
+{
+    Frustum f = *this;
+    if (distance > 0.0f) // planes are not normalized: the offset scales with the normal's length
+        for (glm::vec4& p : f.m_Planes)
+            p.w += distance * glm::length(glm::vec3(p));
+    return f;
+}
+
 bool Frustum::Intersects(const Aabb& box) const
 {
     const glm::vec3 center  = (box.min + box.max) * 0.5f;

@@ -1,6 +1,8 @@
 #pragma once
 #include "Engine/Scene/Camera.h"
 
+#include "engine_shared.h" // shader constants (engine/shaders/include)
+
 #include <glm/glm.hpp>
 
 #include <array>
@@ -8,7 +10,7 @@
 
 namespace Engine {
 
-inline constexpr std::uint32_t kMaxCascades = 4; // mirrored in frame.glsl
+inline constexpr std::uint32_t kMaxCascades = ENGINE_MAX_CASCADES; // frame.glsl
 
 struct ShadowSettings {
     bool          enabled       = true;

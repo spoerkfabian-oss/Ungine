@@ -1,10 +1,14 @@
-# Build and test on every push and pull request. The GPU tests (lavapipe software Vulkan with the
-# Khronos validation + synchronization validation layers, under Xvfb) run for pull requests, on
-# main and on manual runs - they take ~30 minutes.
+# Build and test pull requests, pushes to main and manual runs. The GPU tests (lavapipe software
+# Vulkan with the Khronos validation + synchronization validation layers; under Xvfb on Linux, with
+# Mesa's Windows build on Windows) run for pull requests, on main and on manual runs - they take ~30
+# minutes. Pushes to other branches do not run CI: a branch with a pull request is tested through it
+# (a push used to start both a push and a pull_request run of every job), other branches can be
+# tested with "Run workflow".
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -82,7 +86,7 @@ jobs:
   windows:
     name: Windows MSVC
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
 
@@ -140,13 +144,83 @@ jobs:
         shell: pwsh
         run: | # forward slashes: the path ends up in generated CMake code
           $deps = ($env:GITHUB_WORKSPACE -replace '\\', '/') + '/.deps'
-          cmake -B build -G "Visual Studio 17 2022" -A x64 -DENGINE_GPU_TESTS=OFF -DENGINE_WARNINGS_AS_ERRORS=ON "-DFETCHCONTENT_BASE_DIR=$deps"
+          cmake -B build -G "Visual Studio 17 2022" -A x64 -DENGINE_GPU_TESTS=ON -DENGINE_WARNINGS_AS_ERRORS=ON "-DFETCHCONTENT_BASE_DIR=$deps"
 
       - name: Build
         run: cmake --build build --config Debug --parallel
 
       - name: CPU tests
         run: ctest --test-dir build -C Debug -R "^EngineTests$" --output-on-failure
+
+      # Software Vulkan for the GPU tests: Mesa's lavapipe from the mesa-dist-win builds, with the
+      # Vulkan SDK's loader and Khronos validation layer. Same gating as the Linux GPU tests.
+      - name: Install Mesa lavapipe
+        if: >-
+          github.event_name == 'pull_request' || github.ref == 'refs/heads/main' ||
+          (github.event_name == 'workflow_dispatch' && inputs.gpu)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo pal1000/mesa-dist-win --pattern '*release-msvc.7z' --dir mesa-dl
+          $archive = Get-ChildItem mesa-dl -Filter *.7z | Select-Object -First 1
+          if (-not $archive) { throw 'Mesa release archive not found' }
+          Write-Host "Mesa: $($archive.Name)"
+          7z x -y -omesa $archive.FullName | Out-Null
+          $icd = Get-ChildItem mesa\x64 -Filter 'lvp_icd*.json' | Select-Object -First 1
+          if (-not $icd) { throw 'lavapipe ICD manifest missing' }
+          Get-Content $icd.FullName
+          # The runner runs elevated, and an elevated loader ignores VK_DRIVER_FILES / VK_ADD_LAYER_PATH:
+          # driver and validation layer are registered like an installer does.
+          $drivers = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          $layers  = 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers'
+          New-Item -Path $drivers -Force | Out-Null
+          New-Item -Path $layers -Force | Out-Null
+          New-ItemProperty -Path $drivers -Name $icd.FullName -PropertyType DWord -Value 0 -Force | Out-Null
+          New-ItemProperty -Path $layers -Name 'C:\VulkanSDK\Bin\VkLayer_khronos_validation.json' -PropertyType DWord -Value 0 -Force | Out-Null
+          # The runner has no Vulkan loader and the SDK installer does not install one: take it from
+          # LunarG's runtime components archive of the same SDK version.
+          if (-not (Test-Path C:\Windows\System32\vulkan-1.dll)) {
+            $ProgressPreference = 'SilentlyContinue'
+            $v = '${{ steps.vulkan.outputs.version }}'
+            $urls = @("https://sdk.lunarg.com/sdk/download/$v/windows/VulkanRT-X64-$v-Components.zip",
+                      "https://sdk.lunarg.com/sdk/download/$v/windows/vulkan-runtime-components.zip")
+            $downloaded = $false
+            foreach ($url in $urls) {
+              try { Invoke-WebRequest -Uri $url -OutFile vulkan-rt.zip; $downloaded = $true; Write-Host "Downloaded $url"; break }
+              catch { Write-Host "Not available: $url" }
+            }
+            if (-not $downloaded) { throw "Vulkan runtime components $v not found" }
+            Expand-Archive vulkan-rt.zip -DestinationPath vulkan-rt
+            $loader = Get-ChildItem vulkan-rt -Recurse -Filter vulkan-1.dll | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+            if (-not $loader) { $loader = Get-ChildItem vulkan-rt -Recurse -Filter vulkan-1.dll | Select-Object -First 1 }
+            if (-not $loader) { throw 'vulkan-1.dll missing in the runtime components' }
+            Write-Host "Loader: $($loader.FullName)"
+            "$($loader.DirectoryName)" | Out-File -FilePath $env:GITHUB_PATH -Append
+          }
+          Get-ChildItem C:\VulkanSDK\Bin -Filter 'VkLayer_khronos_validation*' | ForEach-Object { Write-Host "Layer: $($_.Name)" }
+          Get-ChildItem mesa\x64 | ForEach-Object { Write-Host "Mesa file: $($_.Name)" }
+
+      - name: Vulkan diagnostics
+        if: >-
+          github.event_name == 'pull_request' || github.ref == 'refs/heads/main' ||
+          (github.event_name == 'workflow_dispatch' && inputs.gpu)
+        shell: pwsh
+        env:
+          VK_LOADER_DEBUG: error,warn
+        run: |
+          $info = Get-ChildItem C:\VulkanSDK\Bin -Filter 'vulkaninfo*.exe' | Select-Object -First 1
+          if ($info) { & $info.FullName --summary 2>&1 | Select-Object -First 80 } else { Write-Host 'vulkaninfo not installed' }
+          exit 0
+          Remove-Item -Recurse -Force mesa-dl
+
+      - name: GPU tests (lavapipe + validation)
+        if: >-
+          github.event_name == 'pull_request' || github.ref == 'refs/heads/main' ||
+          (github.event_name == 'workflow_dispatch' && inputs.gpu)
+        env:
+          VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+        run: ctest --test-dir build -C Debug -E "^EngineTests$" -j2 --output-on-failure --timeout 3000
 
       - name: Trim dependency cache
         shell: pwsh

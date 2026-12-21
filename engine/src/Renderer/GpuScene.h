@@ -7,6 +7,9 @@
 #include "Engine/Renderer/Vulkan/Buffer.h"
 #include "Engine/Renderer/Vulkan/Pipeline.h"
 
+#include "engine_shared.h" // constants shared with the shaders (engine/shaders/include)
+
+#include <algorithm>
 #include <glm/glm.hpp>
 
 #include <array>
@@ -44,9 +47,11 @@ struct GpuInstance {
     std::uint32_t pad2 = 0, pad3 = 0;
 };
 static_assert(sizeof(GpuInstance) == 256);
-inline constexpr std::uint32_t kInstanceMirrored = 1;
-inline constexpr std::uint32_t kInstanceSkinned = 2;
-inline constexpr std::uint32_t kInstanceSkinBoundsValid = 4;
+inline constexpr std::uint32_t kInstanceMirrored = ENGINE_INSTANCE_MIRRORED;
+inline constexpr std::uint32_t kInstanceSkinned = ENGINE_INSTANCE_SKINNED;
+inline constexpr std::uint32_t kInstanceSkinBoundsValid = ENGINE_INSTANCE_SKIN_BOUNDS_VALID;
+static_assert(kMaterialAlphaMask == ENGINE_MATERIAL_ALPHA_MASK && kMaterialDoubleSided == ENGINE_MATERIAL_DOUBLE_SIDED &&
+              kMaterialAlphaBlend == ENGINE_MATERIAL_ALPHA_BLEND, "Model.h material flags vs engine_shared.h");
 
 // Mirrors GpuDraw: one submesh of one instance, the unit of culling.
 struct GpuDraw {
@@ -73,18 +78,36 @@ struct GpuBatch {
 static_assert(sizeof(GpuBatch) == 32);
 
 inline constexpr std::uint32_t kCameraBuckets          = 4; // glTF materials (indirect)
-inline constexpr std::uint32_t kCameraBucketBlend      = 4; // alpha-blended: no indirect command, sorted CPU pass
+inline constexpr std::uint32_t kCameraBucketBlend      = ENGINE_CAMERA_BUCKET_BLEND; // alpha-blended: no indirect command, sorted CPU pass
 inline constexpr std::uint32_t kCustomCameraBucketBase = 5; // + 2 * material slot + mirrored
 inline constexpr std::uint32_t kShadowBuckets          = 2; // glTF materials; custom: + material slot
-inline constexpr std::uint32_t kBucketNone             = ~0u; // casts no shadow
+inline constexpr std::uint32_t kBucketNone             = ENGINE_BUCKET_NONE; // casts no shadow
+static_assert(kCameraBuckets == kCameraBucketBlend && kCustomCameraBucketBase == kCameraBucketBlend + 1);
 
-// Visible list entry (mirrors VISIBLE_* in scene_common.glsl): draw record (22 bits) | LOD << 22 |
-// cross-fade << 24 | fading in << 31.
-inline constexpr std::uint32_t kVisibleRecordMask = 0x003FFFFFu;
-inline constexpr std::uint32_t kVisibleLodShift   = 22;
-inline constexpr std::uint32_t kVisibleFadeShift  = 24;
-inline constexpr std::uint32_t kVisibleFadeIn     = 0x80000000u;
+// Visible list entry (engine_shared.h, VISIBLE_* in scene_common.glsl): draw record (22 bits) |
+// LOD << 22 | cross-fade << 24 | fading in << 31.
+inline constexpr std::uint32_t kVisibleRecordMask = ENGINE_VISIBLE_RECORD_MASK;
+inline constexpr std::uint32_t kVisibleLodShift   = ENGINE_VISIBLE_LOD_SHIFT;
+inline constexpr std::uint32_t kVisibleFadeShift  = ENGINE_VISIBLE_FADE_SHIFT;
+inline constexpr std::uint32_t kVisibleFadeIn     = ENGINE_VISIBLE_FADE_IN;
 inline constexpr std::uint32_t kMaxDrawRecords    = kVisibleRecordMask + 1;
+
+// Workgroup grid for a 1-D dispatch of `groups` groups: x stays within the guaranteed
+// maxComputeWorkGroupCount (65535), the rest goes to y. Shaders index with
+// (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x); groups past the end must exit early.
+struct DispatchSize {
+    std::uint32_t x = 1;
+    std::uint32_t y = 1;
+};
+[[nodiscard]] constexpr DispatchSize DispatchGrid(std::uint64_t groups)
+{
+    constexpr std::uint64_t kMaxGroups = 65535;
+    const std::uint64_t     x          = groups < 1 ? 1 : (groups < kMaxGroups ? groups : kMaxGroups);
+    const std::uint64_t     y          = (groups + x - 1) / x;
+    return {static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y < 1 ? 1 : y)};
+}
+static_assert(DispatchGrid(65536).x <= 65535 && std::uint64_t{DispatchGrid(65536).x} * DispatchGrid(65536).y >= 65536);
+static_assert(DispatchGrid(0).x == 1 && DispatchGrid(0).y == 1 && DispatchGrid(10).y == 1);
 
 struct LodChoice {
     std::uint32_t lod  = 0;
@@ -94,9 +117,11 @@ struct LodChoice {
 // Mirrors SelectLod in scene_common.glsl (the CPU path must pick the same geometry).
 [[nodiscard]] LodChoice SelectLod(const GpuSubmesh& submesh, const glm::mat4& model, const glm::vec4& lodCamera,
                                   std::uint32_t forced);
-// The same with other object-space bounds (skinned instances: the pose bounds).
+// The same with other object-space bounds (skinned instances: the pose bounds) and a world-space
+// growth (material Max Displacement, as gpu_cull.comp adds it to the extent).
 [[nodiscard]] LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const glm::vec3& boundsMax,
-                                  const glm::mat4& model, const glm::vec4& lodCamera, std::uint32_t forced);
+                                  const glm::mat4& model, const glm::vec4& lodCamera, std::uint32_t forced,
+                                  float displacement = 0.0f);
 
 // Persistent GPU copy of the scene's mesh instances for GPU-driven rendering (and the CPU path,
 // which draws the same records directly). Update() applies the spatial index's mesh changes on
@@ -149,6 +174,17 @@ public:
     [[nodiscard]] std::uint32_t BlendDraws() const { return m_BlendDraws; } // alpha-blended draw records
     [[nodiscard]] std::uint32_t LiveBatches() const { return static_cast<std::uint32_t>(m_BatchOf.size()); } // blocks
     [[nodiscard]] bool IsBlendDraw(std::uint32_t draw) const { return Batch(Draw(draw).batch).cameraBucket == kCameraBucketBlend; }
+    // World position offset of a draw's material (Max Displacement): culling grows the bounds by it.
+    [[nodiscard]] float DrawDisplacement(std::uint32_t draw) const { return Batch(Draw(draw).batch).displacement; }
+    [[nodiscard]] std::uint32_t DisplacedDraws() const { return m_DisplacedDraws; }
+    // Largest displacement of any batch (also free ones: conservative). O(batches).
+    [[nodiscard]] float MaxDisplacement() const
+    {
+        float pad = 0.0f;
+        for (const GpuBatch& b : m_Batches)
+            pad = std::max(pad, b.displacement);
+        return pad;
+    }
 
     // Custom materials and the bucket layout (valid after Upload): commands of a view are grouped
     // by bucket, bucket b at BucketOffset (its capacity = batches in it).
@@ -224,6 +260,7 @@ private:
     std::vector<GpuSubmesh>    m_DrawSubmeshes; // CPU path: geometry of each draw
     std::uint32_t              m_LiveDraws  = 0;
     std::uint32_t              m_BlendDraws = 0;
+    std::uint32_t              m_DisplacedDraws = 0; // draws whose material displaces vertices
     bool                       m_ReportedFull = false;
 
     struct ModelUse {

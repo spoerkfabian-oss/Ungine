@@ -24,6 +24,16 @@ inline int& Failures()
     return failures;
 }
 
+// The case RunAll is executing (nullptr outside one): named by the crash report.
+inline const char*& CurrentCase()
+{
+    static const char* current = nullptr;
+    return current;
+}
+
+// Windows: unhandled exceptions print the current case and a symbolized stack (CrashReport.cpp).
+void InstallCrashReport();
+
 struct Registrar {
     Registrar(const char* name, void (*fn)()) { Cases().push_back({name, fn}); }
 };
@@ -36,15 +46,18 @@ inline int RunAll(std::string_view filter = {})
         if (!filter.empty() && std::string_view{c.name}.find(filter) == std::string_view::npos)
             continue;
         const int before = Failures();
+        CurrentCase()    = c.name;
         try {
             c.fn();
         } catch (const std::exception& e) {
             std::fprintf(stderr, "  unexpected exception: %s\n", e.what());
             ++Failures();
         }
+        CurrentCase()   = nullptr;
         const bool ok = Failures() == before;
         failedCases += ok ? 0 : 1;
         std::printf("[%s] %s\n", ok ? " OK " : "FAIL", c.name);
+        std::fflush(stdout); // piped stdout is fully buffered (Windows): a crash would lose the log
     }
     std::printf("%d case(s) failed\n", failedCases);
     std::fflush(stdout); // sanitizers may _exit() before stdio is flushed

@@ -96,7 +96,9 @@ glm::uvec4 SampleRect(glm::vec4 rect, std::uint32_t size, bool full)
 } // namespace
 
 TerrainRenderer::TerrainRenderer(Renderer& renderer, AssetManager& assets, const Formats& formats)
-    : m_Renderer(renderer), m_Assets(assets), m_Formats(formats)
+    : m_Renderer(renderer), m_Assets(assets), m_Formats(formats),
+      m_LayerTextures([&assets](TextureHandle h) { assets.Release(h); }, kKeepUnusedFrames),
+      m_FoliageModels([&assets](ModelHandle h) { assets.Release(h); }, kKeepUnusedFrames)
 {
     // One patch: kTerrainPatchQuads^2 quads, vertices from gl_VertexIndex (no vertex buffer).
     std::vector<std::uint32_t> indices;
@@ -120,10 +122,8 @@ TerrainRenderer::~TerrainRenderer()
 {
     for (auto& instance : m_Instances)
         ReleaseTextures(*instance);
-    for (auto& [key, layer] : m_LayerTextures)
-        m_Assets.Release(layer.handle);
-    for (auto& [key, model] : m_FoliageModels)
-        m_Assets.Release(model.handle);
+    m_LayerTextures.Clear();
+    m_FoliageModels.Clear();
     for (Pipeline* p : {&m_Prepass, &m_PrepassPicking, &m_Lighting, &m_Shadow, &m_FoliagePrepass, &m_FoliagePrepassPicking,
                         &m_FoliageLighting, &m_FoliageShadow})
         if (*p)
@@ -271,10 +271,9 @@ void TerrainRenderer::CreateTextures(Instance& instance)
     instance.minMax.assign(static_cast<std::size_t>(instance.patches) * instance.patches, glm::vec2(0.0f));
 }
 
-void TerrainRenderer::Upload(VkCommandBuffer cmd, Texture& texture, std::uint32_t texelBytes, std::uint32_t width,
-                             const void* rows, std::uint32_t rowPitch, glm::uvec4 rect)
+void TerrainRenderer::Upload(VkCommandBuffer cmd, Texture& texture, std::uint32_t texelBytes, const void* rows,
+                             std::uint32_t rowPitch, glm::uvec4 rect)
 {
-    (void)width;
     const std::uint32_t w = rect.z - rect.x, h = rect.w - rect.y;
     if (w == 0 || h == 0)
         return;
@@ -285,8 +284,7 @@ void TerrainRenderer::Upload(VkCommandBuffer cmd, Texture& texture, std::uint32_
     auto*       dst = static_cast<std::uint8_t*>(staging.Mapped());
     const auto* src = static_cast<const std::uint8_t*>(rows);
     for (std::uint32_t y = 0; y < h; ++y)
-        std::memcpy(dst + static_cast<std::size_t>(y) * w * texelBytes,
-                    src + static_cast<std::size_t>(rect.y + y) * rowPitch + static_cast<std::size_t>(rect.x) * texelBytes,
+        std::memcpy(dst + static_cast<std::size_t>(y) * w * texelBytes, src + static_cast<std::size_t>(y) * rowPitch,
                     static_cast<std::size_t>(w) * texelBytes);
     staging.Flush(0, staging.Size());
 
@@ -392,12 +390,9 @@ std::uint32_t TerrainRenderer::LayerTextureEntry(const std::string& path, Textur
 {
     if (path.empty())
         return ~0u;
-    const std::string key = std::to_string(static_cast<int>(kind)) + '|' + path;
-    auto it = m_LayerTextures.find(key);
-    if (it == m_LayerTextures.end())
-        it = m_LayerTextures.emplace(key, LayerTexture{.handle = m_Assets.LoadTexture(PathFromUtf8(path), kind)}).first;
-    it->second.lastUsed = m_Frame;
-    return m_Assets.TableEntry(it->second.handle);
+    const std::string   key    = std::to_string(static_cast<int>(kind)) + '|' + path;
+    const TextureHandle handle = m_LayerTextures.Acquire(key, [&] { return m_Assets.LoadTexture(PathFromUtf8(path), kind); });
+    return m_Assets.TableEntry(handle);
 }
 
 void TerrainRenderer::Sync(VkCommandBuffer cmd, Instance& instance)
@@ -419,27 +414,32 @@ void TerrainRenderer::Sync(VkCommandBuffer cmd, Instance& instance)
     MarkFoliageDirty(instance, changes);
     if (changes.kinds & (TerrainChangeHeights | TerrainChangeSettings)) {
         const glm::uvec4 rect = SampleRect(changes.rect, data.resolution, changes.full);
-        Upload(cmd, instance.height, 2, data.resolution, data.heights.data(), data.resolution * 2, rect);
+        Upload(cmd, instance.height, 2, &data.heights[static_cast<std::size_t>(rect.y) * data.resolution + rect.x],
+               data.resolution * 2, rect);
         UpdateMinMax(instance, rect);
     }
     if (changes.kinds & (TerrainChangeHoles | TerrainChangeSettings))
         if (instance.holes.image) {
             const glm::uvec4 rect = SampleRect(changes.rect, data.resolution, changes.full);
-            Upload(cmd, instance.holes, 1, data.resolution, data.holes.data(), data.resolution, rect);
+            Upload(cmd, instance.holes, 1, &data.holes[static_cast<std::size_t>(rect.y) * data.resolution + rect.x],
+                   data.resolution, rect);
         }
     if (changes.kinds & (TerrainChangeSplat | TerrainChangeSettings)) {
-        // Interleaved 8 weights per texel -> two RGBA8 maps (only the rectangle is converted).
-        const std::uint32_t  n    = data.splatResolution;
-        const glm::uvec4     rect = SampleRect(changes.rect, n, changes.full);
-        std::vector<std::uint8_t> a(static_cast<std::size_t>(n) * n * 4), b(a.size());
+        // Interleaved 8 weights per texel -> two RGBA8 maps; only the changed rectangle is
+        // converted and uploaded (rectangle-sized buffers: a brush stroke on a large map stays cheap).
+        const std::uint32_t n    = data.splatResolution;
+        const glm::uvec4    rect = SampleRect(changes.rect, n, changes.full);
+        const std::uint32_t w    = rect.z - rect.x;
+        std::vector<std::uint8_t> a(static_cast<std::size_t>(w) * (rect.w - rect.y) * 4), b(a.size());
         for (std::uint32_t y = rect.y; y < rect.w; ++y)
             for (std::uint32_t x = rect.x; x < rect.z; ++x) {
                 const std::size_t i = static_cast<std::size_t>(y) * n + x;
-                std::memcpy(&a[i * 4], &data.splat[i * kMaxTerrainLayers], 4);
-                std::memcpy(&b[i * 4], &data.splat[i * kMaxTerrainLayers + 4], 4);
+                const std::size_t o = (static_cast<std::size_t>(y - rect.y) * w + (x - rect.x)) * 4;
+                std::memcpy(&a[o], &data.splat[i * kMaxTerrainLayers], 4);
+                std::memcpy(&b[o], &data.splat[i * kMaxTerrainLayers + 4], 4);
             }
-        Upload(cmd, instance.splat0, 4, n, a.data(), n * 4, rect);
-        Upload(cmd, instance.splat1, 4, n, b.data(), n * 4, rect);
+        Upload(cmd, instance.splat0, 4, a.data(), w * 4, rect);
+        Upload(cmd, instance.splat1, 4, b.data(), w * 4, rect);
     }
 }
 
@@ -554,24 +554,9 @@ void TerrainRenderer::Prepare(VkCommandBuffer cmd, Scene& scene, const glm::vec3
         std::memcpy(buffer.Mapped(), m_FoliageScratch.data(), bytes);
         buffer.Flush(0, bytes);
     }
-    // Foliage meshes no longer used.
-    for (auto it = m_FoliageModels.begin(); it != m_FoliageModels.end();) {
-        if (m_Frame - it->second.lastUsed > 300) {
-            m_Assets.Release(it->second.handle);
-            it = m_FoliageModels.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    // Layer textures unused for a while (layers removed / terrain gone).
-    for (auto it = m_LayerTextures.begin(); it != m_LayerTextures.end();) {
-        if (m_Frame - it->second.lastUsed > 300) {
-            m_Assets.Release(it->second.handle);
-            it = m_LayerTextures.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    // Foliage meshes and layer textures unused for a while (layers removed / terrain gone).
+    m_FoliageModels.Tick();
+    m_LayerTextures.Tick();
 }
 
 void TerrainRenderer::Draw(VkCommandBuffer cmd, VkDeviceAddress frameAddress, const Instance& instance, VkDeviceAddress nodes,
@@ -702,11 +687,7 @@ ModelHandle TerrainRenderer::FoliageMesh(const std::string& path)
 {
     if (path.empty())
         return {};
-    auto it = m_FoliageModels.find(path);
-    if (it == m_FoliageModels.end())
-        it = m_FoliageModels.emplace(path, FoliageModel{.handle = m_Assets.LoadModel(PathFromUtf8(path))}).first;
-    it->second.lastUsed = m_Frame;
-    return it->second.handle;
+    return m_FoliageModels.Acquire(path, [&] { return m_Assets.LoadModel(PathFromUtf8(path)); });
 }
 
 void TerrainRenderer::PrepareFoliage(Instance& instance, const glm::vec3& camera, const Frustum& cameraFrustum,

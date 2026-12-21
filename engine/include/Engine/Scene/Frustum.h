@@ -21,6 +21,10 @@ public:
     // light and a cascade (they are depth-clamped onto its near plane).
     [[nodiscard]] static Frustum FromViewProjection(const glm::mat4& viewProjection, bool clipNear = true);
 
+    // The planes moved outwards by `distance` (world units, >= 0): every point within `distance`
+    // of this frustum is inside the result.
+    [[nodiscard]] Frustum Expanded(float distance) const;
+
     // False only if the box is completely outside one plane (may keep some invisible boxes).
     [[nodiscard]] bool Intersects(const Aabb& box) const;
     // dot(xyz, p) + w >= 0 inside (not normalized). An unused near plane is (0, 0, 0, 1).

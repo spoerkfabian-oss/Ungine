@@ -11,6 +11,7 @@
 #include "Engine/Scene/Decals.h"
 #include "Engine/Core/Application.h"
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Core/GameSystems.h"
 #include "Engine/Core/GameOptions.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Assets/Packaging.h"
@@ -73,10 +74,20 @@ protected:
     {
         m_SceneRenderer = std::make_unique<SceneRenderer>(GetRenderer(), GetContext(), GetAssets());
         m_Text          = std::make_unique<TextOverlay>(GetRenderer());
-        m_Physics       = std::make_unique<PhysicsWorld>(GetJobs(), GetEvents(), &GetAssets());
-        m_Audio         = std::make_unique<AudioSystem>(GetAudio(), &GetAssets(), m_Physics.get());
-        m_Audio->Apply(m_Project.settings.audio);
-        m_Scripts       = std::make_unique<ScriptSystem>(GetEvents(), &GetInput(), m_Physics.get(), &GetAssets(), m_Audio.get());
+        m_Systems    = std::make_unique<GameSystems>(GameSystems::Desc{.jobs          = GetJobs(),
+                                                                       .events        = GetEvents(),
+                                                                       .assets        = GetAssets(),
+                                                                       .audio         = GetAudio(),
+                                                                       .input         = &GetInput(),
+                                                                       .sceneRenderer = m_SceneRenderer.get(),
+                                                                       .settings      = &m_Project.settings});
+        m_Physics    = &m_Systems->Physics();
+        m_Audio      = &m_Systems->Audio();
+        m_Scripts    = &m_Systems->Scripts();
+        m_Streamer   = &m_Systems->Streamer();
+        m_Particles  = &m_Systems->Particles();
+        m_Navigation = &m_Systems->Navigation();
+        m_Animation  = &m_Systems->Animation();
         m_Scripts->SetInputMap(m_Project.settings.input);
         m_Scripts->SetSaveDirectory(m_SaveDirectory);
         m_Scripts->SetSaveVersion(m_Project.settings.saveVersion);
@@ -84,19 +95,6 @@ protected:
         m_Scripts->SetGameOptions(&m_Options);
         m_Options.SetApply([this](const GameOptions& options) { ApplyOptions(options); });
         ApplyOptions(m_Options);
-        m_Streamer = std::make_unique<LevelStreamer>(GetJobs(), &GetAssets(), &GetEvents());
-        m_Streamer->SetUnloadHook([this](Scene& scene, std::span<const Entity> roots) { m_Scripts->EndPlayFor(scene, roots); });
-        m_Scripts->SetLevelStreamer(m_Streamer.get());
-        m_Particles = std::make_unique<ParticleWorld>(&GetJobs(), &GetAssets(), m_Physics.get());
-        m_Scripts->SetParticleWorld(m_Particles.get());
-        m_SceneRenderer->particles = m_Particles.get();
-        m_Navigation = std::make_unique<NavigationWorld>(&GetJobs(), &GetAssets(), m_Physics.get());
-        m_Navigation->SetSettings(m_Project.settings.navigation);
-        m_Scripts->SetNavigationWorld(m_Navigation.get());
-        m_Animation = std::make_unique<AnimationSystem>(&GetAssets(), m_Physics.get(), &GetEvents());
-        m_Animation->SetAudio(m_Audio.get());
-        m_Animation->SetParticles(m_Particles.get());
-        m_Scripts->SetAnimationSystem(m_Animation.get());
         m_Loader = std::make_unique<LevelLoader>(GetJobs(), &GetAssets());
         LoadLoadingScreen();
 
@@ -352,28 +350,24 @@ protected:
     void OnShutdown() override
     {
         m_Scripts->End(m_Scene);
+        m_Audio->End(m_Scene);
         const AudioSystemStats& audio = m_Audio->Stats();
         ENGINE_INFO("Audio: {} source(s), {} playing, {} voice(s) on '{}'", audio.sources, audio.playing,
                     m_Audio->Engine().Stats().voices,
                     GetAudio().HasDevice() ? GetAudio().DeviceName() : std::string("no device"));
-        m_Audio->End(m_Scene);
-        m_Audio.reset(); // releases its sounds
         const ParticleWorldStats& particles = m_Particles->Stats();
         ENGINE_INFO("Particles: {} effect(s), {} particle(s)", particles.instances, particles.particles);
-        m_SceneRenderer->particles = nullptr;
-        m_Scripts->SetParticleWorld(nullptr);
-        m_Particles.reset(); // releases its textures / meshes
         const AnimationStats& anim = m_Animation->Stats();
         ENGINE_INFO("Animation: {} graph instance(s), {} graph file(s)", anim.instances, anim.graphs);
-        m_Scripts->SetAnimationSystem(nullptr);
-        m_Animation.reset();
         const NavStats& nav = m_Navigation->Stats();
         ENGINE_INFO("Navigation: {} tile(s), {} polygon(s), {} agent(s)", nav.tiles, nav.polygons, nav.agents);
-        m_Scripts->SetNavigationWorld(nullptr);
-        m_Navigation.reset();
         m_Scene.Clear();
         m_Streamer->Reset();
         m_Loader->Cancel();
+        // Reverse construction order (animation before the audio and particles it uses).
+        m_Physics = nullptr, m_Audio = nullptr, m_Scripts = nullptr, m_Streamer = nullptr;
+        m_Particles = nullptr, m_Navigation = nullptr, m_Animation = nullptr;
+        m_Systems.reset();
         for (ModelHandle h : m_Models)
             GetAssets().Release(h);
         m_LoadingScene.Clear();
@@ -524,13 +518,14 @@ private:
     std::uint32_t                 m_AppliedWidth = 0, m_AppliedHeight = 0;
     static constexpr std::array<AudioBus, 3> kPausedBuses{AudioBus::World, AudioBus::Music, AudioBus::Ambient};
     bool                          m_Paused = false;
-    std::unique_ptr<PhysicsWorld>  m_Physics;
-    std::unique_ptr<AudioSystem>   m_Audio;
-    std::unique_ptr<ScriptSystem>  m_Scripts;
-    std::unique_ptr<LevelStreamer> m_Streamer;
-    std::unique_ptr<ParticleWorld> m_Particles;
-    std::unique_ptr<NavigationWorld> m_Navigation;
-    std::unique_ptr<AnimationSystem> m_Animation;
+    std::unique_ptr<GameSystems>   m_Systems; // owns the systems below (one wiring, reverse teardown)
+    PhysicsWorld*                  m_Physics    = nullptr;
+    AudioSystem*                   m_Audio      = nullptr;
+    ScriptSystem*                  m_Scripts    = nullptr;
+    LevelStreamer*                 m_Streamer   = nullptr;
+    ParticleWorld*                 m_Particles  = nullptr;
+    NavigationWorld*               m_Navigation = nullptr;
+    AnimationSystem*               m_Animation  = nullptr;
     std::unique_ptr<LevelLoader>   m_Loader;
     std::string                    m_LoadingName;
     Scene                          m_LoadingScene; // the project's loading screen (UI)

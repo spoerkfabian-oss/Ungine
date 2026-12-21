@@ -58,6 +58,8 @@ jobs:
       publish: ${{ steps.v.outputs.publish }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # tags must point at a commit on main
       - id: v
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -68,6 +70,9 @@ jobs:
           publish=false
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version="${GITHUB_REF_NAME#v}"; publish=true
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Tag $GITHUB_REF_NAME is not on main: releases are made from main"; exit 1
+            fi
           elif [[ "$EVENT" == workflow_dispatch && "$INPUT_PUBLISH" == true ]]; then
             version="${INPUT_VERSION:-$base}"; publish=true
             if [[ "$GITHUB_REF" != refs/heads/main ]]; then
@@ -278,15 +283,17 @@ jobs:
           Needs a Vulkan 1.3 driver. \`SHA256SUMS.txt\` lists the checksums.
           EOF
       # Creates the tag v<version> on the tested commit when it does not exist yet (one-click runs).
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ needs.version.outputs.version }}
-          target_commitish: ${{ github.sha }}
-          name: Ungine ${{ needs.version.outputs.version }}
-          body_path: notes.md
-          generate_release_notes: true
-          prerelease: ${{ inputs.prerelease || contains(needs.version.outputs.version, '-') }}
-          files: packages/*
+      # The GitHub CLI of the runner image: no third-party action runs with write access.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ inputs.prerelease || contains(needs.version.outputs.version, '-') }}
+        run: |
+          flags=()
+          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+          gh release create "v$VERSION" packages/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Ungine $VERSION" --notes-file notes.md --generate-notes "${flags[@]}"
       - name: Summary
         env:
           VERSION: ${{ needs.version.outputs.version }}

@@ -100,6 +100,10 @@ Generated/ignored: `build*/`, `.deps/` (FetchContent sources), `asset_cache/` (s
   EndFrame`. Frame time is clamped to 0.25 s.
 - While minimized (or started at 0×0) rendering waits, but uploads and asset loads continue
   (`Flush` + `AssetManager::Update`).
+- `GameSystems` (Core): physics, audio, visual scripts, level streaming, particles, navigation and
+  animation, created and wired to each other once for the editor, the player and the sandbox
+  (scripts reach every system, animation plays sounds and effects, the scene renderer draws the
+  particles); destroyed in reverse order after unwiring, physics last.
 
 ### Events
 
@@ -219,9 +223,18 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex 
   without a separate family it ends with a global memory barrier (avoids a sync-validation false
   positive). Batches start with a global barrier (memory reuse).
 - `IsReady(t)` = the acquire was recorded in a frame. `Flush()` blocks (startup/shutdown).
+- Failures: a failed staging allocation only gives its reservation back (the batch and the uploads
+  already recorded into it stay valid). A failure while recording a copy poisons the batch: it is
+  never submitted (also not while it waits to be discarded behind a batch in flight) and its ticket
+  never reads as ready (`IsReady` checks the discarded values), although later batches complete.
+  Tests inject failures with `InjectFailuresForTesting`.
   `ImmediateSubmit` blocks on the graphics queue.
 
 ### GPU data layouts (C++ ↔ GLSL)
+
+Constants both sides need (cluster grid, cull group size and view flags, visible-entry bits,
+instance and material flags, buckets, cascades, fog tile size) live once in
+`engine/shaders/include/engine_shared.h` (plain `#define`s, included by C++ and GLSL).
 
 | Struct | Size | Notes |
 |---|---|---|

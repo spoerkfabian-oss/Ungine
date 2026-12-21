@@ -170,6 +170,19 @@ TEST_CASE(Frustum_CullsOutsideKeepsInside)
     CHECK(!f.Intersects(Box({6.1f, 0.0f, -5.0f}, 0.5f)));    // just outside it (nearest corner x=5.6 > -z=5.5)
 }
 
+TEST_CASE(Frustum_ExpandedMovesPlanesByWorldDistance)
+{
+    const Frustum f = TestFrustum();
+    // Right plane x + z <= 0: the box's nearest corner (5.6, -5.5) is 0.1 / sqrt(2) ~ 0.0707 outside.
+    const Aabb side = Box({6.1f, 0.0f, -5.0f}, 0.5f);
+    CHECK(!f.Intersects(side) && !f.Expanded(0.06f).Intersects(side) && f.Expanded(0.08f).Intersects(side));
+    // Near plane z <= -0.1: the box behind the camera is 4.6 away (the plane is not normalized).
+    const Aabb behind = Box({0.0f, 0.0f, 5.0f}, 0.5f);
+    CHECK(!f.Expanded(4.5f).Intersects(behind) && f.Expanded(4.7f).Intersects(behind));
+    CHECK(!f.Expanded(0.0f).Intersects(side) && !f.Expanded(-1.0f).Intersects(side) &&
+          f.Expanded(-1.0f).Intersects(Box({0.0f, 0.0f, -5.0f}, 0.5f)));
+}
+
 TEST_CASE(Frustum_TransformAabb)
 {
     const Aabb unit = Box(glm::vec3(0.0f), 0.5f);
@@ -510,6 +523,7 @@ TEST_CASE(Gltf_BasicTemplateAnimatedBanner)
 
 int main(int argc, char** argv)
 {
+    Test::InstallCrashReport();
     return Test::RunAll(argc > 1 ? argv[1] : "");
 }
 

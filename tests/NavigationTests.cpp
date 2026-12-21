@@ -15,7 +15,11 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <random>
 
 using namespace Engine;
 namespace fs = std::filesystem;
@@ -512,4 +516,57 @@ TEST_CASE(Navigation_PhysicsTemplateWanderer)
     CHECK(scripts.Stats().errors == 0);
     CHECK(traveled > 5.0f);
     CHECK(maxSpeed > 0.5f); // Wander.ugraph drives the Fox's locomotion blend
+}
+
+// Navmesh bake files are untrusted input: truncated files at any length and garbage after the
+// header are rejected (or loaded) without reading past the data; a tile size near 2^32 is refused
+// with an overflow-safe bounds check.
+TEST_CASE(Navigation_TruncatedAndGarbageBakeFiles)
+{
+    Scene scene;
+    Ground(scene);
+    Box(scene, "Wall", {0.0f, 1.0f, 0.0f}, {0.25f, 1.0f, 6.0f});
+    NavigationWorld nav;
+    nav.Build(scene);
+    const fs::path dir  = NavTempDir("navigation_bad_bake");
+    const fs::path file = dir / "Level.unav";
+    std::string    error;
+    CHECK(nav.SaveBaked(file, &error));
+    std::vector<char> bytes;
+    {
+        std::ifstream in(file, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    CHECK(bytes.size() > 64);
+    const auto loads = [&](const std::vector<char>& data) {
+        { std::ofstream(file, std::ios::binary | std::ios::trunc).write(data.data(), static_cast<std::streamsize>(data.size())); }
+        NavigationWorld other;
+        std::string     why;
+        return other.LoadBaked(file, &why);
+    };
+    CHECK(loads(bytes));
+    for (std::size_t size = 0; size < bytes.size(); size += size < 96 ? 1 : 61)
+        CHECK(!loads(std::vector<char>(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size))));
+
+    std::vector<char> huge = bytes; // the first tile's size (after magic, version, hash, profiles, count)
+    const std::uint32_t tileSize = 0xFFFFFFF0u;
+    std::memcpy(huge.data() + 24, &tileSize, sizeof(tileSize));
+    CHECK(!loads(huge));
+
+    std::vector<char> badMagic = bytes; // the first tile's layer header (magic) is damaged
+    badMagic[28] = static_cast<char>(badMagic[28] ^ 0x5A);
+    CHECK(!loads(badMagic)); // rejected as a whole, not loaded with that tile missing
+
+    std::mt19937 rng(42);
+    for (int round = 0; round < 8; ++round) {
+        std::vector<char> garbage = bytes;
+        for (std::size_t i = 20; i < garbage.size(); ++i)
+            garbage[i] = static_cast<char>(rng());
+        (void)loads(garbage); // must not crash or read out of bounds
+        std::vector<char> tile = bytes; // a damaged tile header
+        tile[28 + rng() % 8] = static_cast<char>(rng());
+        (void)loads(tile);
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
 }

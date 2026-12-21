@@ -8,8 +8,8 @@
 namespace Engine {
 
 namespace {
-constexpr std::uint32_t kGroupSize     = 64; // gpu_cull.comp
-constexpr std::uint32_t kStatCount     = 10;
+constexpr std::uint32_t kGroupSize     = ENGINE_CULL_GROUP_SIZE; // engine_shared.h: gpu_cull.comp's local size
+constexpr std::uint32_t kStatCount     = ENGINE_CULL_STAT_COUNT;
 constexpr std::uint32_t kCommandStride = sizeof(VkDrawIndexedIndirectCommand);
 static_assert(kCommandStride == 20);
 
@@ -18,6 +18,8 @@ struct CullPush { // mirrors CullPush in gpu_cull.comp
     std::uint32_t   phase;
     std::uint32_t   firstView;
 };
+static_assert(sizeof(CullPush) == 16);
+static_assert(sizeof(GpuCullStats) == kStatCount * sizeof(std::uint32_t), "one counter per STAT_* (engine_shared.h)");
 
 struct HiZPush { // mirrors HiZPush in hiz.comp
     VkDeviceAddress src;
@@ -121,11 +123,12 @@ void GpuCulling::Dispatch(VkCommandBuffer cmd, std::uint32_t phase, std::uint32_
                           std::uint32_t threads)
 {
     const CullPush push{.data = m_CullData, .phase = phase, .firstView = firstView};
-    const std::uint32_t groups = (threads + kGroupSize - 1) / kGroupSize;
-    assert(groups <= 65535 && "More draw records than one dispatch covers");
+    // kMaxDrawRecords / kGroupSize = 65536 groups and the batch count is not capped: over x and y
+    // (x stays within the guaranteed 65535), the view in z.
+    const DispatchSize grid = DispatchGrid((std::uint64_t{threads} + kGroupSize - 1) / kGroupSize);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Cull.Handle());
     vkCmdPushConstants(cmd, m_Renderer.GetBindless().PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, std::max(groups, 1u), viewCount, 1);
+    vkCmdDispatch(cmd, grid.x, grid.y, viewCount);
 }
 
 void GpuCulling::CullEarly(VkCommandBuffer cmd, const GpuScene& scene, std::span<const GpuCullView> views,

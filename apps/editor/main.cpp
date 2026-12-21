@@ -9,6 +9,7 @@
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Core/Application.h"
+#include "Engine/Core/GameSystems.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Core/Window.h"
@@ -61,6 +62,9 @@ private:
 
 class EditorApp final : public Application {
 public:
+    // The project's start scene exists but did not open (smoke tests fail on it).
+    [[nodiscard]] bool StartSceneFailed() const { return m_StartSceneFailed; }
+
     EditorApp(const ApplicationDesc& desc, Project project, std::uint32_t exitAfterFrames)
         : Application(desc), m_Project(std::move(project)), m_ExitAfterFrames(exitAfterFrames)
     {
@@ -75,21 +79,13 @@ protected:
     void OnInit() override
     {
         m_SceneRenderer = std::make_unique<SceneRenderer>(GetRenderer(), GetContext(), GetAssets());
-        m_Physics       = std::make_unique<PhysicsWorld>(GetJobs(), GetEvents(), &GetAssets());
-        m_Audio         = std::make_unique<AudioSystem>(GetAudio(), &GetAssets(), m_Physics.get());
-        m_Audio->Apply(m_Project.settings.audio);
-        m_Scripts       = std::make_unique<ScriptSystem>(GetEvents(), &GetInput(), m_Physics.get(), &GetAssets(), m_Audio.get());
-        m_Streamer      = std::make_unique<LevelStreamer>(GetJobs(), &GetAssets(), &GetEvents());
-        m_Particles     = std::make_unique<ParticleWorld>(&GetJobs(), &GetAssets(), m_Physics.get());
-        m_Scripts->SetParticleWorld(m_Particles.get());
-        m_SceneRenderer->particles = m_Particles.get();
-        m_Navigation    = std::make_unique<NavigationWorld>(&GetJobs(), &GetAssets(), m_Physics.get());
-        m_Navigation->SetSettings(m_Project.settings.navigation);
-        m_Scripts->SetNavigationWorld(m_Navigation.get());
-        m_Animation     = std::make_unique<AnimationSystem>(&GetAssets(), m_Physics.get(), &GetEvents());
-        m_Animation->SetAudio(m_Audio.get());
-        m_Animation->SetParticles(m_Particles.get());
-        m_Scripts->SetAnimationSystem(m_Animation.get());
+        m_Systems       = std::make_unique<GameSystems>(GameSystems::Desc{.jobs          = GetJobs(),
+                                                                          .events        = GetEvents(),
+                                                                          .assets        = GetAssets(),
+                                                                          .audio         = GetAudio(),
+                                                                          .input         = &GetInput(),
+                                                                          .sceneRenderer = m_SceneRenderer.get(),
+                                                                          .settings      = &m_Project.settings});
         m_Editor        = std::make_unique<Editor>(EditorContext{.window        = GetWindow(),
                                                                  .renderer      = GetRenderer(),
                                                                  .scene         = m_Scene,
@@ -97,18 +93,18 @@ protected:
                                                                  .sceneRenderer = *m_SceneRenderer,
                                                                  .camera        = m_Camera,
                                                                  .modelRefs     = m_ModelRefs,
-                                                                 .physics       = m_Physics.get(),
-                                                                 .scripts       = m_Scripts.get(),
-                                                                 .audio         = m_Audio.get(),
+                                                                 .physics       = &m_Systems->Physics(),
+                                                                 .scripts       = &m_Systems->Scripts(),
+                                                                 .audio         = &m_Systems->Audio(),
                                                                  .project       = &m_Project,
-                                                                 .streaming     = m_Streamer.get(),
-                                                                 .particles     = m_Particles.get(),
-                                                                 .navigation    = m_Navigation.get(),
-                                                                 .animation     = m_Animation.get(),
+                                                                 .streaming     = &m_Systems->Streamer(),
+                                                                 .particles     = &m_Systems->Particles(),
+                                                                 .navigation    = &m_Systems->Navigation(),
+                                                                 .animation     = &m_Systems->Animation(),
                                                                  .layoutFile    = m_Project.SavedDirectory() / "EditorLayout.ini"});
         std::error_code ec;
         if (const fs::path start = m_Project.StartScene(); !start.empty() && fs::exists(start, ec))
-            m_Editor->OpenScene(start);
+            m_StartSceneFailed = !m_Editor->OpenScene(start); // logged; the editor starts with an empty scene
         else
             m_Editor->NewScene();
     }
@@ -139,16 +135,8 @@ protected:
     void OnShutdown() override
     {
         m_Editor.reset(); // stops playing, unloads streamed levels
-        m_Scripts->End(m_Scene);
-        m_Streamer.reset();
-        m_SceneRenderer->particles = nullptr;
-        m_Scripts->SetParticleWorld(nullptr);
-        m_Particles.reset(); // releases its textures / meshes
-        m_Scripts->SetNavigationWorld(nullptr);
-        m_Navigation.reset();
-        m_Scripts->SetAnimationSystem(nullptr);
-        m_Animation.reset();
-        m_Audio.reset(); // releases its sounds
+        m_Systems->Scripts().End(m_Scene);
+        m_Systems.reset(); // reverse construction order
         m_Scene.Clear();
         for (ModelHandle h : m_ModelRefs)
             if (GetAssets().State(h) != AssetState::Invalid)
@@ -160,19 +148,14 @@ private:
     Project                        m_Project;
     std::uint32_t                  m_ExitAfterFrames = 0;
     std::uint32_t                  m_Frames          = 0;
+    bool                           m_StartSceneFailed = false;
     double                         m_TitleTimer      = 1.0;
     Subscription                   m_CloseSub;
     Scene                          m_Scene;
     FlyCamera                      m_Camera;
     std::vector<ModelHandle>       m_ModelRefs;
     std::unique_ptr<SceneRenderer> m_SceneRenderer;
-    std::unique_ptr<PhysicsWorld>  m_Physics;
-    std::unique_ptr<AudioSystem>   m_Audio;
-    std::unique_ptr<ScriptSystem>  m_Scripts;
-    std::unique_ptr<LevelStreamer> m_Streamer;
-    std::unique_ptr<ParticleWorld> m_Particles;
-    std::unique_ptr<NavigationWorld> m_Navigation;
-    std::unique_ptr<AnimationSystem> m_Animation;
+    std::unique_ptr<GameSystems>   m_Systems;
     std::unique_ptr<Editor>        m_Editor; // references the members above: declared after them
 };
 
@@ -223,6 +206,10 @@ int main(int argc, char** argv)
         desc.assets.textures.cacheDirectory = project->SavedDirectory() / "Cache" / "Textures";
         EditorApp app(desc, std::move(*project), frames);
         app.Run();
+        if (frames > 0 && app.StartSceneFailed()) { // --frames (smoke tests): a broken start scene fails the run
+            Log::CloseFile();
+            return 1;
+        }
     } catch (const std::exception& e) {
         ENGINE_ERROR("Fatal: {}", e.what());
         Log::CloseFile();

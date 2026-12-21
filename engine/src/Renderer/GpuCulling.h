@@ -25,14 +25,14 @@ struct GpuCullView {
 };
 static_assert(sizeof(GpuCullView) == 192);
 
-inline constexpr std::uint32_t kCullViewShadow      = 1;
-inline constexpr std::uint32_t kCullViewCameraEarly = 2;
-inline constexpr std::uint32_t kCullViewCameraLate  = 4;
-inline constexpr std::uint32_t kCullViewOcclusion   = 8;
-inline constexpr std::uint32_t kCullViewSphere      = 16;
+inline constexpr std::uint32_t kCullViewShadow      = ENGINE_CULL_VIEW_SHADOW; // engine_shared.h
+inline constexpr std::uint32_t kCullViewCameraEarly = ENGINE_CULL_VIEW_CAMERA_EARLY;
+inline constexpr std::uint32_t kCullViewCameraLate  = ENGINE_CULL_VIEW_CAMERA_LATE;
+inline constexpr std::uint32_t kCullViewOcclusion   = ENGINE_CULL_VIEW_OCCLUSION;
+inline constexpr std::uint32_t kCullViewSphere      = ENGINE_CULL_VIEW_SPHERE;
 // Sun cascade culled after the Hi-Z: sphere = (light direction, extrusion length). Must follow the
 // camera late view directly (views 2, 3, ...).
-inline constexpr std::uint32_t kCullViewShadowOcclusion = 32;
+inline constexpr std::uint32_t kCullViewShadowOcclusion = ENGINE_CULL_VIEW_SHADOW_OCCLUSION;
 
 // View slots of a frame: camera early + late first, then the shadow views.
 inline constexpr std::uint32_t kCameraEarlyView = 0;

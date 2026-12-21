@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <system_error>
 
@@ -14,8 +15,9 @@ namespace fs = std::filesystem;
 namespace Engine {
 
 namespace {
-constexpr std::string_view kShaderCacheVersion = "umat-shaders-2";
+constexpr std::string_view kShaderCacheVersion = "umat-shaders-3"; // 3: cache files with a header
 constexpr int              kMaxChainDepth      = 16;
+constexpr std::uint32_t    kCacheMagic         = 0x56505355u; // "USPV"
 
 std::uint64_t Hash(std::string_view text, std::uint64_t hash)
 {
@@ -29,27 +31,52 @@ fs::path CacheFile(const fs::path& directory, std::uint64_t key, MaterialShader 
     return directory / name;
 }
 
-bool ReadSpirv(const fs::path& file, std::vector<std::uint32_t>& out)
+// Cache file: magic, word count, FNV-1a 64 of the words (16 bytes), then the SPIR-V words. A file
+// cut short or overwritten halfway (crash, full disk, another writer) fails the checks.
+struct CacheHeader {
+    std::uint32_t magic = kCacheMagic;
+    std::uint32_t words = 0;
+    std::uint64_t hash  = 0;
+};
+static_assert(sizeof(CacheHeader) == 16);
+} // namespace
+
+bool ReadSpirvCacheFile(const fs::path& file, std::vector<std::uint32_t>& out)
 {
+    out.clear();
     std::ifstream in(file, std::ios::binary | std::ios::ate);
     if (!in)
         return false;
     const std::streamsize size = in.tellg();
-    if (size <= 0 || size % 4 != 0)
+    CacheHeader           header;
+    if (size < static_cast<std::streamsize>(sizeof(header) + 4))
         return false;
-    out.resize(static_cast<std::size_t>(size) / 4);
     in.seekg(0);
-    in.read(reinterpret_cast<char*>(out.data()), size);
-    return static_cast<bool>(in) && out.front() == 0x07230203u; // SPIR-V magic
+    in.read(reinterpret_cast<char*>(&header), sizeof(header));
+    if (!in || header.magic != kCacheMagic || header.words == 0 ||
+        static_cast<std::uint64_t>(size) != sizeof(header) + std::uint64_t{header.words} * 4)
+        return false;
+    out.resize(header.words);
+    in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size() * 4));
+    if (!in || out.front() != 0x07230203u /* SPIR-V magic */ || Fnv1a64(std::as_bytes(std::span(out))) != header.hash) {
+        out.clear();
+        return false;
+    }
+    return true;
 }
 
-void WriteSpirv(const fs::path& file, const std::vector<std::uint32_t>& spirv)
+bool WriteSpirvCacheFile(const fs::path& file, const std::vector<std::uint32_t>& spirv)
 {
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
-    (void)WriteFileAtomic(file, std::as_bytes(std::span(spirv))); // a cache: a failed write recompiles later
+    const CacheHeader      header{.magic = kCacheMagic, .words = static_cast<std::uint32_t>(spirv.size()),
+                                  .hash  = Fnv1a64(std::as_bytes(std::span(spirv)))};
+    std::vector<std::byte> bytes(sizeof(header) + spirv.size() * 4);
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    std::memcpy(bytes.data() + sizeof(header), spirv.data(), spirv.size() * 4);
+    // Workers (and other processes) may write the same key at once: unique temporaries.
+    return WriteFileAtomicShared(file, bytes); // a cache: a failed write recompiles later
 }
-} // namespace
 
 std::uint32_t MaterialAsset::ParameterSlot(std::string_view name) const
 {
@@ -208,7 +235,7 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
     bool fromDisk = !input.shaderCacheDirectory.empty();
     for (const MaterialShader v : variants) {
         std::vector<std::uint32_t>& spirv = shaders->spirv[static_cast<std::size_t>(v)];
-        if (fromDisk && ReadSpirv(CacheFile(input.shaderCacheDirectory, key, v), spirv))
+        if (fromDisk && ReadSpirvCacheFile(CacheFile(input.shaderCacheDirectory, key, v), spirv))
             continue;
         fromDisk = false;
         ShaderCompileOptions options;
@@ -222,7 +249,7 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
         }
         spirv = std::move(result.spirv);
         if (!input.shaderCacheDirectory.empty())
-            WriteSpirv(CacheFile(input.shaderCacheDirectory, key, v), spirv);
+            (void)WriteSpirvCacheFile(CacheFile(input.shaderCacheDirectory, key, v), spirv);
     }
     material->shaderCacheHit = fromDisk;
     cache.Store(shaders);

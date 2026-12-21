@@ -1,13 +1,14 @@
 #ifndef ENGINE_LIGHTS_GLSL
 #define ENGINE_LIGHTS_GLSL
 // Requires: #extension GL_EXT_buffer_reference : require
-// Clustered punctual lights. Mirrors Engine::GpuLight and the cluster constants (SceneRenderer.cpp).
+// Clustered punctual lights. Mirrors Engine::GpuLight; the cluster constants come from engine_shared.h.
+#include "engine_shared.h"
 
-#define CLUSTER_X 16u
-#define CLUSTER_Y 9u
-#define CLUSTER_Z 24u
+#define CLUSTER_X ENGINE_CLUSTER_GRID_X
+#define CLUSTER_Y ENGINE_CLUSTER_GRID_Y
+#define CLUSTER_Z ENGINE_CLUSTER_GRID_Z
 #define CLUSTER_COUNT (CLUSTER_X * CLUSTER_Y * CLUSTER_Z)
-#define CLUSTER_MAX_LIGHTS 256u // per cluster; the list is truncated beyond
+#define CLUSTER_MAX_LIGHTS ENGINE_CLUSTER_MAX_LIGHTS // per cluster; the list is truncated beyond
 
 #define LIGHT_POINT 0u
 #define LIGHT_SPOT  1u
@@ -45,7 +46,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) buffer ClusterBuff
 };
 
 // Projected decals, clustered like the lights. Mirrors Engine::GpuDecal (SceneRenderer.h).
-#define CLUSTER_MAX_DECALS 32u // per cluster, in sort order; the list is truncated beyond
+#define CLUSTER_MAX_DECALS ENGINE_CLUSTER_MAX_DECALS // per cluster, in sort order; the list is truncated beyond
 #define DECAL_NO_TEXTURE   0xFFFFFFFFu
 
 struct GpuDecal {

@@ -9,11 +9,13 @@
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/Scene.h"
 #include "Engine/Scene/SceneSerializer.h"
+#include "../engine/src/Material/MaterialBuild.h" // engine-private: the SPIR-V cache files
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <thread>
 
 using namespace Engine;
 namespace fs = std::filesystem;
@@ -421,4 +423,54 @@ TEST_CASE(Material_OverridesFilesNodesAndTemplate)
             return p.name == "BaseColor" && p.value == glm::vec4(1.0f, 0.45f, 0.1f, 1.0f);
         }));
     }
+}
+
+// Shader cache files carry length and checksum: a file cut short (crash, full disk) or a plain
+// SPIR-V file of the old format is a cache miss, not SPIR-V for the pipeline. Writers on several
+// threads use their own temporaries, so readers only ever see whole files.
+TEST_CASE(Material_ShaderCacheFiles)
+{
+    const fs::path dir = fs::temp_directory_path() / "ungine_shader_cache_files";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    std::vector<std::uint32_t> spirv(300);
+    for (std::size_t i = 0; i < spirv.size(); ++i)
+        spirv[i] = static_cast<std::uint32_t>(i * 2654435761u);
+    spirv[0] = 0x07230203u;
+    const fs::path file = dir / "a.spv";
+    CHECK(WriteSpirvCacheFile(file, spirv));
+    std::vector<std::uint32_t> read;
+    CHECK(ReadSpirvCacheFile(file, read) && read == spirv);
+
+    const auto bytes = [&] {
+        std::ifstream in(file, std::ios::binary);
+        return std::vector<char>(std::istreambuf_iterator<char>(in), {});
+    }();
+    const auto write = [&](const std::vector<char>& b) {
+        std::ofstream(file, std::ios::binary | std::ios::trunc).write(b.data(), static_cast<std::streamsize>(b.size()));
+    };
+    write(std::vector<char>(bytes.begin(), bytes.end() - 64)); // truncated
+    CHECK(!ReadSpirvCacheFile(file, read) && read.empty());
+    std::vector<char> flipped = bytes; // a damaged word
+    flipped[flipped.size() / 2] ^= 0x10;
+    write(flipped);
+    CHECK(!ReadSpirvCacheFile(file, read));
+    write(std::vector<char>(reinterpret_cast<const char*>(spirv.data()), reinterpret_cast<const char*>(spirv.data() + 100)));
+    CHECK(!ReadSpirvCacheFile(file, read)); // headerless (old format, or cut SPIR-V)
+
+    std::vector<std::thread> writers;
+    for (int t = 0; t < 4; ++t)
+        writers.emplace_back([&] {
+            for (int i = 0; i < 25; ++i)
+                (void)WriteSpirvCacheFile(file, spirv);
+        });
+    for (std::thread& w : writers)
+        w.join();
+    CHECK(ReadSpirvCacheFile(file, read) && read == spirv);
+    std::size_t leftovers = 0;
+    for (const auto& entry : fs::directory_iterator(dir))
+        leftovers += entry.path().extension() == ".tmp" ? 1u : 0u;
+    CHECK(leftovers == 0);
+    fs::remove_all(dir, ec);
 }

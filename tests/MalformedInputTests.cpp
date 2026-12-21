@@ -315,3 +315,31 @@ TEST_CASE(Malformed_SceneFieldTypes)
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
+
+// A terrain header with a large resolution in a tiny file is rejected before the height, splat
+// and density maps are sized (that used to allocate ~100 MB for a few bytes).
+TEST_CASE(Malformed_TerrainPayloadSize)
+{
+    const fs::path    dir  = TempDir("bad_terrain_payload");
+    const std::string text = R"({"resolution": 4097, "splatResolution": 4096, "holes": true,
+                                 "foliage": [{"name": "Grass"}, {"name": "Flowers"}]})";
+    std::vector<char> bytes{'U', 'T', 'R', 'N'};
+    Put(bytes, std::uint32_t{1});
+    Put(bytes, static_cast<std::uint32_t>(text.size()));
+    bytes.insert(bytes.end(), text.begin(), text.end());
+    bytes.resize(bytes.size() + 64, '\0');
+    WriteFile(dir / "Big.uterrain", bytes);
+
+    std::string error;
+    bool        loaded = true;
+    AllocationProbe::Begin(kSmallLimit);
+    try {
+        loaded = LoadTerrain(dir / "Big.uterrain", &error).has_value();
+    } catch (const std::bad_alloc&) {
+    }
+    AllocationProbe::End();
+    CHECK(!AllocationProbe::Exceeded());
+    CHECK(!loaded && error.find("truncated") != std::string::npos);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}

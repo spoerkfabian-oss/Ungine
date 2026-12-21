@@ -89,14 +89,8 @@ Editor::Editor(const EditorContext& context)
         m_Graphs->SetSearchRoot(m_Ctx.project->ContentDirectory()); // Find in Blueprints
         PurgeTrash();
     }
-    if (m_Ctx.streaming) {
+    if (m_Ctx.streaming) // its wiring to the scripts belongs to the owner (GameSystems)
         m_Ctx.streaming->volumesEnabled = false; // edit mode: previews only
-        if (m_Ctx.scripts) {
-            ScriptSystem* scripts = m_Ctx.scripts;
-            m_Ctx.streaming->SetUnloadHook([scripts](Scene& scene, std::span<const Entity> roots) { scripts->EndPlayFor(scene, roots); });
-            scripts->SetLevelStreamer(m_Ctx.streaming);
-        }
-    }
 }
 
 void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
@@ -114,8 +108,14 @@ void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
 
 void Editor::SimulateKey(std::string_view key, bool down)
 {
+    if (key == "Ctrl") { // the modifier as the platform backend reports it
+        ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_LeftCtrl, down);
+        return;
+    }
     const ImGuiKey k = key == "Enter" ? ImGuiKey_Enter : key == "Escape" ? ImGuiKey_Escape : key == "Delete" ? ImGuiKey_Delete
                      : key == "Tab"   ? ImGuiKey_Tab
+                     : key.size() == 1 && key[0] >= 'A' && key[0] <= 'Z' ? static_cast<ImGuiKey>(ImGuiKey_A + (key[0] - 'A'))
                                       : ImGuiKey_None;
     if (k != ImGuiKey_None)
         ImGui::GetIO().AddKeyEvent(k, down);
@@ -159,12 +159,8 @@ Editor::~Editor()
         m_PackageWorker.join();
     }
     Stop(); // leaving the editor while playing returns to the edit scene
-    if (m_Ctx.streaming) { // previews belong to the editor
+    if (m_Ctx.streaming) // previews belong to the editor
         m_Ctx.streaming->UnloadAll(m_Ctx.scene);
-        m_Ctx.streaming->SetUnloadHook({});
-        if (m_Ctx.scripts)
-            m_Ctx.scripts->SetLevelStreamer(nullptr);
-    }
     ReleaseContentPreview();
     m_Ctx.camera.moveRequiresLook = false;
     m_Ctx.sceneRenderer.overlay   = {};
@@ -467,7 +463,7 @@ void Editor::DrawMenuBar()
             m_FileDialog->Open("Save scene", FileDialog::Mode::Save,
                                m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
                                {".scene.json", ".json"},
-                               m_ScenePath.empty() ? "untitled.scene.json" : m_ScenePath.filename().string());
+                               m_ScenePath.empty() ? "untitled.scene.json" : PathToUtf8(m_ScenePath.filename()));
         }
         if (ImGui::MenuItem("Save all"))
             SaveAll();
@@ -554,7 +550,7 @@ void Editor::DrawMenuBar()
             Stop();
         ImGui::Separator();
     }
-    const std::string scene = m_ScenePath.empty() ? "untitled" : m_ScenePath.filename().string();
+    const std::string scene = m_ScenePath.empty() ? "untitled" : PathToUtf8(m_ScenePath.filename());
     ImGui::TextDisabled("  %s%s  %s", scene.c_str(), HasUnsavedChanges() ? "*" : "", m_Status.c_str());
     ImGui::EndMainMenuBar();
 }
@@ -593,7 +589,7 @@ void Editor::DrawViewport()
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("UNGINE_CONTENT")) {
             const std::filesystem::path file = PathFromUtf8(static_cast<const char*>(payload->Data));
-            const std::string           ext  = file.extension().string();
+            const std::string           ext  = PathToUtf8(file.extension());
             if (ext == ".ugraph") {
                 if (Selected() != NullEntity)
                     AssignScript(Selected(), file);
@@ -1765,7 +1761,8 @@ void Editor::HandleHotkeys()
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantTextInput || m_Ctx.camera.IsCaptured() || ImGui::IsAnyItemActive() || m_FileDialog->IsOpen())
         return;
-    if (m_Graphs->Focused()) { // the graph editor has its own undo / copy / delete keys
+    // Document windows have their own undo / save (and copy / delete) keys: only Play stays global.
+    if (m_Graphs->Focused() || m_MaterialEditor->Focused() || m_ParticleEditor->Focused() || m_AnimGraphEditor->Focused()) {
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
             if (m_PlayState == PlayState::Edit)
                 Play();
@@ -1810,7 +1807,7 @@ void Editor::HandleHotkeys()
                 m_FileDialog->Open("Save scene", FileDialog::Mode::Save,
                                    m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
                                    {".scene.json", ".json"},
-                                   m_ScenePath.empty() ? "untitled.scene.json" : m_ScenePath.filename().string());
+                                   m_ScenePath.empty() ? "untitled.scene.json" : PathToUtf8(m_ScenePath.filename()));
             } else {
                 SaveScene(m_ScenePath);
             }

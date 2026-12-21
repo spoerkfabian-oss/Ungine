@@ -1,6 +1,7 @@
 #pragma once
 // Engine-private: entities <-> JSON, shared by scene files, snapshots and prefabs.
 #include "Engine/Assets/AssetHandle.h"
+#include "Engine/Assets/AssetPaths.h"
 #include "Engine/ECS/Entity.h"
 
 #include <nlohmann/json.hpp>
@@ -79,45 +80,20 @@ void CollectSubtree(const Registry& r, Entity root, std::vector<Entity>& out);
 // Absolute mode (file paths must be absolute or relative to the working directory).
 [[nodiscard]] json CanonicalModelRef(const json& model);
 
-// Rewrites the file paths of an entity JSON (or a merge patch of one) in place: mesh / model
-// instance files, script graph, audio sound.
+// Rewrites the file paths of an entity JSON (or a merge patch of one) in place: every path the
+// stored-path registry (AssetPaths.h) lists, model files included.
 template <class F>
 void TransformPaths(json& entity, F&& fn)
 {
-    const auto apply = [&](json* value) {
-        if (value && value->is_string() && !value->get_ref<const std::string&>().empty())
-            *value = fn(value->get<std::string>());
-    };
-    const auto at = [](json& j, std::initializer_list<const char*> keys) -> json* {
-        json* p = &j;
-        for (const char* k : keys) {
-            if (!p->is_object())
-                return nullptr;
-            const auto it = p->find(k);
-            if (it == p->end())
-                return nullptr;
-            p = &*it;
+    VisitEntityPaths(entity, [&](json& value, const StoredPathInfo& info) {
+        json* path = &value;
+        if (info.kind == StoredPathKind::Model) {
+            const auto file = value.find("file");
+            path            = file == value.end() ? nullptr : &*file;
         }
-        return p;
-    };
-    apply(at(entity, {"mesh", "model", "file"}));
-    apply(at(entity, {"modelInstance", "model", "file"}));
-    apply(at(entity, {"script", "graph"}));
-    apply(at(entity, {"audioSource", "sound"}));
-    apply(at(entity, {"particleSystem", "effect"}));
-    for (const char* key : {"albedo", "normal", "mask", "emissive"})
-        apply(at(entity, {"decal", key}));
-    apply(at(entity, {"animationController", "graph"}));
-    apply(at(entity, {"terrain", "data"}));
-    apply(at(entity, {"uiWidget", "image"}));
-    apply(at(entity, {"levelStreamingVolume", "level"}));
-    apply(at(entity, {"collider", "material"}));
-    if (json* materials = at(entity, {"collider", "meshMaterials"}); materials && materials->is_object())
-        for (auto& path : *materials)
-            apply(&path);
-    if (json* materials = at(entity, {"materialOverrides", "materials"}); materials && materials->is_array())
-        for (auto& path : *materials)
-            apply(&path);
+        if (path && path->is_string() && !path->get_ref<const std::string&>().empty())
+            *path = fn(path->get<std::string>());
+    });
 }
 
 // Rewrites entity references by UUID inside components (script entity variables, joints) in place.

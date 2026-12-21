@@ -617,10 +617,17 @@ struct ScriptSystem::Impl {
             const nlohmann::json& entry = j->at(key);
             if (!entry.is_object())
                 return std::nullopt; // damaged entry
-            const auto stored = PinTypeFromString(entry.value("type", std::string()));
+            const auto typeName = entry.find("type");
+            if (typeName == entry.end() || !typeName->is_string())
+                return std::nullopt; // damaged entry
+            const auto stored = PinTypeFromString(typeName->get<std::string>());
             if (!stored || !CanConvert(*stored, type))
                 return std::nullopt;
-            return ConvertFrom(SaveValueFromJson(entry.value("value", nlohmann::json()), *stored, m_Scene), *stored, type);
+            try {
+                return ConvertFrom(SaveValueFromJson(entry.value("value", nlohmann::json()), *stored, m_Scene), *stored, type);
+            } catch (const nlohmann::json::exception&) {
+                return std::nullopt; // a mistyped value: damaged entry
+            }
         }
         bool SaveWrite(const std::string& slot) override { return SlotOrError(slot) && m_Impl.WriteSlot(slot); }
         bool SaveRead(const std::string& slot) override { return ValidSlot(slot) && m_Impl.ReadSlot(slot, &m_Scene); }
@@ -909,7 +916,7 @@ struct ScriptSystem::Impl {
                         : !o->second.library.empty()
                             ? ScriptDiagnostic{o->second.use, "Library '" + o->second.library + "': " + d.message, d.error}
                         : !o->second.file.empty()
-                            ? ScriptDiagnostic{0, "Parent class '" + std::filesystem::path(o->second.file).filename().string() + "': " + d.message, d.error}
+                            ? ScriptDiagnostic{0, "Parent class '" + PathToUtf8(PathFromUtf8(o->second.file).filename()) + "': " + d.message, d.error}
                             : ScriptDiagnostic{o->second.node, d.message, d.error};
                     if (std::ranges::none_of(diagnostics, [&](const ScriptDiagnostic& x) {
                             return x.node == mapped.node && x.message == mapped.message;
@@ -932,7 +939,7 @@ struct ScriptSystem::Impl {
                 if (d.error)
                     ENGINE_ERROR("[Script] {}: {}{}", graphPath, d.node ? "node " + std::to_string(d.node) + ": " : "",
                                  d.message);
-            PrintMessage("Script '" + std::filesystem::path(graphPath).filename().string() + "' has errors (not run)",
+            PrintMessage("Script '" + PathToUtf8(PathFromUtf8(graphPath).filename()) + "' has errors (not run)",
                          5.0f, true);
         }
         programs[key] = program;
@@ -1685,7 +1692,7 @@ struct ScriptSystem::Impl {
         const CompiledNode& c    = inst.program->nodes[static_cast<std::size_t>(node)];
         const std::string&  file = inst.program->files[static_cast<std::size_t>(c.file)];
         debug[file].diagnostics.push_back({c.id, message, true});
-        PrintMessage(std::filesystem::path(file).filename().string() + ": " +
+        PrintMessage(PathToUtf8(PathFromUtf8(file).filename()) + ": " +
                          inst.program->nodes[static_cast<std::size_t>(node)].desc->title + ": " + message,
                      4.0f, true);
     }

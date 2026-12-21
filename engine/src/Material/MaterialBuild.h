@@ -39,6 +39,11 @@ struct MaterialBuildOutput {
     std::string                        error;
 };
 
+// SPIR-V files of the shader cache (header with length and checksum: truncated or mixed files
+// are rejected). Writing is safe from several threads / processes at once.
+[[nodiscard]] bool ReadSpirvCacheFile(const std::filesystem::path& file, std::vector<std::uint32_t>& out);
+bool               WriteSpirvCacheFile(const std::filesystem::path& file, const std::vector<std::uint32_t>& spirv);
+
 // Absolute + canonical (like the AssetManager's cache keys) and its generic UTF-8 key.
 [[nodiscard]] std::filesystem::path NormalizeMaterialPath(const std::filesystem::path& path);
 [[nodiscard]] std::string           MaterialPathKey(const std::filesystem::path& normalized);

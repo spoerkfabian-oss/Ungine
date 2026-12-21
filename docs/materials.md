@@ -53,7 +53,10 @@ offset, textures sampled at LOD 0) and `EvaluateMaterial` (pixel).
 - Worker (`src/Material/MaterialBuild`): resolve the instance chain (≤ 16, cycles detected, all files
   watched), generate code; key = code + defines + variants + source hash + version → memory cache
   (weak, shares shaders between instances) → disk cache `<texture cache>/../Shaders/<key>.<variant>.spv`
-  (or `AssetManagerDesc::shaderCacheDirectory`) → glslang.
+  (or `AssetManagerDesc::shaderCacheDirectory`) → glslang. Cache files start with a 16-byte header
+  (magic `USPV`, word count, FNV-1a 64 of the words); truncated or mixed files are rejected and
+  recompiled. Writers use unique temporaries (`WriteFileAtomicShared`), so workers and processes can
+  write the same key at once (version `umat-shaders-3`: older raw files are never read).
 - Main thread: acquire the slot textures (table entry as float bits in the block; empty = White or
   FlatNormal); Ready only when they are loaded (no flicker). Revision + `MaterialVersion()` (also on
   failure/release). Hot reload by mtime of the whole chain, `Reload`, `ProvideMaterial /

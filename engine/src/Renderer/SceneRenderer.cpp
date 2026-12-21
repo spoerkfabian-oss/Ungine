@@ -366,7 +366,8 @@ const char* ToString(Tonemapper t)
 }
 
 SceneRenderer::SceneRenderer(Renderer& renderer, const VulkanContext& ctx, AssetManager& assets)
-    : m_Renderer(renderer), m_Assets(assets), m_Environment(renderer)
+    : m_Renderer(renderer), m_Assets(assets), m_Environment(renderer),
+      m_DecalTextures([&assets](TextureHandle h) { assets.Release(h); }, 300) // decals culled for a moment keep theirs
 {
     CreatePipelines();
     m_ShaderGeneration = renderer.ShaderGeneration();
@@ -583,9 +584,7 @@ SceneRenderer::~SceneRenderer()
     m_Renderer.DeferRelease(std::move(m_DecalClusters));
     if (m_SsrPyramid)
         m_Renderer.DeferRelease(std::move(m_SsrPyramid));
-    for (auto& [key, entry] : m_DecalTextures)
-        m_Assets.Release(entry.handle);
-    m_DecalTextures.clear();
+    m_DecalTextures.Clear();
     for (auto& [key, set] : m_MaterialPipelines)
         for (Pipeline* p : {&set.prepass, &set.picking, &set.lit, &set.blend, &set.shadow, &set.localShadow})
             if (*p)
@@ -808,16 +807,40 @@ void SceneRenderer::GatherDraws(const Frustum& frustum, const glm::vec4& sphere,
         return glm::dot(closest - glm::vec3(sphere), closest - glm::vec3(sphere)) <= sphere.w * sphere.w;
     };
     std::vector<std::pair<float, std::uint32_t>> sorted; // transparent: (distance, entry)
+    // World position offset (material Max Displacement) moves vertices outside the imported bounds:
+    // such instances are tested with grown boxes, like the GPU cull does.
+    const bool anyDisplaced = m_GpuScene->DisplacedDraws() > 0;
+    const auto displacement = [&](const GpuInstance& inst) {
+        float pad = 0.0f;
+        if (anyDisplaced)
+            for (std::uint32_t d = inst.firstDraw; d < inst.firstDraw + inst.drawCount; ++d)
+                pad = std::max(pad, m_GpuScene->DrawDisplacement(d));
+        return pad;
+    };
+    const auto grow = [](Aabb box, float pad) {
+        box.min -= glm::vec3(pad);
+        box.max += glm::vec3(pad);
+        return box;
+    };
+    // The BVH is queried with a frustum widened by the largest displacement, so displaced meshes
+    // whose undisplaced bounds lie just outside are found; the others are then tested against the
+    // real frustum. A box grown by `pad` per axis reaches up to pad * |n|_1 <= pad * sqrt(3) * |n|
+    // past a plane, hence the factor.
+    const float maxPad = anyDisplaced ? m_GpuScene->MaxDisplacement() : 0.0f;
     const auto gather = [&](const SpatialIndex::MeshProxy& proxy, bool animated) {
-        if (!animated && range && !near(proxy.bounds))
-            return;
         const GpuInstance* inst = m_GpuScene->FindInstance(proxy.entity);
         if (!inst)
             return; // model released meanwhile
         if (((inst->flags & kInstanceSkinned) != 0) != animated)
             return;
+        const float pad = displacement(*inst);
+        if (!animated && pad == 0.0f && maxPad > 0.0f && !frustum.Intersects(proxy.bounds))
+            return; // found only through the widened query
+        if (!animated && range && !near(grow(proxy.bounds, pad)))
+            return;
         // Whole meshes were culled by the BVH; multi-part meshes (and light ranges) also per submesh.
-        const bool perSubmesh = inst->drawCount > 1 || range;
+        // Displaced meshes always: the BVH only tested them against the widened frustum.
+        const bool perSubmesh = inst->drawCount > 1 || range || pad > 0.0f;
         for (std::uint32_t d = inst->firstDraw; d < inst->firstDraw + inst->drawCount; ++d) {
             const GpuSubmesh& sm    = m_GpuScene->DrawSubmesh(d);
             const bool        blend = m_GpuScene->IsBlendDraw(d);
@@ -827,14 +850,15 @@ void SceneRenderer::GatherDraws(const Frustum& frustum, const glm::vec4& sphere,
             const Aabb localBounds = animated && skinBoundsValid
                                          ? Aabb{glm::vec3(inst->skinnedBoundsMin), glm::vec3(inst->skinnedBoundsMax)}
                                          : Aabb{sm.boundsMin, sm.boundsMax};
-            const Aabb box = TransformAabb(localBounds, inst->model);
+            const Aabb box = grow(TransformAabb(localBounds, inst->model), m_GpuScene->DrawDisplacement(d));
             if (((!animated && perSubmesh) || (animated && skinBoundsValid)) &&
                 (!frustum.Intersects(box) || (range && !near(box))))
                 continue;
             // Skinned meshes pick their LOD from the pose bounds (LOD 0 until those are known).
             const LodChoice lod = animated && !skinBoundsValid
                                       ? LodChoice{}
-                                      : SelectLod(sm, localBounds.min, localBounds.max, inst->model, m_LodCamera, m_LodForced);
+                                      : SelectLod(sm, localBounds.min, localBounds.max, inst->model, m_LodCamera, m_LodForced,
+                                                  m_GpuScene->DrawDisplacement(d));
             const std::uint32_t e = d | (lod.lod << kVisibleLodShift);
             if (mode == Gather::Transparent) {
                 sorted.emplace_back(glm::distance(glm::vec3(m_LodCamera), (box.min + box.max) * 0.5f), e); // xyz: camera
@@ -846,7 +870,8 @@ void SceneRenderer::GatherDraws(const Frustum& frustum, const glm::vec4& sphere,
             }
         }
     };
-    m_Spatial.QueryMeshes(frustum, [&](const SpatialIndex::MeshProxy& proxy) { gather(proxy, false); });
+    m_Spatial.QueryMeshes(maxPad > 0.0f ? frustum.Expanded(maxPad * 1.7320509f) : frustum,
+                          [&](const SpatialIndex::MeshProxy& proxy) { gather(proxy, false); });
     // Animated bounds can exceed the imported bind-pose bounds, so keep skinned instances out of
     // the static BVH/frustum/range tests until conservative pose bounds are available.
     for (const SpatialIndex::MeshProxy& proxy : m_Spatial.Meshes())
@@ -1935,25 +1960,9 @@ std::uint32_t SceneRenderer::DecalTexture(const std::string& path, TextureKind k
 {
     if (path.empty())
         return ~0u;
-    const std::string key = std::to_string(static_cast<int>(kind)) + '|' + path;
-    auto it = m_DecalTextures.find(key);
-    if (it == m_DecalTextures.end())
-        it = m_DecalTextures.emplace(key, DecalTextureEntry{.handle = m_Assets.LoadTexture(PathFromUtf8(path), kind)}).first;
-    it->second.lastUsed = m_FrameCounter;
-    return m_Assets.TableEntry(it->second.handle); // neutral default while loading, placeholder on failure
-}
-
-void SceneRenderer::ReleaseUnusedDecalTextures()
-{
-    constexpr std::uint64_t kKeepFrames = 300; // keep briefly unused ones (decals culled for a moment)
-    for (auto it = m_DecalTextures.begin(); it != m_DecalTextures.end();) {
-        if (m_FrameCounter - it->second.lastUsed > kKeepFrames) {
-            m_Assets.Release(it->second.handle); // the table entry is freed deferred
-            it = m_DecalTextures.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    const std::string   key    = std::to_string(static_cast<int>(kind)) + '|' + path;
+    const TextureHandle handle = m_DecalTextures.Acquire(key, [&] { return m_Assets.LoadTexture(PathFromUtf8(path), kind); });
+    return m_Assets.TableEntry(handle); // neutral default while loading, placeholder on failure
 }
 
 void SceneRenderer::CollectDecals(Scene& scene, const Frustum& frustum)
@@ -2009,7 +2018,7 @@ void SceneRenderer::CollectDecals(Scene& scene, const Frustum& frustum)
     for (const Candidate& c : candidates)
         m_Decals.push_back(c.gpu);
     m_Stats.decals = static_cast<std::uint32_t>(m_Decals.size());
-    ReleaseUnusedDecalTextures();
+    m_DecalTextures.Tick(); // releases textures of decals gone for a while (table entries are freed deferred)
 }
 
 void SceneRenderer::CullLights(VkCommandBuffer cmd, VkDeviceAddress frameAddress)

@@ -3,6 +3,7 @@
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Model.h"
 #include "Engine/Assets/Primitives.h"
+#include "Engine/Core/BinaryReader.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
@@ -1791,32 +1792,6 @@ void Put(std::vector<std::byte>& out, const T& value)
     out.insert(out.end(), bytes.begin(), bytes.end());
 }
 
-class Reader {
-public:
-    explicit Reader(std::span<const std::byte> data) : m_Data(data) {}
-    template <typename T>
-    bool Get(T& value)
-    {
-        if (m_Pos + sizeof(T) > m_Data.size())
-            return false;
-        std::memcpy(&value, m_Data.data() + m_Pos, sizeof(T));
-        m_Pos += sizeof(T);
-        return true;
-    }
-    bool Bytes(std::size_t size, const std::byte*& at)
-    {
-        if (m_Pos + size > m_Data.size())
-            return false;
-        at = m_Data.data() + m_Pos;
-        m_Pos += size;
-        return true;
-    }
-
-private:
-    std::span<const std::byte> m_Data;
-    std::size_t                m_Pos = 0;
-};
-
 void PutBox(std::vector<std::byte>& out, const Box& b)
 {
     Put(out, b.min);
@@ -1892,28 +1867,33 @@ bool NavigationWorld::LoadBaked(const fs::path& file, std::string* error)
     }
     if (!data)
         return fail("cannot read '" + PathToUtf8(file) + "'");
-    Reader        in(*data);
+    BinaryReader  in(*data); // bounds-safe: sizes are compared with the remaining bytes
     std::uint32_t magic = 0, version = 0, profileCount = 0;
     std::uint64_t hash = 0;
-    if (!in.Get(magic) || magic != kBakedMagic || !in.Get(version) || version != kBakedVersion || !in.Get(hash))
+    if (!in.Read(magic) || magic != kBakedMagic || !in.Read(version) || version != kBakedVersion || !in.Read(hash))
         return fail("'" + PathToUtf8(file) + "' is no navmesh file");
-    if (hash != I.settings.BuildHash() || !in.Get(profileCount) || profileCount != I.settings.profiles.size())
+    if (hash != I.settings.BuildHash() || !in.Read(profileCount) || profileCount != I.settings.profiles.size())
         return fail("'" + PathToUtf8(file) + "' was built with other navigation settings");
 
     struct TileData {
-        std::uint32_t   profile;
-        const std::byte* bytes;
-        std::uint32_t   size;
+        std::uint32_t              profile;
+        std::span<const std::byte> bytes;
     };
     std::vector<TileData> tiles;
     for (std::uint32_t p = 0; p < profileCount; ++p) {
         std::uint32_t count = 0;
-        if (!in.Get(count))
+        if (!in.Read(count))
             return fail("'" + PathToUtf8(file) + "' is truncated");
         for (std::uint32_t i = 0; i < count; ++i) {
-            TileData t{p, nullptr, 0};
-            if (!in.Get(t.size) || t.size < sizeof(dtTileCacheLayerHeader) || !in.Bytes(t.size, t.bytes))
+            TileData      t{p, {}};
+            std::uint32_t size = 0;
+            if (!in.Read(size) || size < sizeof(dtTileCacheLayerHeader) || size > 0x7FFFFFFFu || !in.Bytes(size, t.bytes))
                 return fail("'" + PathToUtf8(file) + "' is truncated");
+            // Only tiles Detour accepts (magic, version); a damaged file is rejected as a whole.
+            dtTileCacheLayerHeader header;
+            std::memcpy(&header, t.bytes.data(), sizeof(header));
+            if (header.magic != DT_TILECACHE_MAGIC || header.version != DT_TILECACHE_VERSION)
+                return fail("'" + PathToUtf8(file) + "' contains a damaged tile");
             tiles.push_back(t);
         }
     }
@@ -1924,11 +1904,11 @@ bool NavigationWorld::LoadBaked(const fs::path& file, std::string* error)
     std::array<std::vector<RecordData>, 3> records;
     for (auto& list : records) {
         std::uint32_t count = 0;
-        if (!in.Get(count))
+        if (!in.Read(count))
             return fail("'" + PathToUtf8(file) + "' is truncated");
         for (std::uint32_t i = 0; i < count; ++i) {
             RecordData r;
-            if (!in.Get(r.uuid) || !in.Get(r.signature) || !in.Get(r.bounds.min) || !in.Get(r.bounds.max))
+            if (!in.Read(r.uuid) || !in.Read(r.signature) || !in.Read(r.bounds.min) || !in.Read(r.bounds.max))
                 return fail("'" + PathToUtf8(file) + "' is truncated");
             list.push_back(r);
         }
@@ -1944,11 +1924,11 @@ bool NavigationWorld::LoadBaked(const fs::path& file, std::string* error)
         Impl::Profile* p = I.GetProfile(t.profile);
         if (!p)
             continue;
-        auto* copy = static_cast<unsigned char*>(dtAlloc(t.size, DT_ALLOC_PERM));
-        std::memcpy(copy, t.bytes, t.size);
+        auto* copy = static_cast<unsigned char*>(dtAlloc(t.bytes.size(), DT_ALLOC_PERM));
+        std::memcpy(copy, t.bytes.data(), t.bytes.size());
         const auto* header = reinterpret_cast<const dtTileCacheLayerHeader*>(copy);
         const TileKey key  = MakeKey(header->tx, header->ty);
-        if (dtStatusFailed(p->cache->addTile(copy, static_cast<int>(t.size), DT_COMPRESSEDTILE_FREE_DATA, nullptr))) {
+        if (dtStatusFailed(p->cache->addTile(copy, static_cast<int>(t.bytes.size()), DT_COMPRESSEDTILE_FREE_DATA, nullptr))) {
             dtFree(copy);
             continue;
         }

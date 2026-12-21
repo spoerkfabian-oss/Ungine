@@ -385,7 +385,7 @@ CookResult CookTexture(std::span<const std::byte> source, TextureKind kind, cons
                 std::filesystem::last_write_time(cacheFile, std::filesystem::file_time_type::clock::now(), ec);
                 return {std::move(image), true};
             } catch (const std::exception& e) {
-                ENGINE_WARN("Texture cache: ignoring '{}': {}", cacheFile.string(), e.what());
+                ENGINE_WARN("Texture cache: ignoring '{}': {}", PathToUtf8(cacheFile), e.what());
             }
         }
     }

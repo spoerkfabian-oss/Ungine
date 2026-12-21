@@ -92,7 +92,7 @@ LodChoice SelectLod(const GpuSubmesh& submesh, const glm::mat4& model, const glm
 }
 
 LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const glm::vec3& boundsMax, const glm::mat4& model,
-                    const glm::vec4& lodCamera, std::uint32_t forced)
+                    const glm::vec4& lodCamera, std::uint32_t forced, float displacement)
 {
     constexpr float kFadeBand = 0.2f; // LOD_FADE_BAND
     if (submesh.lodCount <= 1)
@@ -105,7 +105,8 @@ LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const
     const glm::vec3 e      = (boundsMax - boundsMin) * 0.5f;
     const glm::vec3 center = glm::vec3(model * glm::vec4(c, 1.0f));
     const glm::vec3 extent = glm::mat3(glm::abs(glm::vec3(model[0])), glm::abs(glm::vec3(model[1])),
-                                       glm::abs(glm::vec3(model[2]))) * e;
+                                       glm::abs(glm::vec3(model[2]))) * e +
+                             glm::vec3(displacement);
     const float scale    = std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
                                      glm::length(glm::vec3(model[2]))});
     const float distance = glm::length(glm::vec3(lodCamera) - center) - glm::length(extent);
@@ -506,6 +507,7 @@ void GpuScene::Upsert(const Scene& scene, const AssetManager& assets, Entity ent
             if (material)
                 WriteParams(scene, assets, entity, d, k, *material);
             m_BlendDraws += IsBlendDraw(d) ? 1u : 0u;
+            m_DisplacedDraws += DrawDisplacement(d) > 0.0f ? 1u : 0u;
             MarkDraw(d);
         }
     }
@@ -535,6 +537,7 @@ void GpuScene::ReleaseDraws(std::uint32_t instance)
     GpuInstance& data = m_InstanceData[instance];
     for (std::uint32_t d = data.firstDraw; d < data.firstDraw + data.drawCount; ++d) {
         m_BlendDraws -= IsBlendDraw(d) ? 1u : 0u;
+        m_DisplacedDraws -= DrawDisplacement(d) > 0.0f ? 1u : 0u;
         const std::uint32_t material = m_Batches[m_Draws[d].batch].material;
         ReleaseBatch(m_Draws[d].batch);
         if (material != 0)
@@ -773,11 +776,10 @@ void GpuScene::Scatter(VkCommandBuffer cmd, VkDeviceAddress dst, const void* dat
                            .strideWords = static_cast<std::uint32_t>(elementBytes / 4),
                            .useIndices  = indices.empty() ? 0u : 1u};
     const std::uint64_t threads = std::uint64_t{count} * push.strideWords;
-    const auto          groups  = static_cast<std::uint32_t>((threads + 63) / 64);
-    const std::uint32_t x       = std::min(groups, 65535u);
+    const DispatchSize  grid    = DispatchGrid((threads + ENGINE_SCATTER_GROUP_SIZE - 1) / ENGINE_SCATTER_GROUP_SIZE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Scatter.Handle());
     vkCmdPushConstants(cmd, m_Renderer.GetBindless().PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, x, (groups + x - 1) / x, 1);
+    vkCmdDispatch(cmd, grid.x, grid.y, 1);
 }
 
 void GpuScene::Upload(VkCommandBuffer cmd)

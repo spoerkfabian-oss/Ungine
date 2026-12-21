@@ -1,4 +1,5 @@
 #pragma once
+#include "Editor/DocumentRewrite.h"
 #include "Engine/Animation/AnimGraph.h"
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/ECS/Entity.h"
@@ -52,6 +53,11 @@ public:
     [[nodiscard]] bool IsOpen() const { return m_Open; }
     [[nodiscard]] const std::filesystem::path& File() const { return m_File; }
     [[nodiscard]] bool Dirty() const;
+    // Content browser move / rename: the window edits `file` from now on (the same file when only
+    // files it uses moved); every state goes through `rewrite`, so unsaved edits stay unsaved.
+    void Relocate(const std::filesystem::path& file, const DocumentRewrite& rewrite);
+    // The window has keyboard focus: Ctrl+Z / Y / S belong to it, not to the scene.
+    [[nodiscard]] bool Focused() const { return m_Focused; }
     bool Save(std::string* error = nullptr);
     void Revert();
 
@@ -99,6 +105,7 @@ private:
 
     Context                   m_Ctx;
     bool                      m_Open = false;
+    bool                        m_Focused = false;
     std::filesystem::path     m_File;
     AnimGraph                 m_Graph, m_Committed, m_Saved;
     std::optional<AnimGraph>  m_Applied;

@@ -1,6 +1,7 @@
 add_library(Engine STATIC
     src/Assets/Animation.cpp
     src/Assets/AssetManager.cpp
+    src/Assets/AssetPaths.cpp
     src/Assets/ContentCooker.cpp
     src/Assets/Packaging.cpp
     src/Audio/AudioEngine.cpp
@@ -15,6 +16,7 @@ add_library(Engine STATIC
     src/Core/Application.cpp
     src/Core/FileReloadCache.cpp
     src/Core/FileSystem.cpp
+    src/Core/GameSystems.cpp
     src/Core/GameOptions.cpp
     src/Core/Input.cpp
     src/Core/Platform.cpp
@@ -84,7 +86,8 @@ add_library(Engine STATIC
     src/Script/ScriptSystem.cpp
     src/ThirdParty/ThirdPartyImpl.cpp)
 
-target_include_directories(Engine PUBLIC include PRIVATE src)
+# shaders/include: engine_shared.h, the constants shared by C++ and GLSL.
+target_include_directories(Engine PUBLIC include shaders/include PRIVATE src)
 
 target_link_libraries(Engine
     PUBLIC  Vulkan::Headers volk vk-bootstrap::vk-bootstrap
@@ -120,6 +123,7 @@ set_target_properties(Engine PROPERTIES FOLDER "Engine")
 
 # Shared GLSL includes (bindless.glsl, ...) show up in the IDE
 set(ENGINE_SHADER_INCLUDES
+    shaders/include/engine_shared.h
     shaders/include/bindless.glsl
     shaders/include/decals.glsl
     shaders/include/depth_normal.glsl

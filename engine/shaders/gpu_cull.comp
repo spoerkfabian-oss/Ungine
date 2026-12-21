@@ -3,24 +3,24 @@
 #include "scene_common.glsl"
 
 // GPU-driven culling, one dispatch per phase (mirrors GpuCulling.cpp):
-//   phase 0 (early):    x = draw record, y = view. Frustum (+ light range) test; the camera's early
+//   phase 0 (early):    x (+ y) = draw record, z = view. Frustum (+ light range) test; the camera's early
 //                       view only takes draws that were visible after last frame's late pass.
-//   phase 1 (late):     x = draw record, camera late view only. Frustum + Hi-Z occlusion against the
+//   phase 1 (late):     x (+ y) = draw record, camera late view only. Frustum + Hi-Z occlusion against the
 //                       early pass's depth; emits draws that became visible, updates the visibility.
-//   phase 2 (commands): x = batch, y = view. One indexed indirect command per batch with visible
+//   phase 2 (commands): x (+ y) = batch, z = view. One indexed indirect command per batch with visible
 //                       draws (instanceCount = their number), appended to the view's bucket.
 // Visible draws are appended per batch: visible[listBase + batch.instanceBase + slot] = record | LOD << 30.
 // A submesh with LODs owns one batch per level (draw.batch + lod); every view picks the LOD from
 // the camera's distance, so shadows match the camera's geometry.
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x = ENGINE_CULL_GROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
 
-#define VIEW_SHADOW       1u // commands grouped by shadowBucket (else cameraBucket)
-#define VIEW_CAMERA_EARLY 2u
-#define VIEW_CAMERA_LATE  4u
-#define VIEW_OCCLUSION    8u // camera views: two-phase occlusion culling
-#define VIEW_SPHERE       16u // local light: also test the range sphere
-#define VIEW_SHADOW_OCCLUSION 32u // sun cascade culled in the late phase: casters whose shadow volume
-                                  // (box extruded along sphere.xyz by sphere.w) is behind the camera Hi-Z
+#define VIEW_SHADOW       ENGINE_CULL_VIEW_SHADOW // commands grouped by shadowBucket (else cameraBucket)
+#define VIEW_CAMERA_EARLY ENGINE_CULL_VIEW_CAMERA_EARLY
+#define VIEW_CAMERA_LATE  ENGINE_CULL_VIEW_CAMERA_LATE
+#define VIEW_OCCLUSION    ENGINE_CULL_VIEW_OCCLUSION // camera views: two-phase occlusion culling
+#define VIEW_SPHERE       ENGINE_CULL_VIEW_SPHERE // local light: also test the range sphere
+#define VIEW_SHADOW_OCCLUSION ENGINE_CULL_VIEW_SHADOW_OCCLUSION // sun cascade culled in the late phase: casters whose
+                                  // shadow volume (box extruded along sphere.xyz by sphere.w) is behind the camera Hi-Z
 
 #define STAT_TESTED    0u // camera: draw records tested
 #define STAT_FRUSTUM   1u // camera: outside the frustum
@@ -32,9 +32,9 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #define STAT_TRIANGLES 7u // camera triangles
 #define STAT_LOD       8u // camera: draws emitted with a LOD > 0
 #define STAT_SHADOW_OCCLUDED 9u // cascades: casters whose shadow nobody sees
-#define STAT_COUNT     10u
+#define STAT_COUNT     ENGINE_CULL_STAT_COUNT
 
-#define CAMERA_BUCKET_BLEND 4u // alpha-blended: no indirect command (sorted CPU pass)
+#define CAMERA_BUCKET_BLEND ENGINE_CAMERA_BUCKET_BLEND // alpha-blended: no indirect command (sorted CPU pass)
 
 struct CullView {
     mat4 viewProj;
@@ -206,8 +206,9 @@ void BuildCommand(uint batchIndex, uint viewIndex)
 
 void main()
 {
-    const uint index = gl_GlobalInvocationID.x;
-    const uint viewIndex = pc.firstView + gl_GlobalInvocationID.y;
+    // Records / batches over x and y (x <= 65535 groups, see DispatchGrid in GpuScene.h), the view in z.
+    const uint index = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
+    const uint viewIndex = pc.firstView + gl_WorkGroupID.z;
     if (pc.phase == 2u) { // uniform per dispatch: no shared memory below is touched
         BuildCommand(index, viewIndex);
         return;

@@ -12,6 +12,7 @@
 #include "Editor/ImGuiLayer.h"
 
 #include "Engine/Assets/AssetManager.h"
+#include "Engine/Assets/AssetPaths.h"
 #include "Engine/Assets/ContentCooker.h"
 #include "Engine/Assets/Texture.h"
 #include "Engine/Audio/AudioSystem.h"
@@ -160,115 +161,80 @@ struct StoredReferenceFile {
     bool installed = false;
 };
 
-// The collider with its physics material paths moved (nullopt: none of them pointed there).
-std::optional<Collider> RelocatedCollider(const Collider* collider, const fs::path& from, const fs::path& to, bool directory)
+std::string GenericUtf8(const fs::path& path)
 {
-    if (!collider)
-        return std::nullopt;
-    Collider moved = *collider;
-    bool     any   = false;
-    if (const auto path = RelocateReference(moved.material, from, to, directory)) {
-        moved.material = PathToUtf8(*path);
-        any            = true;
-    }
-    for (auto& [name, file] : moved.meshMaterials)
-        if (const auto path = RelocateReference(file, from, to, directory)) {
-            file = PathToUtf8(*path);
-            any  = true;
-        }
-    return any ? std::optional<Collider>(std::move(moved)) : std::nullopt;
+    const std::u8string generic = path.generic_u8string();
+    return {generic.begin(), generic.end()};
 }
 
-// Material overrides with their material paths moved (nullopt: none pointed there).
-std::optional<MaterialOverrides> RelocatedMaterials(const MaterialOverrides* overrides, const fs::path& from, const fs::path& to,
-                                                    bool directory)
+// Where `file` (a path after the move from -> to) was before it.
+fs::path LocationBeforeMove(const fs::path& file, const fs::path& from, const fs::path& to, bool directory)
 {
-    if (!overrides)
-        return std::nullopt;
-    MaterialOverrides moved = *overrides;
-    bool              any   = false;
-    for (std::string& file : moved.materials)
-        if (const auto path = RelocateReference(file, from, to, directory)) {
-            file = PathToUtf8(*path);
-            any  = true;
-        }
-    return any ? std::optional<MaterialOverrides>(std::move(moved)) : std::nullopt;
+    const fs::path normal = file.lexically_normal();
+    if (!directory)
+        return normal == to.lexically_normal() ? from.lexically_normal() : normal;
+    const fs::path relative = normal.lexically_relative(to.lexically_normal());
+    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
+        return normal;
+    return (from / relative).lexically_normal();
 }
 
-void RewriteStoredPaths(nlohmann::json& value, const fs::path& ownerDirectory,
-                        const fs::path& from, const fs::path& to, bool directory, std::size_t& count,
-                        const fs::path& oldOwnerDirectory = {}, bool pathValues = false, const fs::path& projectRoot = {})
+// The stored paths of one document (AssetPaths.h) after a move from -> to. ownerDirectory: the
+// folder the document is in now; oldOwnerDirectory: the one it was in before (the same unless it
+// moved along): its relative paths are rebased then, also those to files that stayed (D3).
+// Project-relative paths (blueprint classes, asset pins) are resolved against projectRoot.
+// Returns how many values changed.
+std::size_t RewriteDocumentPaths(StoredPathDocument type, nlohmann::json& document, const fs::path& ownerDirectory,
+                                 const fs::path& oldOwnerDirectory, const fs::path& from, const fs::path& to, bool directory,
+                                 const fs::path& projectRoot)
 {
-    if (value.is_object()) {
-        for (auto it = value.begin(); it != value.end(); ++it) {
-            // pathValues: every string of the object is a path (a collider's meshMaterials, a decal).
-            // Material graphs: a texture node's param is its file; instances: the parent.
-            const bool textureNode = it.key() == "param" && value.value("type", std::string{}) == "Texture.Sample";
-            // Blueprint class nodes (Is A / Cast To): the class graph, relative to the project root.
-            const bool classNode = it.key() == "param" && it.value().is_string() &&
-                                   (value.value("type", std::string{}) == "Class.IsA" ||
-                                    value.value("type", std::string{}) == "Class.CastTo");
-            if (classNode) {
-                std::error_code ec;
-                const fs::path  root      = projectRoot.empty() ? fs::current_path(ec) : projectRoot;
-                fs::path        reference = PathFromUtf8(it.value().get<std::string>());
-                if (reference.is_relative())
-                    reference = root / reference;
-                if (const auto relocated = RelocateReference(PathToUtf8(reference), from, to, directory)) {
-                    const fs::path rel = fs::path(*relocated).lexically_relative(root);
-                    it.value()         = PathToUtf8(rel.empty() ? fs::path(*relocated) : rel);
-                    ++count;
-                }
-                continue;
-            }
-            if (it.value().is_string() && (pathValues || it.key() == "graph" || it.key() == "sound" || it.key() == "image" ||
-                                          it.key() == "file" || it.key() == "uri" || it.key() == "level" ||
-                                          it.key() == "material" || it.key() == "effect" || it.key() == "texture" ||
-                                          it.key() == "mesh" || it.key() == "previewModel" || it.key() == "data" ||
-                                          it.key() == "parent" || textureNode)) {
-                const std::string source = it.value().get<std::string>();
-                if (it.key() == "uri" && source.find(':') != std::string::npos)
-                    continue;
-                std::string decodedSource = source;
-                if (it.key() == "uri") {
-                    const auto decoded = DecodeUriPath(source);
-                    if (!decoded)
-                        continue;
-                    decodedSource = *decoded;
-                }
-                fs::path reference = PathFromUtf8(decodedSource);
-                const bool wasRelative = reference.is_relative();
-                if (wasRelative)
-                    reference = (oldOwnerDirectory.empty() ? ownerDirectory : oldOwnerDirectory) / reference;
-                const auto relocated = RelocateReference(PathToUtf8(reference), from, to, directory);
-                if (relocated || !oldOwnerDirectory.empty()) {
-                    std::error_code ec;
-                    const fs::path finalTarget = relocated ? *relocated : reference;
-                    const fs::path replacement = wasRelative ?
-                        finalTarget.lexically_relative(ownerDirectory) : finalTarget;
-                    if (!replacement.empty() && !replacement.is_absolute())
-                        it.value() = it.key() == "uri" ? EncodeUriPath(replacement) : PathToUtf8(replacement);
-                    else
-                        it.value() = PathToUtf8(fs::absolute(finalTarget, ec).lexically_normal());
-                    ++count;
-                }
-            } else {
-                RewriteStoredPaths(it.value(), ownerDirectory, from, to, directory, count, oldOwnerDirectory,
-                                   it.key() == "meshMaterials" || it.key() == "decal" || it.key() == "materials", // their strings are all paths
-                                   projectRoot);
-            }
+    std::error_code ec;
+    const fs::path  owner      = fs::absolute(ownerDirectory, ec).lexically_normal();
+    const fs::path  oldOwner   = fs::absolute(oldOwnerDirectory, ec).lexically_normal();
+    const fs::path  project    = fs::absolute(projectRoot, ec).lexically_normal();
+    const bool      ownerMoved = owner != oldOwner;
+    std::size_t     count      = 0;
+    VisitDocumentPaths(type, document, [&](nlohmann::json& value, const StoredPathInfo& info) {
+        nlohmann::json* stored = &value;
+        if (info.kind == StoredPathKind::Model) { // a model reference: its "file"
+            const auto file = value.find("file");
+            if (file == value.end() || !file->is_string() || file->get_ref<const std::string&>().empty())
+                return;
+            stored = &*file;
         }
-    } else if (value.is_array()) {
-        for (nlohmann::json& child : value) {
-            if (pathValues && child.is_string()) { // a list of paths (material overrides)
-                nlohmann::json wrapper = {{"file", child}};
-                RewriteStoredPaths(wrapper, ownerDirectory, from, to, directory, count, oldOwnerDirectory, false, projectRoot);
-                child = wrapper["file"];
-                continue;
-            }
-            RewriteStoredPaths(child, ownerDirectory, from, to, directory, count, oldOwnerDirectory, false, projectRoot);
+        const std::string source  = stored->get<std::string>();
+        std::string       decoded = source;
+        if (info.kind == StoredPathKind::Uri) {
+            const auto uri = DecodeUriPath(source);
+            if (!uri)
+                return;
+            decoded = *uri;
         }
-    }
+        const bool projectBased = info.base == StoredPathBase::Project;
+        fs::path   reference    = PathFromUtf8(decoded);
+        const bool wasRelative  = reference.is_relative();
+        if (wasRelative)
+            reference = (projectBased ? project : oldOwner) / reference;
+        const auto relocated = RelocateReference(PathToUtf8(reference), from, to, directory);
+        if (!relocated && !(wasRelative && ownerMoved && !projectBased))
+            return;
+        const fs::path target = relocated ? *relocated : reference.lexically_normal();
+        std::string    replacement;
+        if (wasRelative) {
+            const fs::path relative = target.lexically_relative(projectBased ? project : owner);
+            if (!relative.empty() && !relative.is_absolute())
+                replacement = info.kind == StoredPathKind::Uri ? EncodeUriPath(relative) : GenericUtf8(relative);
+            else
+                replacement = PathToUtf8(fs::absolute(target, ec).lexically_normal()); // another drive
+        } else {
+            replacement = PathToUtf8(target);
+        }
+        if (replacement == source)
+            return;
+        *stored = replacement;
+        ++count;
+    });
+    return count;
 }
 
 bool RepairStoredReferences(const fs::path& contentRoot, const fs::path& from, const fs::path& to,
@@ -287,12 +253,8 @@ bool RepairStoredReferences(const fs::path& contentRoot, const fs::path& from, c
          !ec && it != end; it.increment(ec)) {
         if (!it->is_regular_file(ec))
             continue;
-        const std::string name = Lower(PathToUtf8(it->path().filename()));
-        const bool legacyScene = EndsWith(name, ".json") && Lower(PathToUtf8(it->path().parent_path().filename())) == "scenes";
-        if (!(EndsWith(name, ".scene.json") || EndsWith(name, ".uprefab") || EndsWith(name, ".ugraph") ||
-              EndsWith(name, ".gltf") || EndsWith(name, std::string(kSoundCueExtension)) ||
-              EndsWith(name, std::string(kParticleEffectExtension)) || EndsWith(name, ".uanim") || EndsWith(name, ".umat") ||
-              EndsWith(name, ".uminst") || legacyScene))
+        const StoredPathDocument type = StoredPathDocumentOf(it->path());
+        if (type == StoredPathDocument::None)
             continue;
 
         std::ifstream input(it->path(), std::ios::binary);
@@ -307,10 +269,11 @@ bool RepairStoredReferences(const fs::path& contentRoot, const fs::path& from, c
             error = "Skipped invalid JSON file while repairing references: " + PathToUtf8(it->path());
             continue;
         }
-        std::size_t fileChanges = 0;
-        const fs::path oldOwner = !directory && it->path() == to ? from.parent_path() : fs::path{};
-        RewriteStoredPaths(document, it->path().parent_path(), from, to, directory, fileChanges, oldOwner, false,
-                           contentRoot.parent_path()); // class paths in blueprints are relative to the project
+        // Files that moved along (the file itself, or one below a moved folder) rebase their own
+        // relative paths from where they were.
+        const fs::path    oldOwner    = LocationBeforeMove(it->path(), from, to, directory).parent_path();
+        const std::size_t fileChanges = RewriteDocumentPaths(type, document, it->path().parent_path(), oldOwner, from, to, directory,
+                                                             contentRoot.parent_path()); // class paths in blueprints are relative to the project
         if (fileChanges == 0)
             continue;
 
@@ -392,16 +355,21 @@ std::optional<fs::path> RelocateReference(const std::string& reference, const fs
     if (reference.empty())
         return std::nullopt;
     std::error_code ec;
-    fs::path path = PathFromUtf8(reference);
-    if (path.is_relative()) {
-        path = fs::absolute(path, ec);
+    // Compared like the AssetManager stores paths (weakly_canonical): a project opened through a
+    // short 8.3 name (Windows temp folders) or a symlink still matches the loaded models' files.
+    const auto canonical = [&ec](const fs::path& p) {
+        const fs::path absolutePath = fs::absolute(p, ec);
         if (ec)
-            return std::nullopt;
-    }
-    const fs::path absolute = fs::absolute(from, ec).lexically_normal();
-    if (ec)
+            return fs::path{};
+        const fs::path resolved = fs::weakly_canonical(absolutePath, ec);
+        return (ec ? absolutePath : resolved).lexically_normal();
+    };
+    fs::path path = canonical(PathFromUtf8(reference));
+    if (path.empty())
         return std::nullopt;
-    path = path.lexically_normal();
+    const fs::path absolute = canonical(from);
+    if (absolute.empty())
+        return std::nullopt;
 #ifdef _WIN32
     const bool samePath = Lower(PathToUtf8(path)) == Lower(PathToUtf8(absolute));
 #else
@@ -430,15 +398,28 @@ struct TrashMove {
     fs::path from, to; // content file, its place in Saved/Trash
 };
 
-// Rename, or copy + remove when source and target are on different volumes.
-bool MovePath(const fs::path& from, const fs::path& to, std::error_code& ec)
+} // namespace
+
+// Rename; only when source and target are on different volumes copy + remove. Any other rename
+// error leaves both untouched. A remove that fails half way puts the removed part back from the
+// complete copy (then drops the copy); ec reports the failure either way.
+bool MoveContentPath(const fs::path& from, const fs::path& to, std::error_code& ec)
 {
+    // Never onto an existing item: a rename could replace it, and the copy fallback below would
+    // merge into it and then remove it on failure.
+    if (fs::exists(to, ec) || ec) {
+        if (!ec)
+            ec = std::make_error_code(std::errc::file_exists);
+        return false;
+    }
     fs::create_directories(to.parent_path(), ec);
     if (ec)
         return false;
     fs::rename(from, to, ec);
     if (!ec)
         return true;
+    if (ec != std::errc::cross_device_link)
+        return false;
     ec.clear();
     fs::copy(from, to, fs::copy_options::recursive, ec);
     if (ec) {
@@ -447,10 +428,20 @@ bool MovePath(const fs::path& from, const fs::path& to, std::error_code& ec)
         return false;
     }
     fs::remove_all(from, ec);
-    return !ec;
+    if (!ec)
+        return true;
+    const std::error_code removeError = ec;
+    std::error_code       restoreError;
+    fs::copy(to, from, fs::copy_options::recursive | fs::copy_options::skip_existing, restoreError);
+    if (!restoreError)
+        fs::remove_all(to, restoreError);
+    if (restoreError)
+        ENGINE_ERROR("Moving '{}' failed half way ({}); the complete copy is kept at '{}'", PathToUtf8(from), removeError.message(),
+                     PathToUtf8(to));
+    ec = removeError;
+    return false;
 }
 
-} // namespace
 
 fs::path Editor::ContentRoot() const
 {
@@ -1056,7 +1047,7 @@ void Editor::ImportContentFile(const fs::path& source)
                 result = "Cannot open import source or temporary file: " + PathToUtf8(copy.source.filename());
                 break;
             }
-            std::array<char, 1024 * 1024> buffer{};
+            std::vector<char> buffer(1024 * 1024); // heap: a worker thread has 1 MB of stack on Windows
             while (!stop.stop_requested()) {
                 input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
                 const std::streamsize count = input.gcount();
@@ -1151,16 +1142,75 @@ void Editor::UpdateContentImport()
     }
 }
 
+bool Editor::RenameContent(const fs::path& item, const std::string& newName)
+{
+    // A plain name: separators, "." / ".." and drive / stream colons would move the item elsewhere.
+    if (newName.empty() || newName == "." || newName == ".." || newName.find_first_of("/\\:") != std::string::npos ||
+        std::ranges::any_of(newName, [](unsigned char c) { return c < 0x20; })) {
+        m_Status = "'" + newName + "' is not a valid name (no separators, '.' or '..')";
+        return false;
+    }
+    return RelocateContentAsset(item, item.parent_path() / PathFromUtf8(newName));
+}
+
 bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target)
 {
+    bool sceneChanged = false;
+    if (!PerformRelocation(source, target, sceneChanged))
+        return false;
+    const std::string status = m_Status;
+    const fs::path    from = source.lexically_normal(), to = target.lexically_normal();
+    const bool        rename = from.parent_path() == to.parent_path();
+    EditCommand       command;
+    command.label       = (rename ? "Rename " : "Move ") + PathToUtf8(from.filename());
+    command.sceneChange = sceneChanged;
+    command.undo        = [this, from, to] {
+        bool changed = false;
+        if (!PerformRelocation(to, from, changed))
+            m_Status = "Cannot move " + PathToUtf8(to.filename()) + " back: " + m_Status;
+    };
+    command.redo = [this, from, to] {
+        bool changed = false;
+        if (!PerformRelocation(from, to, changed))
+            m_Status = "Cannot move " + PathToUtf8(from.filename()) + " again: " + m_Status;
+    };
+    PushCommand(std::move(command));
+    m_Status = status;
+    return true;
+}
+
+bool Editor::PerformRelocation(const fs::path& sourcePath, const fs::path& targetPath, bool& sceneChanged)
+{
+    sceneChanged = false;
     // Play-mode scene edits are dropped by Stop: the restored scene would keep the old paths.
     if (m_PlayState != PlayState::Edit) {
         m_Status = "Stop playing to move or rename content";
         return false;
     }
     std::error_code ec;
-    if (!fs::exists(source, ec) || ec || fs::exists(target, ec)) {
-        m_Status = ec ? "Cannot inspect relocation paths: " + ec.message() : "Relocation target already exists or source is missing";
+    const fs::path  root   = fs::absolute(ContentRoot(), ec).lexically_normal();
+    const fs::path  source = fs::absolute(sourcePath, ec).lexically_normal();
+    const fs::path  target = fs::absolute(targetPath, ec).lexically_normal();
+    if (!InsideOrSame(source, root) || source == root || !InsideOrSame(target, root) || target == root) {
+        m_Status = "Only content below " + PathToUtf8(root.filename()) + " can be moved, and only inside it";
+        return false;
+    }
+    if (InsideOrSame(target, source)) {
+        m_Status = "A folder cannot be moved into itself";
+        return false;
+    }
+    if (!fs::exists(source, ec) || ec) {
+        m_Status = ec ? "Cannot inspect relocation paths: " + ec.message() : "The item to move is missing";
+        return false;
+    }
+    // Case-only rename (Name.png -> name.png) on a case-insensitive file system: the target "exists"
+    // as the source itself.
+    const bool caseOnly = source.parent_path() == target.parent_path() && source.filename() != target.filename() &&
+                          Lower(PathToUtf8(source.filename())) == Lower(PathToUtf8(target.filename()));
+    std::error_code sameError;
+    const bool      targetExists = fs::exists(target, ec);
+    if (ec || (targetExists && !(caseOnly && fs::equivalent(source, target, sameError)))) {
+        m_Status = ec ? "Cannot inspect relocation paths: " + ec.message() : "'" + PathToUtf8(target.filename()) + "' already exists";
         return false;
     }
     const bool wasDirectory = fs::is_directory(source, ec);
@@ -1168,7 +1218,19 @@ bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target
         m_Status = "Cannot inspect source: " + ec.message();
         return false;
     }
-    fs::rename(source, target, ec);
+    if (targetExists) { // through a temporary name, so the file system sees two different names
+        const fs::path temporary = UniquePath(source.parent_path(), PathToUtf8(source.filename()) + ".renaming", "");
+        fs::rename(source, temporary, ec);
+        if (!ec) {
+            fs::rename(temporary, target, ec);
+            if (ec) {
+                std::error_code back;
+                fs::rename(temporary, source, back);
+            }
+        }
+    } else {
+        (void)MoveContentPath(source, target, ec); // also across volumes (a mounted folder in Content)
+    }
     if (ec) {
         m_Status = "Relocation failed: " + ec.message();
         return false;
@@ -1176,11 +1238,14 @@ bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target
 
     std::size_t storedReferences = 0;
     std::string referenceError;
-    const bool repairedStored = RepairStoredReferences(ContentRoot(), source, target, wasDirectory,
+    const bool repairedStored = RepairStoredReferences(root, source, target, wasDirectory,
                                                         storedReferences, referenceError);
     if (!repairedStored) {
         std::error_code rollbackError;
-        fs::rename(target, source, rollbackError);
+        if (targetExists) // case-only rename: both names are the same file
+            fs::rename(target, source, rollbackError);
+        else
+            (void)MoveContentPath(target, source, rollbackError);
         m_Status = rollbackError ? "Relocation completed but reference repair and rollback failed: " + referenceError
                                  : "Relocation cancelled because references could not be repaired: " + referenceError;
         return false;
@@ -1191,7 +1256,9 @@ bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target
         if (const fs::path baked = NavMeshFileFor(source); fs::exists(baked, navError))
             fs::rename(baked, NavMeshFileFor(target), navError);
     }
-    m_Status = "Moved " + PathToUtf8(source.filename()) + " to " + PathToUtf8(target.parent_path().filename());
+    m_Status = (source.parent_path() == target.parent_path() ? "Renamed " + PathToUtf8(source.filename()) + " to "
+                                                              : "Moved " + PathToUtf8(source.filename()) + " to ") +
+               PathToUtf8(source.parent_path() == target.parent_path() ? target.filename() : target.parent_path().filename());
     if (storedReferences > 0)
         m_Status += std::format("; repaired {} stored reference(s)", storedReferences);
     if (!referenceError.empty())
@@ -1213,7 +1280,10 @@ bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target
     }
     if (const auto relocated = RelocateReference(PathToUtf8(m_ScenePath), source, target, wasDirectory))
         m_ScenePath = *relocated;
+    RelocateOpenDocuments(source, target, wasDirectory);
 
+    // Entities of the open scene: every stored path (AssetPaths.h) of their components; models are
+    // loaded from the new file (the renderer picks them up through MarkChanged).
     std::unordered_map<ModelHandle, ModelHandle> relocatedModels;
     const auto relocateModel = [&](ModelHandle oldHandle) -> std::optional<ModelHandle> {
         if (const auto it = relocatedModels.find(oldHandle); it != relocatedModels.end())
@@ -1241,77 +1311,97 @@ bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target
         relocatedModels.emplace(oldHandle, newHandle);
         return newHandle;
     };
-    std::vector<StateEdit> edits;
-    Registry& registry = m_Ctx.scene.GetRegistry();
-    registry.ViewOf<Hierarchy>().Each([&](Entity entity, Hierarchy&) {
-        if (IsStreamed(entity)) // sub-level previews: their files are rewritten instead
-            return;
-        ScriptComponent* script = registry.TryGet<ScriptComponent>(entity);
-        AudioSource* audio = registry.TryGet<AudioSource>(entity);
-        ParticleSystem* particles = registry.TryGet<ParticleSystem>(entity);
-        AnimationController* controller = registry.TryGet<AnimationController>(entity);
-        UiWidget* widget = registry.TryGet<UiWidget>(entity);
-        PrefabInstance* prefab = registry.TryGet<PrefabInstance>(entity);
-        LevelStreamingVolume* volume = registry.TryGet<LevelStreamingVolume>(entity);
-        MeshRenderer* mesh = registry.TryGet<MeshRenderer>(entity);
-        ModelInstance* instance = registry.TryGet<ModelInstance>(entity);
-        const auto meshModel = mesh ? relocateModel(mesh->model) : std::optional<ModelHandle>{};
-        const auto instanceModel = instance ? relocateModel(instance->model) : std::optional<ModelHandle>{};
-        const auto scriptPath = script ? RelocateReference(script->graph, source, target, wasDirectory)
-                                        : std::optional<fs::path>{};
-        const auto audioPath = audio ? RelocateReference(audio->sound, source, target, wasDirectory)
-                                     : std::optional<fs::path>{};
-        const auto effectPath = particles ? RelocateReference(particles->effect, source, target, wasDirectory)
-                                          : std::optional<fs::path>{};
-        const auto graphPath = controller ? RelocateReference(controller->graph, source, target, wasDirectory)
-                                          : std::optional<fs::path>{};
-        const auto imagePath = widget ? RelocateReference(widget->image, source, target, wasDirectory)
-                                      : std::optional<fs::path>{};
-        const auto prefabPath = prefab ? RelocateReference(prefab->prefab, source, target, wasDirectory)
-                                       : std::optional<fs::path>{};
-        const auto levelPath = volume ? RelocateReference(volume->level, source, target, wasDirectory)
-                                      : std::optional<fs::path>{};
-        const auto colliderMoved = RelocatedCollider(registry.TryGet<Collider>(entity), source, target, wasDirectory);
-        const auto materialsMoved = RelocatedMaterials(registry.TryGet<MaterialOverrides>(entity), source, target, wasDirectory);
-        std::optional<Decal> decalMoved;
-        if (const Decal* decal = registry.TryGet<Decal>(entity)) {
-            Decal moved = *decal;
-            bool  any   = false;
-            for (std::string* path : {&moved.albedo, &moved.normal, &moved.mask, &moved.emissive})
-                if (const auto relocated = RelocateReference(*path, source, target, wasDirectory)) {
-                    *path = PathToUtf8(*relocated);
-                    any   = true;
-                }
-            if (any)
-                decalMoved = std::move(moved);
-        }
-        if (!meshModel && !instanceModel && !scriptPath && !audioPath && !effectPath && !graphPath && !imagePath && !prefabPath && !levelPath &&
-            !colliderMoved && !decalMoved && !materialsMoved)
-            return;
-        const std::string before = SnapshotEntityState(m_Ctx.scene, entity);
-        if (meshModel) mesh->model = *meshModel;
-        if (instanceModel) instance->model = *instanceModel;
-        if (scriptPath) script->graph = PathToUtf8(*scriptPath);
-        if (audioPath) audio->sound = PathToUtf8(*audioPath);
-        if (effectPath) particles->effect = PathToUtf8(*effectPath);
-        if (graphPath) controller->graph = PathToUtf8(*graphPath);
-        if (imagePath) widget->image = PathToUtf8(*imagePath);
-        if (prefabPath) prefab->prefab = PathToUtf8(*prefabPath);
-        if (levelPath) volume->level = PathToUtf8(*levelPath);
-        if (colliderMoved) registry.Get<Collider>(entity) = *colliderMoved;
-        if (decalMoved) registry.Get<Decal>(entity) = std::move(*decalMoved);
-        if (materialsMoved) registry.Get<MaterialOverrides>(entity) = std::move(*materialsMoved);
-        m_Ctx.scene.MarkChanged(entity); // renderer proxies / GPU instances pick up the new model
-        edits.push_back({UuidOf(entity), before});
+    std::vector<Entity> entities;
+    m_Ctx.scene.GetRegistry().ViewOf<Hierarchy>().Each([&](Entity entity, Hierarchy&) {
+        if (!IsStreamed(entity)) // sub-level previews: their files are rewritten instead
+            entities.push_back(entity);
     });
-    if (!edits.empty())
-        PushStateChange("Repair references after relocation", std::move(edits));
+    for (const Entity entity : entities) {
+        const std::string before  = SnapshotEntityState(m_Ctx.scene, entity);
+        nlohmann::json    state   = nlohmann::json::parse(before);
+        bool              changed = false;
+        VisitEntityPaths(state, [&](nlohmann::json& value, const StoredPathInfo& info) {
+            if (info.kind == StoredPathKind::Model) { // memory snapshots: {"handle": [index, generation]}
+                const auto handle = value.find("handle");
+                if (handle == value.end() || !handle->is_array() || handle->size() != 2)
+                    return;
+                const ModelHandle model{(*handle)[0].get<std::uint32_t>(), (*handle)[1].get<std::uint32_t>()};
+                if (const auto moved = relocateModel(model)) {
+                    *handle = {moved->index, moved->generation};
+                    changed = true;
+                }
+            } else if (const auto moved = RelocateReference(value.get<std::string>(), source, target, wasDirectory)) {
+                value   = PathToUtf8(*moved);
+                changed = true;
+            }
+        });
+        if (!changed)
+            continue;
+        ApplyEntityState(m_Ctx.scene, entity, state.dump());
+        m_Ctx.scene.MarkChanged(entity); // renderer proxies / GPU instances pick up the new model
+        sceneChanged = true;
+    }
     if (const auto relocated = RelocateReference(PathToUtf8(m_ContentSelected), source, target, wasDirectory))
         SelectContentFile(*relocated);
-    if (m_ContentDir == source || (wasDirectory && !m_ContentDir.lexically_relative(source).empty() &&
-                                   *m_ContentDir.lexically_relative(source).begin() != ".."))
-        m_ContentDir = target / m_ContentDir.lexically_relative(source);
+    if (const auto relocated = RelocateReference(PathToUtf8(m_ContentDir), source, target, wasDirectory); relocated && wasDirectory)
+        m_ContentDir = *relocated;
     RefreshContent();
+    return true;
+}
+
+void Editor::RelocateOpenDocuments(const fs::path& from, const fs::path& to, bool directory)
+{
+    const fs::path projectRoot = ContentRoot().parent_path();
+    const auto     rewriteFor  = [&](StoredPathDocument type) -> DocumentRewrite {
+        return [type, from, to, directory, projectRoot](const std::string& text, const fs::path& oldFolder,
+                                                       const fs::path& newFolder) -> std::optional<std::string> {
+            nlohmann::json document = nlohmann::json::parse(text, nullptr, false);
+            if (document.is_discarded() ||
+                RewriteDocumentPaths(type, document, newFolder, oldFolder, from, to, directory, projectRoot) == 0)
+                return std::nullopt;
+            return document.dump(2);
+        };
+    };
+    const auto newFile = [&](const fs::path& file) { return RelocateReference(PathToUtf8(file), from, to, directory); };
+    m_Graphs->Relocate(newFile, rewriteFor(StoredPathDocument::Blueprint));
+    if (m_MaterialEditor->IsOpen())
+        m_MaterialEditor->Relocate(newFile(m_MaterialEditor->File()).value_or(m_MaterialEditor->File()),
+                                   rewriteFor(m_MaterialEditor->IsInstance() ? StoredPathDocument::MaterialInstance
+                                                                             : StoredPathDocument::Material));
+    if (m_ParticleEditor->IsOpen())
+        m_ParticleEditor->Relocate(newFile(m_ParticleEditor->File()).value_or(m_ParticleEditor->File()),
+                                   rewriteFor(StoredPathDocument::ParticleEffect));
+    if (m_AnimGraphEditor->IsOpen())
+        m_AnimGraphEditor->Relocate(newFile(m_AnimGraphEditor->File()).value_or(m_AnimGraphEditor->File()),
+                                    rewriteFor(StoredPathDocument::AnimGraph));
+}
+
+bool Editor::CloseDocumentsOf(const fs::path& target)
+{
+    const auto affected = [&](const fs::path& file) { return InsideOrSame(file, target); };
+    std::vector<std::string> dirty;
+    for (std::size_t i = 0; i < m_Graphs->Count(); ++i)
+        if (affected(m_Graphs->DocumentPath(i)) && m_Graphs->DocumentDirty(i))
+            dirty.push_back(PathToUtf8(m_Graphs->DocumentPath(i).filename()));
+    if (m_MaterialEditor->IsOpen() && affected(m_MaterialEditor->File()) && m_MaterialEditor->Dirty())
+        dirty.push_back(PathToUtf8(m_MaterialEditor->File().filename()));
+    if (m_ParticleEditor->IsOpen() && affected(m_ParticleEditor->File()) && m_ParticleEditor->Dirty())
+        dirty.push_back(PathToUtf8(m_ParticleEditor->File().filename()));
+    if (m_AnimGraphEditor->IsOpen() && affected(m_AnimGraphEditor->File()) && m_AnimGraphEditor->Dirty())
+        dirty.push_back(PathToUtf8(m_AnimGraphEditor->File().filename()));
+    if (!dirty.empty()) {
+        m_Status = "'" + dirty.front() + "' is open with unsaved changes: save or revert it before deleting";
+        return false;
+    }
+    for (std::size_t i = m_Graphs->Count(); i-- > 0;)
+        if (affected(m_Graphs->DocumentPath(i)))
+            m_Graphs->Close(i);
+    if (m_MaterialEditor->IsOpen() && affected(m_MaterialEditor->File()))
+        m_MaterialEditor->Close();
+    if (m_ParticleEditor->IsOpen() && affected(m_ParticleEditor->File()))
+        m_ParticleEditor->Close();
+    if (m_AnimGraphEditor->IsOpen() && affected(m_AnimGraphEditor->File()))
+        m_AnimGraphEditor->Close();
     return true;
 }
 
@@ -1328,6 +1418,8 @@ bool Editor::DeleteContent(const fs::path& target)
         return false;
     }
     const std::string name = PathToUtf8(target.filename());
+    if (!CloseDocumentsOf(target)) // an open document would write the file back (or lose its edits)
+        return false;
 
     // What goes (a scene takes its baked navmesh along) and, with a project, where it goes.
     std::vector<TrashMove> moves{{target.lexically_normal(), {}}};
@@ -1342,7 +1434,7 @@ bool Editor::DeleteContent(const fs::path& target)
     }
     std::string failure;
     for (std::size_t i = 0; i < moves.size(); ++i) {
-        const bool ok = m_Ctx.project ? MovePath(moves[i].from, moves[i].to, ec) : (fs::remove_all(moves[i].from, ec), !ec);
+        const bool ok = m_Ctx.project ? MoveContentPath(moves[i].from, moves[i].to, ec) : (fs::remove_all(moves[i].from, ec), !ec);
         if (!ok) {
             failure = "Delete failed: " + ec.message();
             if (i == 0) {
@@ -1379,7 +1471,7 @@ bool Editor::DeleteContent(const fs::path& target)
     command.undo        = [this, moves, name, oldStart, clearedStart, oldScene, clearedScene] {
                      std::error_code e;
                      for (auto it = moves.rbegin(); it != moves.rend(); ++it)
-                         if (fs::exists(it->from, e) || !MovePath(it->to, it->from, e)) {
+                         if (fs::exists(it->from, e) || !MoveContentPath(it->to, it->from, e)) {
                              m_Status = "Cannot restore " + PathToUtf8(it->from.filename()) +
                                         (e ? ": " + e.message() : std::string(": a file with that name exists"));
                              RefreshContent();
@@ -1397,7 +1489,7 @@ bool Editor::DeleteContent(const fs::path& target)
     command.redo = [this, moves, name, forget] {
                      std::error_code e;
                      for (const TrashMove& m : moves)
-                         if (fs::exists(m.to, e) || !MovePath(m.from, m.to, e)) {
+                         if (fs::exists(m.to, e) || !MoveContentPath(m.from, m.to, e)) {
                              m_Status = "Cannot delete " + PathToUtf8(m.from.filename()) + " again" +
                                         (e ? ": " + e.message() : std::string());
                              RefreshContent();
@@ -1889,138 +1981,7 @@ void Editor::DrawContentBrowser()
             ImGui::SetKeyboardFocusHere();
         const bool enterPressed = ImGui::InputText("##name", &m_RenameText, ImGuiInputTextFlags_EnterReturnsTrue);
         if ((ImGui::Button("Rename") || enterPressed) && !m_RenameText.empty()) {
-            const fs::path previous = m_RenameTarget;
-            const fs::path target = m_RenameTarget.parent_path() / PathFromUtf8(m_RenameText);
-            const bool wasDirectory = fs::is_directory(previous, ec);
-            if (fs::exists(target, ec)) {
-                m_Status = "'" + m_RenameText + "' already exists";
-            } else {
-                fs::rename(m_RenameTarget, target, ec);
-                m_Status = ec ? "Rename failed: " + ec.message() : "Renamed to " + m_RenameText;
-                if (!ec) {
-                    std::size_t storedReferences = 0;
-                    std::string referenceError;
-                    const bool repairedStored = RepairStoredReferences(ContentRoot(), previous, target, wasDirectory,
-                                                                        storedReferences, referenceError);
-                    if (!repairedStored) {
-                        ec.clear();
-                        fs::rename(target, previous, ec);
-                        m_Status = ec ? "Rename completed but references could not be repaired or rolled back: " + referenceError
-                                      : "Rename cancelled because references could not be repaired: " + referenceError;
-                    } else {
-                        if (storedReferences > 0)
-                            m_Status += std::format("; repaired {} stored reference(s)", storedReferences);
-                        if (!referenceError.empty())
-                            m_Status += "; reference scan note: " + referenceError;
-                        if (m_Ctx.project) {
-                            const fs::path start = m_Ctx.project->StartScene();
-                            if (const auto relocated = RelocateReference(PathToUtf8(start), previous, target, wasDirectory)) {
-                                m_Ctx.project->settings.startScene = m_Ctx.project->Relative(*relocated);
-                                m_ProjectDirty = !m_Ctx.project->Save();
-                            }
-                            if (!m_Ctx.project->settings.loadingScreen.empty())
-                                if (const auto relocated = RelocateReference(
-                                        PathToUtf8(m_Ctx.project->Root() / PathFromUtf8(m_Ctx.project->settings.loadingScreen)),
-                                        previous, target, wasDirectory)) {
-                                    m_Ctx.project->settings.loadingScreen = m_Ctx.project->Relative(*relocated);
-                                    m_ProjectDirty = !m_Ctx.project->Save();
-                                }
-                        }
-                        if (const auto relocated = RelocateReference(PathToUtf8(m_ScenePath), previous, target, wasDirectory))
-                            m_ScenePath = *relocated;
-
-                        std::unordered_map<ModelHandle, ModelHandle> relocatedModels;
-                        const auto relocateModel = [&](ModelHandle oldHandle) -> std::optional<ModelHandle> {
-                            if (const auto it = relocatedModels.find(oldHandle); it != relocatedModels.end())
-                                return it->second;
-                            const ModelSource source = m_Ctx.assets.Source(oldHandle);
-                            if (source.file.empty())
-                                return std::nullopt;
-                            const auto path = RelocateReference(PathToUtf8(source.file), previous, target, wasDirectory);
-                            if (!path)
-                                return std::nullopt;
-                            const std::size_t ownedRefs = static_cast<std::size_t>(
-                                std::ranges::count(m_Ctx.modelRefs, oldHandle));
-                            const ModelHandle newHandle = m_Ctx.assets.LoadModel(*path);
-                            for (std::size_t i = 1; i < std::max<std::size_t>(ownedRefs, 1); ++i)
-                                (void)m_Ctx.assets.LoadModel(*path);
-                            if (ownedRefs == 0) {
-                                m_Ctx.modelRefs.push_back(newHandle);
-                            } else {
-                                for (ModelHandle& handle : m_Ctx.modelRefs)
-                                    if (handle == oldHandle)
-                                        handle = newHandle;
-                                for (std::size_t i = 1; i < ownedRefs; ++i)
-                                    m_Ctx.assets.Release(oldHandle);
-                                m_Ctx.modelRefs.push_back(oldHandle); // keep the old source alive for scene undo
-                            }
-                            relocatedModels.emplace(oldHandle, newHandle);
-                            return newHandle;
-                        };
-                        std::vector<StateEdit> edits;
-                        Registry& registry = m_Ctx.scene.GetRegistry();
-                        registry.ViewOf<Hierarchy>().Each([&](Entity entity, Hierarchy&) {
-                        if (IsStreamed(entity)) // sub-level previews: their files are rewritten instead
-                            return;
-                        ScriptComponent* script = registry.TryGet<ScriptComponent>(entity);
-                        AudioSource* audio = registry.TryGet<AudioSource>(entity);
-                        UiWidget* widget = registry.TryGet<UiWidget>(entity);
-                        PrefabInstance* prefab = registry.TryGet<PrefabInstance>(entity);
-                        LevelStreamingVolume* volume = registry.TryGet<LevelStreamingVolume>(entity);
-                        MeshRenderer* mesh = registry.TryGet<MeshRenderer>(entity);
-                        ModelInstance* instance = registry.TryGet<ModelInstance>(entity);
-                        const auto meshModel = mesh ? relocateModel(mesh->model) : std::optional<ModelHandle>{};
-                        const auto instanceModel = instance ? relocateModel(instance->model) : std::optional<ModelHandle>{};
-                        const auto scriptPath = script ? RelocateReference(script->graph, previous, target, wasDirectory)
-                                                        : std::optional<fs::path>{};
-                        const auto audioPath = audio ? RelocateReference(audio->sound, previous, target, wasDirectory)
-                                                     : std::optional<fs::path>{};
-                        const auto imagePath = widget ? RelocateReference(widget->image, previous, target, wasDirectory)
-                                                      : std::optional<fs::path>{};
-                        const auto prefabPath = prefab ? RelocateReference(prefab->prefab, previous, target, wasDirectory)
-                                                       : std::optional<fs::path>{};
-                        const bool moveScript = scriptPath.has_value();
-                        const bool moveAudio = audioPath.has_value();
-                        const bool moveImage = imagePath.has_value();
-                        const bool movePrefab = prefabPath.has_value();
-                        const auto levelPath = volume ? RelocateReference(volume->level, previous, target, wasDirectory)
-                                                      : std::optional<fs::path>{};
-                        const auto colliderMoved = RelocatedCollider(registry.TryGet<Collider>(entity), previous, target, wasDirectory);
-                        const auto materialsMoved =
-                            RelocatedMaterials(registry.TryGet<MaterialOverrides>(entity), previous, target, wasDirectory);
-                        if (!moveScript && !moveAudio && !moveImage && !movePrefab && !levelPath && !meshModel && !instanceModel &&
-                            !colliderMoved && !materialsMoved)
-                            return;
-                        const std::string before = SnapshotEntityState(m_Ctx.scene, entity);
-                        if (moveScript)
-                            script->graph = PathToUtf8(*scriptPath);
-                        if (moveAudio)
-                            audio->sound = PathToUtf8(*audioPath);
-                        if (moveImage)
-                            widget->image = PathToUtf8(*imagePath);
-                        if (movePrefab)
-                            prefab->prefab = PathToUtf8(*prefabPath);
-                        if (levelPath)
-                            volume->level = PathToUtf8(*levelPath);
-                        if (colliderMoved)
-                            registry.Get<Collider>(entity) = *colliderMoved;
-                        if (materialsMoved) {
-                            registry.Get<MaterialOverrides>(entity) = *materialsMoved;
-                            m_Ctx.scene.MarkChanged(entity);
-                        }
-                        if (meshModel)
-                            mesh->model = *meshModel;
-                        if (instanceModel)
-                            instance->model = *instanceModel;
-                        edits.push_back({UuidOf(entity), before});
-                        });
-                        if (!edits.empty())
-                            PushStateChange("Repair references after rename", std::move(edits));
-                        if (const auto relocated = RelocateReference(PathToUtf8(m_ContentSelected), previous, target, wasDirectory))
-                            SelectContentFile(*relocated);
-                    }
-                }
-            }
+            (void)RenameContent(m_RenameTarget, m_RenameText); // refusals explain themselves in the status line
             m_RenameTarget.clear();
             RefreshContent();
             ImGui::CloseCurrentPopup();

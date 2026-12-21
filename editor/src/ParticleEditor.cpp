@@ -368,6 +368,34 @@ void ParticleEditor::Close()
     }
 }
 
+void ParticleEditor::Relocate(const std::filesystem::path& file, const DocumentRewrite& rewrite)
+{
+    if (!m_Open)
+        return;
+    const std::filesystem::path target    = std::filesystem::absolute(file).lexically_normal();
+    const std::filesystem::path oldFolder = m_File.parent_path(), newFolder = target.parent_path();
+    const auto                  map       = [&](ParticleEffect& effect) {
+        if (const auto text = rewrite(ParticleEffectToJson(effect, oldFolder), oldFolder, newFolder))
+            if (auto parsed = ParseParticleEffect(*text, newFolder))
+                effect = std::move(*parsed);
+    };
+    for (ParticleEffect* effect : {&m_Effect, &m_Committed, &m_Saved})
+        map(*effect);
+    for (std::vector<ParticleEffect>* list : {&m_Undo, &m_Redo})
+        for (ParticleEffect& effect : *list)
+            map(effect);
+    if (target != m_File) { // the old name is no longer provided: the scene reads files by their new names
+        const std::string oldKey = PathToUtf8(m_File);
+        if (m_Preview)
+            m_Preview->Provide(oldKey, nullptr);
+        if (m_Ctx.sceneParticles)
+            m_Ctx.sceneParticles->Provide(oldKey, nullptr);
+        m_File = target;
+    }
+    m_Applied.reset();
+    Apply();
+}
+
 bool ParticleEditor::Dirty() const { return m_Open && m_Effect != m_Saved; }
 
 bool ParticleEditor::Save(std::string* error)
@@ -480,6 +508,7 @@ bool ParticleEditor::PathField(const char* label, std::string& path, const std::
 void ParticleEditor::Draw(float dt)
 {
     m_PreviewVisible = false;
+    m_Focused        = false;
     if (!m_Open)
         return;
     ImGui::SetNextWindowSize(ImVec2(980.0f, 640.0f), ImGuiCond_FirstUseEver);
@@ -508,7 +537,8 @@ void ParticleEditor::Draw(float dt)
         Commit();
     else
         Apply();
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput) {
+    m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    if (m_Focused && !ImGui::GetIO().WantTextInput) {
         const bool ctrl = ImGui::GetIO().KeyCtrl;
         if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
             ImGui::GetIO().KeyShift ? Redo() : Undo();
