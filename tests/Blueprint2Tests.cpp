@@ -1152,42 +1152,97 @@ TEST_CASE(Blueprint2_CollapseToFunctionAndMacro)
 TEST_CASE(Blueprint2_DamagedSaveSlotShapes)
 {
     const fs::path dir = TempDir("ungine_bad_saves");
-    Graph          s;
-    s.g.variables.push_back({"found", PinType::Bool, true, false});
-    const std::uint32_t begin = s.Node("Event.BeginPlay");
-    const std::uint32_t get   = s.Node("SaveGame.GetValue", "int");
-    s.Set(get, "Slot", std::string("Save1"));
-    s.Set(get, "Key", std::string("best"));
-    const std::uint32_t found = SetVar(s, begin, "Out", "found", get, "Found");
-    const std::uint32_t set   = s.Node("SaveGame.SetValue", "int");
-    s.Set(set, "Slot", std::string("Save1"));
-    s.Set(set, "Key", std::string("best"));
-    s.Set(set, "Value", std::int32_t{5});
-    s.Link(found, "Then", set, "In");
-    const std::uint32_t save = s.Node("SaveGame.Save");
-    s.Set(save, "Slot", std::string("Save1"));
-    s.Link(set, "Then", save, "In");
-    CHECK(s.Valid());
+    {
+        Graph s;
+        s.g.variables.push_back({"found", PinType::Bool, true, false});
+        const std::uint32_t begin = s.Node("Event.BeginPlay");
+        const std::uint32_t get   = s.Node("SaveGame.GetValue", "int");
+        s.Set(get, "Slot", std::string("Save1"));
+        s.Set(get, "Key", std::string("best"));
+        const std::uint32_t found = SetVar(s, begin, "Out", "found", get, "Found");
+        const std::uint32_t set   = s.Node("SaveGame.SetValue", "int");
+        s.Set(set, "Slot", std::string("Save1"));
+        s.Set(set, "Key", std::string("best"));
+        s.Set(set, "Value", std::int32_t{5});
+        s.Link(found, "Then", set, "In");
+        const std::uint32_t save = s.Node("SaveGame.Save");
+        s.Set(save, "Slot", std::string("Save1"));
+        s.Link(set, "Then", save, "In");
+        CHECK(s.Valid());
 
-    for (const char* text : {"[]", "42", R"({"values": []})", R"({"values": {"best": 3}})",
-                             R"({"values": {"best": {"type": 4, "value": 3}}})"}) {
-        { std::ofstream(dir / "Save1.sav") << text; }
-        Runner       r;
-        r.scripts.SetSaveDirectory(dir);
-        const Entity e     = r.Add("Saver", "saver.ugraph", s.g);
-        bool         threw = false;
-        try {
-            r.scripts.Begin(r.scene);
-            r.Run(0.1f);
-        } catch (const std::exception& ex) {
-            std::printf("  '%s': %s\n", text, ex.what());
-            threw = true;
+        for (const char* text : {"[]", "42", R"({"values": []})", R"({"values": {"best": 3}})",
+                                 R"({"values": {"best": {"type": 4, "value": 3}}})"}) {
+            { std::ofstream(dir / "Save1.sav") << text; }
+            Runner       r;
+            r.scripts.SetSaveDirectory(dir);
+            const Entity e     = r.Add("Saver", "saver.ugraph", s.g);
+            bool         threw = false;
+            try {
+                r.scripts.Begin(r.scene);
+                r.Run(0.1f);
+            } catch (const std::exception& ex) {
+                std::printf("  '%s': %s\n", text, ex.what());
+                threw = true;
+            }
+            CHECK(!threw && !std::get<bool>(r.Var("saver.ugraph", e, "found")));
+            r.scripts.End(r.scene);
+            std::ifstream  in(dir / "Save1.sav");
+            nlohmann::json written = nlohmann::json::parse(in, nullptr, false);
+            CHECK(written.is_object() && written.contains("values") && written["values"]["best"]["value"] == 5);
         }
-        CHECK(!threw && !std::get<bool>(r.Var("saver.ugraph", e, "found")));
+    }
+
+    // Load reports damaged slots as failed, GetValue reads mistyped entries as missing (an entity
+    // with an unknown UUID reads as a null entity), SetValue on a damaged slot does not throw.
+    {
+        std::ofstream(dir / "List.sav") << "[1, 2]";
+        std::ofstream(dir / "Values.sav") << R"({"values": 5})";
+        std::ofstream(dir / "Entries.sav") << R"({"values": {"Points": 7, "Who": {"type": "entity", "value": {"$uuid": "x"}}}})";
+
+        Graph         g;
+        std::uint32_t last    = g.Node("Event.BeginPlay");
+        const char*   lastPin = "Out";
+        const auto print = [&](std::uint32_t source, const char* pin) {
+            const auto p = g.Node("Debug.Print");
+            g.Link(last, lastPin, p, "In");
+            g.Link(source, pin, p, "Text");
+            last    = p;
+            lastPin = "Then";
+        };
+        const auto chain = [&](std::uint32_t n) {
+            g.Link(last, lastPin, n, "In");
+            last    = n;
+            lastPin = "Then";
+        };
+        for (const char* slot : {"List", "Values", "Entries"}) {
+            const auto load = g.Node("SaveGame.Load");
+            g.Set(load, "Slot", std::string(slot));
+            chain(load);
+            print(load, "Success");
+        }
+        for (const char* key : {"Points", "Who"}) {
+            const auto get = g.Node("SaveGame.GetValue", key[0] == 'P' ? "int" : "entity");
+            g.Set(get, "Slot", std::string("Entries"));
+            g.Set(get, "Key", std::string(key));
+            print(get, "Found");
+        }
+        const auto set = g.Node("SaveGame.SetValue", "int");
+        g.Set(set, "Slot", std::string("Values"));
+        g.Set(set, "Key", std::string("Points"));
+        chain(set);
+        CHECK(g.Valid());
+
+        Runner r;
+        r.scripts.SetSaveDirectory(dir);
+        r.Add("Loader", "loader.ugraph", g.g);
+        r.scripts.Begin(r.scene);
+        r.Run(0.2f);
+        std::vector<std::string> printed;
+        for (const ScriptMessage& m : r.scripts.Messages())
+            if (m.text == "true" || m.text == "false")
+                printed.push_back(m.text);
+        CHECK(printed == (std::vector<std::string>{"false", "false", "true", "false", "true"})); // Who: a null entity
         r.scripts.End(r.scene);
-        std::ifstream  in(dir / "Save1.sav");
-        nlohmann::json written = nlohmann::json::parse(in, nullptr, false);
-        CHECK(written.is_object() && written.contains("values") && written["values"]["best"]["value"] == 5);
     }
     fs::remove_all(dir);
 }

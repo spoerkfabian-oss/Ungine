@@ -134,6 +134,15 @@ bool Settled(Handle h)
     return s != AssetState::Loading && s != AssetState::Uploading;
 }
 
+// Documentation screenshots (UNGINE_TEST_SCREENSHOT) of the whole X screen via ImageMagick. The
+// result is checked: glibc's fortified system() is warn_unused_result, which a (void) cast does not
+// silence in GCC Release builds.
+void CaptureScreen(const char* file)
+{
+    if (std::system((std::string("import -window root ") + file).c_str()) != 0)
+        std::printf("  screenshot to '%s' failed (ImageMagick 'import' missing?)\n", file);
+}
+
 } // namespace
 
 TEST_CASE(Asset_LoadBecomesReady)
@@ -2524,7 +2533,7 @@ TEST_CASE(Editor_Blueprint3ToolsAndConstruction)
     if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT")) { // documentation: the windows as they look
         bp.Focus();
         runFrames(40);
-        (void)std::system((std::string("import -window root ") + shot).c_str());
+        CaptureScreen(shot);
     }
     CHECK(!bp.Search("Print", false).empty() && bp.Search("Count", true).size() >= 1 && bp.Search("AddOne", true).size() == 3); // Macro node + its Inputs / Outputs
     bp.OpenScope({});
@@ -4720,7 +4729,7 @@ TEST_CASE(Editor_ParticleEditorAndPreview)
     CHECK(saved && saved->emitters.size() == 1 && saved->emitters[0].modules.size() == 9);
     if (screenshot) {
         runFrames(40);
-        (void)std::system((std::string("import -window root ") + std::getenv("UNGINE_TEST_SCREENSHOT")).c_str());
+        CaptureScreen(std::getenv("UNGINE_TEST_SCREENSHOT"));
     }
 
     // Play / Stop: effects restart (one-shots from scripts would go).
@@ -4913,7 +4922,7 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
     CHECK(ag.Redo() && ag.Undo());
     if (screenshot) {
         runFrames(40);
-        (void)std::system((std::string("import -window root ") + std::getenv("UNGINE_TEST_SCREENSHOT")).c_str());
+        CaptureScreen(std::getenv("UNGINE_TEST_SCREENSHOT"));
     }
 
     // Play: the unsaved graph runs on the scene's Fox; notifies fire, the trigger switches states.
@@ -5064,7 +5073,7 @@ TEST_CASE(Editor_NavigationBakeOverlayAndPlay)
     runFrames(5); // window, overlay (navmesh, link, obstacle, path), inspector of the agent
     if (screenshot) {
         runFrames(30);
-        (void)std::system((std::string("import -window root ") + std::getenv("UNGINE_TEST_SCREENSHOT")).c_str());
+        CaptureScreen(std::getenv("UNGINE_TEST_SCREENSHOT"));
     }
 
     // Save: the navmesh goes next to the scene; New forgets it; Open loads it without rebuilding.
@@ -6385,7 +6394,7 @@ TEST_CASE(Editor_MaterialEditorAndAssignment)
     runFrames(4); // inspector: material slots + parameters
     if (screenshot) {
         runFrames(30);
-        (void)std::system((std::string("import -window root ") + std::getenv("UNGINE_TEST_SCREENSHOT")).c_str());
+        CaptureScreen(std::getenv("UNGINE_TEST_SCREENSHOT"));
     }
 
     // An instance in the same window: an override reaches its asset.

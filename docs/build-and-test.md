@@ -96,15 +96,23 @@ frame (hold end positions for two frames). See [folders/tests.md](folders/tests.
 ## Continuous integration
 
 - **`.github/workflows/ci.yml`** (PRs, pushes to main, manual runs; other branches are tested
-  through their PR, so a push no longer runs every job twice): Linux GCC and Clang Debug with
-  `-DENGINE_WARNINGS_AS_ERRORS=ON` + `EngineTests`; the GPU suite (lavapipe, Xvfb, synchronization
-  validation, CTest without `EngineTests`) on GCC for PRs, main and manual runs; Windows VS 2022 Debug
-  with `/W4 /WX` + `EngineTests` (latest Vulkan SDK for glslc and the validation layer; version from
-  `vulkan.lunarg.com/sdk/latest/windows.txt`, cached per version), and for PRs, main and manual runs
-  the same GPU suite and smokes on Mesa's lavapipe (`pal1000/mesa-dist-win`, the loader from LunarG's
-  runtime components). The runner is elevated, so the loader ignores `VK_DRIVER_FILES`: driver and
-  layer are registered under `HKLM\SOFTWARE\Khronos\Vulkan`. FetchContent sources are cached in
-  `.deps` (build folders removed before saving).
+  through their PR, so a push no longer runs every job twice): Linux GCC and Clang Debug plus GCC
+  Release (optimizer-only warnings, tests that rely on assertions), all with
+  `-DENGINE_WARNINGS_AS_ERRORS=ON` + `EngineTests` + the developer tools (`MakeSounds`, not part of
+  `all`); the GPU suite (lavapipe, Xvfb, synchronization validation, CTest without `EngineTests`) on
+  GCC Debug for PRs, main and manual runs; Windows VS 2022 Debug with `/W4 /WX` + `EngineTests` +
+  tools (pinned Vulkan SDK for glslc and the validation layer, cached per version), and for PRs, main
+  and manual runs the same GPU suite and smokes on Mesa's lavapipe (`pal1000/mesa-dist-win`) with the
+  loader from LunarG's Vulkan runtime installer of the same SDK version. The runner is elevated, so
+  the loader ignores `VK_DRIVER_FILES`: driver and layer are registered under
+  `HKLM\SOFTWARE\Khronos\Vulkan`. FetchContent sources are cached in `.deps` (build folders removed
+  before saving).
+- **Pinned downloads** (both workflows): actions by full commit SHA (the tag in a comment); the
+  Vulkan SDK, the Vulkan runtime and Mesa by version and SHA-256 in the Windows jobs' `env`, checked
+  before anything runs. To update, change version and hash together in `ci.yml` and `release.yml`
+  (LunarG's hashes are in the winget-pkgs manifests `KhronosGroup.VulkanSDK` / `KhronosGroup.VulkanRT`;
+  Mesa: `sha256sum` of the release asset). Values reach scripts through `env`, never through `${{ }}`
+  inside `run`.
 - **`.github/workflows/release.yml`**: one-click releases — *Run workflow* on `main` with `version`
   (empty: `CMakeLists.txt`), `publish` (default on) and `prerelease` builds and tests both platforms,
   then creates the tag `v<version>` on the tested commit and the GitHub release (packages,
@@ -112,10 +120,12 @@ frame (hold end positions for two frames). See [folders/tests.md](folders/tests.
   contains `-`; published with the runner's `gh` CLI, no third-party action with write access).
   Publishing refuses other branches and versions that are tagged already. A pushed tag `v<version>`
   publishes the same way when it points at a commit on `main`; pushes to main, runs with `publish` off and PRs touching
-  packaging files keep workflow artifacts (14 days). Version: tag > input > `CMakeLists.txt` (+
+  packaging files (workflow, `cmake/Package.cmake`, `CMakeLists.txt`, `apps/CMakeLists.txt`, package
+  smoke scripts, packaged content: `resources/`, `templates/`, `assets/`, `engine/shaders/`) keep
+  workflow artifacts (14 days). Version: tag > input > `CMakeLists.txt` (+
   `-dev.<run>` when not publishing). It only names the packages and the installer. Linux: Release build,
   `EngineTests`, `cpack -G TGZ`, unpack, `tests/PackageSmoke.cmake` with `RUN_PLAYER=ON` under Xvfb.
-  Windows: VS 2022 Release, glslc from the SDK, NSIS (installed via choco if missing), `EngineTests`,
+  Windows: VS 2022 Release, glslc from the pinned SDK, NSIS (installed via choco if missing), `EngineTests`,
   `cpack -G "NSIS;ZIP"` (prints the NSIS log on failure), unzip + package smoke without the player (no
   Vulkan driver on the runners).
 - Never merge a PR with red or running CI.

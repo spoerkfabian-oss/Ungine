@@ -978,64 +978,6 @@ TEST_CASE(SaveGame_VersionMigrationAndNewerSlots)
     fs::remove_all(dir, ec);
 }
 
-// Damaged save slots (valid JSON of the wrong shape) are refused or read as missing values; they
-// used to throw nlohmann type errors out of ScriptSystem::Update.
-TEST_CASE(SaveGame_DamagedSlotsDoNotThrow)
-{
-    using namespace BlueprintTest;
-    const fs::path dir = TempDir("save_damaged");
-    std::ofstream(dir / "List.sav") << "[1, 2]";
-    std::ofstream(dir / "Values.sav") << R"({"values": 5})";
-    std::ofstream(dir / "Entries.sav") << R"({"values": {"Points": 7, "Who": {"type": "entity", "value": {"$uuid": "x"}}}})";
-
-    Graph         g;
-    std::uint32_t last    = g.Node("Event.BeginPlay");
-    const char*   lastPin = "Out";
-    const auto print = [&](std::uint32_t source, const char* pin) {
-        const auto p = g.Node("Debug.Print");
-        g.Link(last, lastPin, p, "In");
-        g.Link(source, pin, p, "Text");
-        last    = p;
-        lastPin = "Then";
-    };
-    const auto chain = [&](std::uint32_t n) {
-        g.Link(last, lastPin, n, "In");
-        last    = n;
-        lastPin = "Then";
-    };
-    for (const char* slot : {"List", "Values", "Entries"}) {
-        const auto load = g.Node("SaveGame.Load");
-        g.Set(load, "Slot", std::string(slot));
-        chain(load);
-        print(load, "Success");
-    }
-    for (const char* key : {"Points", "Who"}) {
-        const auto get = g.Node("SaveGame.GetValue", key[0] == 'P' ? "int" : "entity");
-        g.Set(get, "Slot", std::string("Entries"));
-        g.Set(get, "Key", std::string(key));
-        print(get, "Found");
-    }
-    const auto set = g.Node("SaveGame.SetValue", "int");
-    g.Set(set, "Slot", std::string("Values"));
-    g.Set(set, "Key", std::string("Points"));
-    chain(set);
-    CHECK(g.Valid());
-
-    Runner r;
-    r.scripts.SetSaveDirectory(dir);
-    r.Add("Loader", "loader.ugraph", g.g);
-    r.scripts.Begin(r.scene);
-    r.Run(0.2f);
-    std::vector<std::string> printed;
-    for (const ScriptMessage& m : r.scripts.Messages())
-        if (m.text == "true" || m.text == "false")
-            printed.push_back(m.text);
-    CHECK(printed == (std::vector<std::string>{"false", "false", "true", "false", "true"})); // Who: a null entity
-    r.scripts.End(r.scene);
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-}
-
 TEST_CASE(Options_StoreRemapBlueprintsAndMenu)
 {
     using namespace BlueprintTest;

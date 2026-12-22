@@ -12,6 +12,9 @@
 # then creates the tag v<version> on that commit and the GitHub release with the packages and
 # SHA256SUMS.txt. Pushing a tag v<version> by hand does the same. Pushes to main, runs with
 # "Publish" off and PRs that touch the packaging keep the packages as workflow artifacts (14 days).
+#
+# Actions are pinned by commit SHA (tag in the comment) and the Vulkan SDK by version and SHA-256,
+# the same pins as in ci.yml: update both workflows together.
 name: Release
 
 on:
@@ -26,7 +29,11 @@ on:
       - tests/PackageSmoke.cmake
       - tests/MakeProject.cmake
       - apps/CMakeLists.txt
+      - CMakeLists.txt
       - resources/**
+      - templates/**
+      - assets/**
+      - engine/shaders/**
   workflow_dispatch:
     inputs:
       version:
@@ -57,7 +64,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       publish: ${{ steps.v.outputs.publish }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0 # tags must point at a commit on main
       - id: v
@@ -99,7 +106,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Install packages
         run: |
@@ -109,15 +116,17 @@ jobs:
             mesa-vulkan-drivers xvfb
 
       - name: Cache dependencies
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .deps
           key: deps-linux-release-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: Configure
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.version }}
         run: >
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGLFW_BUILD_WAYLAND=OFF -DENGINE_GPU_TESTS=OFF
-          -DENGINE_PACKAGE_VERSION=${{ needs.version.outputs.version }}
+          -DENGINE_PACKAGE_VERSION="$PACKAGE_VERSION"
           -DFETCHCONTENT_BASE_DIR="$GITHUB_WORKSPACE/.deps"
 
       - name: Build
@@ -137,7 +146,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24" cmake -DINSTALL="$root" -DWORK="$RUNNER_TEMP/smoke" -DRUN_PLAYER=ON \
             -P tests/PackageSmoke.cmake
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ungine-linux-x64
           path: build/Ungine-*-linux-x64.tar.gz
@@ -152,43 +161,38 @@ jobs:
     needs: version
     runs-on: windows-2022
     timeout-minutes: 120
+    env:
+      # glslc only (volk loads Vulkan at run time); same pinned SDK as in ci.yml.
+      VULKAN_SDK_VERSION: 1.4.370.0
+      VULKAN_SDK_SHA256: 05B984F7279C82B5E4CEE9DB326ADE1F759230FA07A37F5F1F486F158F3A4102 # vulkansdk-windows-X64-<v>.exe
     steps:
-      - uses: actions/checkout@v5
-
-      # glslc only (volk loads Vulkan at run time); same lookup as in ci.yml.
-      - name: Resolve Vulkan SDK version
-        id: vulkan
-        shell: pwsh
-        run: |
-          $version = (Invoke-RestMethod -Uri https://vulkan.lunarg.com/sdk/latest/windows.txt).Trim()
-          if (-not $version) { throw 'Could not resolve the latest Vulkan SDK version' }
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Cache Vulkan SDK
         id: vulkan-cache
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: C:\VulkanSDK
-          key: vulkan-sdk-${{ steps.vulkan.outputs.version }}
+          key: vulkan-sdk-${{ env.VULKAN_SDK_VERSION }}
 
       - name: Install Vulkan SDK (glslc)
         if: steps.vulkan-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $ProgressPreference = 'SilentlyContinue'
-          $v = '${{ steps.vulkan.outputs.version }}'
-          $urls = @("https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe",
-                    "https://sdk.lunarg.com/sdk/download/$v/windows/VulkanSDK-$v-Installer.exe")
-          $downloaded = $false
-          foreach ($url in $urls) {
-            try { Invoke-WebRequest -Uri $url -OutFile vulkan-sdk.exe; $downloaded = $true; break }
-            catch { Write-Host "Not available: $url" }
+          $v = $env:VULKAN_SDK_VERSION
+          $url = "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe"
+          try {
+            Invoke-WebRequest -Uri $url -OutFile vulkan-sdk.exe
+            $hash = (Get-FileHash -Algorithm SHA256 vulkan-sdk.exe).Hash
+            if ($hash -ne $env:VULKAN_SDK_SHA256) { throw "Vulkan SDK $v installer: SHA-256 $hash is not the pinned one" }
+            $p = Start-Process -FilePath .\vulkan-sdk.exe -Wait -PassThru -NoNewWindow -ArgumentList `
+              '--root', 'C:\VulkanSDK', '--accept-licenses', '--default-answer', '--confirm-command', 'install'
+            if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer failed ($($p.ExitCode))" }
+            if (-not (Test-Path C:\VulkanSDK\Bin\glslc.exe)) { throw 'glslc.exe missing after the install' }
+          } finally {
+            Remove-Item vulkan-sdk.exe -ErrorAction SilentlyContinue
           }
-          if (-not $downloaded) { throw "Vulkan SDK $v installer not found" }
-          $p = Start-Process -FilePath .\vulkan-sdk.exe -Wait -PassThru -NoNewWindow -ArgumentList `
-            '--root', 'C:\VulkanSDK', '--accept-licenses', '--default-answer', '--confirm-command', 'install'
-          if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer failed ($($p.ExitCode))" }
-          Remove-Item vulkan-sdk.exe
 
       - name: Tools environment (Vulkan SDK, NSIS)
         shell: pwsh
@@ -202,17 +206,19 @@ jobs:
           'C:\Program Files (x86)\NSIS' | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Cache dependencies
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .deps
           key: deps-windows-release-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: Configure
         shell: pwsh
+        env:
+          PACKAGE_VERSION: ${{ needs.version.outputs.version }}
         run: |
           $deps = ($env:GITHUB_WORKSPACE -replace '\\', '/') + '/.deps'
           cmake -B build -G "Visual Studio 17 2022" -A x64 -DENGINE_GPU_TESTS=OFF `
-            "-DENGINE_PACKAGE_VERSION=${{ needs.version.outputs.version }}" "-DFETCHCONTENT_BASE_DIR=$deps"
+            "-DENGINE_PACKAGE_VERSION=$env:PACKAGE_VERSION" "-DFETCHCONTENT_BASE_DIR=$deps"
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -240,7 +246,7 @@ jobs:
           cmake "-DINSTALL=$root" "-DWORK=$env:RUNNER_TEMP\smoke" -P tests/PackageSmoke.cmake
           if ($LASTEXITCODE -ne 0) { throw 'Package smoke test failed' }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ungine-windows-x64
           path: |
@@ -261,7 +267,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: packages
           merge-multiple: true
