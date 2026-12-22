@@ -1244,6 +1244,9 @@ TEST_CASE(AssetPaths_EveryPathDocumentTypeIsListed)
     MaterialGraph material = MakeDefaultMaterialGraph();
     material.parameters.push_back({.name = "Grain", .type = MaterialParameterType::Texture, .texture = asset("material_parameter")});
     (void)material.AddNode("Texture.Sample", {0.0f, 0.0f}, asset("material_node"));
+    (void)material.AddNode(kMaterialFunctionCallNode, {0.0f, 0.0f}, asset("material_function"));
+    files.push_back(dir / "Fn.umatfn");
+    CHECK(SaveMaterialGraph(files.back(), material));
     files.push_back(dir / "Mat.umat");
     CHECK(SaveMaterialGraph(files.back(), material));
 
@@ -1272,7 +1275,7 @@ TEST_CASE(AssetPaths_EveryPathDocumentTypeIsListed)
     files.push_back(dir / "Graph.ugraph");
     SaveScriptGraph(files.back(), graph);
 
-    const std::size_t markers = 20; // path values written above
+    const std::size_t markers = 24; // path values written above
     std::size_t       found   = 0;
     for (const fs::path& file : files) {
         const auto bytes = Vfs::Read(file);

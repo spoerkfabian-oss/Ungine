@@ -194,7 +194,7 @@ void MaterialPaths(json& document, const StoredPathVisitor& visit)
         if (!type || !type->is_string())
             return;
         const MaterialNodeDesc* desc = FindMaterialNodeType(type->get_ref<const std::string&>());
-        if (desc && desc->param == MaterialNodeParam::Texture)
+        if (desc && (desc->param == MaterialNodeParam::Texture || desc->param == MaterialNodeParam::Function))
             Leaf(Member(node, "param"), kFile, visit);
     });
 }
@@ -227,7 +227,7 @@ StoredPathDocument StoredPathDocumentOf(const std::filesystem::path& file)
         return StoredPathDocument::ParticleEffect;
     if (EndsWith(name, ".uanim"))
         return StoredPathDocument::AnimGraph;
-    if (EndsWith(name, ".umat"))
+    if (EndsWith(name, ".umat") || EndsWith(name, ".umatfn"))
         return StoredPathDocument::Material;
     if (EndsWith(name, ".uminst"))
         return StoredPathDocument::MaterialInstance;

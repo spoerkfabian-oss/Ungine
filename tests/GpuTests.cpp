@@ -6179,6 +6179,84 @@ MaterialGraph UnlitColorMaterial(glm::vec4 color, MaterialSettings settings = {}
 }
 } // namespace
 
+TEST_CASE(Render_MaterialFunctionsAndSwitches)
+{
+    // A material whose color comes from a function; editing the function (unsaved) rebuilds the
+    // material; an instance flips a static switch and gets shaders of its own.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / std::format("ungine_gpu_matfn_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    const fs::path function = dir / "Paint.umatfn";
+    MaterialGraph  paint;
+    (void)paint.AddNode(kMaterialOutputNode, {400.0f, 0.0f});
+    const std::uint32_t color  = paint.AddNode("Constant3", {0.0f, 0.0f});
+    const std::uint32_t result = paint.AddNode(kMaterialFunctionOutputNode, {200.0f, 0.0f}, "Color");
+    paint.FindNode(color)->value = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    CHECK(paint.Connect(color, "Value", result, "Value"));
+    CHECK(SaveMaterialGraph(function, paint));
+
+    MaterialGraph graph;
+    graph.settings.shadingModel = MaterialShadingModel::Unlit;
+    graph.parameters.push_back({.name = "Blue", .type = MaterialParameterType::Switch});
+    const std::uint32_t out  = graph.AddNode(kMaterialOutputNode, {600.0f, 0.0f});
+    const std::uint32_t call = graph.AddNode(kMaterialFunctionCallNode, {0.0f, 0.0f}, PathToUtf8(function));
+    const std::uint32_t blue = graph.AddNode("Constant3", {0.0f, 200.0f});
+    const std::uint32_t pick = graph.AddNode("Param.Switch", {300.0f, 0.0f}, "Blue");
+    graph.FindNode(blue)->value = glm::vec4(0.0f, 0.0f, 1.0f, 0.0f);
+    CHECK(graph.Connect(call, "Color", pick, "False") && graph.Connect(blue, "Value", pick, "True") &&
+          graph.Connect(pick, "Result", out, "Emissive"));
+    CHECK(SaveMaterialGraph(dir / "Wall.umat", graph));
+    MaterialInstanceFile instance;
+    instance.parent = PathToUtf8(dir / "Wall.umat");
+    instance.overrides.push_back({"Blue", MaterialParameterType::Switch, glm::vec4(1.0f, 0.0f, 0.0f, 0.0f), {}});
+    CHECK(SaveMaterialInstance(dir / "Blue.uminst", instance));
+
+    AssetManager&        assets = *F().assets;
+    const MaterialHandle wall   = assets.LoadMaterial(dir / "Wall.umat");
+    const MaterialHandle other  = assets.LoadMaterial(dir / "Blue.uminst");
+    CHECK(F().Pump([&] { return Settled(wall) && Settled(other); }));
+    CHECK(assets.State(wall) == AssetState::Ready && assets.State(other) == AssetState::Ready);
+
+    const ModelHandle box = assets.CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    Scene     scene;
+    Registry& r = scene.GetRegistry();
+    for (const auto& [x, material] : {std::pair{-1.0f, dir / "Wall.umat"}, std::pair{1.0f, dir / "Blue.uminst"}}) {
+        const Entity e = scene.CreateEntity("Box");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        scene.EditTransform(e).position = {x, 0.0f, 0.0f};
+        r.Emplace<MaterialOverrides>(e, MaterialOverrides{.materials = {PathToUtf8(material)}});
+    }
+    scene.UpdateTransforms();
+    const CameraData camera = FrontCamera(4.0f);
+    SceneRenderer    renderer(*F().renderer, *F().context, assets);
+    renderer.taa.enabled       = false;
+    renderer.post.autoExposure = false;
+    renderer.post.bloom        = false;
+    renderer.post.exposure     = 1.0f;
+    renderer.post.tonemapper   = Tonemapper::None;
+    const auto dominant = [&](const std::vector<std::uint8_t>& image, bool left) { // 0 red, 1 green, 2 blue
+        const std::uint8_t* p = &image[(60 * 160 + (left ? 54 : 106)) * 4];
+        return p[0] > p[1] + 60 && p[0] > p[2] + 60 ? 0 : p[1] > p[0] + 60 && p[1] > p[2] + 60 ? 1 : p[2] > p[0] + 60 && p[2] > p[1] + 60 ? 2 : -1;
+    };
+    auto image = RenderImage(renderer, scene, camera, 3);
+    CHECK(dominant(image, true) == 0 && dominant(image, false) == 2);
+
+    const std::uint32_t revision = assets.Revision(wall);
+    paint.FindNode(color)->value = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+    assets.ProvideMaterial(function, paint);
+    CHECK(F().Pump([&] { return assets.Revision(wall) != revision && Settled(wall) && Settled(other); }));
+    image = RenderImage(renderer, scene, camera, 3);
+    CHECK(dominant(image, true) == 1 && dominant(image, false) == 2);
+    assets.ProvideMaterial(function, std::nullopt);
+    assets.Release(wall);
+    assets.Release(other);
+    assets.Release(box);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+    fs::remove_all(dir, ec);
+}
+
 TEST_CASE(Render_CustomMaterials)
 {
     // Boxes with node-graph materials (MaterialOverrides): an unlit red graph, a green instance of
@@ -6625,6 +6703,37 @@ TEST_CASE(Editor_MaterialEditorAndAssignment)
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(text.find("Materials/Paint_Inst.uminst") != std::string::npos);
     CHECK(text.find(PathToUtf8(dir)) == std::string::npos);
+
+    // A material function in the same window, then a material calling it: the call shows the pins
+    // of the function, a preview follows.
+    const fs::path functionFile = dir / "Materials" / "Tint.umatfn";
+    CHECK(SaveMaterialGraph(functionFile, MakeDefaultMaterialFunction()));
+    editor.OpenAsset(functionFile);
+    CHECK(me.IsOpen() && me.IsFunction() && !me.IsInstance() && me.File().filename() == "Tint.umatfn");
+    const auto errors = [&] { return std::ranges::count_if(me.Problems(), &MaterialProblem::error); };
+    const auto compiled = [&](const fs::path& path) {
+        for (int i = 0; i < 200 && !materialOf(path); ++i)
+            runFrames(1);
+        return materialOf(path) != nullptr;
+    };
+    CHECK(errors() == 0 && compiled(functionFile));
+    const std::uint32_t extra = me.Graph().AddNode("Function.InputScalar", {0.0f, 160.0f}, "Strength");
+    me.Selection() = {extra};
+    me.Commit();
+    CHECK(errors() == 1); // the name is taken
+    runFrames(2);
+    CHECK(me.Undo() && errors() == 0 && !me.Dirty());
+    editor.OpenAsset(file);
+    CHECK(!me.IsFunction() && !me.IsInstance());
+    const std::uint32_t call = me.Graph().AddNode(kMaterialFunctionCallNode, {80.0f, 260.0f}, PathToUtf8(functionFile));
+    CHECK(me.Graph().Connect(call, "Result", me.Graph().OutputNode()->id, "BaseColor"));
+    me.Selection() = {call};
+    me.Commit();
+    CHECK(errors() == 0);
+    runFrames(screenshot ? 60 : 4);
+    if (screenshot)
+        CaptureScreen((std::string(std::getenv("UNGINE_TEST_SCREENSHOT")) + ".function.png").c_str());
+    CHECK(me.Undo());
     me.Close();
     runFrames(2);
     fs::remove_all(dir, ec);

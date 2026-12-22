@@ -39,6 +39,8 @@ ImU32 CategoryColor(const std::string& category)
         return IM_COL32(90, 60, 120, 255);
     if (category == "Constants")
         return IM_COL32(60, 80, 110, 255);
+    if (category == "Functions")
+        return IM_COL32(30, 110, 120, 255);
     if (category == "Output")
         return IM_COL32(130, 100, 30, 255);
     return IM_COL32(55, 55, 65, 255);
@@ -61,6 +63,18 @@ std::string Lower(std::string s)
     return s;
 }
 
+const std::vector<std::string> kTextureExtensions{".png", ".jpg", ".jpeg", ".ktx2"};
+const std::vector<std::string> kFunctionExtensions{".umatfn"};
+
+// Parameter type a Param.* node reads.
+MaterialParameterType ParameterTypeOf(const std::string& nodeType)
+{
+    return nodeType == "Param.Scalar"   ? MaterialParameterType::Scalar
+           : nodeType == "Param.Vector" ? MaterialParameterType::Vector
+           : nodeType == "Param.Switch" ? MaterialParameterType::Switch
+                                        : MaterialParameterType::Texture;
+}
+
 const char* kKinds[] = {"Color", "Linear", "Normal"};
 
 bool SameFile(const std::filesystem::path& a, const std::filesystem::path& b)
@@ -76,6 +90,8 @@ std::string NodeTitle(const MaterialNode& node, const MaterialNodeDesc& desc)
         return desc.title + ": " + (node.param.empty() ? "?" : node.param);
     if (desc.param == MaterialNodeParam::Texture)
         return desc.title + ": " + (node.param.empty() ? "(none)" : PathToUtf8(PathFromUtf8(node.param).filename()));
+    if (desc.param == MaterialNodeParam::Name)
+        return desc.title + ": " + (node.param.empty() ? "?" : node.param);
     if (desc.param == MaterialNodeParam::Mask)
         return desc.title + " (" + node.param + ")";
     char buffer[96];
@@ -115,6 +131,7 @@ void MaterialEditor::Open(const std::filesystem::path& file)
         Close();
     m_File       = std::filesystem::absolute(file).lexically_normal();
     m_IsInstance = IsMaterialInstanceFile(m_File);
+    m_IsFunction = IsMaterialFunctionFile(m_File);
     std::error_code ec;
     m_Exists = std::filesystem::exists(m_File, ec);
     std::string error;
@@ -126,8 +143,9 @@ void MaterialEditor::Open(const std::filesystem::path& file)
     } else if (auto loaded = LoadMaterialGraph(m_File, &error)) {
         m_Graph = std::move(*loaded);
     } else {
-        m_Graph = MakeDefaultMaterialGraph();
+        m_Graph = m_IsFunction ? MakeDefaultMaterialFunction() : MakeDefaultMaterialGraph();
     }
+    m_FunctionDescs.clear();
     m_Status    = m_Exists ? error : std::string(m_IsInstance ? "New instance (not saved yet)" : "New material (not saved yet)");
     m_Saved     = m_Exists ? Current() : State{};
     m_Committed = Current();
@@ -237,6 +255,7 @@ void MaterialEditor::Relocate(const std::filesystem::path& file, const DocumentR
     }
     m_ParentCache.reset();
     m_ParentCacheKey.clear();
+    m_FunctionDescs.clear();
     m_Applied.reset();
     Apply();
 }
@@ -264,7 +283,7 @@ void MaterialEditor::Revert()
     if (m_Exists)
         Restore(m_Saved);
     else
-        Restore({MakeDefaultMaterialGraph(), {}});
+        Restore({m_IsFunction ? MakeDefaultMaterialFunction() : MakeDefaultMaterialGraph(), {}});
     Commit();
 }
 
@@ -356,16 +375,26 @@ std::optional<MaterialGraph> MaterialEditor::ParentGraph() const
     return std::nullopt;
 }
 
-bool MaterialEditor::TextureField(const char* label, std::string& path, TextureKind* kind)
+const MaterialNodeDesc* MaterialEditor::Describe(const MaterialNode& node) const
+{
+    if (node.type != kMaterialFunctionCallNode)
+        return FindMaterialNodeType(node.type);
+    const auto [it, added] = m_FunctionDescs.try_emplace(node.param);
+    if (added) {
+        const auto function = node.param.empty() ? std::nullopt : LoadMaterialGraph(PathFromUtf8(node.param));
+        it->second          = MaterialFunctionDesc(node.param, function ? &*function : nullptr);
+    }
+    return &it->second;
+}
+
+bool MaterialEditor::FileField(const char* label, std::string& path, const std::vector<std::string>& extensions)
 {
     bool changed = false;
-    ImGui::PushID(label);
     if (ImGui::SmallButton("...")) {
         m_DialogPurpose = 1;
         m_DialogTarget  = &path;
         m_Dialog->Open(std::string("Choose ") + label, FileDialog::Mode::Open,
-                       path.empty() ? m_File.parent_path() : PathFromUtf8(path).parent_path(),
-                       {".png", ".jpg", ".jpeg", ".ktx2"});
+                       path.empty() ? m_File.parent_path() : PathFromUtf8(path).parent_path(), extensions);
     }
     ImGui::SameLine();
     if (!path.empty() && ImGui::SmallButton("x")) {
@@ -380,14 +409,20 @@ bool MaterialEditor::TextureField(const char* label, std::string& path, TextureK
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kContentPayload)) {
             const std::filesystem::path dropped = PathFromUtf8(static_cast<const char*>(payload->Data));
-            const std::string           ext     = Lower(PathToUtf8(dropped.extension()));
-            if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".ktx2") {
+            if (std::ranges::find(extensions, Lower(PathToUtf8(dropped.extension()))) != extensions.end()) {
                 path    = PathToUtf8(dropped.lexically_normal());
                 changed = true;
             }
         }
         ImGui::EndDragDropTarget();
     }
+    return changed;
+}
+
+bool MaterialEditor::TextureField(const char* label, std::string& path, TextureKind* kind)
+{
+    ImGui::PushID(label);
+    bool changed = FileField(label, path, kTextureExtensions);
     if (kind) {
         int k = static_cast<int>(*kind);
         ImGui::SetNextItemWidth(110.0f);
@@ -409,7 +444,13 @@ void MaterialEditor::Draw(float dt)
         return;
     ImGui::SetNextWindowPos(ImVec2(40.0f, 40.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(1180.0f, 680.0f), ImGuiCond_FirstUseEver);
-    const std::string title = std::string(m_IsInstance ? "Material Instance - " : "Material - ") +
+    if (const double now = ImGui::GetTime(); now - m_FunctionDescTime > 1.0) { // functions may change on disk
+        m_FunctionDescs.clear();
+        m_FunctionDescTime = now;
+    }
+    const std::string title = std::string(m_IsInstance   ? "Material Instance - "
+                                          : m_IsFunction ? "Material Function - "
+                                                         : "Material - ") +
                               PathToUtf8(m_File.filename()) + (Dirty() ? " *" : "") + "###materialeditor";
     bool open = true;
     if (!ImGui::Begin(title.c_str(), &open)) {
@@ -513,9 +554,10 @@ void MaterialEditor::DrawToolbar()
 
 void MaterialEditor::DrawSidebar()
 {
-    if (ImGui::CollapsingHeader("Material", ImGuiTreeNodeFlags_DefaultOpen))
+    if (ImGui::CollapsingHeader(m_IsFunction ? "Preview material" : "Material",
+                                m_IsFunction ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen))
         DrawSettings();
-    if (ImGui::CollapsingHeader("Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!m_IsFunction && ImGui::CollapsingHeader("Parameters", ImGuiTreeNodeFlags_DefaultOpen))
         DrawParameters();
     if (ImGui::CollapsingHeader("Details", ImGuiTreeNodeFlags_DefaultOpen))
         DrawDetails();
@@ -564,6 +606,8 @@ void MaterialEditor::DrawParameters()
     ImGui::SameLine();
     if (ImGui::SmallButton("+ Texture"))
         add(MaterialParameterType::Texture, "Texture");
+    if (ImGui::SmallButton("+ Switch"))
+        add(MaterialParameterType::Switch, "Switch");
     std::optional<std::size_t> remove;
     for (std::size_t i = 0; i < m_Graph.parameters.size(); ++i) {
         MaterialParameter& p = m_Graph.parameters[i];
@@ -586,10 +630,17 @@ void MaterialEditor::DrawParameters()
             break;
         case MaterialParameterType::Vector: ImGui::ColorEdit4("Value", &p.value.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR); break;
         case MaterialParameterType::Texture: TextureField("Texture", p.texture, &p.textureKind); break;
+        case MaterialParameterType::Switch: {
+            bool on = p.value.x != 0.0f;
+            if (ImGui::Checkbox("On", &on))
+                p.value.x = on ? 1.0f : 0.0f;
+            break;
+        }
         }
         if (ImGui::SmallButton("Place node")) {
             const char* type = p.type == MaterialParameterType::Scalar   ? "Param.Scalar"
                                : p.type == MaterialParameterType::Vector ? "Param.Vector"
+                               : p.type == MaterialParameterType::Switch ? "Param.Switch"
                                                                          : "Param.Texture";
             const glm::vec2 center = glm::vec2(m_CanvasRect.z, m_CanvasRect.w) * 0.5f;
             const std::uint32_t id = m_Graph.AddNode(type, (center - m_Pan) / m_Zoom - glm::vec2(80.0f, 20.0f), p.name);
@@ -611,7 +662,7 @@ void MaterialEditor::DrawDetails()
         return;
     }
     MaterialNode* node = m_Graph.FindNode(*m_Selected.begin());
-    const MaterialNodeDesc* desc = node ? FindMaterialNodeType(node->type) : nullptr;
+    const MaterialNodeDesc* desc = node ? Describe(*node) : nullptr;
     if (!node || !desc) {
         ImGui::TextDisabled("Unknown node");
         return;
@@ -622,10 +673,7 @@ void MaterialEditor::DrawDetails()
     case MaterialNodeParam::Parameter:
         if (ImGui::BeginCombo("Parameter", node->param.c_str())) {
             for (const MaterialParameter& p : m_Graph.parameters) {
-                const bool fits = (node->type == "Param.Scalar" && p.type == MaterialParameterType::Scalar) ||
-                                  (node->type == "Param.Vector" && p.type == MaterialParameterType::Vector) ||
-                                  (node->type == "Param.Texture" && p.type == MaterialParameterType::Texture);
-                if (fits && ImGui::Selectable(p.name.c_str(), p.name == node->param))
+                if (p.type == ParameterTypeOf(node->type) && ImGui::Selectable(p.name.c_str(), p.name == node->param))
                     node->param = p.name;
             }
             ImGui::EndCombo();
@@ -639,8 +687,17 @@ void MaterialEditor::DrawDetails()
         break;
     }
     case MaterialNodeParam::Texture: TextureField("Texture", node->param, &node->textureKind); break;
+    case MaterialNodeParam::Function: (void)FileField("Function", node->param, kFunctionExtensions); break;
+    case MaterialNodeParam::Name: {
+        char name[64];
+        std::snprintf(name, sizeof(name), "%s", node->param.c_str());
+        if (ImGui::InputText("Name", name, sizeof(name)))
+            node->param = name;
+        break;
+    }
     case MaterialNodeParam::None: break;
     }
+    desc = Describe(*node); // the function may have changed
     switch (desc->value) {
     case MaterialNodeValue::Float: ImGui::DragFloat("Value", &node->value.x, 0.01f); break;
     case MaterialNodeValue::Float2:
@@ -695,7 +752,7 @@ void MaterialEditor::DrawProblems()
         std::string  text  = p.message;
         if (p.node)
             if (const MaterialNode* n = m_Graph.FindNode(p.node))
-                if (const MaterialNodeDesc* d = FindMaterialNodeType(n->type))
+                if (const MaterialNodeDesc* d = Describe(*n))
                     text = d->title + ": " + text;
         ImGui::PushStyleColor(ImGuiCol_Text, color);
         if (ImGui::Selectable((text + "##" + std::to_string(&p - m_Problems.data())).c_str()) && p.node)
@@ -764,6 +821,12 @@ void MaterialEditor::DrawInstance()
                 ImGui::ColorEdit4(p.name.c_str(), &o.value.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
                 break;
             case MaterialParameterType::Texture: TextureField(p.name.c_str(), o.texture, nullptr); break;
+            case MaterialParameterType::Switch: {
+                bool on = o.value.x != 0.0f;
+                if (ImGui::Checkbox(p.name.c_str(), &on))
+                    o.value.x = on ? 1.0f : 0.0f;
+                break;
+            }
             }
         }
         ImGui::PopID();
@@ -827,7 +890,7 @@ void MaterialEditor::DrawCanvas()
     std::vector<PinHit> pins;
     std::map<std::uint32_t, std::pair<glm::vec2, glm::vec2>> nodeRects; // min, max (screen)
     for (const MaterialNode& node : m_Graph.nodes) {
-        const MaterialNodeDesc* desc = FindMaterialNodeType(node.type);
+        const MaterialNodeDesc* desc = Describe(node);
         const std::size_t rows = desc ? std::max(desc->inputs.size(), desc->outputs.size()) : 1;
         const glm::vec2 lo = toScreen(node.position);
         const glm::vec2 hi = lo + glm::vec2(kNodeWidth, kHeaderHeight + kRowHeight * static_cast<float>(rows) + 6.0f) * m_Zoom;
@@ -873,7 +936,7 @@ void MaterialEditor::DrawCanvas()
     // Nodes.
     const ImU32 problemNodes = IM_COL32(230, 80, 60, 255);
     for (const MaterialNode& node : m_Graph.nodes) {
-        const MaterialNodeDesc* desc     = FindMaterialNodeType(node.type);
+        const MaterialNodeDesc* desc     = Describe(node);
         const auto&             rect     = nodeRects[node.id];
         const bool              selected = m_Selected.contains(node.id);
         const bool              problem  = std::any_of(m_Problems.begin(), m_Problems.end(),
@@ -1005,13 +1068,15 @@ void MaterialEditor::DrawCanvas()
             m_Graph.RemoveNode(id);
         m_Selected.clear();
     }
-    // Drop a texture / parameter from the content browser: a texture sample node.
+    // Drop from the content browser: a texture sample node or a function call.
     dl->PopClipRect();
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kContentPayload)) {
             const std::filesystem::path dropped = PathFromUtf8(static_cast<const char*>(payload->Data));
             const std::string           ext     = Lower(PathToUtf8(dropped.extension()));
-            if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".ktx2")
+            if (IsMaterialFunctionFile(dropped) && dropped.lexically_normal() != m_File)
+                m_Selected = {m_Graph.AddNode(kMaterialFunctionCallNode, toGraph(mouse), PathToUtf8(dropped.lexically_normal()))};
+            else if (std::ranges::find(kTextureExtensions, ext) != kTextureExtensions.end())
                 m_Selected = {m_Graph.AddNode("Texture.Sample", toGraph(mouse), PathToUtf8(dropped.lexically_normal()))};
         }
         ImGui::EndDragDropTarget();
@@ -1033,6 +1098,10 @@ void MaterialEditor::DrawPalette()
     for (const MaterialNodeDesc& desc : MaterialNodeTypes()) {
         if (desc.hidden)
             continue;
+        // Functions take inputs, materials take parameters.
+        if (m_IsFunction ? desc.category == "Parameters"
+                         : desc.category == "Functions" && desc.type != kMaterialFunctionCallNode)
+            continue;
         if (!filter.empty() && Lower(desc.title).find(filter) == std::string::npos &&
             Lower(desc.category).find(filter) == std::string::npos)
             continue;
@@ -1052,9 +1121,7 @@ void MaterialEditor::DrawPalette()
     if (!chosen.empty()) {
         std::string param;
         if (chosen.starts_with("Param.")) { // the first parameter of that type
-            const MaterialParameterType type = chosen == "Param.Scalar"   ? MaterialParameterType::Scalar
-                                               : chosen == "Param.Vector" ? MaterialParameterType::Vector
-                                                                          : MaterialParameterType::Texture;
+            const MaterialParameterType type = ParameterTypeOf(chosen);
             for (const MaterialParameter& p : m_Graph.parameters)
                 if (p.type == type) {
                     param = p.name;

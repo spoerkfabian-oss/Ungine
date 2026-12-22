@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -24,7 +25,8 @@ class Scene;
 class SceneRenderer;
 
 // The material window: a node graph (.umat: canvas, parameters, settings, node details,
-// problems) or an instance (.uminst: parent + parameter overrides), with a live preview (own scene
+// problems; a material function, .umatfn, likewise) or an instance (.uminst: parent + parameter
+// overrides), with a live preview (own scene
 // + renderer, sphere / box / plane, orbit camera). Edits reach the preview and the scene at once
 // (AssetManager::ProvideMaterial*, unsaved) and are undoable; Save writes the file. Main thread.
 class MaterialEditor {
@@ -40,12 +42,13 @@ public:
     MaterialEditor(const MaterialEditor&)            = delete;
     MaterialEditor& operator=(const MaterialEditor&) = delete;
 
-    // Opens a .umat or .uminst (a missing file starts as the default material / an instance
+    // Opens a .umat, .umatfn or .uminst (a missing file starts as the default material / an instance
     // without parent). Asks nothing: the caller saves first.
     void Open(const std::filesystem::path& file);
     void Close(); // drops unsaved edits (the scene shows the file again)
     [[nodiscard]] bool IsOpen() const { return m_Open; }
     [[nodiscard]] bool IsInstance() const { return m_IsInstance; }
+    [[nodiscard]] bool IsFunction() const { return m_IsFunction; }
     [[nodiscard]] const std::filesystem::path& File() const { return m_File; }
     [[nodiscard]] bool Dirty() const;
     // Content browser move / rename: the window edits `file` from now on (the same file when only
@@ -84,6 +87,10 @@ private:
     void DrawPalette();
     void DrawPreview();
     bool TextureField(const char* label, std::string& path, TextureKind* kind);
+    // A file of one of the extensions: "..." dialog, "x", drop target.
+    bool FileField(const char* label, std::string& path, const std::vector<std::string>& extensions);
+    // Type of a node; a function call with the pins of its function (null: unknown type).
+    [[nodiscard]] const MaterialNodeDesc* Describe(const MaterialNode& node) const;
     void Apply(); // live: AssetManager (preview + scene), problems
     void EnsureTarget(std::uint32_t width, std::uint32_t height);
     void ReleaseTarget();
@@ -102,6 +109,7 @@ private:
     bool                        m_Open       = false;
     bool                        m_Focused = false;
     bool                        m_IsInstance = false;
+    bool                        m_IsFunction = false;
     bool                        m_Exists     = false; // the file existed when opened / was saved
     std::filesystem::path       m_File;
     MaterialGraph               m_Graph;
@@ -111,11 +119,13 @@ private:
     std::vector<State>          m_Undo, m_Redo;
     std::vector<MaterialProblem> m_Problems;
     std::unique_ptr<FileDialog> m_Dialog;
-    int                         m_DialogPurpose = 0; // 1: texture of m_DialogTarget, 2: instance parent
+    int                         m_DialogPurpose = 0; // 1: file of m_DialogTarget, 2: instance parent
     std::string*                m_DialogTarget  = nullptr;
     std::string                 m_Status;
     mutable std::optional<MaterialGraph> m_ParentCache; // instance: resolved parent graph (refreshed on parent change)
     mutable std::string                  m_ParentCacheKey;
+    mutable std::map<std::string, MaterialNodeDesc> m_FunctionDescs; // by path; read again every second
+    double                                          m_FunctionDescTime = 0.0;
 
     // Canvas
     glm::vec2               m_Pan{0.0f};

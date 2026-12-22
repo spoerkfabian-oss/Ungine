@@ -807,7 +807,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
     // Materials: textures with their kinds (parameters, texture nodes, instance overrides); graph
     // problems and broken instance chains are reported. Shaders compile at runtime (sources ship).
     for (const fs::path& file : files) {
-        const bool graphFile = IsMaterialFile(file), instanceFile = IsMaterialInstanceFile(file);
+        const bool graphFile = IsMaterialFile(file) || IsMaterialFunctionFile(file), instanceFile = IsMaterialInstanceFile(file);
         if (!graphFile && !instanceFile)
             continue;
         const auto use = [&](const std::string& path, TextureKind kind) {
@@ -837,6 +837,9 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             for (const MaterialNode& n : graph->nodes)
                 if (n.type == "Texture.Sample")
                     use(n.param, n.textureKind);
+                else if (n.type == kMaterialFunctionCallNode && !n.param.empty() && !inContent(PathFromUtf8(n.param).lexically_normal()))
+                    report.warnings.push_back(std::format("'{}': material function '{}' is outside Content/ or in another DLC and not packaged",
+                                                          entryPath(file), n.param));
             for (const MaterialProblem& p : GenerateMaterialCode(*graph).problems)
                 if (p.error)
                     report.warnings.push_back(std::format("'{}': {}{}", entryPath(file),

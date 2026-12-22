@@ -3081,7 +3081,7 @@ void Editor::DrawMaterialSlots(Entity e)
             if (std::filesystem::weakly_canonical(PathFromUtf8(info.path), ec) == wanted)
                 if (const MaterialAsset* asset = m_Ctx.assets.Get(info.handle))
                     for (const MaterialParameter& p : asset->parameters)
-                        if (p.type != MaterialParameterType::Texture &&
+                        if ((p.type == MaterialParameterType::Scalar || p.type == MaterialParameterType::Vector) &&
                             std::none_of(parameters.begin(), parameters.end(), [&](const MaterialParameter& q) { return q.name == p.name; }))
                             parameters.push_back(p);
     }

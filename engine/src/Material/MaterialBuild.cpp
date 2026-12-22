@@ -172,7 +172,23 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
         break;
     }
 
-    const MaterialCode code = GenerateMaterialCode(*graph);
+    // The code depends on the static switches: resolve the parameters first.
+    std::vector<MaterialParameterValue> combined;
+    for (auto it = overrides.rbegin(); it != overrides.rend(); ++it)
+        combined.insert(combined.end(), it->begin(), it->end());
+    graph->parameters = ResolveMaterialParameters(*graph, combined);
+
+    // Material functions: unsaved versions first; an edit of one rebuilds the materials using it.
+    const MaterialFunctionLoader functions = [&](const std::string& path, std::string* error) -> std::shared_ptr<const MaterialGraph> {
+        const fs::path function = NormalizeMaterialPath(PathFromUtf8(path));
+        if (std::ranges::find(out.dependencies, function) == out.dependencies.end())
+            out.dependencies.push_back(function);
+        if (const auto it = input.providedGraphs.find(MaterialPathKey(function)); it != input.providedGraphs.end())
+            return std::make_shared<const MaterialGraph>(it->second);
+        auto loaded = LoadMaterialGraph(function, error);
+        return loaded ? std::make_shared<const MaterialGraph>(std::move(*loaded)) : nullptr;
+    };
+    const MaterialCode code = GenerateMaterialCode(*graph, functions);
     if (!code.Ok()) {
         out.error = "'" + PathToUtf8(file) + "':";
         for (const MaterialProblem& p : code.problems)
@@ -185,10 +201,7 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
     material->graphFile = PathToUtf8(file);
     material->settings  = graph->settings;
     material->slots     = code.slots;
-    std::vector<MaterialParameterValue> combined;
-    for (auto it = overrides.rbegin(); it != overrides.rend(); ++it)
-        combined.insert(combined.end(), it->begin(), it->end());
-    material->parameters = ResolveMaterialParameters(*graph, combined);
+    material->parameters = graph->parameters;
     for (const MaterialProblem& p : code.problems)
         if (!p.error)
             material->warnings.push_back(p);

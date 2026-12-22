@@ -55,6 +55,7 @@ const char* ToString(MaterialParameterType type)
     case MaterialParameterType::Scalar: return "Scalar";
     case MaterialParameterType::Vector: return "Vector";
     case MaterialParameterType::Texture: return "Texture";
+    case MaterialParameterType::Switch: return "Switch";
     }
     return "Scalar";
 }
@@ -63,8 +64,8 @@ namespace {
 
 std::optional<MaterialParameterType> ParameterTypeFromString(std::string_view text)
 {
-    for (const MaterialParameterType type :
-         {MaterialParameterType::Scalar, MaterialParameterType::Vector, MaterialParameterType::Texture})
+    for (const MaterialParameterType type : {MaterialParameterType::Scalar, MaterialParameterType::Vector,
+                                             MaterialParameterType::Texture, MaterialParameterType::Switch})
         if (text == ToString(type))
             return type;
     return std::nullopt;
@@ -103,6 +104,13 @@ bool UsesTexturePath(const MaterialNode& node)
 {
     const MaterialNodeDesc* desc = FindMaterialNodeType(node.type);
     return desc && desc->param == MaterialNodeParam::Texture;
+}
+
+// Nodes whose param is a file: absolute in memory, relative in files.
+bool UsesFilePath(const MaterialNode& node)
+{
+    const MaterialNodeDesc* desc = FindMaterialNodeType(node.type);
+    return desc && (desc->param == MaterialNodeParam::Texture || desc->param == MaterialNodeParam::Function);
 }
 
 bool WriteText(const fs::path& file, const std::string& text, std::string* error)
@@ -192,6 +200,12 @@ std::uint32_t MaterialGraph::AddNode(std::string type, glm::vec2 position, std::
         node.value = glm::vec4(1.0f);
     else if (node.type == "Math.Mask" && node.param.empty())
         node.param = "rgb";
+    else if (node.param.empty() && (IsMaterialFunctionInput(node.type) || node.type == kMaterialFunctionOutputNode)) {
+        const std::string base = node.type == kMaterialFunctionOutputNode ? "Result" : "Input";
+        node.param             = base;
+        for (int i = 2; std::ranges::any_of(nodes, [&](const MaterialNode& n) { return n.param == node.param; }); ++i)
+            node.param = base + std::to_string(i);
+    }
     nodes.push_back(std::move(node));
     return nodes.back().id;
 }
@@ -220,7 +234,9 @@ bool MaterialGraph::Connect(std::uint32_t fromNode, std::string_view fromPin, st
     const auto has = [](const std::vector<MaterialPinDesc>& pins, std::string_view name) {
         return std::any_of(pins.begin(), pins.end(), [&](const MaterialPinDesc& p) { return p.name == name; });
     };
-    if (!has(fromDesc->outputs, fromPin) || !has(toDesc->inputs, toPin))
+    // The pins of a function call belong to the function (checked when the graph is compiled).
+    const auto call = [](const MaterialNode& node) { return node.type == kMaterialFunctionCallNode; };
+    if ((!call(*from) && !has(fromDesc->outputs, fromPin)) || (!call(*to) && !has(toDesc->inputs, toPin)))
         return false;
     Disconnect(toNode, toPin);
     links.push_back({fromNode, std::string(fromPin), toNode, std::string(toPin)});
@@ -324,7 +340,7 @@ std::string MaterialGraphToJson(const MaterialGraph& graph, const fs::path& fold
     for (const MaterialNode& n : graph.nodes) {
         json j{{"id", n.id}, {"type", n.type}, {"position", Vec(n.position)}};
         if (!n.param.empty())
-            j["param"] = UsesTexturePath(n) ? StoreRelativePath(n.param, folder) : n.param;
+            j["param"] = UsesFilePath(n) ? StoreRelativePath(n.param, folder) : n.param;
         if (n.value != glm::vec4(0.0f))
             j["value"] = Vec(n.value);
         if (UsesTexturePath(n))
@@ -405,7 +421,7 @@ std::optional<MaterialGraph> ParseMaterialGraph(std::string_view text, const fs:
             n.param    = j.value("param", std::string{});
             n.value    = ReadVec4(j.value("value", json{}), n.value);
             n.textureKind = TextureKindFromString(j.value("textureKind", std::string{"Color"}));
-            if (UsesTexturePath(n))
+            if (UsesFilePath(n))
                 n.param = ResolveStoredPath(n.param, folder);
             if (const auto inputs = j.find("inputs"); inputs != j.end() && inputs->is_object())
                 for (const auto& [pin, value] : inputs->items())

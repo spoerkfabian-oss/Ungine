@@ -6,7 +6,7 @@ glTF materials stay the default; `.umat` graphs and `.uminst` instances override
 
 - **Settings:** `blendMode` Opaque/Masked/Translucent/Additive, `shadingModel` Lit/Unlit, `twoSided`,
   `castShadows`, `alphaCutoff`, `maxDisplacement` (world position offset bound for culling).
-- **Parameters:** Scalar, Vector, Texture (with `TextureKind`), group, slider range.
+- **Parameters:** Scalar, Vector, Texture (with `TextureKind`), Switch (static), group, slider range.
 - **Nodes** `{id, type, position, param, value, textureKind, values of unconnected inputs}`, links (one
   per input), comments. Paths are absolute in memory, relative on disk.
 - About 55 node types (`MaterialNodeTypes()`): Output; Constant/2/3/Color; Param.Scalar/Vector/Texture;
@@ -19,6 +19,25 @@ glTF materials stay the default; `.umat` graphs and `.uminst` instances override
   are an error); implicit defaults (UV0, time, normal, world position).
 - **Instances** `.uminst` `{parent (.umat or .uminst), overrides}` → `ResolveMaterialParameters` (the
   leaf wins).
+
+## Functions (`.umatfn`) and static switches
+
+- A **material function** is a graph used as one node of other graphs (`Function.Call`, param = file,
+  relative on disk). Its `Function.InputScalar/Vector2/3/4` nodes (named; the `Default` input, linked
+  or a value, stands in when the caller gives nothing) and `Function.Output` nodes are the pins of the
+  call, ordered by their height on the canvas (`MaterialFunctionDesc`). Same JSON as a material; its
+  `Material.Output` only feeds the function's own preview (nothing connected: the first output).
+- `ExpandMaterialFunctions` replaces every call by copies of the function's nodes before code is
+  generated; functions may call functions (a function calling itself is an error, at most 20,000
+  nodes). Problems inside show at the outer call as `in 'Name.umatfn': …`. Parameters belong to
+  materials: a parameter node in a function is an error. Renaming a pin breaks the callers' links to
+  it (reported there).
+- Function files are dependencies of the material (watched; unsaved editor versions via
+  `ProvideMaterial`), cooked like materials (textures with their kinds) and follow content moves.
+- **Static switch:** a `Switch` parameter and `Param.Switch` (True / False). Only the branch taken
+  becomes code; it has no slot in the parameter block. Instances may flip it (`BuildMaterial` resolves
+  the parameters before generating, so such an instance compiles shaders of its own); blueprints and
+  entity overrides cannot.
 
 ## Code generation
 
@@ -99,12 +118,14 @@ runtime.
   drag links between pins, drop on empty space → palette with auto-connect, Alt/Ctrl-click or
   right-click on an input disconnects, right-click → palette with search/Enter, Delete removes,
   texture drop creates Texture.Sample), preview (sphere/box/plane, ground, orbit). Instance mode:
-  parent selection (drop) and override checkboxes per parameter.
+  parent selection (drop) and override checkboxes per parameter. Function mode (`.umatfn`): the same
+  canvas with input / output nodes in the palette instead of parameters; calls show the function's
+  pins, a function dropped on the canvas becomes a call.
 - Changes go live to the preview and the scene via Provide; an undo step is recorded when no widget is
   active; Save all and the quit prompt include it.
 - Inspector (Mesh Renderer): **Materials** (slot per submesh with the glTF material name, drop target,
   "x", click opens) and **Material parameters** (override checkbox per scalar/vector parameter).
-- Content browser: types MAT/MINST, "+ New → Material / Material instance", context menu *Create
+- Content browser: types MAT/MINST/MATFN, "+ New → Material / Material function / Material instance", context menu *Create
   instance* / *Assign to selection*, drag & drop onto a mesh in the viewport (`Editor::AssignMaterial`,
   undo). Reference repair covers `.uminst` parents, texture paths in `.umat` and `materialOverrides`.
 - Example: `Content/Materials/Pulse.umat` + `Pulse_Warm.uminst` in the Basic template.

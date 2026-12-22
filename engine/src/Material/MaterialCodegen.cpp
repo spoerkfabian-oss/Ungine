@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <utility>
 
 namespace Engine {
 
@@ -51,6 +52,10 @@ std::vector<MaterialNodeDesc> BuildNodeTypes()
          ColorOutputs(), MaterialNodeParam::Parameter});
     add({"Param.Texture", "Texture Parameter", "Parameters", "Samples a texture instances can replace.",
          {Pin("UV", 2, glm::vec4(0.0f), "UV0")}, ColorOutputs(), MaterialNodeParam::Parameter});
+
+    add({"Param.Switch", "Static Switch", "Parameters",
+         "Takes True or False by a switch parameter. Decided when the material compiles: the other branch costs nothing.",
+         {Pin("True", 0, S(1.0f)), Pin("False", 0, S(0.0f))}, {Pin("Result", 0)}, MaterialNodeParam::Parameter});
 
     // Textures
     add({"Texture.Sample", "Texture Sample", "Textures", "Samples a texture file (normal maps: decoded normal in RGB).",
@@ -143,6 +148,22 @@ std::vector<MaterialNodeDesc> BuildNodeTypes()
     add({"Utility.If", "If", "Utility", "Greater / Equal / Less by comparing A with B",
          {Pin("A", 1), Pin("B", 1), Pin("Greater", 0, S(1.0f)), Pin("Equal", 0, S(0.0f)), Pin("Less", 0, S(0.0f))},
          {Pin("Result", 0)}});
+
+    // Material functions: the pins of a call come from the function (MaterialFunctionDesc).
+    add({kMaterialFunctionCallNode, "Material Function", "Functions", "The nodes of a material function (.umatfn) as one node.",
+         {}, {}, MaterialNodeParam::Function});
+    const auto input = [&](const char* type, const char* title, std::uint32_t width) {
+        add({type, title, "Functions", "An input of this function. Default is used when the caller connects nothing.",
+             {Pin(kMaterialFunctionDefaultPin, width)}, {Pin("Value", width)}, MaterialNodeParam::Name});
+    };
+    input("Function.InputScalar", "Input", 1);
+    input("Function.InputVector2", "Input 2", 2);
+    input("Function.InputVector3", "Input 3", 3);
+    input("Function.InputVector4", "Input 4", 4);
+    add({kMaterialFunctionOutputNode, "Output", "Functions", "An output of this function.", {Pin("Value", 0)}, {},
+         MaterialNodeParam::Name});
+    add({kMaterialFunctionResultNode, "Output", "Functions", "", {Pin("Value", 0)}, {Pin("Value", 0)}, MaterialNodeParam::Name,
+         MaterialNodeValue::None, false, true});
     return t;
 }
 
@@ -257,7 +278,7 @@ public:
             Error(node.id, "unknown node type '" + node.type + "'");
             return nullptr;
         }
-        if (desc->hidden) {
+        if (desc->outputs.empty()) {
             Error(node.id, "the output node has no outputs");
             return nullptr;
         }
@@ -268,8 +289,14 @@ public:
         m_Visiting.insert(node.id);
         std::vector<Value> inputs;
         inputs.reserve(desc->inputs.size());
-        for (const MaterialPinDesc& pin : desc->inputs)
-            inputs.push_back(Input(node, pin));
+        if (node.type == "Param.Switch") { // only the branch taken becomes code
+            const MaterialParameter* p  = m_Graph.FindParameter(node.param);
+            const bool               on = p && p->type == MaterialParameterType::Switch && p->value.x != 0.0f;
+            inputs.push_back(Input(node, desc->inputs[on ? 0 : 1]));
+        } else {
+            for (const MaterialPinDesc& pin : desc->inputs)
+                inputs.push_back(Input(node, pin));
+        }
         std::vector<Value> outputs = Generate(node, *desc, inputs);
         m_Visiting.erase(node.id);
         if (outputs.size() != desc->outputs.size())
@@ -384,11 +411,14 @@ private:
             }
             const MaterialParameterType expected = type == "Param.Scalar"   ? MaterialParameterType::Scalar
                                                    : type == "Param.Vector" ? MaterialParameterType::Vector
+                                                   : type == "Param.Switch" ? MaterialParameterType::Switch
                                                                             : MaterialParameterType::Texture;
             if (p->type != expected) {
                 Error(node.id, "parameter '" + p->name + "' is a " + ToString(p->type) + " parameter");
                 return {};
             }
+            if (expected == MaterialParameterType::Switch)
+                return {in[0]};
             const std::uint32_t slot = ParameterSlot(p->name);
             const std::string   read = "MaterialParam(ctx.params, " + std::to_string(slot) + "u)";
             if (type == "Param.Scalar")
@@ -400,6 +430,12 @@ private:
             }
             return SampleOutputs(node, slot, p->textureKind, in[0]);
         }
+        if (IsMaterialFunctionInput(type)) {
+            const std::uint32_t w = desc.outputs.front().width;
+            return one(Coerce(in[0], w), w);
+        }
+        if (type == kMaterialFunctionResultNode)
+            return {in[0]};
         if (type == "Texture.Sample") {
             if (node.param.empty())
                 Warning(node.id, "no texture selected (samples white)");
@@ -587,12 +623,44 @@ bool MaterialCode::Ok() const
     return !glsl.empty() && std::none_of(problems.begin(), problems.end(), [](const MaterialProblem& p) { return p.error; });
 }
 
-MaterialCode GenerateMaterialCode(const MaterialGraph& graph)
+namespace {
+
+// A function's pins need names of their own (checked in the function itself).
+void CheckFunctionPins(const MaterialGraph& graph, std::vector<MaterialProblem>& problems)
+{
+    std::set<std::string> inputs, outputs;
+    for (const MaterialNode& node : graph.nodes) {
+        const bool input = IsMaterialFunctionInput(node.type);
+        if (!input && node.type != kMaterialFunctionOutputNode)
+            continue;
+        if (node.param.empty())
+            problems.push_back({node.id, "needs a name", true});
+        else if (!(input ? inputs : outputs).insert(node.param).second)
+            problems.push_back({node.id, "the name '" + node.param + "' is taken", true});
+    }
+}
+
+} // namespace
+
+MaterialCode GenerateMaterialCode(const MaterialGraph& source, const MaterialFunctionLoader& functions)
 {
     MaterialCode code;
+    CheckFunctionPins(source, code.problems);
+    std::map<std::uint32_t, MaterialNodeOrigin> origins;
+    MaterialGraph graph = ExpandMaterialFunctions(source, functions, code.problems, origins);
+    // A function without anything on its preview shows its first output.
+    if (const MaterialNode* out = graph.OutputNode();
+        out && std::ranges::none_of(graph.links, [&](const MaterialLink& l) { return l.toNode == out->id; }))
+        for (const MaterialNode& node : graph.nodes)
+            if (const MaterialLink* l = node.type == kMaterialFunctionOutputNode ? graph.LinkInto(node.id, "Value") : nullptr) {
+                graph.links.push_back({l->fromNode, l->fromPin, out->id, "BaseColor"});
+                break;
+            }
     // Parameters first (instances / per-entity overrides address them by name), then textures of
     // Texture.Sample nodes, then the alpha cutoff.
     for (const MaterialParameter& p : graph.parameters) {
+        if (p.type == MaterialParameterType::Switch) // compiled in
+            continue;
         MaterialSlot slot;
         slot.kind        = MaterialSlotKind::Parameter;
         slot.name        = p.name;
@@ -624,6 +692,10 @@ MaterialCode GenerateMaterialCode(const MaterialGraph& graph)
             code.normal = true;
     }
 
+    for (const MaterialNode& node : graph.nodes) // a function's outputs: checked with it
+        if (node.type == kMaterialFunctionOutputNode)
+            (void)pixel.Input(node, FindMaterialNodeType(node.type)->inputs.front());
+
     Emitter vertex(graph, Stage::Vertex, code.slots, code.problems);
     std::string vertexOut = "vec3(0.0)";
     if (graph.LinkInto(output->id, "WorldPositionOffset")) {
@@ -637,19 +709,31 @@ MaterialCode GenerateMaterialCode(const MaterialGraph& graph)
     cutoff.kind = MaterialSlotKind::AlphaCutoff;
     code.slots.push_back(cutoff);
 
+    // Problems inside a function show at its call.
+    for (MaterialProblem& p : code.problems)
+        if (const auto it = origins.find(p.node); it != origins.end()) {
+            const MaterialNode*     node = graph.FindNode(p.node);
+            const MaterialNodeDesc* desc = node ? FindMaterialNodeType(node->type) : nullptr;
+            p.message = "in '" + it->second.function + "': " + (desc ? desc->title + ": " : std::string()) + p.message;
+            p.node    = it->second.node;
+        }
+
     // Warnings for unused nodes (not reached from the output).
     std::set<std::uint32_t> reached;
     std::vector<std::uint32_t> stack{output->id};
+    for (const MaterialNode& node : source.nodes)
+        if (node.type == kMaterialFunctionOutputNode)
+            stack.push_back(node.id);
     while (!stack.empty()) {
         const std::uint32_t id = stack.back();
         stack.pop_back();
         if (!reached.insert(id).second)
             continue;
-        for (const MaterialLink& l : graph.links)
+        for (const MaterialLink& l : source.links)
             if (l.toNode == id)
                 stack.push_back(l.fromNode);
     }
-    for (const MaterialNode& node : graph.nodes)
+    for (const MaterialNode& node : source.nodes)
         if (!reached.contains(node.id))
             code.problems.push_back({node.id, "is not connected to the output", false});
     if (graph.settings.blendMode != MaterialBlendMode::Masked && graph.LinkInto(output->id, "OpacityMask"))

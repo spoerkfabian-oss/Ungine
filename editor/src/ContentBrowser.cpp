@@ -99,7 +99,7 @@ ImVec4 KindColor(int kind)
     }
 }
 
-constexpr const char* kKindTags[] = {"DIR", "SCENE", "BP", "PFB", "MODEL", "TEX", "SND", "TYPE", "PHYS", "CUE", "PFX", "ANIM", "TER", "MAT", "MINST", "FILE"};
+constexpr const char* kKindTags[] = {"DIR", "SCENE", "BP", "PFB", "MODEL", "TEX", "SND", "TYPE", "PHYS", "CUE", "PFX", "ANIM", "TER", "MAT", "MINST", "MATFN", "FILE"};
 
 bool IsTypeFile(const std::string& lowerName)
 {
@@ -800,7 +800,7 @@ void Editor::OpenAsset(const fs::path& file)
         else if (!m_ParticleEditor->IsOpen() || m_ParticleEditor->File() != absolute)
             m_ParticleEditor->Open(absolute);
         ImGui::SetWindowFocus("###particleeditor");
-    } else if (IsMaterialFile(file) || IsMaterialInstanceFile(file)) {
+    } else if (IsMaterialFile(file) || IsMaterialInstanceFile(file) || IsMaterialFunctionFile(file)) {
         std::error_code ec;
         const fs::path  absolute = fs::absolute(file, ec).lexically_normal();
         if (m_MaterialEditor->Dirty() && m_MaterialEditor->File() != absolute) // one material at a time: keep the edits
@@ -924,6 +924,8 @@ void Editor::RefreshContent()
             item.kind = ContentItem::Kind::Material;
         else if (IsMaterialInstanceFile(path))
             item.kind = ContentItem::Kind::MaterialInstance;
+        else if (IsMaterialFunctionFile(path))
+            item.kind = ContentItem::Kind::MaterialFunction;
         m_ContentItems.push_back(std::move(item));
     }
     std::ranges::sort(m_ContentItems, [](const ContentItem& a, const ContentItem& b) {
@@ -1834,6 +1836,16 @@ void Editor::DrawContentBrowser()
             const fs::path file = UniquePath(m_ContentDir, "NewMaterial", ".umat");
             std::string    error;
             if (SaveMaterialGraph(file, MakeDefaultMaterialGraph(), &error)) {
+                RefreshContent();
+                OpenAsset(file);
+            } else {
+                m_Status = error;
+            }
+        }
+        if (ImGui::MenuItem("Material function")) {
+            const fs::path file = UniquePath(m_ContentDir, "NewMaterialFunction", ".umatfn");
+            std::string    error;
+            if (SaveMaterialGraph(file, MakeDefaultMaterialFunction(), &error)) {
                 RefreshContent();
                 OpenAsset(file);
             } else {
