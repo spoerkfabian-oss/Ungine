@@ -6411,6 +6411,146 @@ TEST_CASE(Render_MaterialFunctionsAndSwitches)
     fs::remove_all(dir, ec);
 }
 
+TEST_CASE(Render_ParticleMaterials)
+{
+    // Custom materials on sprites (CPU and GPU emitters), ribbons and mesh particles: the particle
+    // color multiplies the material's, the age reaches the graph, lit materials are shaded; one
+    // material on several particle types and on a mesh; a broken one leaves the built-in look.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / std::format("ungine_gpu_particlemat_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    MaterialGraph white; // unlit, emissive from a parameter
+    white.settings.shadingModel = MaterialShadingModel::Unlit;
+    white.settings.blendMode    = MaterialBlendMode::Translucent;
+    white.parameters.push_back({.name = "Glow", .type = MaterialParameterType::Vector, .value = glm::vec4(1.0f)});
+    {
+        const std::uint32_t out  = white.AddNode(kMaterialOutputNode, {300.0f, 0.0f});
+        const std::uint32_t glow = white.AddNode("Param.Vector", {0.0f, 0.0f}, "Glow");
+        CHECK(white.Connect(glow, "RGB", out, "Emissive"));
+    }
+    CHECK(SaveMaterialGraph(dir / "White.umat", white));
+    MaterialGraph aging; // blue at birth, green at the end; ignores the particle color
+    aging.settings = white.settings;
+    {
+        const std::uint32_t out   = aging.AddNode(kMaterialOutputNode, {600.0f, 0.0f});
+        const std::uint32_t blue  = aging.AddNode("Constant3", {0.0f, 0.0f});
+        const std::uint32_t green = aging.AddNode("Constant3", {0.0f, 100.0f});
+        const std::uint32_t age   = aging.AddNode("Particle.Age", {0.0f, 200.0f});
+        const std::uint32_t mix   = aging.AddNode("Math.Lerp", {300.0f, 0.0f});
+        const std::uint32_t color = aging.AddNode("Particle.Color", {0.0f, 300.0f});
+        aging.FindNode(blue)->value  = glm::vec4(0.0f, 0.0f, 1.0f, 0.0f);
+        aging.FindNode(green)->value = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+        CHECK(aging.Connect(blue, "Value", mix, "A") && aging.Connect(green, "Value", mix, "B") && aging.Connect(age, "Age", mix, "Alpha") &&
+              aging.Connect(mix, "Result", out, "Emissive") && aging.Connect(color, "A", out, "Opacity"));
+    }
+    CHECK(SaveMaterialGraph(dir / "Aging.umat", aging));
+    MaterialGraph lit;
+    {
+        const std::uint32_t out  = lit.AddNode(kMaterialOutputNode, {300.0f, 0.0f});
+        const std::uint32_t blue = lit.AddNode("Constant3", {0.0f, 0.0f});
+        lit.FindNode(blue)->value = glm::vec4(0.02f, 0.02f, 1.0f, 0.0f);
+        CHECK(lit.Connect(blue, "Value", out, "BaseColor"));
+    }
+    CHECK(SaveMaterialGraph(dir / "Lit.umat", lit));
+
+    const auto emitter = [&](const char* material, ParticleRenderType type, glm::vec3 position, glm::vec4 color, std::uint32_t count = 1) {
+        ParticleEmitter e;
+        e.name            = std::format("E{}{}", position.x, position.y);
+        e.render.type     = type;
+        e.render.material = PathToUtf8(dir / material);
+        e.render.softness = 0.0f;
+        if (type == ParticleRenderType::Mesh)
+            e.render.mesh = PathToUtf8(kBox);
+        AddModule(e, SpawnBurstModule{.time = 0.0f, .count = count});
+        AddModule(e, ShapeModule{.shape = ParticleShape::Box, .halfExtents = {count > 1 ? 0.6f : 0.0f, 0.0f, 0.0f}, .offset = position});
+        AddModule(e, VelocityModule{.speed = {0.0f, 0.0f}});
+        AddModule(e, LifetimeModule{.seconds = {2.0f, 2.0f}});
+        AddModule(e, SizeModule{.size = {0.8f, 0.8f}});
+        AddModule(e, ColorModule{.colorA = color, .colorB = color});
+        return e;
+    };
+    ParticleEffect effect;
+    effect.emitters.push_back(emitter("White.umat", ParticleRenderType::Sprite, {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 1.0f}));
+    effect.emitters.push_back(emitter("White.umat", ParticleRenderType::Mesh, {0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 1.0f}));
+    effect.emitters.push_back(emitter("Aging.umat", ParticleRenderType::Sprite, {1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 1.0f}));
+    effect.emitters.back().gpu = true;
+    effect.emitters.push_back(emitter("White.umat", ParticleRenderType::Ribbon, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 1.0f}, 24));
+    effect.emitters.push_back(emitter("Lit.umat", ParticleRenderType::Sprite, {0.0f, 1.1f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}));
+    effect.emitters.push_back(emitter("Missing.umat", ParticleRenderType::Sprite, {-1.0f, 1.1f, 0.0f}, {0.0f, 1.0f, 0.0f, 1.0f}));
+
+    Scene         scene;
+    ParticleWorld world(F().jobs.get(), F().assets.get());
+    world.Provide("materials.uparticle", std::make_shared<const ParticleEffect>(effect));
+    const Entity e = scene.CreateEntity("Effect");
+    scene.GetRegistry().Emplace<ParticleSystem>(e, ParticleSystem{.effect = "materials.uparticle", .seed = 3});
+    scene.UpdateTransforms();
+    const CameraData camera = FrontCamera(4.0f);
+    SceneRenderer    renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled       = false;
+    renderer.post.autoExposure = false;
+    renderer.post.bloom        = false;
+    renderer.post.exposure     = 1.0f;
+    renderer.post.tonemapper   = Tonemapper::None;
+    renderer.shadows.resolution = 512;
+    renderer.particles         = &world;
+    const auto dominant = [](const std::vector<std::uint8_t>& image, int x, int y) { // 0 red, 1 green, 2 blue
+        const std::uint8_t* p = &image[static_cast<std::size_t>(y * 160 + x) * 4];
+        return p[0] > p[1] + 40 && p[0] > p[2] + 40 ? 0 : p[1] > p[0] + 40 && p[1] > p[2] + 40 ? 1 : p[2] > p[0] + 40 && p[2] > p[1] + 40 ? 2 : -1;
+    };
+    AssetManager& assets = *F().assets;
+    const auto    settled = [&] {
+        const auto& batches = world.RenderData().batches;
+        return batches.size() == 6 && std::ranges::all_of(batches, [&](const ParticleBatch& b) {
+            const MaterialAsset* m = assets.Get(b.material);
+            const MaterialShader need = b.render.type == ParticleRenderType::Mesh     ? MaterialShader::ParticleMesh
+                                        : b.render.type == ParticleRenderType::Ribbon ? MaterialShader::ParticleRibbon
+                                                                                      : MaterialShader::ParticleSprite;
+            return (assets.State(b.material) == AssetState::Failed || (m && m->shaders->Has(need))) && (!b.mesh || Settled(b.mesh));
+        });
+    };
+    world.Update(scene, 1.0f / 60.0f);
+    (void)RenderImage(renderer, scene, camera, 1); // nothing is ready yet: no crash
+    CHECK(F().Pump(settled));
+    auto image = RenderImage(renderer, scene, camera, 2);
+    if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT")) {
+        const auto png = EncodePng(image, 160, 120);
+        std::ofstream(std::string(shot) + ".particlematerials.png", std::ios::binary).write(reinterpret_cast<const char*>(png.data()),
+                                                                                             static_cast<std::streamsize>(png.size()));
+    }
+    CHECK(dominant(image, 54, 60) == 1 && dominant(image, 46, 52) == 1); // the material fills the quad
+    CHECK(dominant(image, 80, 60) == 0);
+    CHECK(dominant(image, 106, 60) == 2);                                // born just now
+    CHECK(dominant(image, 80, 86) == 2);
+    CHECK(dominant(image, 80, 31) == 2);
+    CHECK(dominant(image, 54, 31) == 1 && dominant(image, 46, 23) != 1); // built-in round sprite
+    CHECK(renderer.Stats().particleBatches == 6);
+
+    // Later in their life; the same material on a mesh as well (its shaders are added).
+    for (int i = 0; i < 100; ++i)
+        world.Update(scene, 1.0f / 60.0f);
+    const ModelHandle box = assets.CreatePrimitive({.shape = PrimitiveShape::Box, .size = 0.8f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    const Entity mesh = scene.CreateEntity("Box");
+    scene.GetRegistry().Emplace<MeshRenderer>(mesh, MeshRenderer{.model = box, .meshIndex = 0});
+    scene.GetRegistry().Emplace<MaterialOverrides>(mesh, MaterialOverrides{.materials = {PathToUtf8(dir / "White.umat")}});
+    scene.EditTransform(mesh).position = {1.0f, 1.1f, 0.0f};
+    scene.UpdateTransforms();
+    (void)RenderImage(renderer, scene, camera, 1); // requests the material for meshes
+    const MaterialHandle material = world.RenderData().batches.front().material;
+    CHECK(F().Pump([&] { return assets.Get(material) && assets.Get(material)->shaders->Has(MaterialShader::Vertex); }));
+    image = RenderImage(renderer, scene, camera, 3);
+    CHECK(dominant(image, 106, 60) == 1);
+    CHECK(dominant(image, 54, 60) == 1 && dominant(image, 80, 60) == 0);
+    const std::uint8_t* lightBox = &image[static_cast<std::size_t>(31 * 160 + 106) * 4];
+    CHECK(lightBox[0] > 200 && lightBox[1] > 200 && lightBox[2] > 200);
+
+    F().context->WaitIdle();
+    assets.Release(box);
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Render_CustomMaterials)
 {
     // Boxes with node-graph materials (MaterialOverrides): an unlit red graph, a green instance of

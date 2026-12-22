@@ -1228,6 +1228,7 @@ TEST_CASE(AssetPaths_EveryPathDocumentTypeIsListed)
     ParticleEffect effect = MakeDefaultParticleEffect();
     effect.emitters.front().render.texture = asset("particle_texture");
     effect.emitters.front().render.mesh    = asset("particle_mesh");
+    effect.emitters.front().render.material = asset("particle_material");
     files.push_back(dir / "Fx.uparticle");
     CHECK(SaveParticleEffect(files.back(), effect));
 
@@ -1275,7 +1276,7 @@ TEST_CASE(AssetPaths_EveryPathDocumentTypeIsListed)
     files.push_back(dir / "Graph.ugraph");
     SaveScriptGraph(files.back(), graph);
 
-    const std::size_t markers = 24; // path values written above
+    const std::size_t markers = 25; // path values written above
     std::size_t       found   = 0;
     for (const fs::path& file : files) {
         const auto bytes = Vfs::Read(file);

@@ -15,7 +15,7 @@ namespace fs = std::filesystem;
 namespace Engine {
 
 namespace {
-constexpr std::string_view kShaderCacheVersion = "umat-shaders-3"; // 3: cache files with a header
+constexpr std::string_view kShaderCacheVersion = "umat-shaders-4"; // 4: files keyed without the variant set
 constexpr int              kMaxChainDepth      = 16;
 constexpr std::uint32_t    kCacheMagic         = 0x56505355u; // "USPV"
 
@@ -226,16 +226,18 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
     }
 
     // Shaders: memory cache, disk cache, compile.
-    const std::vector<MaterialShader> variants = MaterialShaderVariants(graph->settings);
+    const std::vector<MaterialShader> variants = MaterialShaderVariants(graph->settings, input.uses);
     const auto                        defines  = MaterialShaderDefines(graph->settings, code);
     std::uint64_t key = Hash(kShaderCacheVersion, 0xcbf29ce484222325ull);
     key               = Hash(code.glsl, key);
     for (const auto& [name, value] : defines)
         key = Hash(name + "=" + value + ";", key);
-    for (const MaterialShader v : variants)
-        key = Hash(ToString(v), key);
     const std::uint64_t sources = ShaderSourceHash();
     key = Fnv1a64(std::as_bytes(std::span(&sources, 1)), key);
+    // Files: one per variant, shared by every set of uses. In memory: the set.
+    const std::uint64_t fileKey = key;
+    for (const MaterialShader v : variants)
+        key = Hash(ToString(v), key);
 
     if (std::shared_ptr<const MaterialShaders> shared = cache.Find(key)) {
         material->shaders        = std::move(shared);
@@ -245,10 +247,11 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
     }
     auto shaders = std::make_shared<MaterialShaders>();
     shaders->key = key;
-    bool fromDisk = !input.shaderCacheDirectory.empty();
+    const bool onDisk   = !input.shaderCacheDirectory.empty();
+    bool       fromDisk = onDisk;
     for (const MaterialShader v : variants) {
         std::vector<std::uint32_t>& spirv = shaders->spirv[static_cast<std::size_t>(v)];
-        if (fromDisk && ReadSpirvCacheFile(CacheFile(input.shaderCacheDirectory, key, v), spirv))
+        if (onDisk && ReadSpirvCacheFile(CacheFile(input.shaderCacheDirectory, fileKey, v), spirv))
             continue;
         fromDisk = false;
         ShaderCompileOptions options;
@@ -261,8 +264,8 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
             return out;
         }
         spirv = std::move(result.spirv);
-        if (!input.shaderCacheDirectory.empty())
-            (void)WriteSpirvCacheFile(CacheFile(input.shaderCacheDirectory, key, v), spirv);
+        if (onDisk)
+            (void)WriteSpirvCacheFile(CacheFile(input.shaderCacheDirectory, fileKey, v), spirv);
     }
     material->shaderCacheHit = fromDisk;
     cache.Store(shaders);

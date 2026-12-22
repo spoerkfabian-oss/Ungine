@@ -970,14 +970,19 @@ std::vector<SoundInfo> AssetManager::Sounds() const
 
 // --- Materials -----------------------------------------------------------------------------------
 
-MaterialHandle AssetManager::LoadMaterial(const std::filesystem::path& path)
+MaterialHandle AssetManager::LoadMaterial(const std::filesystem::path& path, MaterialUses uses)
 {
     const std::filesystem::path normalized = NormalizeMaterialPath(path);
     std::u8string               key        = ToU8(MaterialPathKey(normalized));
     if (const auto it = m_MaterialCache.find(key); it != m_MaterialCache.end()) {
-        MaterialEntry& e = m_Materials.entries[it->second];
+        MaterialEntry&       e = m_Materials.entries[it->second];
+        const MaterialHandle handle{it->second, e.generation};
         ++e.refCount;
-        return {it->second, e.generation};
+        if ((uses & ~e.uses) != 0) {
+            e.uses |= uses;
+            (void)Reload(handle);
+        }
+        return handle;
     }
     const std::uint32_t index = m_Materials.Allocate();
     MaterialEntry&      e     = m_Materials.entries[index];
@@ -986,6 +991,7 @@ MaterialHandle AssetManager::LoadMaterial(const std::filesystem::path& path)
     e.key      = key;
     e.path     = normalized;
     e.instance = IsMaterialInstanceFile(normalized);
+    e.uses     = uses;
     e.watched  = Watch({normalized});
     m_MaterialCache.emplace(std::move(key), index);
     const MaterialHandle handle{index, e.generation};
@@ -1002,7 +1008,8 @@ void AssetManager::StartMaterialJob(MaterialHandle handle)
     MaterialBuildInput input{.file                 = e.path,
                              .providedGraphs       = m_ProvidedGraphs,
                              .providedInstances    = m_ProvidedInstances,
-                             .shaderCacheDirectory = m_ShaderCacheDirectory};
+                             .shaderCacheDirectory = m_ShaderCacheDirectory,
+                             .uses                 = e.uses};
     EnqueueJob([this, handle, input = std::move(input), cache = m_MaterialShaderCache] {
         MaterialResult result;
         result.handle = handle;

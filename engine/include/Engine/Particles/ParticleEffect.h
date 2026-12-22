@@ -265,6 +265,7 @@ struct ParticleRender {
     ParticleRenderType type  = ParticleRenderType::Sprite;
     ParticleBlend      blend = ParticleBlend::Alpha;
     std::string        texture{}; // absolute in memory, relative to the effect file on disk; empty: white
+    std::string        material{}; // .umat / .uminst (absolute in memory) instead of texture, blend and shade
     std::uint32_t      columns = 1, rows = 1; // sprite sheet (flipbook)
     ParticleFacing     facing  = ParticleFacing::Camera;
     glm::vec3          axis{0.0f, 1.0f, 0.0f}; // Axis facing: sprite normal

@@ -31,6 +31,7 @@ struct MaterialBuildInput {
     std::map<std::string, MaterialGraph>        providedGraphs;
     std::map<std::string, MaterialInstanceFile> providedInstances;
     std::filesystem::path shaderCacheDirectory; // empty: memory only
+    MaterialUses          uses = kMaterialOnMeshes;
 };
 
 struct MaterialBuildOutput {

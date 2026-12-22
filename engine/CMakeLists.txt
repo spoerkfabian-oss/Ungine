@@ -137,6 +137,7 @@ set(ENGINE_SHADER_INCLUDES
     shaders/include/mesh_common.glsl
     shaders/include/mesh_shading.glsl
     shaders/include/particle.glsl
+    shaders/include/particle_material.glsl
     shaders/include/pbr.glsl
     shaders/include/scene_common.glsl
     shaders/include/shadow.glsl

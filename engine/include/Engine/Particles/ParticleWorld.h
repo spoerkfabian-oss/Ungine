@@ -1,6 +1,7 @@
 #pragma once
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/ECS/Entity.h"
+#include "Engine/Material/MaterialAsset.h"
 #include "Engine/Particles/GpuParticles.h"
 #include "Engine/Particles/ParticleEffect.h"
 
@@ -27,7 +28,7 @@ struct GpuParticle {
     glm::vec3 velocity{0.0f};  // meshes not aligned to the velocity: their spin axis
     float     frame = 0.0f;    // sprite sheet frame
     glm::vec3 size{0.1f};      // sprites: xy; meshes: scale; ribbons: x = width
-    float     pad = 0.0f;
+    float     age = 0.0f;      // 0..1 of the lifetime (custom materials)
 };
 static_assert(sizeof(GpuParticle) == 64);
 
@@ -39,7 +40,8 @@ struct GpuRibbonPoint {
     glm::vec4     color{1.0f};
     float         u      = 0.0f; // texture coordinate along the ribbon
     std::uint32_t ribbon = 0;
-    float         pad0 = 0.0f, pad1 = 0.0f;
+    float         age  = 0.0f;
+    float         pad1 = 0.0f;
 };
 static_assert(sizeof(GpuRibbonPoint) == 48);
 
@@ -48,6 +50,7 @@ static_assert(sizeof(GpuRibbonPoint) == 48);
 struct ParticleBatch {
     ParticleRender render;    // the emitter's settings (paths unused by the renderer)
     TextureHandle  texture;   // null: white
+    MaterialHandle material;  // null: the built-in look
     ModelHandle    mesh;      // mesh particles
     std::uint32_t  first = 0, count = 0;
     glm::vec3      boundsMin{0.0f}, boundsMax{0.0f}; // world AABB incl. particle size

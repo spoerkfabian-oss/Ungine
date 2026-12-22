@@ -1,8 +1,8 @@
 #ifndef ENGINE_MATERIAL_COMMON_GLSL
 #define ENGINE_MATERIAL_COMMON_GLSL
 // Custom (node graph) materials: the context the generated code reads, its result and the helpers
-// it calls (GenerateMaterialCode, material.generated.glsl). Requires bindless.glsl and
-// mesh_common.glsl (pc.frame). Every template defines CUSTOM_MATERIAL and MATERIAL_BLEND_MODE.
+// it calls (GenerateMaterialCode, material.generated.glsl). Requires bindless.glsl and a push
+// constant block with `pc.frame` (mesh_common.glsl, particle.glsl, terrain.glsl). Every template defines CUSTOM_MATERIAL and MATERIAL_BLEND_MODE.
 
 #define MATERIAL_OPAQUE      0
 #define MATERIAL_MASKED      1
@@ -20,6 +20,8 @@ struct MaterialContext {
     vec2  screenUV;       // pixel stage
     float pixelDepth;     // pixel stage: view depth
     uint  params;         // parameter block (vec4 index)
+    vec4  particleColor;  // particles; elsewhere white
+    float particleAge;    // particles: 0..1 of the lifetime; elsewhere 0
 };
 
 struct MaterialResult {
@@ -33,9 +35,13 @@ struct MaterialResult {
     float occlusion;
 };
 
+#ifndef MATERIAL_PARAM_BUFFER // particles bring their own
+#define MATERIAL_PARAM_BUFFER pc.frame.materialParams
+#endif
+
 vec4 MaterialParam(uint params, uint slot)
 {
-    return pc.frame.materialParams.v[params + slot];
+    return MATERIAL_PARAM_BUFFER.v[params + slot];
 }
 
 // Texture slots hold a texture table entry in x.
@@ -120,6 +126,8 @@ MaterialContext MaterialContextOf(vec3 worldPos, vec3 normal, vec2 uv, vec3 obje
     ctx.screenUV       = vec2(0.0);
     ctx.pixelDepth     = 0.0;
     ctx.params         = params;
+    ctx.particleColor  = vec4(1.0);
+    ctx.particleAge    = 0.0;
     return ctx;
 }
 

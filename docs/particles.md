@@ -79,6 +79,19 @@ submesh, axis/angle or velocity alignment, material base color × particle color
 no depth writes). Particles are unlit except for emissive color and fog. Stats: batches, particles
 drawn, draw calls.
 
+### Custom materials (`ParticleRender::material`)
+
+A `.umat`/`.uminst` on sprites, ribbons or mesh particles (CPU and GPU emitters) replaces texture,
+blend mode and shading of the emitter; soft edges, camera fade, fog, facing, flipbook UV and sorting
+stay. The material fills the whole quad (no round mask), its blend mode decides blending (opaque and
+masked ones do not write depth), lit materials use the full forward shading. The particle's color
+multiplies base color, emissive and opacity unless the graph reads it itself (*Particle Color* node);
+*Particle Age* runs from 0 to 1 over the lifetime. *Object Position* is the particle's center, world
+position offset works (bounds grow by `maxDisplacement`). `ParticleWorld` holds the material and names
+its use, so only the needed shaders compile; batches wait while it loads, a broken material falls back
+to the built-in look. Shaders: the particle vertex shaders and `particle_material.frag` with
+`CUSTOM_MATERIAL`.
+
 ## Component and Blueprint nodes
 
 `ParticleSystem{effect, autoPlay, speed, seed, spawn/size/velocity/lifetime scale, tint}` (JSON

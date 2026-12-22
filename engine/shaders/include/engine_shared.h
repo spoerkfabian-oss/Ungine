@@ -85,6 +85,7 @@
 #define ENGINE_PARTICLE_ALIGN    16u // meshes: +Z along the velocity
 #define ENGINE_PARTICLE_REPEAT   32u // ribbons tiled along their length
 #define ENGINE_PARTICLE_SORTED   64u // draw order from ParticlePush::order (GPU emitters)
+#define ENGINE_PARTICLE_MESH     128u // mesh particles (custom materials)
 #define ENGINE_PARTICLE_FACING_CAMERA   0u // ParticleFacing::Camera
 #define ENGINE_PARTICLE_FACING_VELOCITY 1u // ParticleFacing::Velocity
 #define ENGINE_PARTICLE_FACING_AXIS     2u // ParticleFacing::Axis

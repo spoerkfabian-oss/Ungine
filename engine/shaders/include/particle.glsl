@@ -12,7 +12,7 @@ struct Particle {
     vec3  velocity; // meshes not aligned to the velocity: spin axis
     float frame;    // sprite sheet frame
     vec3  size;
-    float pad;
+    float age;      // 0..1 of its lifetime
 };
 
 struct RibbonPoint {
@@ -21,7 +21,7 @@ struct RibbonPoint {
     vec4  color;
     float u;
     uint  ribbon;
-    float pad0;
+    float age;
     float pad1;
 };
 
@@ -37,6 +37,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Ri
 #define PARTICLE_REPEAT       ENGINE_PARTICLE_REPEAT // ribbons tiled along their length
 
 #define PARTICLE_SORTED       ENGINE_PARTICLE_SORTED // GPU emitters: draw order in pc.order
+
+#define PARTICLE_MESH         ENGINE_PARTICLE_MESH
 
 #define FACING_CAMERA   ENGINE_PARTICLE_FACING_CAMERA
 #define FACING_VELOCITY ENGINE_PARTICLE_FACING_VELOCITY
@@ -62,11 +64,11 @@ layout(push_constant) uniform ParticlePush {
     float         softness;  // meters
     vec4          axis;      // xyz: axis facing normal, w: camera fade distance
     uint          depthTexture;
-    uint          material;  // meshes: absolute material index
+    uint          material;  // meshes: absolute material index; custom materials: parameter block in `params`
     uint          count;     // elements in this batch
     float         pad0;
     ParticleOrder order;     // PARTICLE_SORTED
-    uvec2         pad1;
+    MaterialParamBuffer params; // custom materials
 } pc;
 
 // Outside the clip volume: dead GPU particles (size 0) are rejected before any triangle setup.

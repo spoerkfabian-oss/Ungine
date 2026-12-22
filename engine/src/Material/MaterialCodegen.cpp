@@ -77,6 +77,12 @@ std::vector<MaterialNodeDesc> BuildNodeTypes()
     add({"Input.PixelDepth", "Pixel Depth", "Inputs", "Distance from the camera plane (pixel stage only).", {},
          {Pin("Depth", 1)}, MaterialNodeParam::None, MaterialNodeValue::None, true});
 
+    add({"Particle.Color", "Particle Color", "Particles",
+         "The particle's color and opacity (elsewhere white). Without this node they multiply the material's.", {},
+         ColorOutputs()});
+    add({"Particle.Age", "Particle Age", "Particles", "0 at birth to 1 at the end of the particle's life (elsewhere 0).", {},
+         {Pin("Age", 1)}});
+
     // Math: generic width (0) follows the widest input; scalars broadcast.
     const auto binary = [&](const char* type, const char* title, const char* text, glm::vec4 a, glm::vec4 b) {
         add({type, title, "Math", text, {Pin("A", 0, a), Pin("B", 0, b)}, {Pin("Result", 0)}});
@@ -461,6 +467,13 @@ private:
         if (type == "Input.PixelDepth")
             return one("ctx.pixelDepth", 1);
 
+        if (type == "Particle.Color") {
+            const std::string c = "ctx.particleColor";
+            return {{c + ".rgb", 3}, {c + ".r", 1}, {c + ".g", 1}, {c + ".b", 1}, {c + ".a", 1}, {c, 4}};
+        }
+        if (type == "Particle.Age")
+            return one("ctx.particleAge", 1);
+
         static const std::map<std::string, std::string, std::less<>> binaryOps = {
             {"Math.Add", "+"}, {"Math.Subtract", "-"}, {"Math.Multiply", "*"}, {"Math.Divide", "/"}};
         static const std::map<std::string, std::string, std::less<>> binaryFns = {
@@ -756,6 +769,8 @@ MaterialCode GenerateMaterialCode(const MaterialGraph& source, const MaterialFun
         glsl << "#define MATERIAL_HAS_WPO 1\n";
     if (code.normal)
         glsl << "#define MATERIAL_HAS_NORMAL 1\n";
+    if (pixelOut.str().find("ctx.particleColor") != std::string::npos || pixel.Body().find("ctx.particleColor") != std::string::npos)
+        glsl << "#define MATERIAL_READS_PARTICLE_COLOR 1\n";
     glsl << "\nvec3 EvaluateMaterialOffset(MaterialContext ctx)\n{\n" << vertex.Body() << "    return " << vertexOut
          << ";\n}\n\n";
     glsl << "MaterialResult EvaluateMaterial(MaterialContext ctx)\n{\n    MaterialResult r;\n" << pixel.Body()
@@ -776,22 +791,37 @@ const char* ToString(MaterialShader shader)
     case MaterialShader::Blend: return "Blend";
     case MaterialShader::ShadowVertex: return "ShadowVertex";
     case MaterialShader::ShadowMask: return "ShadowMask";
+    case MaterialShader::ParticleSprite: return "ParticleSprite";
+    case MaterialShader::ParticleRibbon: return "ParticleRibbon";
+    case MaterialShader::ParticleMesh: return "ParticleMesh";
+    case MaterialShader::ParticlePixel: return "ParticlePixel";
     case MaterialShader::Count: break;
     }
     return "?";
 }
 
-std::vector<MaterialShader> MaterialShaderVariants(const MaterialSettings& settings)
+std::vector<MaterialShader> MaterialShaderVariants(const MaterialSettings& settings, MaterialUses uses)
 {
-    if (settings.blendMode == MaterialBlendMode::Translucent || settings.blendMode == MaterialBlendMode::Additive)
-        return {MaterialShader::Vertex, MaterialShader::Blend};
-    std::vector<MaterialShader> variants{MaterialShader::Vertex, MaterialShader::Prepass, MaterialShader::PrepassPicking,
-                                         MaterialShader::Lit};
-    if (settings.castShadows) {
-        variants.push_back(MaterialShader::ShadowVertex);
-        if (settings.blendMode == MaterialBlendMode::Masked)
-            variants.push_back(MaterialShader::ShadowMask);
+    std::vector<MaterialShader> variants;
+    const bool blended = settings.blendMode == MaterialBlendMode::Translucent || settings.blendMode == MaterialBlendMode::Additive;
+    if ((uses & kMaterialOnMeshes) && blended)
+        variants = {MaterialShader::Vertex, MaterialShader::Blend};
+    else if (uses & kMaterialOnMeshes) {
+        variants = {MaterialShader::Vertex, MaterialShader::Prepass, MaterialShader::PrepassPicking, MaterialShader::Lit};
+        if (settings.castShadows) {
+            variants.push_back(MaterialShader::ShadowVertex);
+            if (settings.blendMode == MaterialBlendMode::Masked)
+                variants.push_back(MaterialShader::ShadowMask);
+        }
     }
+    if (uses & kMaterialOnSprites)
+        variants.push_back(MaterialShader::ParticleSprite);
+    if (uses & kMaterialOnRibbons)
+        variants.push_back(MaterialShader::ParticleRibbon);
+    if (uses & kMaterialOnMeshParticles)
+        variants.push_back(MaterialShader::ParticleMesh);
+    if (uses & (kMaterialOnSprites | kMaterialOnRibbons | kMaterialOnMeshParticles))
+        variants.push_back(MaterialShader::ParticlePixel);
     return variants;
 }
 
@@ -805,6 +835,10 @@ const char* MaterialShaderTemplate(MaterialShader shader)
     case MaterialShader::Blend: return "mesh_blend.frag";
     case MaterialShader::ShadowVertex: return "shadow.vert";
     case MaterialShader::ShadowMask: return "shadow_mask.frag";
+    case MaterialShader::ParticleSprite: return "particle.vert";
+    case MaterialShader::ParticleRibbon: return "particle_ribbon.vert";
+    case MaterialShader::ParticleMesh: return "particle_mesh.vert";
+    case MaterialShader::ParticlePixel: return "particle_material.frag";
     case MaterialShader::Count: break;
     }
     return "";
@@ -812,7 +846,8 @@ const char* MaterialShaderTemplate(MaterialShader shader)
 
 bool MaterialShaderIsVertex(MaterialShader shader)
 {
-    return shader == MaterialShader::Vertex || shader == MaterialShader::ShadowVertex;
+    return shader == MaterialShader::Vertex || shader == MaterialShader::ShadowVertex || shader == MaterialShader::ParticleSprite ||
+           shader == MaterialShader::ParticleRibbon || shader == MaterialShader::ParticleMesh;
 }
 
 std::vector<std::pair<std::string, std::string>> MaterialShaderDefines(const MaterialSettings& settings, const MaterialCode&)

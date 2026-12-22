@@ -363,6 +363,7 @@ std::string ParticleEffectToJson(const ParticleEffect& effect, const fs::path& f
         json render{{"type", ToString(r.type)},
                     {"blend", ToString(r.blend)},
                     {"texture", StoreRelativePath(r.texture, folder)},
+                    {"material", StoreRelativePath(r.material, folder)},
                     {"columns", r.columns},
                     {"rows", r.rows},
                     {"facing", ToString(r.facing)},
@@ -433,6 +434,7 @@ std::optional<ParticleEffect> ParseParticleEffect(std::string_view text, const f
             r.type     = FromNames<ParticleRenderType>(jr.value("type", std::string("sprite")), kRenderNames).value_or(r.type);
             r.blend    = FromNames<ParticleBlend>(jr.value("blend", std::string("alpha")), kBlendNames).value_or(r.blend);
             r.texture  = ResolveStoredPath(jr.value("texture", std::string()), folder);
+            r.material = ResolveStoredPath(jr.value("material", std::string()), folder);
             r.columns  = std::clamp(jr.value("columns", 1u), 1u, 64u);
             r.rows     = std::clamp(jr.value("rows", 1u), 1u, 64u);
             r.facing   = FromNames<ParticleFacing>(jr.value("facing", std::string("camera")), kFacingNames).value_or(r.facing);

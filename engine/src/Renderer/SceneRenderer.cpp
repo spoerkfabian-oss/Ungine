@@ -1158,7 +1158,7 @@ void SceneRenderer::PrepareMaterialPipelines()
     const VkPipelineLayout layout = m_Renderer.GetBindless().PipelineLayout();
     for (std::size_t i = 0; i < slots.size(); ++i) {
         const GpuScene::MaterialSlotInfo& slot = slots[i];
-        if (slot.draws == 0 || !slot.shaders)
+        if (slot.draws == 0 || !slot.shaders || !slot.shaders->Has(MaterialShader::Vertex)) // so far used on other things
             continue;
         MaterialPipelines& set = m_MaterialPipelines[slot.shaders->key];
         set.lastUsed           = m_FrameCounter;

@@ -37,7 +37,7 @@ struct Particle { // particle.glsl
     vec3  velocity;
     float frame;
     vec3  size;
-    float pad;
+    float age;
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ParticleParams { // GpuParticleParams + ops
@@ -170,6 +170,6 @@ void main()
     o.velocity = (pc.params.flags & ENGINE_PGPU_FLAG_AXIS) != 0u ? p.axis : mat3(pc.params.toWorld) * p.velocity;
     o.frame    = mod(frame, pc.params.frames);
     o.size     = p.size * mix(pc.params.size[s0], pc.params.size[s0 + 1u], f) * shown;
-    o.pad      = 0.0;
+    o.age      = t;
     pc.result.p[i] = o;
 }

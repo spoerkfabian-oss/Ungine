@@ -252,6 +252,7 @@ void VisitDocumentPaths(StoredPathDocument type, json& document, const StoredPat
         ForEach(Member(document, "emitters"), [&](json& emitter) {
             Leaf(At(emitter, {"render", "texture"}), kFile, visit);
             Leaf(At(emitter, {"render", "mesh"}), kFile, visit);
+            Leaf(At(emitter, {"render", "material"}), kFile, visit);
         });
         break;
     case StoredPathDocument::AnimGraph: AnimGraphPaths(document, visit); break;

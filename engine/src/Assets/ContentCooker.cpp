@@ -727,6 +727,8 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             }
             if (emitter.render.type == ParticleRenderType::Mesh)
                 check(emitter.render.mesh, "mesh");
+            if (!emitter.render.material.empty())
+                check(emitter.render.material, "material");
         }
         for (const std::string& problem : ValidateParticleEffect(*effect))
             report.warnings.push_back(std::format("'{}': {}", entryPath(file), problem));

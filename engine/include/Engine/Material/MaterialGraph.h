@@ -269,11 +269,24 @@ enum class MaterialShader : std::uint8_t {
     Blend,          // mesh_blend.frag (translucent / additive)
     ShadowVertex,   // shadow.vert
     ShadowMask,     // shadow_mask.frag (masked)
+    ParticleSprite, // particle.vert
+    ParticleRibbon, // particle_ribbon.vert
+    ParticleMesh,   // particle_mesh.vert
+    ParticlePixel,  // particle_material.frag (every particle type)
     Count
 };
 [[nodiscard]] const char* ToString(MaterialShader shader);
-// Variants the material needs (by blend mode / shadows).
-[[nodiscard]] std::vector<MaterialShader> MaterialShaderVariants(const MaterialSettings& settings);
+
+// What a material is drawn on (bits): only the shaders of these uses are compiled. Whoever loads a
+// material names its uses; more can be added later (AssetManager::LoadMaterial).
+using MaterialUses = std::uint32_t;
+inline constexpr MaterialUses kMaterialOnMeshes          = 1u << 0;
+inline constexpr MaterialUses kMaterialOnSprites         = 1u << 1;
+inline constexpr MaterialUses kMaterialOnRibbons         = 1u << 2;
+inline constexpr MaterialUses kMaterialOnMeshParticles   = 1u << 3;
+
+// Variants the material needs (by blend mode / shadows / uses).
+[[nodiscard]] std::vector<MaterialShader> MaterialShaderVariants(const MaterialSettings& settings, MaterialUses uses = kMaterialOnMeshes);
 // Template source file and stage of a variant.
 [[nodiscard]] const char* MaterialShaderTemplate(MaterialShader shader);
 [[nodiscard]] bool        MaterialShaderIsVertex(MaterialShader shader);

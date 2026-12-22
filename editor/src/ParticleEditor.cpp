@@ -548,7 +548,7 @@ void ParticleEditor::Draw(float dt)
     ImGui::End();
     if (const auto chosen = m_Dialog->Draw(); chosen && m_Emitter < m_Effect.emitters.size()) {
         ParticleRender& r = m_Effect.emitters[m_Emitter].render;
-        (m_DialogPurpose == 2 ? r.mesh : r.texture) = PathToUtf8(chosen->lexically_normal());
+        (m_DialogPurpose == 3 ? r.material : m_DialogPurpose == 2 ? r.mesh : r.texture) = PathToUtf8(chosen->lexically_normal());
         Commit();
     }
     if (!open)
@@ -758,11 +758,18 @@ void ParticleEditor::DrawRender(ParticleEmitter& emitter)
     ParticleRender& r = emitter.render;
     constexpr std::array types{ParticleRenderType::Sprite, ParticleRenderType::Mesh, ParticleRenderType::Ribbon, ParticleRenderType::None};
     EnumCombo("Type", r.type, types);
+    if (r.type != ParticleRenderType::None) {
+        PathField("Material", r.material, {".umat", ".uminst"}, 3);
+        if (!r.material.empty())
+            ImGui::TextDisabled("Color, opacity, blending and shading come from the material");
+    }
+    const bool custom = r.type != ParticleRenderType::None && !r.material.empty();
     constexpr std::array blends{ParticleBlend::Alpha, ParticleBlend::Additive};
-    EnumCombo("Blend", r.blend, blends);
+    if (!custom)
+        EnumCombo("Blend", r.blend, blends);
     if (r.type == ParticleRenderType::None)
         return;
-    if (r.type != ParticleRenderType::Mesh) {
+    if (r.type != ParticleRenderType::Mesh && !custom) {
         PathField("Texture", r.texture, {".png", ".jpg", ".jpeg", ".ktx2"}, 1);
         if (r.texture.empty())
             ImGui::TextDisabled("No texture: a soft round sprite");
@@ -788,8 +795,10 @@ void ParticleEditor::DrawRender(ParticleEmitter& emitter)
         if (ImGui::DragInt("Mesh index", &meshIndex, 0.1f, 0, 1024))
             r.meshIndex = static_cast<std::uint32_t>(std::max(meshIndex, 0));
         ImGui::Checkbox("Align to velocity", &r.alignToVelocity);
-        ImGui::SameLine();
-        ImGui::Checkbox("Shade", &r.shade);
+        if (!custom) {
+            ImGui::SameLine();
+            ImGui::Checkbox("Shade", &r.shade);
+        }
         ImGui::Checkbox("Sort back to front", &r.sort);
     }
     if (r.type == ParticleRenderType::Ribbon) {

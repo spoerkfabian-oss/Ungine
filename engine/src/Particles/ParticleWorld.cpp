@@ -248,7 +248,8 @@ struct EmitterState {
     bool                       spawning   = true;
     TextureHandle              texture;
     ModelHandle                mesh;
-    std::string                textureKey, meshKey; // leases in ParticleWorld::Impl (kept while the emitter lives)
+    MaterialHandle             material;
+    std::string                textureKey, meshKey, materialKey; // leases in ParticleWorld::Impl (kept while the emitter lives)
 
     [[nodiscard]] std::uint32_t Alive() const
     {
@@ -798,8 +799,10 @@ struct Simulator {
         batch.render = e.render;
         batch.render.texture.clear();
         batch.render.mesh.clear();
-        batch.texture = s.texture;
-        batch.mesh    = s.mesh;
+        batch.render.material.clear();
+        batch.texture  = s.texture;
+        batch.material = s.material;
+        batch.mesh     = s.mesh;
         batch.gpu     = s.gpu;
         batch.count   = s.gpu->SlotCount();
         glm::vec3 lo, hi;
@@ -842,8 +845,10 @@ struct Simulator {
             batch.render = e.render;
             batch.render.texture.clear();
             batch.render.mesh.clear();
-            batch.texture = s.texture;
-            batch.mesh    = s.mesh;
+            batch.render.material.clear();
+            batch.texture  = s.texture;
+            batch.material = s.material;
+            batch.mesh     = s.mesh;
             const bool ribbon = e.render.type == ParticleRenderType::Ribbon;
             batch.first       = static_cast<std::uint32_t>(ribbon ? inst.outRibbon.size() : inst.outParticles.size());
             glm::vec3 lo(std::numeric_limits<float>::max()), hi(-std::numeric_limits<float>::max());
@@ -864,6 +869,7 @@ struct Simulator {
                     size *= glm::length(glm::vec3(inst.world[0]));
                 g.color = color;
                 g.size  = size;
+                g.age   = t;
                 float frame = p.frame;
                 if (c.subUv)
                     frame += c.subUv->overLife ? std::floor(t * c.subUv->cycles * frames) : std::floor(p.age * c.subUv->fps);
@@ -907,6 +913,7 @@ struct Simulator {
                             point.position = g.position;
                             point.width    = g.size.x;
                             point.color    = g.color;
+                            point.age      = g.age;
                             point.u        = e.render.ribbonUv == RibbonUv::Tile
                                                  ? distance / e.render.ribbonTile
                                                  : static_cast<float>(k - i) / static_cast<float>(end - i - 1);
@@ -1001,6 +1008,7 @@ struct ParticleWorld::Impl {
     std::unordered_map<std::string, EffectRef>     effects;
     AssetLeaseCache<TextureHandle>                 textures; // Key(path)
     AssetLeaseCache<ModelHandle>                   models;
+    AssetLeaseCache<MaterialHandle>                materials; // Key(path) + use
     std::vector<std::unique_ptr<Instance>>         instances;
     std::unordered_map<std::uint64_t, std::size_t> byEntity; // entity value -> instance index (rebuilt per Update)
     std::unordered_set<std::uint64_t>              playRequests;
@@ -1015,7 +1023,8 @@ struct ParticleWorld::Impl {
     Impl(ThreadPool* j, AssetManager* a, PhysicsWorld* p)
         : jobs(j), assets(a), physics(p),
           textures([a](TextureHandle h) { if (a && h) a->Release(h); }, kKeepUnusedUpdates),
-          models([a](ModelHandle h) { if (a && h) a->Release(h); }, kKeepUnusedUpdates)
+          models([a](ModelHandle h) { if (a && h) a->Release(h); }, kKeepUnusedUpdates),
+          materials([a](MaterialHandle h) { if (a && h) a->Release(h); }, kKeepUnusedUpdates)
     {
         seedCounter = std::random_device{}();
     }
@@ -1076,6 +1085,13 @@ struct ParticleWorld::Impl {
         return models.Acquire(key, [&] { return assets->LoadModel(PathFromUtf8(key)); });
     }
 
+    MaterialHandle Material(const std::string& key, const std::string& path, MaterialUses use)
+    {
+        if (!assets || key.empty())
+            return {};
+        return materials.Acquire(key, [&] { return assets->LoadMaterial(PathFromUtf8(path), use); });
+    }
+
     // Keeps the assets of living emitters, releases the rest after kKeepUnusedUpdates updates.
     void TickLeases()
     {
@@ -1085,9 +1101,12 @@ struct ParticleWorld::Impl {
                     textures.Touch(s.textureKey);
                 if (!s.meshKey.empty())
                     models.Touch(s.meshKey);
+                if (!s.materialKey.empty())
+                    materials.Touch(s.materialKey);
             }
         textures.Tick();
         models.Tick();
+        materials.Tick();
     }
 
     std::uint32_t NextSeed(std::uint32_t requested)
@@ -1133,6 +1152,13 @@ struct ParticleWorld::Impl {
             if (e.render.type == ParticleRenderType::Mesh) {
                 s.meshKey = Key(e.render.mesh);
                 s.mesh    = Model(s.meshKey);
+            }
+            if (const std::string material = Key(e.render.material); !material.empty() && e.render.type != ParticleRenderType::None) {
+                const MaterialUses use = e.render.type == ParticleRenderType::Mesh     ? kMaterialOnMeshParticles
+                                         : e.render.type == ParticleRenderType::Ribbon ? kMaterialOnRibbons
+                                                                                       : kMaterialOnSprites;
+                s.materialKey = std::to_string(use) + '|' + material;
+                s.material    = Material(s.materialKey, material, use);
             }
             inst.emitters.push_back(std::move(s));
         }

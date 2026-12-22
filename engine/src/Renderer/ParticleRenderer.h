@@ -1,4 +1,6 @@
 #pragma once
+#include "Engine/Assets/AssetHandle.h"
+#include "Engine/Material/MaterialAsset.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/Vulkan/Buffer.h"
 #include "Engine/Renderer/Vulkan/Pipeline.h"
@@ -7,12 +9,15 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
+#include <utility>
 #include <vector>
 
 namespace Engine {
 
 class AssetManager;
 class Frustum;
+struct ParticleBatch;
 struct ParticleRenderData;
 
 struct ParticleRenderStats {
@@ -30,6 +35,10 @@ struct ParticleRenderStats {
 // GPU emitters (ParticleBatch::gpu) keep their particles in device-local buffers owned by the feed:
 // Prepare records their simulation (once per world update, whichever view comes first) and their
 // draw order for this view.
+//
+// Custom materials (ParticleBatch::material) replace texture, blending and shading of a batch: their
+// pipelines are built on first use, their parameter blocks go into a per-frame buffer. Batches wait
+// for their material to load; a broken one falls back to the built-in look.
 class ParticleRenderer {
 public:
     // Color attachments: HDR (blended) + motion vectors (blended by coverage, TAA).
@@ -54,9 +63,20 @@ private:
         std::uint32_t count   = 0;
         bool          ribbon  = false;
         VkDeviceAddress order = 0; // GPU emitters: sorted slots
+        bool            sorted = false; // back to front
+        const Pipeline* material = nullptr; // custom material
+        std::uint32_t   params   = 0;       // its parameter block (vec4 index)
     };
     void Simulate(VkCommandBuffer cmd, const ParticleRenderData& data, std::uint32_t frameIndex);
     void SortGpu(VkCommandBuffer cmd, const glm::vec3& camera);
+    struct MaterialPipeline {
+        Pipeline      pipeline;
+        std::uint64_t lastUsed = 0;
+        bool          failed   = false;
+    };
+    // The pipeline of a batch's custom material; nullptr: draw the built-in look.
+    const Pipeline* PrepareMaterial(const MaterialAsset& material, const ParticleBatch& batch);
+    void            ReleaseUnusedMaterialPipelines(bool all);
     void Ensure(Buffer& buffer, std::size_t bytes, const char* name);
 
     Renderer&           m_Renderer;
@@ -66,6 +86,9 @@ private:
     Pipeline                m_Simulate, m_Sort;
     std::array<Buffer, kFramesInFlight> m_Particles, m_Ribbons;
     std::array<Buffer, kFramesInFlight> m_SimulateData; // parameters + new particles of the GPU emitters
+    std::array<Buffer, kFramesInFlight> m_Params;       // parameter blocks of the custom materials
+    std::map<std::pair<std::uint64_t, MaterialShader>, MaterialPipeline> m_MaterialPipelines; // by shader set
+    std::uint64_t                       m_Frame = 0;
     Buffer                              m_Order;        // draw order of the sorted GPU emitters
     const ParticleRenderData* m_Data = nullptr;
     std::vector<BatchDraw>     m_Draws;

@@ -43,13 +43,13 @@ std::uint32_t OutputId(const MaterialGraph& graph)
     return graph.OutputNode()->id;
 }
 
-// Compiles every shader variant the material needs; returns the first failure's log.
+// Compiles every shader variant the material needs, whatever it is used on; returns the first failure's log.
 std::string CompileVariants(const MaterialGraph& graph)
 {
     const MaterialCode code = GenerateMaterialCode(graph);
     if (!code.Ok())
         return "codegen failed: " + (code.problems.empty() ? std::string{} : code.problems.front().message);
-    for (const MaterialShader variant : MaterialShaderVariants(graph.settings)) {
+    for (const MaterialShader variant : MaterialShaderVariants(graph.settings, ~0u)) {
         ShaderCompileOptions options;
         options.defines = MaterialShaderDefines(graph.settings, code);
         options.virtualFiles.push_back({"material.generated.glsl", code.glsl});
@@ -240,6 +240,18 @@ TEST_CASE(Material_CodegenProblemsAndSlots)
     CHECK(MaterialShaderVariants(s).size() == 4);
     s.blendMode = MaterialBlendMode::Additive;
     CHECK(MaterialShaderVariants(s).size() == 2);
+    // Uses: only their shaders.
+    CHECK(MaterialShaderVariants(s, kMaterialOnSprites) == std::vector({MaterialShader::ParticleSprite, MaterialShader::ParticlePixel}));
+    CHECK(MaterialShaderVariants(s, kMaterialOnMeshes | kMaterialOnRibbons | kMaterialOnMeshParticles).size() == 5);
+    CHECK(MaterialShaderVariants(s, 0).empty());
+
+    // The particle color multiplies the material's unless the graph reads it.
+    MaterialGraph particles = MakeDefaultMaterialGraph();
+    CHECK(GenerateMaterialCode(particles).glsl.find("MATERIAL_READS_PARTICLE_COLOR") == std::string::npos);
+    const std::uint32_t tint = particles.AddNode("Particle.Color", {0, 0});
+    CHECK(GenerateMaterialCode(particles).glsl.find("MATERIAL_READS_PARTICLE_COLOR") == std::string::npos); // not connected
+    CHECK(particles.Connect(tint, "RGB", OutputId(particles), "Emissive"));
+    CHECK(GenerateMaterialCode(particles).glsl.find("MATERIAL_READS_PARTICLE_COLOR") != std::string::npos);
 }
 
 TEST_CASE(Material_EveryNodeCompiles)
