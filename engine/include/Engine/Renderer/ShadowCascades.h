@@ -15,7 +15,7 @@ inline constexpr std::uint32_t kMaxCascades = ENGINE_MAX_CASCADES; // frame.glsl
 struct ShadowSettings {
     bool          enabled       = true;
     std::uint32_t cascadeCount  = 4;     // 1..kMaxCascades
-    std::uint32_t resolution    = 4096;  // per cascade (square, see ShadowMapResolution); changing it recreates the map
+    std::uint32_t resolution    = 2048;  // per cascade (square, see ShadowMapResolution); changing it recreates the map
     float         maxDistance   = 60.0f; // view distance covered by the last cascade (world units)
     float         splitLambda   = 0.8f;  // 0 = uniform, 1 = logarithmic split distribution
     float         depthBias     = 1.0f;  // rasterizer constant bias, in depth units
