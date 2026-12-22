@@ -9,6 +9,7 @@
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/Scene.h"
+#include "engine_shared.h"
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -78,7 +79,8 @@ glm::vec3 ConeDirection(Rng& rng, const glm::vec3& axis, float halfAngle)
 }
 
 // Curl of a sum-of-sines vector potential: smooth, divergence-free, cheap.
-glm::vec3 CurlNoise(const glm::vec3& p, float t)
+constexpr float kCurlNoiseBound = 4.0f; // longest possible result: 2.5 * 1.5 * 0.6 per axis, times sqrt(3)
+glm::vec3       CurlNoise(const glm::vec3& p, float t)
 {
     glm::vec3 curl(0.0f);
     float     amplitude = 1.0f, scale = 1.0f;
@@ -236,6 +238,7 @@ CompiledEmitter Compile(const ParticleEffect& effect, const ParticleEmitter& e)
 struct EmitterState {
     CompiledEmitter            modules;
     std::vector<Particle>      particles;
+    std::shared_ptr<GpuParticleFeed> gpu; // SimulatesOnGpu: instead of `particles`
     std::vector<SpawnRequest>  pending;
     std::vector<std::uint32_t> burstsDone;
     float                      time       = 0.0f; // within the current loop
@@ -246,6 +249,18 @@ struct EmitterState {
     TextureHandle              texture;
     ModelHandle                mesh;
     std::string                textureKey, meshKey; // leases in ParticleWorld::Impl (kept while the emitter lives)
+
+    [[nodiscard]] std::uint32_t Alive() const
+    {
+        return gpu ? gpu->Alive() : static_cast<std::uint32_t>(particles.size());
+    }
+    void Clear(const ParticleEmitter& e)
+    {
+        particles.clear();
+        pending.clear();
+        if (gpu)
+            gpu = std::make_shared<GpuParticleFeed>(e.maxParticles);
+    }
 };
 
 struct Counters {
@@ -267,6 +282,7 @@ struct Instance {
     std::uint32_t                         nextId   = 1;
     float                                 time     = 0.0f;
     float                                 warmupLeft = 0.0f;
+    float                                 lastStep   = 1.0f / 60.0f; // of the simulation
     bool                                  stopping = false;
     bool                                  finished = false;
     bool                                  hasOutput = false;
@@ -280,7 +296,14 @@ struct Instance {
     {
         std::uint32_t n = 0;
         for (const EmitterState& s : emitters)
-            n += static_cast<std::uint32_t>(s.particles.size());
+            n += s.Alive();
+        return n;
+    }
+    [[nodiscard]] std::uint32_t AliveOnGpu() const
+    {
+        std::uint32_t n = 0;
+        for (const EmitterState& s : emitters)
+            n += s.gpu ? s.gpu->Alive() : 0u;
         return n;
     }
 };
@@ -311,7 +334,8 @@ struct Simulator {
         const ParticleSystem&  cfg = inst.settings;
         const glm::mat3        rotation = RotationOf(emitterWorld);
         const glm::mat4        toLocal  = e.localSpace ? glm::inverse(inst.world) : glm::mat4(1.0f);
-        for (std::uint32_t n = 0; n < count && s.particles.size() < e.maxParticles; ++n) {
+        const std::uint32_t    limit    = s.gpu ? e.maxParticles : std::min(e.maxParticles, kMaxParticlesPerEmitter);
+        for (std::uint32_t n = 0; n < count && s.Alive() < limit; ++n) {
             Particle p;
             p.id     = inst.nextId++;
             p.ribbon = ribbon;
@@ -370,12 +394,62 @@ struct Simulator {
             // Spawned during the frame: advance by the part of the frame already gone.
             p.age = std::min(ageOffset, p.lifetime * 0.99f);
             p.position += p.velocity * p.age;
-            s.particles.push_back(p);
+            if (s.gpu)
+                SpawnOnGpu(e, s, p);
+            else
+                s.particles.push_back(p);
             ++inst.counters.spawned;
             for (const auto& [target, sub] : s.modules.events)
                 if (sub->event == ParticleEvent::Spawn)
                     Request(target, *sub, p, e.localSpace);
         }
+    }
+
+    // Upper bounds of how far and how fast the particle can get: the GPU's positions are not read
+    // back, culling works with these.
+    void SpawnOnGpu(const ParticleEmitter& e, EmitterState& s, const Particle& p) const
+    {
+        float worldScale = 1.0f; // world accelerations in particle space
+        if (e.localSpace) {
+            const glm::mat3 toLocal = glm::inverse(glm::mat3(inst.world));
+            worldScale = std::max({glm::length(toLocal[0]), glm::length(toLocal[1]), glm::length(toLocal[2])}) * std::sqrt(3.0f);
+        }
+        float acceleration = 0.0f, drag = 0.0f, limit = std::numeric_limits<float>::max();
+        for (const ParticleModule* m : s.modules.forces) {
+            if (const auto* gravity = std::get_if<GravityModule>(&m->params))
+                acceleration += glm::length(gravity->acceleration) * worldScale;
+            else if (const auto* force = std::get_if<ForceModule>(&m->params))
+                acceleration += glm::length(force->acceleration) * (force->local ? 1.0f : worldScale);
+            else if (const auto* curl = std::get_if<CurlNoiseModule>(&m->params))
+                acceleration += std::abs(curl->strength) * worldScale * kCurlNoiseBound;
+            else if (const auto* attractor = std::get_if<AttractorModule>(&m->params))
+                acceleration += std::abs(attractor->strength);
+            else if (const auto* d = std::get_if<DragModule>(&m->params))
+                drag += std::max(d->coefficient, 0.0f);
+            else if (const auto* max = std::get_if<SpeedLimitModule>(&m->params))
+                limit = std::min(limit, std::max(max->maxSpeed, 0.0f));
+        }
+        const float life  = p.lifetime;
+        const float start = glm::length(p.velocity);
+        float       speed = start + acceleration * (drag > 0.0f ? std::min(life, 1.0f / drag) : life);
+        float       reach = drag > 0.0f ? std::min(start * life, start / drag) + std::min(0.5f * acceleration * life * life, acceleration * life / drag)
+                                        : start * life + 0.5f * acceleration * life * life;
+        if (limit < speed) { // the first step may still be faster
+            speed = std::max(limit, start);
+            reach = std::min(reach, limit * life + start * kMaxStep);
+        }
+        GpuParticleState g;
+        g.position     = p.position;
+        g.age          = p.age;
+        g.velocity     = p.velocity;
+        g.lifetime     = p.lifetime;
+        g.color        = p.color;
+        g.size         = p.size;
+        g.rotation     = p.rotation;
+        g.axis         = p.axis;
+        g.rotationRate = p.rotationRate;
+        g.frame        = p.frame;
+        s.gpu->Spawn(g, reach * 1.01f + 1e-3f, speed);
     }
 
     [[nodiscard]] glm::vec3 WorldPosition(const ParticleEmitter& e, const glm::vec3& p) const
@@ -408,6 +482,10 @@ struct Simulator {
         const glm::mat3        worldToLocal = e.localSpace ? glm::inverse(glm::mat3(inst.world)) : glm::mat3(1.0f);
         const glm::mat4        worldInverse = glm::inverse(inst.world);
         const glm::mat3        entityRotation = RotationOf(inst.world);
+        if (s.gpu) { // the rest happens in particle_simulate.comp
+            inst.counters.died += s.gpu->Advance(dt);
+            return;
+        }
         for (std::size_t i = 0; i < s.particles.size();) {
             Particle& p = s.particles[i];
             p.age += dt;
@@ -599,6 +677,7 @@ struct Simulator {
     void Step(float dt)
     {
         inst.time += dt;
+        inst.lastStep = dt;
         const std::size_t count = Effect().emitters.size();
         for (std::size_t i = 0; i < count; ++i) {
             if (!Effect().emitters[i].enabled)
@@ -625,7 +704,7 @@ struct Simulator {
         for (std::size_t i = 0; i < inst.emitters.size() && done; ++i) {
             const EmitterState&    s = inst.emitters[i];
             const ParticleEmitter& e = Effect().emitters[i];
-            if (!s.particles.empty() || !s.pending.empty())
+            if (s.Alive() > 0 || !s.pending.empty())
                 done = false;
             else if (e.enabled && s.spawning && !inst.stopping) {
                 const bool loops = e.loop && e.duration > 0.0f; // bursts come again with the next loop
@@ -638,6 +717,111 @@ struct Simulator {
         inst.finished = done;
     }
 
+    // Parameters of particle_simulate.comp: the update modules in particle space, curves sampled.
+    void BuildGpuOutput(std::size_t index)
+    {
+        const ParticleEmitter& e   = Effect().emitters[index];
+        EmitterState&          s   = inst.emitters[index];
+        const ParticleSystem&  cfg = inst.settings;
+        GpuParticleParams&     p   = s.gpu->params;
+        const glm::mat4 worldInverse = glm::inverse(inst.world);
+        const glm::mat3 worldToLocal = e.localSpace ? glm::mat3(worldInverse) : glm::mat3(1.0f);
+        const float     frames       = static_cast<float>(std::max(1u, e.render.columns * e.render.rows));
+        p.toWorld   = e.localSpace ? inst.world : glm::mat4(1.0f);
+        p.toEmitter = e.localSpace ? glm::mat4(1.0f) : worldInverse;
+        p.time      = inst.time;
+        p.step      = std::clamp(inst.lastStep, 1e-3f, kMaxStep);
+        p.frames    = frames;
+        p.flags     = 0;
+        if (e.render.type == ParticleRenderType::Mesh && !e.render.alignToVelocity)
+            p.flags |= ENGINE_PGPU_FLAG_AXIS;
+        if (const SubUvModule* sub = s.modules.subUv) {
+            p.flags |= sub->overLife ? ENGINE_PGPU_FLAG_SUBUV_LIFE : ENGINE_PGPU_FLAG_SUBUV_FPS;
+            p.subUvRate = sub->overLife ? sub->cycles : sub->fps;
+        }
+        const float scale   = cfg.sizeScale * (e.localSpace ? glm::length(glm::vec3(inst.world[0])) : 1.0f);
+        float       maxSize = 0.0f; // factor
+        for (std::uint32_t i = 0; i < kGpuParticleCurveSamples; ++i) {
+            const float t     = static_cast<float>(i) / static_cast<float>(kGpuParticleCurveSamples - 1);
+            glm::vec4   color = cfg.tint;
+            float       size  = scale;
+            for (const ColorOverLifeModule* m : s.modules.colorOverLife)
+                color *= m->gradient.Evaluate(t);
+            for (const SizeOverLifeModule* m : s.modules.sizeOverLife)
+                size *= m->curve.Evaluate(t);
+            p.color[i] = color;
+            p.size[i]  = size;
+            maxSize    = std::max(maxSize, std::abs(size));
+        }
+        std::vector<GpuParticleOp>& ops = s.gpu->ops;
+        ops.clear();
+        for (const ParticleModule* m : s.modules.forces) {
+            GpuParticleOp op;
+            if (const auto* gravity = std::get_if<GravityModule>(&m->params)) {
+                op.type = ENGINE_PGPU_OP_ACCELERATE;
+                op.v    = glm::vec4(worldToLocal * gravity->acceleration, 0.0f);
+            } else if (const auto* force = std::get_if<ForceModule>(&m->params)) {
+                op.type = ENGINE_PGPU_OP_ACCELERATE;
+                op.v    = glm::vec4(force->local ? (e.localSpace ? force->acceleration : RotationOf(inst.world) * force->acceleration)
+                                                 : worldToLocal * force->acceleration, 0.0f);
+            } else if (const auto* drag = std::get_if<DragModule>(&m->params)) {
+                op.type = ENGINE_PGPU_OP_DRAG;
+                op.a    = drag->coefficient;
+            } else if (const auto* curl = std::get_if<CurlNoiseModule>(&m->params)) {
+                op.type = ENGINE_PGPU_OP_CURL;
+                op.a    = curl->strength;
+                op.b    = curl->frequency;
+                op.c    = curl->scroll;
+            } else if (const auto* attractor = std::get_if<AttractorModule>(&m->params)) {
+                op.type = ENGINE_PGPU_OP_ATTRACT;
+                op.a    = attractor->strength;
+                op.b    = attractor->radius;
+                op.c    = attractor->killRadius;
+                op.v    = e.localSpace ? glm::vec4(attractor->position, 1.0f) : inst.world * glm::vec4(attractor->position, 1.0f);
+            } else if (const auto* limit = std::get_if<SpeedLimitModule>(&m->params)) {
+                op.type = ENGINE_PGPU_OP_LIMIT;
+                op.a    = limit->maxSpeed;
+            } else
+                continue;
+            ops.push_back(op);
+        }
+        p.forceCount = static_cast<std::uint32_t>(ops.size());
+        for (const KillVolumeModule* k : s.modules.kills)
+            ops.push_back({.type = k->sphere ? ENGINE_PGPU_OP_KILL_SPHERE : ENGINE_PGPU_OP_KILL_BOX,
+                           .a    = k->invert ? 1.0f : 0.0f,
+                           .v    = glm::vec4(k->center, 0.0f),
+                           .w    = k->sphere ? glm::vec4(k->radius) : glm::vec4(k->halfExtents, 0.0f)});
+        p.killCount = static_cast<std::uint32_t>(ops.size()) - p.forceCount;
+        s.gpu->Publish();
+
+        ParticleBatch batch;
+        batch.render = e.render;
+        batch.render.texture.clear();
+        batch.render.mesh.clear();
+        batch.texture = s.texture;
+        batch.mesh    = s.mesh;
+        batch.gpu     = s.gpu;
+        batch.count   = s.gpu->SlotCount();
+        glm::vec3 lo, hi;
+        if (s.gpu->Bounds(lo, hi)) {
+            glm::vec3 worldLo(std::numeric_limits<float>::max()), worldHi(-std::numeric_limits<float>::max());
+            for (int corner = 0; corner < 8; ++corner) {
+                const glm::vec3 c((corner & 1) ? hi.x : lo.x, (corner & 2) ? hi.y : lo.y, (corner & 4) ? hi.z : lo.z);
+                const glm::vec3 w = WorldPosition(e, c);
+                worldLo           = glm::min(worldLo, w);
+                worldHi           = glm::max(worldHi, w);
+            }
+            float extent = s.gpu->MaxSize() * maxSize;
+            if (e.render.facing == ParticleFacing::Velocity) {
+                const glm::mat3 toWorld(p.toWorld);
+                extent *= 1.0f + e.render.stretch * s.gpu->MaxSpeed() * (glm::length(toWorld[0]) + glm::length(toWorld[1]) + glm::length(toWorld[2]));
+            }
+            batch.boundsMin = worldLo - extent;
+            batch.boundsMax = worldHi + extent;
+        }
+        inst.outBatches.push_back(std::move(batch)); // also when empty: the last particles still have to die there
+    }
+
     void BuildOutput()
     {
         inst.outParticles.clear();
@@ -647,6 +831,10 @@ struct Simulator {
         for (std::size_t index = 0; index < inst.emitters.size(); ++index) {
             const ParticleEmitter& e = Effect().emitters[index];
             const EmitterState&    s = inst.emitters[index];
+            if (s.gpu && e.enabled && e.render.type != ParticleRenderType::None) {
+                BuildGpuOutput(index);
+                continue;
+            }
             if (!e.enabled || e.render.type == ParticleRenderType::None || s.particles.empty())
                 continue;
             const CompiledEmitter& c = s.modules;
@@ -936,7 +1124,10 @@ struct ParticleWorld::Impl {
             s.modules    = Compile(*inst.effect, e);
             s.burstsDone.assign(s.modules.burstCount, 0u);
             s.delayLeft  = e.delay;
-            s.particles.reserve(std::min<std::uint32_t>(e.maxParticles, 256u));
+            if (SimulatesOnGpu(e))
+                s.gpu = std::make_shared<GpuParticleFeed>(e.maxParticles);
+            else
+                s.particles.reserve(std::min<std::uint32_t>(e.maxParticles, 256u));
             s.textureKey = Key(e.render.texture);
             s.texture    = Texture(s.textureKey);
             if (e.render.type == ParticleRenderType::Mesh) {
@@ -1071,6 +1262,7 @@ struct ParticleWorld::Impl {
             stats.oneShots += inst->oneShot != 0 ? 1u : 0u;
             stats.emitters += static_cast<std::uint32_t>(inst->emitters.size());
             stats.particles += inst->Alive();
+            stats.gpuParticles += inst->AliveOnGpu();
             if (!inst->hasOutput)
                 continue;
             const auto particleBase = static_cast<std::uint32_t>(render.particles.size());
@@ -1078,7 +1270,8 @@ struct ParticleWorld::Impl {
             render.particles.insert(render.particles.end(), inst->outParticles.begin(), inst->outParticles.end());
             render.ribbonPoints.insert(render.ribbonPoints.end(), inst->outRibbon.begin(), inst->outRibbon.end());
             for (ParticleBatch batch : inst->outBatches) {
-                batch.first += batch.render.type == ParticleRenderType::Ribbon ? ribbonBase : particleBase;
+                if (!batch.gpu)
+                    batch.first += batch.render.type == ParticleRenderType::Ribbon ? ribbonBase : particleBase;
                 render.batches.push_back(batch);
             }
         }
@@ -1126,10 +1319,8 @@ void ParticleWorld::Stop(Entity entity, bool immediate)
         return;
     inst->stopping = true;
     if (immediate) {
-        for (EmitterState& s : inst->emitters) {
-            s.particles.clear();
-            s.pending.clear();
-        }
+        for (std::size_t i = 0; i < inst->emitters.size(); ++i)
+            inst->emitters[i].Clear(inst->effect->emitters[i]);
         inst->outParticles.clear();
         inst->outRibbon.clear();
         inst->outBatches.clear();
@@ -1175,8 +1366,8 @@ void ParticleWorld::StopOneShot(std::uint32_t id, bool immediate)
             continue;
         inst->stopping = true;
         if (immediate) {
-            for (EmitterState& s : inst->emitters)
-                s.particles.clear();
+            for (std::size_t i = 0; i < inst->emitters.size(); ++i)
+                inst->emitters[i].Clear(inst->effect->emitters[i]);
             inst->finished = true;
         }
     }

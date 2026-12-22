@@ -67,6 +67,7 @@ add_library(Engine STATIC
     src/Material/MaterialFunction.cpp
     src/Material/MaterialBuild.cpp
     src/Particles/ParticleEffect.cpp
+    src/Particles/GpuParticles.cpp
     src/Particles/ParticleWorld.cpp
     src/Navigation/NavigationWorld.cpp
     src/Navigation/NavJson.cpp
@@ -175,6 +176,8 @@ engine_add_shaders(Engine SOURCES
     shaders/particle_mesh.frag
     shaders/particle_mesh.vert
     shaders/particle_ribbon.vert
+    shaders/particle_simulate.comp
+    shaders/particle_sort.comp
     shaders/scatter.comp
     shaders/taa.comp
     shaders/ssr_hiz.comp

@@ -36,10 +36,14 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Ri
 #define PARTICLE_ALIGN        ENGINE_PARTICLE_ALIGN  // meshes: +Z along the velocity
 #define PARTICLE_REPEAT       ENGINE_PARTICLE_REPEAT // ribbons tiled along their length
 
+#define PARTICLE_SORTED       ENGINE_PARTICLE_SORTED // GPU emitters: draw order in pc.order
+
 #define FACING_CAMERA   ENGINE_PARTICLE_FACING_CAMERA
 #define FACING_VELOCITY ENGINE_PARTICLE_FACING_VELOCITY
 #define FACING_AXIS     ENGINE_PARTICLE_FACING_AXIS
 #define FACING_RIBBON   ENGINE_PARTICLE_FACING_RIBBON // ribbon draws
+
+layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer ParticleOrder { uvec2 e[]; }; // key, slot
 
 #ifndef PARTICLE_DATA
 #define PARTICLE_DATA ParticleBuffer
@@ -61,7 +65,20 @@ layout(push_constant) uniform ParticlePush {
     uint          material;  // meshes: absolute material index
     uint          count;     // elements in this batch
     float         pad0;
+    ParticleOrder order;     // PARTICLE_SORTED
+    uvec2         pad1;
 } pc;
+
+// Outside the clip volume: dead GPU particles (size 0) are rejected before any triangle setup.
+const vec4 kNoPosition = vec4(2.0, 2.0, 2.0, 1.0);
+
+// The particle drawn as instance `instance`.
+uint ParticleIndex(uint instance)
+{
+    if ((pc.flags & PARTICLE_SORTED) != 0u) // not `?:`, which may read the null buffer
+        return pc.first + pc.order.e[instance].y;
+    return pc.first + instance;
+}
 
 // Motion vectors (TAA): UV motion since last frame from both frames' clip positions without
 // jitter (viewport flips y). Particles move by their velocity over the frame time.

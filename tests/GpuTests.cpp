@@ -4829,6 +4829,160 @@ TEST_CASE(Render_ParticlesSpritesRibbonsMeshes)
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
 
+namespace {
+double MeanDifference(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) // per channel, 0..255
+{
+    double sum = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        sum += std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i]));
+    return sum / static_cast<double>(a.size());
+}
+} // namespace
+
+TEST_CASE(Render_GpuParticles)
+{
+    // Emitters simulated on the GPU look like the same emitters on the CPU: same spawns (CPU, same
+    // random numbers), forces, curves, kill volumes, sorting, sprite and mesh drawing.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const ModelHandle   box = F().assets->LoadModel(kBox);
+    CHECK(F().Pump([&] { return Settled(box); }));
+
+    ParticleEffect  effect;
+    ParticleEmitter fountain; // sorted alpha: red near, green far overlap
+    fountain.name         = "Fountain";
+    fountain.maxParticles = 3000;
+    fountain.render.softness = 0.0f;
+    AddModule(fountain, SpawnRateModule{.rate = 700.0f});
+    AddModule(fountain, ShapeModule{.shape = ParticleShape::Sphere, .radius = 0.3f, .offset = {-0.9f, -0.6f, 0.0f}});
+    AddModule(fountain, VelocityModule{.direction = {0.0f, 1.0f, 0.0f}, .spread = 20.0f, .speed = {1.5f, 2.5f}});
+    AddModule(fountain, LifetimeModule{.seconds = {0.5f, 1.2f}});
+    AddModule(fountain, SizeModule{.size = {0.15f, 0.3f}});
+    AddModule(fountain, ColorModule{.colorA = {1.0f, 0.1f, 0.1f, 0.9f}, .colorB = {0.1f, 1.0f, 0.1f, 0.9f}});
+    AddModule(fountain, GravityModule{.acceleration = {0.0f, -3.0f, 0.0f}});
+    AddModule(fountain, DragModule{.coefficient = 0.8f});
+    AddModule(fountain, CurlNoiseModule{.strength = 3.0f, .frequency = 1.5f});
+    AddModule(fountain, SizeOverLifeModule{});
+    AddModule(fountain, ColorOverLifeModule{});
+    effect.emitters.push_back(fountain);
+    ParticleEmitter glow; // unsorted additive in the entity's space, with attractor and kill volume
+    glow.name         = "Glow";
+    glow.localSpace   = true;
+    glow.render.blend = ParticleBlend::Additive;
+    glow.render.facing = ParticleFacing::Velocity;
+    AddModule(glow, SpawnRateModule{.rate = 200.0f});
+    AddModule(glow, ShapeModule{.shape = ParticleShape::Circle, .radius = 0.6f, .offset = {0.9f, 0.0f, 0.0f}});
+    AddModule(glow, LifetimeModule{.seconds = {1.0f, 1.0f}});
+    AddModule(glow, SizeModule{.size = {0.1f, 0.1f}});
+    AddModule(glow, ColorModule{.colorA = {0.2f, 0.3f, 1.0f, 1.0f}, .colorB = {0.2f, 0.3f, 1.0f, 1.0f}, .intensity = 0.4f});
+    AddModule(glow, AttractorModule{.position = {0.9f, 0.8f, 0.0f}, .strength = 4.0f, .killRadius = 0.1f});
+    AddModule(glow, SpeedLimitModule{.maxSpeed = 1.5f});
+    AddModule(glow, KillVolumeModule{.center = {0.9f, -1.0f, 0.0f}, .halfExtents = {0.2f, 5.0f, 5.0f}});
+    effect.emitters.push_back(glow);
+    ParticleEmitter meshes;
+    meshes.name = "Meshes";
+    meshes.render.type  = ParticleRenderType::Mesh;
+    meshes.render.mesh  = PathToUtf8(kBox);
+    meshes.render.shade = false;
+    AddModule(meshes, SpawnBurstModule{.time = 0.0f, .count = 5});
+    AddModule(meshes, ShapeModule{.shape = ParticleShape::Box, .halfExtents = {0.8f, 0.0f, 0.0f}, .offset = {0.0f, -1.1f, 0.0f}});
+    AddModule(meshes, LifetimeModule{.seconds = {100.0f, 100.0f}});
+    AddModule(meshes, RotationModule{.angle = {0.0f, 90.0f}, .rate = {60.0f, 60.0f}});
+    AddModule(meshes, SizeModule{.size = {0.25f, 0.25f}});
+    AddModule(meshes, ColorModule{.colorA = {0.1f, 0.2f, 3.0f, 1.0f}, .colorB = {0.1f, 0.2f, 3.0f, 1.0f}});
+    effect.emitters.push_back(meshes);
+    CHECK(ValidateParticleEffect(effect).empty());
+
+    const CameraData camera = FrontCamera(3.0f);
+    const auto       render = [&](const ParticleEffect& fx, int updatesPerFrame, const std::vector<std::uint8_t>* reference) {
+        Scene         scene;
+        ParticleWorld world(F().jobs.get(), F().assets.get());
+        world.Provide("gpu.uparticle", std::make_shared<const ParticleEffect>(fx));
+        const Entity e = scene.CreateEntity("Effect");
+        scene.EditTransform(e).position.y = -0.1f;
+        scene.GetRegistry().Emplace<ParticleSystem>(e, ParticleSystem{.effect = "gpu.uparticle", .seed = 5});
+        scene.UpdateTransforms();
+        SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+        renderer.post.autoExposure = false;
+        renderer.post.bloom        = false;
+        renderer.shadows.resolution = 512;
+        renderer.particles = &world;
+        for (int i = 0; i < 90; ++i) {
+            world.Update(scene, 1.0f / 60.0f);
+            if (i % updatesPerFrame == 0)
+                (void)RenderImage(renderer, scene, camera, 1);
+        }
+        CHECK(F().Pump([&] { return world.RenderData().batches.size() == 3 && F().assets->Get(world.RenderData().batches[2].mesh) != nullptr; }, 2000));
+        auto image = RenderImage(renderer, scene, camera, 3); // the world stands still: drawn, not simulated again
+        CHECK(renderer.Stats().particleBatches == 3 && renderer.Stats().particlesDrawn > 500);
+        CHECK((renderer.Stats().gpuParticles > 500) == fx.emitters[0].gpu);
+        if (reference) { // a second view of the same world draws the same particles
+            SceneRenderer second(*F().renderer, *F().context, *F().assets);
+            second.post.autoExposure = false;
+            second.post.bloom        = false;
+            second.shadows.resolution = 512;
+            second.particles = &world;
+            second.taa.enabled = renderer.taa.enabled = false; // no history of how the particles moved
+            const double views = MeanDifference(RenderImage(second, scene, camera, 3), RenderImage(renderer, scene, camera, 3));
+            std::printf("GPU particles: mean difference between two views %.3f\n", views);
+            CHECK(views < 0.05 && second.Stats().gpuParticles == renderer.Stats().gpuParticles);
+        }
+        F().context->WaitIdle();
+        return image;
+    };
+    const auto cpu = render(effect, 1, nullptr);
+    ParticleEffect onGpu = effect;
+    for (ParticleEmitter& e : onGpu.emitters)
+        e.gpu = true;
+    const auto gpu      = render(onGpu, 1, &cpu);
+    const auto skipping = render(onGpu, 7, nullptr); // drawn every 7th update: catches up
+    const double same = MeanDifference(cpu, gpu), late = MeanDifference(cpu, skipping);
+    std::printf("GPU particles: mean difference to the CPU %.3f, drawn every 7th update %.3f\n", same, late);
+    CHECK(same < 0.1 && late < 1.5);
+    if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT"))
+        for (const auto& [name, image] : {std::pair{".cpu.png", &cpu}, std::pair{".gpu.png", &gpu}, std::pair{".late.png", &skipping}}) {
+            const auto png = EncodePng(*image, 160, 120);
+            std::ofstream(std::string(shot) + name, std::ios::binary).write(reinterpret_cast<const char*>(png.data()),
+                                                                                static_cast<std::streamsize>(png.size()));
+        }
+
+    // Many particles: buffers that grow while they are in use, and released in flight.
+    {
+        ParticleEffect  crowd;
+        ParticleEmitter many;
+        many.name         = "Many";
+        many.gpu          = true;
+        many.maxParticles = 20000;
+        AddModule(many, SpawnBurstModule{.time = 0.0f, .count = 300});
+        AddModule(many, SpawnRateModule{.rate = 60000.0f});
+        AddModule(many, ShapeModule{.shape = ParticleShape::Box, .halfExtents = {1.0f, 1.0f, 1.0f}});
+        AddModule(many, LifetimeModule{.seconds = {100.0f, 100.0f}});
+        AddModule(many, SizeModule{.size = {0.02f, 0.02f}});
+        crowd.emitters.push_back(many);
+        Scene         scene;
+        ParticleWorld world(F().jobs.get(), F().assets.get());
+        world.Provide("crowd.uparticle", std::make_shared<const ParticleEffect>(crowd));
+        const Entity e = scene.CreateEntity("Effect");
+        scene.GetRegistry().Emplace<ParticleSystem>(e, ParticleSystem{.effect = "crowd.uparticle", .seed = 5});
+        scene.UpdateTransforms();
+        SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+        renderer.shadows.resolution = 512;
+        renderer.particles = &world;
+        for (int i = 0; i < 30; ++i) {
+            world.Update(scene, 1.0f / 60.0f);
+            if (i % 5 == 0)
+                (void)RenderImage(renderer, scene, camera, 1);
+        }
+        (void)RenderImage(renderer, scene, camera, 1);
+        CHECK(renderer.Stats().gpuParticles == 20000);
+        world.Reset(); // releases the buffers while frames are in flight
+        (void)RenderImage(renderer, scene, camera, 2);
+        CHECK(renderer.Stats().gpuParticles == 0);
+        F().context->WaitIdle();
+    }
+    F().assets->Release(box);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Editor_ParticleEditorAndPreview)
 {
     // The effect window with its preview, live edits reaching the scene, undo / redo, save; the

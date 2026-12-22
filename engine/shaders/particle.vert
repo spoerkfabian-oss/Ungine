@@ -14,7 +14,7 @@ void main()
 {
     const vec2 corners[6] = vec2[](vec2(-1, -1), vec2(1, -1), vec2(1, 1), vec2(-1, -1), vec2(1, 1), vec2(-1, 1));
     const vec2 c = corners[gl_VertexIndex % 6];
-    const Particle p = pc.data.p[pc.first + gl_InstanceIndex];
+    const Particle p = pc.data.p[ParticleIndex(gl_InstanceIndex)];
 
     const mat4 view   = pc.frame.view;
     vec3 right = vec3(view[0][0], view[1][0], view[2][0]);
@@ -40,7 +40,7 @@ void main()
         q = vec2(c.x * co - c.y * s, c.x * s + c.y * co);
     }
     const vec3 position = p.position + right * (q.x * half_.x) + up * (q.y * half_.y);
-    gl_Position     = pc.frame.viewProj * vec4(position, 1.0);
+    gl_Position     = p.size.xy == vec2(0.0) ? kNoPosition : pc.frame.viewProj * vec4(position, 1.0);
     outCurrentClip  = pc.frame.unjitteredViewProj * vec4(position, 1.0);
     outPreviousClip = pc.frame.prevViewProj * vec4(position - p.velocity * pc.frame.taaInfo.z, 1.0);
     outColor        = p.color;

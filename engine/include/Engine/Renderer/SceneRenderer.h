@@ -303,6 +303,7 @@ struct SceneRenderStats {
     std::uint32_t particleBatches   = 0; // emitter instances drawn (after frustum culling)
     std::uint32_t particlesDrawn    = 0; // sprites + mesh instances + ribbon points
     std::uint32_t particleDrawCalls = 0;
+    std::uint32_t gpuParticles      = 0; // of the drawn ones: simulated on the GPU
     std::uint32_t geometryVertices = 0, geometryVertexCapacity = 0; // geometry pool use
     std::uint32_t geometryIndices  = 0, geometryIndexCapacity  = 0;
     float         exposure         = 1.0f; // applied exposure (auto exposure: a few frames old)

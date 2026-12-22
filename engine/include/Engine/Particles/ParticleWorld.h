@@ -1,6 +1,7 @@
 #pragma once
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/ECS/Entity.h"
+#include "Engine/Particles/GpuParticles.h"
 #include "Engine/Particles/ParticleEffect.h"
 
 #include <glm/glm.hpp>
@@ -43,13 +44,14 @@ struct GpuRibbonPoint {
 static_assert(sizeof(GpuRibbonPoint) == 48);
 
 // A draw of one emitter instance: particles [first, first + count) (sprites / meshes) or ribbon
-// points (ribbons) of ParticleRenderData.
+// points (ribbons) of ParticleRenderData. GPU emitters: slots [0, count) of their own buffers.
 struct ParticleBatch {
     ParticleRender render;    // the emitter's settings (paths unused by the renderer)
     TextureHandle  texture;   // null: white
     ModelHandle    mesh;      // mesh particles
     std::uint32_t  first = 0, count = 0;
     glm::vec3      boundsMin{0.0f}, boundsMax{0.0f}; // world AABB incl. particle size
+    std::shared_ptr<GpuParticleFeed> gpu;            // simulated on the GPU
 };
 
 struct ParticleRenderData {
@@ -63,6 +65,7 @@ struct ParticleWorldStats {
     std::uint32_t oneShots  = 0;
     std::uint32_t emitters  = 0; // emitter instances
     std::uint32_t particles = 0; // alive
+    std::uint32_t gpuParticles = 0; // of these: simulated on the GPU
     std::uint32_t spawned   = 0; // last Update
     std::uint32_t died      = 0;
     std::uint32_t collisionRays = 0;
@@ -74,11 +77,13 @@ struct ParticleWorldStats {
 // CPU: emitter instances run their module stacks (spawn -> initialize -> update -> events) in
 // parallel jobs on the ThreadPool (the main thread works along), collision modules raycast the
 // PhysicsWorld, sub emitters spawn particles of other emitters of the same effect. Update also
-// builds the render data (world space) that SceneRenderer draws. Main thread.
+// builds the render data (world space) that SceneRenderer draws. GPU emitters (SimulatesOnGpu) only
+// spawn here; the renderer simulates them while it draws. Main thread.
 //
 // Effects load through the VFS, are cached by path and reloaded when their file changes (checked
 // 1/s; running instances restart). Textures / meshes are acquired from the AssetManager (without
-// one, effects simulate but have nothing to draw with). Destroy the world before the AssetManager.
+// one, effects simulate but have nothing to draw with). Destroy the world before the AssetManager
+// (and the Renderer: GPU emitters own buffers).
 class ParticleWorld {
 public:
     explicit ParticleWorld(ThreadPool* jobs = nullptr, AssetManager* assets = nullptr, PhysicsWorld* physics = nullptr);

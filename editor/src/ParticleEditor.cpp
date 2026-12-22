@@ -663,9 +663,13 @@ void ParticleEditor::DrawEmitter(ParticleEmitter& emitter)
         emitter.name = name;
     }
     std::uint32_t maxParticles = emitter.maxParticles;
-    const std::uint32_t lo = 1, hi = kMaxParticlesPerEmitter;
+    const std::uint32_t lo = 1, hi = emitter.MaxParticles();
     if (ImGui::DragScalar("Max particles", ImGuiDataType_U32, &maxParticles, 5.0f, &lo, &hi))
         emitter.maxParticles = std::clamp(maxParticles, lo, hi);
+    if (ImGui::Checkbox("Simulate on GPU", &emitter.gpu))
+        emitter.maxParticles = std::min(emitter.maxParticles, emitter.MaxParticles());
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("For many particles (up to %u). Ribbons, collision and sub emitters on\nDeath, Collision or Trail need the CPU.", kMaxGpuParticlesPerEmitter);
     ImGui::Checkbox("Local space", &emitter.localSpace);
     ImGui::SameLine();
     ImGui::Checkbox("Loop", &emitter.loop);

@@ -7,6 +7,8 @@
 #include "Engine/Scene/Frustum.h"
 
 #include <algorithm>
+#include <bit>
+#include <cstddef>
 #include <cstring>
 #include <numeric>
 
@@ -30,8 +32,80 @@ struct ParticlePush { // mirrors ParticlePush in particle.glsl
     std::uint32_t   material;
     std::uint32_t   count;
     float           pad0;
+    VkDeviceAddress order;
+    glm::uvec2      pad1;
 };
-static_assert(sizeof(ParticlePush) == 80);
+static_assert(sizeof(ParticlePush) == 96);
+
+struct SimulatePush { // mirrors ParticleSimulatePush in particle_simulate.comp
+    VkDeviceAddress params;
+    VkDeviceAddress state;
+    VkDeviceAddress spawns;
+    VkDeviceAddress result;
+    std::uint32_t   mode;
+    std::uint32_t   count;
+};
+static_assert(sizeof(SimulatePush) == 40);
+
+struct SortPush { // mirrors ParticleSortPush in particle_sort.comp
+    VkDeviceAddress particles;
+    VkDeviceAddress entries;
+    glm::vec3       camera;
+    std::uint32_t   mode;
+    std::uint32_t   count;
+    std::uint32_t   size;
+};
+static_assert(sizeof(SortPush) == 40);
+static_assert(kGpuParticleCurveSamples == ENGINE_PGPU_CURVE_SAMPLES);
+
+// The buffers of a GPU emitter, kept alive by its feed.
+struct GpuParticleStorage {
+    explicit GpuParticleStorage(Renderer& r) : renderer(r) {}
+    ~GpuParticleStorage()
+    {
+        for (Buffer* b : {&state, &output})
+            if (*b)
+                renderer.DeferRelease(std::move(*b));
+    }
+    GpuParticleStorage(const GpuParticleStorage&)            = delete;
+    GpuParticleStorage& operator=(const GpuParticleStorage&) = delete;
+
+    Renderer&     renderer;
+    Buffer        state;  // GpuParticleState per slot
+    Buffer        output; // GpuParticle per slot
+    std::uint32_t capacity = 0;
+};
+
+GpuParticleStorage* Storage(const ParticleBatch& b)
+{
+    return static_cast<GpuParticleStorage*>(b.gpu->storage.get());
+}
+
+bool Sorted(const ParticleRender& r) { return r.sort && r.blend == ParticleBlend::Alpha; }
+
+void Barrier(VkCommandBuffer cmd, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage,
+             VkAccessFlags2 dstAccess)
+{
+    VkMemoryBarrier2 barrier{};
+    barrier.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    barrier.srcStageMask  = srcStage;
+    barrier.srcAccessMask = srcAccess;
+    barrier.dstStageMask  = dstStage;
+    barrier.dstAccessMask = dstAccess;
+    VkDependencyInfo dep{};
+    dep.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dep.memoryBarrierCount = 1;
+    dep.pMemoryBarriers    = &barrier;
+    vkCmdPipelineBarrier2(cmd, &dep);
+}
+
+constexpr VkPipelineStageFlags2 kCompute  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+constexpr VkPipelineStageFlags2 kVertex   = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+constexpr VkPipelineStageFlags2 kTransfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+constexpr VkAccessFlags2        kRead     = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+constexpr VkAccessFlags2        kWrite    = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+
+constexpr std::size_t Align16(std::size_t bytes) { return (bytes + 15) & ~std::size_t{15}; }
 
 // Flags and facing modes: engine_shared.h (PARTICLE_* / FACING_* in particle.glsl).
 constexpr std::uint32_t kSoft     = ENGINE_PARTICLE_SOFT;
@@ -40,6 +114,7 @@ constexpr std::uint32_t kAdditive = ENGINE_PARTICLE_ADDITIVE;
 constexpr std::uint32_t kShade    = ENGINE_PARTICLE_SHADE;
 constexpr std::uint32_t kAlign    = ENGINE_PARTICLE_ALIGN;
 constexpr std::uint32_t kRepeat   = ENGINE_PARTICLE_REPEAT;
+constexpr std::uint32_t kSorted   = ENGINE_PARTICLE_SORTED;
 static_assert(static_cast<std::uint32_t>(ParticleFacing::Camera) == ENGINE_PARTICLE_FACING_CAMERA &&
                   static_cast<std::uint32_t>(ParticleFacing::Velocity) == ENGINE_PARTICLE_FACING_VELOCITY &&
                   static_cast<std::uint32_t>(ParticleFacing::Axis) == ENGINE_PARTICLE_FACING_AXIS &&
@@ -62,10 +137,15 @@ ParticleRenderer::~ParticleRenderer()
         for (Pipeline& p : *set)
             if (p)
                 m_Renderer.DeferRelease(std::move(p));
-    for (auto* set : {&m_Particles, &m_Ribbons})
+    for (auto* set : {&m_Particles, &m_Ribbons, &m_SimulateData})
         for (Buffer& b : *set)
             if (b)
                 m_Renderer.DeferRelease(std::move(b));
+    for (Pipeline* p : {&m_Simulate, &m_Sort})
+        if (*p)
+            m_Renderer.DeferRelease(std::move(*p));
+    if (m_Order)
+        m_Renderer.DeferRelease(std::move(m_Order));
 }
 
 void ParticleRenderer::CreatePipelines()
@@ -108,6 +188,13 @@ void ParticleRenderer::CreatePipelines()
                       .SetDebugName(i == 0 ? "ParticleMesh" : "ParticleMeshAdd")
                       .Build(device, layout);
     }
+    Pipeline   simulate = CreateComputePipeline(device, layout, ShaderPath("particle_simulate.comp.spv"), "ParticleSimulate");
+    Pipeline   sort     = CreateComputePipeline(device, layout, ShaderPath("particle_sort.comp.spv"), "ParticleSort");
+    for (auto [current, fresh] : {std::pair{&m_Simulate, &simulate}, std::pair{&m_Sort, &sort}}) {
+        if (*current)
+            m_Renderer.DeferRelease(std::move(*current));
+        *current = std::move(*fresh);
+    }
     const auto replace = [&](std::array<Pipeline, 2>& current, std::array<Pipeline, 2>& fresh) {
         for (int i = 0; i < 2; ++i) {
             if (current[i])
@@ -133,12 +220,175 @@ void ParticleRenderer::Ensure(Buffer& buffer, std::size_t bytes, const char* nam
                                               .debugName = name});
 }
 
-void ParticleRenderer::Prepare(const ParticleRenderData& data, const Frustum& frustum, const glm::vec3& camera,
+void ParticleRenderer::Simulate(VkCommandBuffer cmd, const ParticleRenderData& data, std::uint32_t frameIndex)
+{
+    struct Job {
+        GpuParticleFeed*      feed    = nullptr;
+        GpuParticleStorage*   storage = nullptr;
+        GpuParticleFeed::Work work;
+        std::size_t           params = 0, spawns = 0; // offsets in the data buffer
+    };
+    std::vector<Job> jobs;
+    std::size_t      bytes = 0;
+    for (const ParticleBatch& b : data.batches) {
+        if (!b.gpu)
+            continue;
+        Job job{.feed = b.gpu.get(), .storage = nullptr, .work = {}};
+        if (!job.feed->Take(job.work))
+            continue;
+        if (!job.feed->storage) {
+            if (job.work.range == 0)
+                continue;
+            job.feed->storage = std::make_shared<GpuParticleStorage>(m_Renderer);
+        }
+        job.storage = Storage(b);
+        job.params  = bytes;
+        bytes += Align16(sizeof(GpuParticleParams) + job.feed->ops.size() * sizeof(GpuParticleOp));
+        job.spawns = bytes;
+        bytes += job.work.spawns.size() * sizeof(GpuParticleState);
+        jobs.push_back(std::move(job));
+    }
+    if (jobs.empty())
+        return;
+
+    Buffer& upload = m_SimulateData[frameIndex];
+    Ensure(upload, bytes, "ParticleSimulateData");
+    auto* mapped = static_cast<std::byte*>(upload.Mapped());
+    // The buffers are shared by the frames in flight: wait for the last frame's draws and simulation.
+    Barrier(cmd, kCompute | kVertex, kWrite, kCompute | kTransfer,
+            kRead | kWrite | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    bool grown = false;
+    for (Job& job : jobs) {
+        job.feed->params.elapsed = job.work.elapsed;
+        std::memcpy(mapped + job.params, &job.feed->params, sizeof(GpuParticleParams));
+        if (!job.feed->ops.empty())
+            std::memcpy(mapped + job.params + sizeof(GpuParticleParams), job.feed->ops.data(), job.feed->ops.size() * sizeof(GpuParticleOp));
+        if (!job.work.spawns.empty())
+            std::memcpy(mapped + job.spawns, job.work.spawns.data(), job.work.spawns.size() * sizeof(GpuParticleState));
+
+        GpuParticleStorage& s = *job.storage;
+        if (job.work.range <= s.capacity)
+            continue;
+        const std::uint32_t capacity = std::max(std::bit_ceil(job.work.range), 256u);
+        Buffer state(m_Renderer.GetContext(), {.size      = capacity * sizeof(GpuParticleState),
+                                               .usage     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                                            VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                               .debugName = "GpuParticleState"});
+        const VkDeviceSize kept = s.capacity * sizeof(GpuParticleState);
+        if (kept > 0) {
+            const VkBufferCopy copy{.srcOffset = 0, .dstOffset = 0, .size = kept};
+            vkCmdCopyBuffer(cmd, s.state.Handle(), state.Handle(), 1, &copy);
+        }
+        vkCmdFillBuffer(cmd, state.Handle(), kept, VK_WHOLE_SIZE, 0); // lifetime 0: dead
+        if (s.state)
+            m_Renderer.DeferRelease(std::move(s.state));
+        if (s.output)
+            m_Renderer.DeferRelease(std::move(s.output));
+        s.state    = std::move(state);
+        s.output   = Buffer(m_Renderer.GetContext(), {.size      = capacity * sizeof(GpuParticle),
+                                                      .usage     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                      .debugName = "GpuParticles"});
+        s.capacity = capacity;
+        grown      = true;
+    }
+    upload.Flush(0, bytes);
+    if (grown)
+        Barrier(cmd, kTransfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, kCompute, kRead | kWrite);
+
+    const VkPipelineLayout layout = m_Renderer.GetBindless().PipelineLayout();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Simulate.Handle());
+    const auto dispatch = [&](const Job& job, std::uint32_t mode, std::uint32_t count) {
+        if (count == 0)
+            return;
+        const SimulatePush push{.params = upload.Address() + job.params,
+                                .state  = job.storage->state.Address(),
+                                .spawns = upload.Address() + job.spawns,
+                                .result = job.storage->output.Address(),
+                                .mode   = mode,
+                                .count  = count};
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
+        vkCmdDispatch(cmd, (count + ENGINE_PGPU_GROUP_SIZE - 1) / ENGINE_PGPU_GROUP_SIZE, 1, 1);
+    };
+    for (const Job& job : jobs)
+        dispatch(job, ENGINE_PGPU_MODE_SPAWN, static_cast<std::uint32_t>(job.work.spawns.size()));
+    Barrier(cmd, kCompute, kWrite, kCompute, kRead | kWrite);
+    for (const Job& job : jobs)
+        dispatch(job, ENGINE_PGPU_MODE_UPDATE, job.work.range);
+    Barrier(cmd, kCompute, kWrite, kCompute | kVertex, kRead);
+}
+
+void ParticleRenderer::SortGpu(VkCommandBuffer cmd, const glm::vec3& camera)
+{
+    struct Job {
+        BatchDraw*    draw   = nullptr;
+        std::size_t   offset = 0;
+    };
+    std::vector<Job> jobs;
+    std::size_t      entries = 0;
+    std::uint32_t    largest = 0;
+    for (BatchDraw& draw : m_Draws) {
+        const ParticleBatch& b = m_Data->batches[draw.batch];
+        if (!b.gpu || draw.count < 2 || !Sorted(b.render))
+            continue;
+        jobs.push_back({&draw, entries});
+        entries += (draw.count + 1u) & ~1u;
+        largest = std::max(largest, draw.count);
+    }
+    if (jobs.empty())
+        return;
+    const std::size_t bytes = entries * 2 * sizeof(std::uint32_t);
+    if (!m_Order || m_Order.Size() < bytes) {
+        if (m_Order)
+            m_Renderer.DeferRelease(std::move(m_Order));
+        m_Order = Buffer(m_Renderer.GetContext(), {.size      = std::max<std::size_t>(bytes + bytes / 2, 4096),
+                                                   .usage     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                   .debugName = "ParticleOrder"});
+    }
+    Barrier(cmd, kCompute | kVertex, kWrite, kCompute, kRead | kWrite); // the last frame still draws with it
+
+    const VkPipelineLayout layout = m_Renderer.GetBindless().PipelineLayout();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Sort.Handle());
+    constexpr std::uint32_t kBlock = 2 * ENGINE_PGPU_SORT_GROUP;
+    // One step for every emitter that still needs it (`size` larger than twice its count: nothing to merge).
+    const auto step = [&](std::uint32_t mode, std::uint32_t size, std::uint32_t merged) {
+        for (const Job& job : jobs) {
+            const std::uint32_t count = job.draw->count;
+            if (merged / 2 >= count)
+                continue;
+            job.draw->order = m_Order.Address() + job.offset * 2 * sizeof(std::uint32_t);
+            const SortPush push{.particles = Storage(m_Data->batches[job.draw->batch])->output.Address(),
+                                .entries   = job.draw->order,
+                                .camera    = camera,
+                                .mode      = mode,
+                                .count     = count,
+                                .size      = size};
+            // Pair steps: one invocation per pair, whole blocks.
+            const std::uint32_t threads = mode == ENGINE_PGPU_SORT_KEYS ? count
+                                        : size == 0 ? (count + kBlock - 1) / kBlock * ENGINE_PGPU_SORT_GROUP
+                                                    : (count + size - 1) / size * (size / 2);
+            vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
+            vkCmdDispatch(cmd, (threads + ENGINE_PGPU_SORT_GROUP - 1) / ENGINE_PGPU_SORT_GROUP, 1, 1);
+        }
+        Barrier(cmd, kCompute, kWrite, kCompute, kRead | kWrite);
+    };
+    step(ENGINE_PGPU_SORT_KEYS, 0, 0);
+    step(ENGINE_PGPU_SORT_LOCAL, 0, 0);
+    for (std::uint32_t merged = kBlock * 2; merged / 2 < largest; merged *= 2) {
+        step(ENGINE_PGPU_SORT_FLIP, merged, merged);
+        for (std::uint32_t size = merged / 2; size > kBlock; size /= 2)
+            step(ENGINE_PGPU_SORT_DISPERSE, size, merged);
+        step(ENGINE_PGPU_SORT_FINISH, 0, merged);
+    }
+    Barrier(cmd, kCompute, kWrite, kVertex, kRead);
+}
+
+void ParticleRenderer::Prepare(VkCommandBuffer cmd, const ParticleRenderData& data, const Frustum& frustum, const glm::vec3& camera,
                                std::uint32_t frameIndex)
 {
     m_Stats = {};
     m_Data  = &data;
     m_Draws.clear();
+    Simulate(cmd, data, frameIndex);
     // Visible batches, far to near (alpha blending composes back to front; additive does not care).
     std::vector<std::pair<float, std::uint32_t>> visible;
     for (std::uint32_t i = 0; i < data.batches.size(); ++i) {
@@ -154,7 +404,8 @@ void ParticleRenderer::Prepare(const ParticleRenderData& data, const Frustum& fr
     std::size_t particles = 0, points = 0;
     for (const auto& [distance, i] : visible) {
         const ParticleBatch& b = data.batches[i];
-        (b.render.type == ParticleRenderType::Ribbon ? points : particles) += b.count;
+        if (!b.gpu)
+            (b.render.type == ParticleRenderType::Ribbon ? points : particles) += b.count;
     }
     Buffer& particleBuffer = m_Particles[frameIndex];
     Buffer& ribbonBuffer   = m_Ribbons[frameIndex];
@@ -168,7 +419,12 @@ void ParticleRenderer::Prepare(const ParticleRenderData& data, const Frustum& fr
     for (const auto& [distance, i] : visible) {
         const ParticleBatch& b = data.batches[i];
         BatchDraw            draw{.batch = i, .count = b.count};
-        if (b.render.type == ParticleRenderType::Ribbon) {
+        if (b.gpu) {
+            if (!Storage(b) || b.count > Storage(b)->capacity)
+                continue;
+            m_Stats.particles += b.gpu->Alive();
+            m_Stats.gpuParticles += b.gpu->Alive();
+        } else if (b.render.type == ParticleRenderType::Ribbon) {
             draw.ribbon = true;
             draw.first  = ribbonAt;
             std::memcpy(ribbonOut + ribbonAt, data.ribbonPoints.data() + b.first, b.count * sizeof(GpuRibbonPoint));
@@ -177,17 +433,17 @@ void ParticleRenderer::Prepare(const ParticleRenderData& data, const Frustum& fr
         } else {
             draw.first = particleAt;
             const GpuParticle* source = data.particles.data() + b.first;
-            if (b.render.sort && b.render.blend == ParticleBlend::Alpha && b.count > 1) {
-                m_Order.resize(b.count);
-                std::iota(m_Order.begin(), m_Order.end(), 0u);
+            if (Sorted(b.render) && b.count > 1) {
+                m_CpuOrder.resize(b.count);
+                std::iota(m_CpuOrder.begin(), m_CpuOrder.end(), 0u);
                 std::vector<float> keys(b.count);
                 for (std::uint32_t k = 0; k < b.count; ++k) {
                     const glm::vec3 d = source[k].position - camera;
                     keys[k]           = glm::dot(d, d);
                 }
-                std::ranges::sort(m_Order, [&](std::uint32_t x, std::uint32_t y) { return keys[x] > keys[y]; });
+                std::ranges::sort(m_CpuOrder, [&](std::uint32_t x, std::uint32_t y) { return keys[x] > keys[y]; });
                 for (std::uint32_t k = 0; k < b.count; ++k)
-                    particleOut[particleAt + k] = source[m_Order[k]];
+                    particleOut[particleAt + k] = source[m_CpuOrder[k]];
             } else {
                 std::memcpy(particleOut + particleAt, source, b.count * sizeof(GpuParticle));
             }
@@ -200,6 +456,7 @@ void ParticleRenderer::Prepare(const ParticleRenderData& data, const Frustum& fr
         particleBuffer.Flush(0, particleAt * sizeof(GpuParticle));
     if (ribbonAt > 0)
         ribbonBuffer.Flush(0, ribbonAt * sizeof(GpuRibbonPoint));
+    SortGpu(cmd, camera);
     m_Stats.batches = static_cast<std::uint32_t>(m_Draws.size());
 }
 
@@ -248,7 +505,9 @@ void ParticleRenderer::Draw(VkCommandBuffer cmd, VkDeviceAddress frameAddress, s
             ++m_Stats.drawCalls;
             continue;
         }
-        push.data = m_Particles[frameIndex].Address();
+        push.data  = b.gpu ? Storage(b)->output.Address() : m_Particles[frameIndex].Address();
+        push.order = draw.order;
+        push.flags |= draw.order != 0 ? kSorted : 0u;
         if (r.type == ParticleRenderType::Sprite) {
             bind(m_Sprite[blend]);
             vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);

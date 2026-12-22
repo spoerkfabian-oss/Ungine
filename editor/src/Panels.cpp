@@ -2356,7 +2356,8 @@ void Editor::DrawStats()
             ImGui::Text("Effects        %u playing (%u one-shots), %u emitters", ps.instances, ps.oneShots, ps.emitters);
             ImGui::Text("Particles      %u  (+%u / -%u last frame)", ps.particles, ps.spawned, ps.died);
             ImGui::Text("Simulation     %.2f ms, %u collision rays", ps.simulateMs, ps.collisionRays);
-            ImGui::Text("Drawn          %u in %u batches, %u draw calls", rs.particlesDrawn, rs.particleBatches, rs.particleDrawCalls);
+            ImGui::Text("Drawn          %u in %u batches, %u draw calls (%u on the GPU)", rs.particlesDrawn, rs.particleBatches,
+                        rs.particleDrawCalls, rs.gpuParticles);
         }
         if (m_Ctx.animation) {
             const AnimationStats& an = m_Ctx.animation->Stats();

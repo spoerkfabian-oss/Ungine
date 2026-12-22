@@ -381,6 +381,7 @@ std::string ParticleEffectToJson(const ParticleEffect& effect, const fs::path& f
                             {"enabled", e.enabled},
                             {"maxParticles", e.maxParticles},
                             {"localSpace", e.localSpace},
+                            {"gpu", e.gpu},
                             {"duration", e.duration},
                             {"loop", e.loop},
                             {"delay", e.delay},
@@ -410,7 +411,8 @@ std::optional<ParticleEffect> ParseParticleEffect(std::string_view text, const f
                 candidate = e.name + " " + std::to_string(n);
             e.name = std::move(candidate);
             e.enabled      = je.value("enabled", true);
-            e.maxParticles = std::clamp(je.value("maxParticles", e.maxParticles), 1u, kMaxParticlesPerEmitter);
+            e.gpu          = je.value("gpu", false);
+            e.maxParticles = std::clamp(je.value("maxParticles", e.maxParticles), 1u, e.MaxParticles());
             e.localSpace   = je.value("localSpace", false);
             e.duration     = std::max(Finite(je.value("duration", 0.0f), 0.0f), 0.0f);
             e.loop         = je.value("loop", true);
@@ -479,6 +481,27 @@ bool SaveParticleEffect(const fs::path& file, const ParticleEffect& effect, std:
     return WriteFileAtomic(file, ParticleEffectToJson(effect, file.parent_path()), error);
 }
 
+std::vector<std::string> GpuSimulationBlockers(const ParticleEmitter& emitter)
+{
+    std::vector<std::string> blockers;
+    if (emitter.render.type == ParticleRenderType::Ribbon)
+        blockers.emplace_back("ribbons need the CPU");
+    for (const ParticleModule& m : emitter.modules) {
+        if (!m.enabled)
+            continue;
+        if (m.Type() == ParticleModuleType::Collision)
+            blockers.emplace_back("collision needs the CPU");
+        else if (const auto* sub = std::get_if<SubEmitterModule>(&m.params); sub && sub->event != ParticleEvent::Spawn)
+            blockers.push_back(std::string("sub emitters on ") + ToString(sub->event) + " need the CPU");
+    }
+    return blockers;
+}
+
+bool SimulatesOnGpu(const ParticleEmitter& emitter)
+{
+    return emitter.gpu && GpuSimulationBlockers(emitter).empty();
+}
+
 std::vector<std::string> ValidateParticleEffect(const ParticleEffect& effect)
 {
     std::vector<std::string> problems;
@@ -503,6 +526,9 @@ std::vector<std::string> ValidateParticleEffect(const ParticleEffect& effect)
         }
         if (e.render.type == ParticleRenderType::Mesh && e.render.mesh.empty())
             problems.push_back("'" + e.name + "': mesh renderer without a mesh");
+        if (e.gpu)
+            for (const std::string& blocker : GpuSimulationBlockers(e))
+                problems.push_back("'" + e.name + "': simulated on the CPU (" + blocker + ")");
     }
     for (std::size_t i = 0; i < n; ++i) {
         const ParticleEmitter& e      = effect.emitters[i];

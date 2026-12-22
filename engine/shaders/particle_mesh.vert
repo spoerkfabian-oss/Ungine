@@ -21,7 +21,7 @@ mat3 AxisAngle(vec3 axis, float angle)
 
 void main()
 {
-    const Particle p = pc.data.p[pc.first + gl_InstanceIndex];
+    const Particle p = pc.data.p[ParticleIndex(gl_InstanceIndex)];
     const Vertex   v = pc.frame.vertices.v[gl_VertexIndex];
     mat3 rotation = mat3(1.0);
     if ((pc.flags & PARTICLE_ALIGN) != 0u) {
@@ -34,7 +34,7 @@ void main()
         rotation = AxisAngle(p.velocity, p.rotation);
     }
     const vec3 position = p.position + rotation * (v.position * p.size);
-    gl_Position     = pc.frame.viewProj * vec4(position, 1.0);
+    gl_Position     = p.size == vec3(0.0) ? kNoPosition : pc.frame.viewProj * vec4(position, 1.0);
     // Unaligned meshes use `velocity` as their spin axis: camera motion only.
     const vec3 motion = (pc.flags & PARTICLE_ALIGN) != 0u ? p.velocity * pc.frame.taaInfo.z : vec3(0.0);
     outCurrentClip  = pc.frame.unjitteredViewProj * vec4(position, 1.0);

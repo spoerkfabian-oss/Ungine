@@ -1469,7 +1469,8 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
     }
     {
         static const ParticleRenderData kNoParticles;
-        m_Particles->Prepare(particles ? particles->RenderData() : kNoParticles, frustum, camera.position, frame.frameIndex);
+        GpuScope                        scope(profiler, cmd, "Particles");
+        m_Particles->Prepare(cmd, particles ? particles->RenderData() : kNoParticles, frustum, camera.position, frame.frameIndex);
     }
     {
         std::vector<std::optional<Frustum>> cascadeFrusta(cascadeCount);
@@ -2615,6 +2616,7 @@ void SceneRenderer::RenderMain(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceA
     m_Stats.particleBatches   = particleStats.batches;
     m_Stats.particlesDrawn    = particleStats.particles + particleStats.ribbonPoints;
     m_Stats.particleDrawCalls = particleStats.drawCalls;
+    m_Stats.gpuParticles      = particleStats.gpuParticles;
     vkCmdEndRendering(cmd);
     CmdImageBarrier(cmd, {.image     = m_Velocity.Handle(),
                           .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

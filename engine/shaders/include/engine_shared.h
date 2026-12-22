@@ -84,9 +84,33 @@
 #define ENGINE_PARTICLE_SHADE    8u  // meshes
 #define ENGINE_PARTICLE_ALIGN    16u // meshes: +Z along the velocity
 #define ENGINE_PARTICLE_REPEAT   32u // ribbons tiled along their length
+#define ENGINE_PARTICLE_SORTED   64u // draw order from ParticlePush::order (GPU emitters)
 #define ENGINE_PARTICLE_FACING_CAMERA   0u // ParticleFacing::Camera
 #define ENGINE_PARTICLE_FACING_VELOCITY 1u // ParticleFacing::Velocity
 #define ENGINE_PARTICLE_FACING_AXIS     2u // ParticleFacing::Axis
 #define ENGINE_PARTICLE_FACING_RIBBON   3u // ribbon draws
+
+// GPU-simulated particles (GpuParticles.h, particle_simulate.comp, particle_sort.comp).
+#define ENGINE_PGPU_GROUP_SIZE    64
+#define ENGINE_PGPU_CURVE_SAMPLES 128
+#define ENGINE_PGPU_MAX_STEPS     64u // integration steps per particle and frame (warmup, hidden views)
+#define ENGINE_PGPU_MODE_SPAWN    0u  // ParticleSimulatePush::mode
+#define ENGINE_PGPU_MODE_UPDATE   1u
+#define ENGINE_PGPU_OP_ACCELERATE 0u // GpuParticleOp::type: v = acceleration
+#define ENGINE_PGPU_OP_DRAG       1u // a = coefficient
+#define ENGINE_PGPU_OP_CURL       2u // a = strength, b = frequency, c = scroll
+#define ENGINE_PGPU_OP_ATTRACT    3u // v = target, a = strength, b = radius, c = kill radius
+#define ENGINE_PGPU_OP_LIMIT      4u // a = max speed
+#define ENGINE_PGPU_OP_KILL_BOX    5u // v = center, w = half extents, a != 0: inverted
+#define ENGINE_PGPU_OP_KILL_SPHERE 6u // v = center, w.x = radius, a != 0: inverted
+#define ENGINE_PGPU_FLAG_AXIS     1u // meshes not aligned to the velocity: output their spin axis
+#define ENGINE_PGPU_FLAG_SUBUV_LIFE 2u // sprite sheet over life
+#define ENGINE_PGPU_FLAG_SUBUV_FPS  4u // ... at a fixed rate
+#define ENGINE_PGPU_SORT_GROUP    128 // particle_sort.comp: local size, sorts blocks of twice as many
+#define ENGINE_PGPU_SORT_KEYS     0u  // ParticleSortPush::mode
+#define ENGINE_PGPU_SORT_LOCAL    1u
+#define ENGINE_PGPU_SORT_FLIP     2u
+#define ENGINE_PGPU_SORT_DISPERSE 3u
+#define ENGINE_PGPU_SORT_FINISH   4u
 
 #endif
