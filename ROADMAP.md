@@ -41,8 +41,10 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | H2 | Hardening after an external audit (paks, cooks, malformed inputs, navmesh signatures) | Merged (PR #26) |
 | 38 | Tools: undoable content delete (project trash), nav-link and IK-target gizmos, bone overlay, background packaging with progress and cancel | Merged (PR #26) |
 | 39 | Paks: zstd per entry, Ed25519 signatures with a key per project, delta patch paks | Merged (PR #26) |
-| 40 | Content: skinned-mesh LODs, morph targets, retargeting from animation sources; debug pass (sanitizers) and one-click releases | PR #27 |
-| 41 | Rendering: contact-hardening soft shadows (PCSS), TAA upscaling (render scale), temporal AO | local `phase-41`, PR after #27 |
+| 40 | Content: skinned-mesh LODs, morph targets, retargeting from animation sources; debug pass (sanitizers) and one-click releases | Merged (PR #27) |
+| 41 | Rendering: contact-hardening soft shadows (PCSS), TAA upscaling (render scale), temporal AO | Merged (PR #27) |
+| 42 | Hardening: findings of the 3x3 review (package A, runtime, renderer, editor), shared refactors, Windows GPU CI | Merged (PRs #27, #28) |
+| 43 | Hardening: findings of the second review (content moves, audio streaming, upload failures, frame buffers, pinned CI), sun shadows default to 2048 | On `branch` |
 
 ## Candidates for future phases
 

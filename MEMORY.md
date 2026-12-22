@@ -71,6 +71,9 @@ Build and CI
 Vulkan and lavapipe
 - llvmpipe loads speculatively from buffer references even when a loop runs zero times → never pass
   address 0 for lists read in loops (use a dummy element).
+- New buffers can reuse memory of destroyed ones; sync validation does not always see the fence wait in
+  between. The first fill / copy into them needs a source scope with the transfer stage and
+  `TRANSFER_WRITE` (intermittent WAR/WAW reports in the GPU suite, only under load).
 - Reused staging/readback memory needs execution barriers (sync-validation WAR); a swapchain pass that
   loads the image needs READ in the acquire barrier.
 - Newer glslc turns `discard` into OpDemoteToHelperInvocation; shaders target `vulkan1.3` and the
@@ -187,6 +190,19 @@ and targeted tests. Still open:
    (`RelocateReference` canonicalizes now; the test opens its project through a symlink on Linux). Test executables print the running
    case and a symbolized stack on a Windows crash (`tests/CrashReport.cpp`).
 
+6. Second team review of 818cdcf..6250183 (three reviewers, 27 findings, each confirmed by all). Fixed in
+   phase 43, with regression tests unless noted:
+   - Editor: open documents moved together with their files kept old absolute paths; redo of a delete
+     closes reopened documents; one keep-alive model reference per move; names Windows cannot store
+     are refused; `.uterrain` paths follow moves (completeness test per document type).
+     Known gap: a terrain open with unsaved edits is not relocated in memory.
+   - Runtime: short looping streams; the streaming thread sleeps on an atomic signal; tickets cover a
+     batch range (`IsFailed`, `IsSettled`); `GameSystems` lives in `Engine/Game`, its teardown test
+     fails with a reversed order. No test: the AssetManager "upload failed" path.
+   - Renderer: the frame's texture table grows past 1024 mid-frame entries; transient buffers shrink;
+     sampler, particle, cull-stat and light-cull constants in `engine_shared.h`.
+   - CI: actions pinned by SHA, SDK / runtime / Mesa by SHA-256, gcc Release job, MakeSounds.
+
 ## 6. Decision log (owner decisions)
 
 - 2026-10-05: work on `branch`; plan A → 24 → 25 → 26 → 27 → C phases; one PR per phase.
@@ -230,6 +246,9 @@ and targeted tests. Still open:
 - 2026-11-09: phase 39 = Paks, stacked on PR #26: zstd per entry; Ed25519 via Monocypher with the
   private key per user outside the repo (`UserConfigDirectory()/keys`), public key in the project;
   delta patch paks (`Patch_<n>.upak`) over the shipped base.
+- 2026-12-21: fix all findings of the second team review, refactors included (phase 43).
+- 2026-12-22: sun shadow default 2048 instead of 4096 (owner's Iris Xe: 8.6 ms of the GPU frame at any
+  window size); scenes that store 4096 keep it.
 
 ## 7. Merge log
 
