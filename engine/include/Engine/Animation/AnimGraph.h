@@ -140,15 +140,35 @@ struct AnimIk {
     bool operator==(const AnimIk&) const = default;
 };
 
+// How the bone rotations of an animation source carry over (AnimRetarget.h).
+enum class AnimRetargetMode : std::uint8_t {
+    BoneAxes,   // relative to the rest pose in bone space: both rigs use the same bone axes
+    ModelSpace, // relative to the rest pose in model space: any bone axes, similar rest poses
+    MatchPose,  // ModelSpace plus the target's rest pose bent to the source's (T-pose <-> A-pose)
+};
+
+struct AnimBonePair {
+    std::string target; // bone of the driven model
+    std::string source; // bone of the animation source; empty: leave the target bone alone
+    bool operator==(const AnimBonePair&) const = default;
+};
+
+struct AnimSource {
+    std::string               path{}; // model file (absolute in memory)
+    AnimRetargetMode          mode = AnimRetargetMode::BoneAxes;
+    std::vector<AnimBonePair> bones{}; // overrides the mapping by name
+    bool operator==(const AnimSource&) const = default;
+};
+
 struct AnimGraph {
     std::vector<AnimParameter> parameters{};
     std::vector<AnimLayer>     layers{};
     std::vector<AnimIk>        ik{};
     std::string                rootMotionBone{}; // applied when the controller enables root motion
     std::string                previewModel{};   // editor preview (absolute in memory)
-    // Models whose clips the graph may play too, retargeted by bone name (AnimRetarget.h): a clip
-    // name not found on the driven model is looked up here in order (absolute in memory).
-    std::vector<std::string>   animationSources{};
+    // Models whose clips the graph may play too, retargeted (AnimRetarget.h): a clip name not
+    // found on the driven model is looked up here in order.
+    std::vector<AnimSource>    animationSources{};
     bool operator==(const AnimGraph&) const = default;
 
     [[nodiscard]] const AnimParameter* FindParameter(std::string_view name) const;
@@ -175,5 +195,6 @@ bool SaveAnimGraph(const std::filesystem::path& file, const AnimGraph& graph, st
 [[nodiscard]] const char* AnimCompareName(AnimCompare op);
 [[nodiscard]] const char* AnimStateKindName(AnimStateKind kind);
 [[nodiscard]] const char* AnimIkKindName(AnimIkKind kind);
+[[nodiscard]] const char* AnimRetargetModeName(AnimRetargetMode mode);
 
 } // namespace Engine

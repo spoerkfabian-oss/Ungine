@@ -188,8 +188,8 @@ struct AnimationSystem::Impl {
     {
         std::vector<std::shared_ptr<const Model>> clipSources;
         if (const std::shared_ptr<const AnimGraph> graph = Current(ref))
-            for (const std::string& path : graph->animationSources)
-                clipSources.push_back(Source(path));
+            for (const AnimSource& source : graph->animationSources)
+                clipSources.push_back(Source(source.path));
         inst.player.Bind(Current(ref), model, std::move(clipSources));
         inst.graphKey      = key;
         inst.version       = ref.version;

@@ -173,7 +173,9 @@ void AnimGraphPaths(json& document, const StoredPathVisitor& visit)
         });
     });
     Leaf(Member(document, "previewModel"), kFile, visit);
-    ForEach(Member(document, "animationSources"), [&](json& source) { Leaf(&source, kFile, visit); });
+    ForEach(Member(document, "animationSources"), [&](json& source) {
+        Leaf(source.is_object() ? Member(source, "path") : &source, kFile, visit);
+    });
 }
 
 // Material parameter values (graph parameters, instance overrides): a texture's file.

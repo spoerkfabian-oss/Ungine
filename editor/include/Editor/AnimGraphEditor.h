@@ -96,6 +96,7 @@ private:
     void DrawBlendSpace(AnimState& state);
     void DrawTransition(AnimTransition& transition);
     void DrawGraphSettings();
+    void DrawRetarget(Engine::AnimSource& source);
     void DrawPreview(float dt);
     void DrawPreviewBones(glm::vec2 origin, glm::vec2 size);
     [[nodiscard]] CameraData PreviewCamera(float aspect) const;

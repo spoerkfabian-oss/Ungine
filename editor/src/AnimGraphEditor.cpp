@@ -3,6 +3,7 @@
 #include "Editor/FileDialog.h"
 #include "Editor/ImGuiLayer.h"
 #include "Engine/Animation/AnimGraphPlayer.h"
+#include "Engine/Animation/AnimRetarget.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Model.h"
@@ -21,6 +22,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <optional>
 
 namespace Engine {
 
@@ -318,8 +320,8 @@ bool AnimGraphEditor::PathField(const char* label, std::string& path, const std:
 std::vector<std::shared_ptr<const Model>> AnimGraphEditor::LoadedSources()
 {
     std::vector<std::shared_ptr<const Model>> sources;
-    for (const std::string& path : m_Graph.animationSources)
-        sources.push_back(m_Preview->AnimationSource(path));
+    for (const AnimSource& source : m_Graph.animationSources)
+        sources.push_back(m_Preview->AnimationSource(source.path));
     return sources;
 }
 
@@ -330,7 +332,7 @@ bool AnimGraphEditor::ClipCombo(const char* label, std::string& clip)
     if (const Model* model = PreviewModel())
         for (const AnimationClip& c : model->animations)
             clips.emplace_back(c.name, std::string());
-    for (const std::string& path : m_Graph.animationSources)
+    for (const auto& [path, mode, bones] : m_Graph.animationSources)
         if (const std::shared_ptr<const Model> source = m_Preview->AnimationSource(path))
             for (const AnimationClip& c : source->animations)
                 clips.emplace_back(c.name, PathToUtf8(PathFromUtf8(path).filename()));
@@ -465,9 +467,9 @@ void AnimGraphEditor::Draw(float dt)
             m_Graph.previewModel = path;
         else if (m_DialogPurpose == 4) {
             if (m_DialogIndex < m_Graph.animationSources.size())
-                m_Graph.animationSources[m_DialogIndex] = path;
-            else if (std::ranges::find(m_Graph.animationSources, path) == m_Graph.animationSources.end())
-                m_Graph.animationSources.push_back(path);
+                m_Graph.animationSources[m_DialogIndex].path = path;
+            else if (std::ranges::find(m_Graph.animationSources, path, &AnimSource::path) == m_Graph.animationSources.end())
+                m_Graph.animationSources.push_back({.path = path});
         } else if (m_Layer < m_Graph.layers.size() && m_State >= 0 &&
                  static_cast<std::size_t>(m_State) < m_Graph.layers[m_Layer].states.size()) {
             auto& notifies = m_Graph.layers[m_Layer].states[static_cast<std::size_t>(m_State)].notifies;
@@ -537,21 +539,22 @@ void AnimGraphEditor::DrawGraphSettings()
     PathField("Preview model", m_Graph.previewModel, {".glb", ".gltf"}, 1);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Model shown in the preview; its clips and bones fill the lists");
-    // Animation sources: clips of other models with the same bone names, played retargeted.
-    ImGui::TextDisabled("Animation sources (retargeted by bone name):");
+    // Animation sources: clips of other models, played retargeted.
+    ImGui::TextDisabled("Animation sources (retargeted):");
     for (std::size_t i = 0; i < m_Graph.animationSources.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
-        std::string path = m_Graph.animationSources[i];
+        std::string path = m_Graph.animationSources[i].path;
         PathField("Source", path, {".glb", ".gltf"}, 4, i);
-        if (path != m_Graph.animationSources[i]) {
+        if (path != m_Graph.animationSources[i].path) {
             if (path.empty())
                 m_Graph.animationSources.erase(m_Graph.animationSources.begin() + static_cast<std::ptrdiff_t>(i));
             else
-                m_Graph.animationSources[i] = path;
+                m_Graph.animationSources[i].path = path;
             Commit();
             ImGui::PopID();
             break;
         }
+        DrawRetarget(m_Graph.animationSources[i]);
         ImGui::PopID();
     }
     if (ImGui::SmallButton("+ Source")) {
@@ -560,10 +563,77 @@ void AnimGraphEditor::DrawGraphSettings()
         m_Dialog->Open("Choose an animation source", FileDialog::Mode::Open, m_File.parent_path(), {".glb", ".gltf"});
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("A model whose clips this graph may play on its own model (same bone names, same bone axes)");
+        ImGui::SetTooltip("A model whose clips this graph may play on its own model, matched by bone name");
     BoneCombo("Root motion bone", m_Graph.rootMotionBone);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Its movement moves the entity (or its character) when the controller applies root motion");
+}
+
+void AnimGraphEditor::DrawRetarget(AnimSource& source)
+{
+    constexpr std::array modes{AnimRetargetMode::BoneAxes, AnimRetargetMode::ModelSpace, AnimRetargetMode::MatchPose};
+    ImGui::Indent();
+    if (ImGui::BeginCombo("Rotations", AnimRetargetModeName(source.mode))) {
+        for (const AnimRetargetMode mode : modes)
+            if (ImGui::Selectable(AnimRetargetModeName(mode), mode == source.mode)) {
+                source.mode = mode;
+                Commit();
+            }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Same bone axes: rigs from the same tool.\nAny bone axes: limbs twist wrongly otherwise.\n"
+                          "Match rest pose: one model rests in a T-pose, the other in an A-pose.");
+    const Model*                       model  = PreviewModel();
+    const std::shared_ptr<const Model> loaded = m_Preview->AnimationSource(source.path);
+    if (model && loaded) {
+        const std::size_t mapped = BuildRetarget(*model, *loaded, source).Mapped();
+        if (ImGui::TreeNode("Bones", "Bones (%zu mapped, %zu set by hand)", mapped, source.bones.size())) {
+            const AnimRetarget named = BuildRetarget(*model, *loaded); // the mapping without overrides
+            for (std::size_t n = 0; n < model->nodes.size(); ++n) {
+                const ModelNode& node = model->nodes[n];
+                if (node.mesh >= 0 || node.name.empty())
+                    continue;
+                ImGui::PushID(static_cast<int>(n));
+                const auto        set  = std::ranges::find(source.bones, node.name, &AnimBonePair::target);
+                const int         byName = named.sourceOf[n];
+                const std::string automatic =
+                    "Automatic (" + (byName >= 0 ? loaded->nodes[static_cast<std::size_t>(byName)].name : std::string("none")) + ")";
+                const bool        manual = set != source.bones.end();
+                const std::string shown  = !manual ? automatic : set->source.empty() ? std::string("None (rest pose)") : set->source;
+                if (ImGui::BeginCombo(node.name.c_str(), shown.c_str(), ImGuiComboFlags_HeightLarge)) {
+                    // Applied after the list: `set` and the names stay valid while drawing.
+                    std::optional<AnimBonePair> chosen;
+                    bool                        reset = false;
+                    if (ImGui::Selectable(automatic.c_str(), !manual))
+                        reset = true;
+                    if (ImGui::Selectable("None (rest pose)", manual && set->source.empty()))
+                        chosen = AnimBonePair{.target = node.name, .source = {}};
+                    for (std::size_t s = 0; s < loaded->nodes.size(); ++s) {
+                        const ModelNode& bone = loaded->nodes[s];
+                        if (bone.mesh >= 0 || bone.name.empty())
+                            continue;
+                        ImGui::PushID(static_cast<int>(s));
+                        if (ImGui::Selectable(bone.name.c_str(), manual && set->source == bone.name))
+                            chosen = AnimBonePair{.target = node.name, .source = bone.name};
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                    if (chosen && manual)
+                        *set = *chosen;
+                    else if (chosen)
+                        source.bones.push_back(*chosen);
+                    else if (reset && manual)
+                        source.bones.erase(set);
+                    if (chosen || (reset && manual))
+                        Commit();
+                }
+                ImGui::PopID();
+            }
+            ImGui::TreePop();
+        }
+    }
+    ImGui::Unindent();
 }
 
 void AnimGraphEditor::DrawParameters()

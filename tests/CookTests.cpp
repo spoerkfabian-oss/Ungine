@@ -1233,7 +1233,8 @@ TEST_CASE(AssetPaths_EveryPathDocumentTypeIsListed)
 
     AnimGraph anim = MakeDefaultAnimGraph();
     anim.previewModel = asset("anim_preview");
-    anim.animationSources.push_back(asset("anim_source"));
+    anim.animationSources.push_back({.path = asset("anim_source")});
+    anim.animationSources.push_back({.path = asset("anim_mapped"), .mode = AnimRetargetMode::ModelSpace});
     CHECK(!anim.layers.empty() && !anim.layers.front().states.empty());
     if (!anim.layers.empty() && !anim.layers.front().states.empty())
         anim.layers.front().states.front().notifies.push_back({.name = "Step", .sound = asset("notify_sound"), .effect = asset("notify_effect")});
@@ -1271,7 +1272,7 @@ TEST_CASE(AssetPaths_EveryPathDocumentTypeIsListed)
     files.push_back(dir / "Graph.ugraph");
     SaveScriptGraph(files.back(), graph);
 
-    const std::size_t markers = 19; // path values written above
+    const std::size_t markers = 20; // path values written above
     std::size_t       found   = 0;
     for (const fs::path& file : files) {
         const auto bytes = Vfs::Read(file);

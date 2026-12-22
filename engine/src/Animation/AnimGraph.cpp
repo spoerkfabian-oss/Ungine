@@ -27,6 +27,7 @@ constexpr std::array kCompares{">", "<", ">=", "<=", "==", "!=", "true", "false"
 constexpr std::array kStateKinds{"clip", "blend1d", "blend2d"};
 constexpr std::array kLayerModes{"override", "additive"};
 constexpr std::array kIkKinds{"twoBone", "footPlacement", "lookAt", "fabrik"};
+constexpr std::array kRetargetModes{"boneAxes", "modelSpace", "matchPose"};
 
 template <typename E, std::size_t N>
 E EnumFrom(const json& j, const char* key, const std::array<const char*, N>& names, E fallback)
@@ -131,6 +132,12 @@ std::string Unique(std::string name, std::set<std::string>& used, const char* fa
 const char* AnimParamTypeName(AnimParamType type) { return EnumName(type, kParamTypes); }
 const char* AnimCompareName(AnimCompare op) { return EnumName(op, kCompares); }
 const char* AnimStateKindName(AnimStateKind kind) { return EnumName(kind, kStateKinds); }
+const char* AnimRetargetModeName(AnimRetargetMode mode)
+{
+    constexpr std::array names{"Same bone axes", "Any bone axes", "Any bone axes, match rest pose"};
+    return EnumName(mode, names);
+}
+
 const char* AnimIkKindName(AnimIkKind kind) { return EnumName(kind, kIkKinds); }
 
 const AnimState* AnimLayer::FindState(std::string_view stateName) const
@@ -262,8 +269,16 @@ std::string AnimGraphToJson(const AnimGraph& graph, const fs::path& folderIn)
         root["previewModel"] = StoreRelativePath(graph.previewModel, folder);
     if (!graph.animationSources.empty()) {
         json sources = json::array();
-        for (const std::string& source : graph.animationSources)
-            sources.push_back(StoreRelativePath(source, folder));
+        for (const AnimSource& source : graph.animationSources) {
+            if (source.mode == AnimRetargetMode::BoneAxes && source.bones.empty()) { // the older, short form
+                sources.push_back(StoreRelativePath(source.path, folder));
+                continue;
+            }
+            json entry{{"path", StoreRelativePath(source.path, folder)}, {"mode", EnumName(source.mode, kRetargetModes)}};
+            for (const AnimBonePair& pair : source.bones)
+                entry["bones"].push_back({{"target", pair.target}, {"source", pair.source}});
+            sources.push_back(std::move(entry));
+        }
         root["animationSources"] = std::move(sources);
     }
     return root.dump(2);
@@ -397,9 +412,22 @@ std::optional<AnimGraph> ParseAnimGraph(std::string_view text, const fs::path& f
     }
     graph.rootMotionBone = GetString(root, "rootMotionBone");
     graph.previewModel   = ResolveStoredPath(GetString(root, "previewModel"), folder);
-    for (const std::string& source : GetStrings(root, "animationSources"))
-        if (!source.empty())
-            graph.animationSources.push_back(ResolveStoredPath(source, folder));
+    for (const json& entry : Array(root, "animationSources")) {
+        AnimSource source;
+        if (entry.is_string()) {
+            source.path = entry.get<std::string>();
+        } else if (entry.is_object()) {
+            source.path = GetString(entry, "path");
+            source.mode = EnumFrom(entry, "mode", kRetargetModes, AnimRetargetMode::BoneAxes);
+            for (const json& pair : Array(entry, "bones"))
+                if (pair.is_object() && !GetString(pair, "target").empty())
+                    source.bones.push_back({.target = GetString(pair, "target"), .source = GetString(pair, "source")});
+        }
+        if (source.path.empty())
+            continue;
+        source.path = ResolveStoredPath(source.path, folder);
+        graph.animationSources.push_back(std::move(source));
+    }
     return graph;
 }
 
@@ -431,11 +459,25 @@ std::vector<std::string> ValidateAnimGraph(const AnimGraph& graph, const Model* 
 {
     std::vector<std::string> problems;
     for (std::size_t i = 0; i < sources.size() && i < graph.animationSources.size(); ++i) {
-        const std::string name = PathToUtf8(PathFromUtf8(graph.animationSources[i]).filename());
-        if (!sources[i])
+        const AnimSource& source = graph.animationSources[i];
+        const std::string name = PathToUtf8(PathFromUtf8(source.path).filename());
+        if (!sources[i]) {
             problems.push_back("animation source '" + name + "' cannot be loaded");
-        else if (model && BuildRetarget(*model, *sources[i]).Mapped() == 0)
+            continue;
+        }
+        if (!model)
+            continue;
+        if (BuildRetarget(*model, *sources[i], source).Mapped() == 0)
             problems.push_back("animation source '" + name + "' shares no bone names with the model");
+        const auto known = [](const Model& m, const std::string& node) {
+            return std::ranges::any_of(m.nodes, [&](const ModelNode& n) { return n.name == node; });
+        };
+        for (const AnimBonePair& pair : source.bones) {
+            if (!known(*model, pair.target))
+                problems.push_back("animation source '" + name + "': bone '" + pair.target + "' not in the model");
+            if (!pair.source.empty() && !known(*sources[i], pair.source))
+                problems.push_back("animation source '" + name + "': bone '" + pair.source + "' not in the source");
+        }
     }
     const auto parameter = [&](const std::string& name, const std::string& where, bool numeric) {
         if (name.empty())

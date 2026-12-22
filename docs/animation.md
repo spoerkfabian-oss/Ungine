@@ -60,15 +60,28 @@ controller below it. The cooker checks notify sounds/effects and reports validat
 
 ## Retargeting (`AnimRetarget.h`)
 
-`AnimGraph::animationSources` lists models (paths relative to the graph) whose clips the graph may
-play on its own model: a clip name the model lacks is looked up in the sources in order.
-`BuildRetarget` maps bones by name (case-insensitive, a `namespace:` prefix such as `mixamorig:` is
-ignored); `RetargetPose` applies `target rest × inverse(source rest) × source` to every mapped bone,
-moves only mapped root bones (offset from rest × ratio of the rest offsets; root motion scaled the
-same) and leaves unmapped bones at rest. The `AnimationSystem` loads each source once
-(`AnimationSource`: cooked data from a mounted pak, else the glTF) as a CPU-only model.
-`ValidateAnimGraph(graph, model, sources)` reports unloadable sources and sources without shared
-bone names.
+`AnimGraph::animationSources` lists models (`AnimSource`: path relative to the graph, mode, bone
+map) whose clips the graph may play on its own model: a clip name the model lacks is looked up in
+the sources in order. `BuildRetarget` maps bones by name (case-insensitive, a `namespace:` prefix
+such as `mixamorig:` is ignored); `AnimSource::bones` overrides single bones (another source bone,
+or none: the bone stays at rest). `RetargetPose` turns every mapped bone relative to the rest poses:
+
+| Mode | Rule | For |
+|---|---|---|
+| `BoneAxes` (default) | `target rest × inverse(source rest) × source`, in bone space | rigs with the same bone axes |
+| `ModelSpace` | the source's model space rotation since rest, applied to the target's rest | any bone axes, similar rest poses |
+| `MatchPose` | as `ModelSpace`, the target's rest first bent to the source's | T-pose clips on an A-pose model and back |
+
+`MatchPose` turns each bone with exactly one mapped bone below it until that one lies in the
+source's direction; bones with several (hips, hands) and end bones follow their parent.
+
+Only mapped root bones move (offset from rest × ratio of the rest offsets; root motion the same). A
+mapped ancestor at the origin in both models (an `Armature` node) does not make the hips below it
+lose their movement. Unmapped bones stay at rest. The `AnimationSystem` loads each source once
+(`AnimationSource`: cooked data from a mounted pak, else the glTF) as a CPU-only model. In the file
+a source is a plain path string, or an object `{path, mode, bones}` when it has settings.
+`ValidateAnimGraph(graph, model, sources)` reports unloadable sources, sources without shared bone
+names and mapped bones that do not exist. The animation graph editor shows the mapping per source.
 
 ## Morph weights in poses
 

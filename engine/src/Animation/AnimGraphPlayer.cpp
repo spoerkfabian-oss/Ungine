@@ -157,10 +157,12 @@ void AnimGraphPlayer::Bind(std::shared_ptr<const AnimGraph> graph, const Model* 
         m_Values.push_back(value);
     }
     // Clips of the animation sources (after the model's own; the first source with a name wins).
-    for (const std::shared_ptr<const Model>& source : m_Sources) {
+    for (std::size_t i = 0; i < m_Sources.size(); ++i) {
+        const std::shared_ptr<const Model>& source = m_Sources[i];
         if (!source)
             continue;
-        m_Retargets.push_back(BuildRetarget(*m_Model, *source));
+        const AnimSource settings = i < m_Graph->animationSources.size() ? m_Graph->animationSources[i] : AnimSource{};
+        m_Retargets.push_back(BuildRetarget(*m_Model, *source, settings));
         for (std::size_t c = 0; c < source->animations.size(); ++c)
             m_External.push_back(ExternalClip{.source = source, .clip = c, .map = m_Retargets.size() - 1});
     }
@@ -375,8 +377,8 @@ glm::vec3 AnimGraphPlayer::ClipRootMotion(int clip, float seconds, bool loop) co
     const AnimRetarget& map      = m_Retargets[external.map];
     if (node >= map.sourceOf.size() || map.sourceOf[node] < 0)
         return glm::vec3(0.0f);
-    return SampleRootMotion(external.source->animations[external.clip], static_cast<std::uint32_t>(map.sourceOf[node]),
-                            seconds, loop) * map.scale[node];
+    return map.Translation(node, SampleRootMotion(external.source->animations[external.clip],
+                                                  static_cast<std::uint32_t>(map.sourceOf[node]), seconds, loop));
 }
 
 float AnimGraphPlayer::ClipDuration(int clip) const
