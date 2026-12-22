@@ -38,7 +38,8 @@ inline constexpr std::uint32_t kCullViewShadowOcclusion = ENGINE_CULL_VIEW_SHADO
 inline constexpr std::uint32_t kCameraEarlyView = 0;
 inline constexpr std::uint32_t kCameraLateView  = 1;
 
-// Counters of one frame, read back kFramesInFlight frames later (mirrors STAT_* in gpu_cull.comp).
+// Counters of one frame, read back kFramesInFlight frames later (field order: ENGINE_CULL_STAT_*,
+// engine_shared.h).
 struct GpuCullStats {
     std::uint32_t tested    = 0; // camera: draw records (instance x submesh) tested
     std::uint32_t frustum   = 0; // camera: outside the frustum

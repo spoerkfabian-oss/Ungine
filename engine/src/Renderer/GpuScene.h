@@ -114,10 +114,8 @@ struct LodChoice {
     std::uint32_t fade = 0; // 0..127 towards lod + 1 (camera views draw both, dithered)
 };
 
-// Mirrors SelectLod in scene_common.glsl (the CPU path must pick the same geometry).
-[[nodiscard]] LodChoice SelectLod(const GpuSubmesh& submesh, const glm::mat4& model, const glm::vec4& lodCamera,
-                                  std::uint32_t forced);
-// The same with other object-space bounds (skinned instances: the pose bounds) and a world-space
+// Mirrors SelectLod in scene_common.glsl (the CPU path must pick the same geometry). The bounds are
+// object-space (the submesh's, or a skinned instance's pose bounds); displacement is a world-space
 // growth (material Max Displacement, as gpu_cull.comp adds it to the extent).
 [[nodiscard]] LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const glm::vec3& boundsMax,
                                   const glm::mat4& model, const glm::vec4& lodCamera, std::uint32_t forced,

@@ -33,12 +33,18 @@ struct ParticlePush { // mirrors ParticlePush in particle.glsl
 };
 static_assert(sizeof(ParticlePush) == 80);
 
-constexpr std::uint32_t kSoft     = 1u;
-constexpr std::uint32_t kTextured = 2u;
-constexpr std::uint32_t kAdditive = 4u;
-constexpr std::uint32_t kShade    = 8u;
-constexpr std::uint32_t kAlign    = 16u;
-constexpr std::uint32_t kRepeat   = 32u;
+// Flags and facing modes: engine_shared.h (PARTICLE_* / FACING_* in particle.glsl).
+constexpr std::uint32_t kSoft     = ENGINE_PARTICLE_SOFT;
+constexpr std::uint32_t kTextured = ENGINE_PARTICLE_TEXTURED;
+constexpr std::uint32_t kAdditive = ENGINE_PARTICLE_ADDITIVE;
+constexpr std::uint32_t kShade    = ENGINE_PARTICLE_SHADE;
+constexpr std::uint32_t kAlign    = ENGINE_PARTICLE_ALIGN;
+constexpr std::uint32_t kRepeat   = ENGINE_PARTICLE_REPEAT;
+static_assert(static_cast<std::uint32_t>(ParticleFacing::Camera) == ENGINE_PARTICLE_FACING_CAMERA &&
+                  static_cast<std::uint32_t>(ParticleFacing::Velocity) == ENGINE_PARTICLE_FACING_VELOCITY &&
+                  static_cast<std::uint32_t>(ParticleFacing::Axis) == ENGINE_PARTICLE_FACING_AXIS &&
+                  static_cast<std::uint32_t>(ParticleFacing::Count) == ENGINE_PARTICLE_FACING_RIBBON,
+              "ParticleFacing is passed to the shaders as it is; ribbons use the next value");
 
 } // namespace
 
@@ -234,7 +240,7 @@ void ParticleRenderer::Draw(VkCommandBuffer cmd, VkDeviceAddress frameAddress, s
             if (draw.count < 2)
                 continue;
             push.data   = m_Ribbons[frameIndex].Address();
-            push.facing = 3; // FACING_RIBBON
+            push.facing = ENGINE_PARTICLE_FACING_RIBBON;
             push.flags |= r.ribbonUv == RibbonUv::Tile ? kRepeat : 0u;
             bind(m_Ribbon[blend]);
             vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);

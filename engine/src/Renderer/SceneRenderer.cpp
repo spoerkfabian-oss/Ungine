@@ -215,7 +215,7 @@ struct LightCullPush { // mirrors CullPush in light_cull.comp
 };
 
 constexpr std::uint32_t kClusterCount = kClusterGridX * kClusterGridY * kClusterGridZ;
-constexpr std::uint32_t kLightCullGroupSize = 128; // light_cull.comp
+constexpr std::uint32_t kLightCullGroupSize = ENGINE_LIGHT_CULL_GROUP_SIZE; // engine_shared.h (light_cull.comp)
 static_assert(kClusterCount % kLightCullGroupSize == 0);
 
 struct GtaoPush { // mirrors GtaoPush in gtao.comp
@@ -985,16 +985,9 @@ void SceneRenderer::DrawCpuCamera(VkCommandBuffer cmd, const DrawList& list, VkD
             }
             const auto        lod = static_cast<glm::length_t>((list.draws[i] >> kVisibleLodShift) & 3u);
             const GpuSubmesh& sm  = m_GpuScene->DrawSubmesh(d);
-            const std::uint32_t b = batch.cameraBucket;
-            if (b != bucket) {
-                bool twoSided = (b & 1u) != 0, mirrored = (b & 2u) != 0;
-                if (material != 0) {
-                    twoSided = m_SlotPipelines[slot]->settings.twoSided;
-                    mirrored = ((b - kCustomCameraBucketBase) & 1u) != 0;
-                }
-                vkCmdSetCullMode(cmd, twoSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
-                vkCmdSetFrontFace(cmd, mirrored ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
-                bucket = b;
+            if (batch.cameraBucket != bucket) {
+                bucket = batch.cameraBucket;
+                SetCameraBucketState(cmd, bucket);
             }
             vkCmdDrawIndexed(cmd, sm.lodIndexCount[lod], 1, sm.lodFirstIndex[lod], sm.vertexOffset, i);
             if (countStats) {
@@ -1048,25 +1041,31 @@ void SceneRenderer::DrawGpuCamera(VkCommandBuffer cmd, std::uint32_t view, VkDev
     vkCmdBindIndexBuffer(cmd, m_Renderer.Geometry().IndexBuffer(), 0, VK_INDEX_TYPE_UINT32);
     VkPipeline bound = VK_NULL_HANDLE;
     m_GpuCulling->Draw(cmd, view, false, [&](std::uint32_t bucket) {
-        const Pipeline* pipeline = &StandardPipeline(pass);
-        bool twoSided = (bucket & 1u) != 0, mirrored = (bucket & 2u) != 0;
-        if (bucket >= kCustomCameraBucketBase) {
-            const std::uint32_t slot = (bucket - kCustomCameraBucketBase) / 2;
-            pipeline = MaterialPipeline(slot, pass);
-            if (!pipeline)
-                return false;
-            twoSided = m_SlotPipelines[slot]->settings.twoSided;
-            mirrored = ((bucket - kCustomCameraBucketBase) & 1u) != 0;
-        }
+        const Pipeline* pipeline = bucket >= kCustomCameraBucketBase
+                                       ? MaterialPipeline((bucket - kCustomCameraBucketBase) / 2, pass)
+                                       : &StandardPipeline(pass);
+        if (!pipeline)
+            return false;
         if (pipeline->Handle() != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->Handle());
             vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
             bound = pipeline->Handle();
         }
-        vkCmdSetCullMode(cmd, twoSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
-        vkCmdSetFrontFace(cmd, mirrored ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+        SetCameraBucketState(cmd, bucket);
         return true;
     });
+}
+
+void SceneRenderer::SetCameraBucketState(VkCommandBuffer cmd, std::uint32_t bucket) const
+{
+    // Built-in buckets: bit 0 two-sided, bit 1 mirrored. Custom: kCustomCameraBucketBase + 2 * slot + mirrored.
+    bool twoSided = (bucket & 1u) != 0, mirrored = (bucket & 2u) != 0;
+    if (bucket >= kCustomCameraBucketBase) {
+        twoSided = m_SlotPipelines[(bucket - kCustomCameraBucketBase) / 2]->settings.twoSided;
+        mirrored = ((bucket - kCustomCameraBucketBase) & 1u) != 0;
+    }
+    vkCmdSetCullMode(cmd, twoSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
+    vkCmdSetFrontFace(cmd, mirrored ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
 }
 
 void SceneRenderer::DrawGpuShadow(VkCommandBuffer cmd, std::uint32_t view, VkDeviceAddress frameAddress,
@@ -2868,8 +2867,9 @@ void SceneRenderer::RenderExposure(VkCommandBuffer cmd, std::uint32_t frameIndex
     if (!m_ExposureInitialized) { // zero histogram, "not adapted yet" state
         // New buffers may reuse memory that earlier (fenced, finished) frames read. That is safe, but
         // sync validation does not always see the host fence wait: make the order explicit.
-        MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
-                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        // Writes too (WAW: e.g. a destroyed buffer's readback copy, its only barrier to the host).
+        MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
         vkCmdFillBuffer(cmd, m_LuminanceHistogram.Handle(), 0, VK_WHOLE_SIZE, 0);
         vkCmdFillBuffer(cmd, m_ExposureState.Handle(), 0, VK_WHOLE_SIZE, 0);
         MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, // fill: COPY or CLEAR

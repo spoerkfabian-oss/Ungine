@@ -22,16 +22,16 @@ layout(local_size_x = ENGINE_CULL_GROUP_SIZE, local_size_y = 1, local_size_z = 1
 #define VIEW_SHADOW_OCCLUSION ENGINE_CULL_VIEW_SHADOW_OCCLUSION // sun cascade culled in the late phase: casters whose
                                   // shadow volume (box extruded along sphere.xyz by sphere.w) is behind the camera Hi-Z
 
-#define STAT_TESTED    0u // camera: draw records tested
-#define STAT_FRUSTUM   1u // camera: outside the frustum
-#define STAT_OCCLUDED  2u // camera: behind the Hi-Z
-#define STAT_EARLY     3u // camera: drawn by the early pass
-#define STAT_LATE      4u // camera: drawn by the late pass
-#define STAT_SHADOW    5u // shadow views: draws emitted
-#define STAT_COMMANDS  6u // indirect commands, all views
-#define STAT_TRIANGLES 7u // camera triangles
-#define STAT_LOD       8u // camera: draws emitted with a LOD > 0
-#define STAT_SHADOW_OCCLUDED 9u // cascades: casters whose shadow nobody sees
+#define STAT_TESTED    ENGINE_CULL_STAT_TESTED // counters: engine_shared.h
+#define STAT_FRUSTUM   ENGINE_CULL_STAT_FRUSTUM
+#define STAT_OCCLUDED  ENGINE_CULL_STAT_OCCLUDED
+#define STAT_EARLY     ENGINE_CULL_STAT_EARLY
+#define STAT_LATE      ENGINE_CULL_STAT_LATE
+#define STAT_SHADOW    ENGINE_CULL_STAT_SHADOW
+#define STAT_COMMANDS  ENGINE_CULL_STAT_COMMANDS
+#define STAT_TRIANGLES ENGINE_CULL_STAT_TRIANGLES
+#define STAT_LOD       ENGINE_CULL_STAT_LOD
+#define STAT_SHADOW_OCCLUDED ENGINE_CULL_STAT_SHADOW_OCCLUDED
 #define STAT_COUNT     ENGINE_CULL_STAT_COUNT
 
 #define CAMERA_BUCKET_BLEND ENGINE_CAMERA_BUCKET_BLEND // alpha-blended: no indirect command (sorted CPU pass)

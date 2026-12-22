@@ -1661,8 +1661,6 @@ TEST_CASE(Upload_RingBudgetAndLargeUploads)
     F().context->WaitIdle();
 }
 
-// A frame that needs more than kTransientBufferSize continues in extra buffers (it used to throw in
-// the middle of recording); the slot's buffer grows for the next time.
 TEST_CASE(Upload_InjectedFailuresKeepTicketsHonest)
 {
     const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
@@ -1734,38 +1732,73 @@ TEST_CASE(Upload_InjectedFailuresKeepTicketsHonest)
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
 
+// A frame that needs more than kTransientBufferSize continues in extra buffers (it used to throw in
+// the middle of recording); the slot's buffer grows to exactly what the frame needed (the alignment
+// used to be overcounted: 4 x 4 MB wanted 32 MB) and shrinks again after a while of low use.
 TEST_CASE(Renderer_TransientOverflowAndMidFrameTextureEntries)
 {
     const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
     Renderer&           renderer     = *F().renderer;
-    VkDeviceSize        grownSlot    = 0;
-    bool                overflowed   = false;
-    for (int i = 0; i < 2 + static_cast<int>(kFramesInFlight) && !overflowed; ++i)
-        if (auto frame = renderer.BeginFrame()) {
-            std::vector<VkDeviceAddress> addresses;
-            try {
-                for (int chunk = 0; chunk < 3; ++chunk) {
-                    const TransientAllocation a = renderer.AllocateTransient(6ull << 20, 256);
-                    std::memset(a.cpu, chunk, 6ull << 20);
-                    addresses.push_back(a.gpu);
-                }
-                overflowed = true;
-            } catch (const std::exception& e) {
-                std::printf("    %s\n", e.what());
+    // Capacity of each slot at its BeginFrame, after `frames` frames (callback per frame).
+    const auto run = [&](int frames, const std::function<void(const FrameContext&)>& fn) {
+        std::array<VkDeviceSize, kFramesInFlight> capacity{};
+        for (int i = 0; i < frames; ++i)
+            if (auto frame = renderer.BeginFrame()) {
+                capacity[frame->frameIndex] = renderer.TransientCapacity();
+                if (fn)
+                    fn(*frame);
+                renderer.EndFrame(*frame);
             }
-            CHECK(overflowed && addresses.size() == 3 && addresses[0] != 0 && addresses[1] != addresses[2]);
-            grownSlot = frame->frameIndex;
-            renderer.EndFrame(*frame);
+        return capacity;
+    };
+    const int shrinkFrames = static_cast<int>(kFramesInFlight * (TransientSizing::kShrinkAfterFrames + 2));
+    for (const VkDeviceSize c : run(shrinkFrames, {})) // earlier tests may have grown the slots
+        CHECK(c == kTransientBufferSize);
+
+    std::uint32_t grownSlot  = kFramesInFlight;
+    bool         overflowed = false;
+    (void)run(1, [&](const FrameContext& frame) {
+        std::vector<VkDeviceAddress> addresses;
+        try {
+            for (int chunk = 0; chunk < 4; ++chunk) {
+                const TransientAllocation a = renderer.AllocateTransient(4ull << 20, 256);
+                std::memset(a.cpu, chunk, 4ull << 20);
+                addresses.push_back(a.gpu);
+            }
+            overflowed = true;
+        } catch (const std::exception& e) {
+            std::printf("    %s\n", e.what());
         }
-    CHECK(overflowed);
-    bool grown = false;
-    for (int i = 0; i < 2 * static_cast<int>(kFramesInFlight); ++i)
-        if (auto frame = renderer.BeginFrame()) {
-            if (frame->frameIndex == grownSlot)
-                grown = renderer.TransientCapacity() >= (18ull << 20);
-            renderer.EndFrame(*frame);
-        }
-    CHECK(grown);
+        CHECK(overflowed && addresses.size() == 4 && addresses[0] != 0 && addresses[2] != addresses[3]);
+        grownSlot = frame.frameIndex;
+    });
+    CHECK(overflowed && grownSlot < kFramesInFlight);
+    const auto grown = run(static_cast<int>(kFramesInFlight), {});
+    CHECK(grownSlot < kFramesInFlight && grown[grownSlot] == (16ull << 20));
+    const auto shrunk = run(shrinkFrames, {});
+    CHECK(grownSlot < kFramesInFlight && shrunk[grownSlot] == kTransientBufferSize);
+
+    // More entries allocated during one frame than its copy of the texture table has room for (the
+    // shader used to read past the copy): the copy grows, every entry is in it.
+    if (auto frame = renderer.BeginFrame()) {
+        const VkDeviceAddress before = renderer.TextureTableAddress();
+        const std::uint32_t   slot   = renderer.DefaultTextureIndex(DefaultTexture::FlatNormal);
+        const std::uint32_t   limit  = 2 * renderer.TextureEntryCount() + kTextureTableMidFrameRoom + 64;
+        std::vector<std::uint32_t> entries;
+        while (renderer.TextureTableAddress() == before && entries.size() < limit)
+            entries.push_back(renderer.AllocateTextureEntry(slot));
+        CHECK(renderer.TextureTableAddress() != before && entries.size() > kTextureTableMidFrameRoom);
+        for (int i = 0; i < 64; ++i)
+            entries.push_back(renderer.AllocateTextureEntry(slot));
+        bool all = true;
+        for (const std::uint32_t entry : entries)
+            all = all && renderer.FrameTextureEntry(entry) == slot;
+        CHECK(all);
+        for (const std::uint32_t entry : entries)
+            renderer.FreeTextureEntry(entry);
+        renderer.EndFrame(*frame);
+    }
+    (void)run(static_cast<int>(kFramesInFlight), {});
 
     // A texture loaded while a frame is recorded: this frame's copy of the table has its entry.
     const fs::path dir = fs::temp_directory_path() / std::format("ungine_midframe_{}", std::random_device{}());

@@ -28,17 +28,18 @@ struct RibbonPoint {
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ParticleBuffer { Particle p[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer RibbonBuffer { RibbonPoint p[]; };
 
-#define PARTICLE_SOFT         1u
-#define PARTICLE_TEXTURED     2u
-#define PARTICLE_ADDITIVE     4u
-#define PARTICLE_SHADE        8u  // meshes
-#define PARTICLE_ALIGN        16u // meshes: +Z along the velocity
-#define PARTICLE_REPEAT       32u // ribbons tiled along their length
+// engine_shared.h (ParticleRenderer.cpp)
+#define PARTICLE_SOFT         ENGINE_PARTICLE_SOFT
+#define PARTICLE_TEXTURED     ENGINE_PARTICLE_TEXTURED
+#define PARTICLE_ADDITIVE     ENGINE_PARTICLE_ADDITIVE
+#define PARTICLE_SHADE        ENGINE_PARTICLE_SHADE  // meshes
+#define PARTICLE_ALIGN        ENGINE_PARTICLE_ALIGN  // meshes: +Z along the velocity
+#define PARTICLE_REPEAT       ENGINE_PARTICLE_REPEAT // ribbons tiled along their length
 
-#define FACING_CAMERA   0u
-#define FACING_VELOCITY 1u
-#define FACING_AXIS     2u
-#define FACING_RIBBON   3u // ribbon draws
+#define FACING_CAMERA   ENGINE_PARTICLE_FACING_CAMERA
+#define FACING_VELOCITY ENGINE_PARTICLE_FACING_VELOCITY
+#define FACING_AXIS     ENGINE_PARTICLE_FACING_AXIS
+#define FACING_RIBBON   ENGINE_PARTICLE_FACING_RIBBON // ribbon draws
 
 #ifndef PARTICLE_DATA
 #define PARTICLE_DATA ParticleBuffer

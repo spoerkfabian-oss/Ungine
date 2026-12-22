@@ -211,7 +211,12 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex 
 - `DeferRelease` / `DeferCall` (main thread only) free resources once the frame slot comes round
   again after its fence wait. Upload resources may be released only after `IsSettled(ticket)`
   (`IsReady`, or failed with every other batch of the ticket done).
-- Transient allocator: 8 MB per frame, host-visible with BDA (`PushTransient<T>`).
+- Transient allocator: 8 MB per frame slot initially, host-visible with BDA (`PushTransient<T>`). A
+  frame that outgrows it continues in spill buffers; usage is counted as if the frame lived in one
+  buffer (exact alignment padding), so the slot's next `BeginFrame` grows the buffer to exactly that
+  (power of two). A grown buffer shrinks again (to twice the peak, at least 8 MB) after
+  `TransientSizing::kShrinkAfterFrames` frames of the slot that used at most a quarter of it; the
+  old buffer goes through `DeferRelease`. More than 512 MB in one frame throws.
 
 ### UploadQueue
 
@@ -245,8 +250,9 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex 
 
 ### GPU data layouts (C++ ↔ GLSL)
 
-Constants both sides need (cluster grid, cull group size and view flags, visible-entry bits,
-instance and material flags, buckets, cascades, fog tile size) live once in
+Constants both sides need (cluster grid, light-cull / cull / scatter group sizes, cull counter
+indices and view flags, visible-entry bits, instance and material flags, buckets, cascades, fog tile
+size, default sampler indices, particle flags and facing modes) live once in
 `engine/shaders/include/engine_shared.h` (plain `#define`s, included by C++ and GLSL).
 
 | Struct | Size | Notes |

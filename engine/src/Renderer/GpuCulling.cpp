@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <cstring>
 
 namespace Engine {
@@ -20,6 +21,17 @@ struct CullPush { // mirrors CullPush in gpu_cull.comp
 };
 static_assert(sizeof(CullPush) == 16);
 static_assert(sizeof(GpuCullStats) == kStatCount * sizeof(std::uint32_t), "one counter per STAT_* (engine_shared.h)");
+static_assert(offsetof(GpuCullStats, tested) == ENGINE_CULL_STAT_TESTED * sizeof(std::uint32_t) &&
+                  offsetof(GpuCullStats, frustum) == ENGINE_CULL_STAT_FRUSTUM * sizeof(std::uint32_t) &&
+                  offsetof(GpuCullStats, occluded) == ENGINE_CULL_STAT_OCCLUDED * sizeof(std::uint32_t) &&
+                  offsetof(GpuCullStats, early) == ENGINE_CULL_STAT_EARLY * sizeof(std::uint32_t) &&
+                  offsetof(GpuCullStats, late) == ENGINE_CULL_STAT_LATE * sizeof(std::uint32_t) &&
+                  offsetof(GpuCullStats, shadow) == ENGINE_CULL_STAT_SHADOW * sizeof(std::uint32_t) &&
+                  offsetof(GpuCullStats, commands) == ENGINE_CULL_STAT_COMMANDS * sizeof(std::uint32_t) &&
+                  offsetof(GpuCullStats, triangles) == ENGINE_CULL_STAT_TRIANGLES * sizeof(std::uint32_t) &&
+                  offsetof(GpuCullStats, lodDraws) == ENGINE_CULL_STAT_LOD * sizeof(std::uint32_t) &&
+                  offsetof(GpuCullStats, shadowOccluded) == ENGINE_CULL_STAT_SHADOW_OCCLUDED * sizeof(std::uint32_t),
+              "GpuCullStats fields in STAT_* order (engine_shared.h)");
 
 struct HiZPush { // mirrors HiZPush in hiz.comp
     VkDeviceAddress src;
@@ -208,8 +220,10 @@ void GpuCulling::CullEarly(VkCommandBuffer cmd, const GpuScene& scene, std::span
                         .pad             = 0};
     m_CullData = m_Renderer.PushTransient(m_Data, 16);
 
-    // Earlier frames: indirect reads, vertex shader reads of the lists, culling (WAR / WAW), stats copy.
-    Barrier(cmd, kDrawStages | kCompute | VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+    // Earlier frames: indirect reads, vertex shader reads of the lists, culling (WAR / WAW), stats copy
+    // (also of destroyed buffers whose memory a new buffer reuses: WAW with their copy writes).
+    Barrier(cmd, kDrawStages | kCompute | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
             VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | kCompute, VK_ACCESS_2_TRANSFER_WRITE_BIT | kRW);
     vkCmdFillBuffer(cmd, m_Counters.Handle(), 0, VkDeviceSize{m_ViewCount} * m_BatchCapacity * 4, 0);
     vkCmdFillBuffer(cmd, m_DrawCounts.Handle(), 0, VkDeviceSize{m_ViewCount} * m_BucketStride * 4, 0);

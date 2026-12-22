@@ -86,11 +86,6 @@ GpuScene::~GpuScene()
 
 // --- CPU side -----------------------------------------------------------------------------------
 
-LodChoice SelectLod(const GpuSubmesh& submesh, const glm::mat4& model, const glm::vec4& lodCamera, std::uint32_t forced)
-{
-    return SelectLod(submesh, submesh.boundsMin, submesh.boundsMax, model, lodCamera, forced);
-}
-
 LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const glm::vec3& boundsMax, const glm::mat4& model,
                     const glm::vec4& lodCamera, std::uint32_t forced, float displacement)
 {
@@ -840,8 +835,11 @@ void GpuScene::Upload(VkCommandBuffer cmd)
         return;
 
     // Earlier frames' culling, vertex and (material parameters) fragment shaders read these buffers (WAR).
-    Barrier(cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, // + WAW with earlier uploads
+    // Transfers too: new buffers may reuse memory that destroyed buffers' copies (e.g. culling stats
+    // readbacks, fenced long ago) touched, and sync validation does not always see that host wait.
+    Barrier(cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                     VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, // + WAW with earlier uploads
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
     if (newVisible) // stale visibility only costs one frame of extra early draws: start from "not visible"

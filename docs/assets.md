@@ -52,7 +52,10 @@ textures → `BuildModelMaterials` (materials and `GpuSubmesh` records; CPU copy
   support. Disk cache `<cacheDirectory>/<hash>.ktx2`, key = source bytes + kind + settings + cooker
   version; LRU pruning by mtime above 4 GB. `VulkanContext::SupportsBC()`.
 - **Texture table:** materials store table entries; `FrameUniforms::textureTable` maps them to
-  bindless slots (copied in `BeginFrame` when changed). Entries 0–3 are White, Black, FlatNormal and
+  bindless slots (copied in `BeginFrame` when changed). Entries allocated while a frame is recorded
+  are written into that frame's copy too; the copy keeps room for `kTextureTableMidFrameRoom` (1024)
+  of them and, past that, continues in a larger copy (later passes of the frame read the new
+  address, the old copy is released with the frame). Entries 0–3 are White, Black, FlatNormal and
   **Error** (8×8 magenta checkerboard). While loading, a neutral default is used; failed color
   textures show the error texture. Entries are freed late (`FreeTextureEntry`).
 

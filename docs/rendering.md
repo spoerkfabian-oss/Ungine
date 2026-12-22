@@ -147,11 +147,14 @@ texels. glTF lights have no source size (cooked model lights keep 0).
   the CPU path the BVH (undisplaced bounds) is queried with `Frustum::Expanded` by the largest
   displacement × √3, displaced meshes are then tested per submesh with grown boxes and the others
   against the real frustum.
-- **Shared constants:** `engine/shaders/include/engine_shared.h` holds the constants both sides use
-  (cluster grid, cull group size, view flags, visible-entry bits, instance/material flags, buckets,
-  cascades, fog tile size) as plain `#define`s, included by the C++ headers and the GLSL includes
-  (also for runtime material and hot-reload compilation). Mirrored structs have exact-size
-  `static_assert`s.
+- **Shared constants:** `engine/shaders/include/engine_shared.h` holds every constant both sides use
+  (cluster grid, light-cull / cull / scatter group sizes, cull counter indices, view flags,
+  visible-entry bits, instance/material flags, buckets, cascades, fog tile size, default sampler
+  indices, particle flags and facing modes) as plain `#define`s, included by the C++ headers and the
+  GLSL includes (also for runtime material and hot-reload compilation). GLSL keeps its short names
+  (`SAMPLER_*`, `PARTICLE_*`, `FACING_*`, `STAT_*`, `VISIBLE_*`, …) only as aliases of the
+  `ENGINE_*` values; C++ enums and structs that mirror them (`DefaultSampler`, `ParticleFacing`,
+  `GpuCullStats` field order) and mirrored structs (exact size) are checked by `static_assert`s.
 - `CullingSettings`: gpuDriven (default on), occlusion, freeze (debug), Hi-Z debug level, LODs.
   Debug views `HiZ`, `Culling` (late draws tinted orange).
 

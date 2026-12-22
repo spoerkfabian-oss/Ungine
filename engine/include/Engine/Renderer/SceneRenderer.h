@@ -140,14 +140,16 @@ struct LightSettings {
     float clusterFar = 300.0f; // view distance covered by the depth slices; farther pixels use the last one
 };
 
-// Shadows of point and spot lights: one D32 atlas, re-rendered every frame. The most important
-// shadow-casting lights (screen size of their range) get tiles: spot = 1, point = 6 (cube faces).
+// Shadows of point and spot lights: one D32 atlas whose tiles are cached across frames. The most
+// important shadow-casting lights (screen size of their range) get tiles: spot = 1, point = 6 (cube
+// faces). A tile is re-rendered only when its view changed, a caster moved, appeared or vanished within
+// the light's range, or the rasterizer bias changed; disabling local shadows releases the atlas.
 struct LocalShadowSettings {
     bool          enabled      = true;
-    std::uint32_t atlasSize    = 4096; // power of two; changing it recreates the atlas
+    std::uint32_t atlasSize    = 4096; // rounded down to a power of two in [256, device max]; a change recreates the atlas
     std::uint32_t maxLights    = 8;    // shadowed lights per frame
-    std::uint32_t maxTileSize  = 1024; // tile of a light that fills the screen (point lights: half per face)
-    std::uint32_t minTileSize  = 128;
+    std::uint32_t maxTileSize  = 1024; // tile of a light that fills the screen (point lights: half per face); power of two
+    std::uint32_t minTileSize  = 128;  // power of two, at least 16; full atlas: tiles halve down to this, then evict
     float         depthBias    = 1.0f; // rasterizer constant bias
     float         slopeBias    = 2.0f; // rasterizer slope-scaled bias
     float         normalBias   = 1.5f; // receiver offset along its normal, in shadow texels
@@ -393,6 +395,9 @@ private:
     void DrawGpuShadow(VkCommandBuffer cmd, std::uint32_t view, VkDeviceAddress frameAddress, std::uint32_t cascade,
                        const Pipeline& plain, const Pipeline& masked, MeshPass pass);
     [[nodiscard]] const Pipeline& StandardPipeline(MeshPass pass) const;
+    // Cull mode and winding of a camera bucket (GpuBatch::cameraBucket). A custom-material bucket
+    // needs its slot's pipelines (MaterialPipeline() != nullptr): their settings decide two-sidedness.
+    void SetCameraBucketState(VkCommandBuffer cmd, std::uint32_t bucket) const;
 
     // Custom materials: pipelines per compiled shader set (shared by every instance of a material),
     // built on first use, dropped when unused for a while.
