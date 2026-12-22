@@ -61,6 +61,15 @@ D32 array map, layer views as attachments. Pass: no culling, depth clamp (pancak
 bias, alpha-mask pipeline. Sampling: cascade by view depth, 16 Poisson taps × 2×2 hardware PCF, IGN
 rotation, cross-fade to the next cascade, geometric normal for the offset.
 
+**Cached far cascades** (`ShadowSettings::cacheFar`, default on; `CascadeCache`): the far half of the
+cascades (2 and 3 of 4) covers 12.5 % more than its slice and keeps its layer across frames. It is
+drawn again at once when the slice leaves the map, the settings change or the map is recreated; every
+2nd / 4th frame while a caster in it changes (`SpatialIndex::ChangedRegions`, `GpuScene::PoseRegions`
+for skinned and morphed meshes), the sun moves, terrain LODs follow the camera, foliage casts shadows
+or a material displaces vertices; and every 32 frames otherwise. Shading uses the matrices the map was
+drawn with. Cached cascades are not culled against the camera Hi-Z (they outlive that camera).
+`Stats().cascadesDrawn`.
+
 ### Local light shadows
 
 - `Light::castShadows` (default on). `LocalShadowSettings`: atlas 4096² D32 (power of two; recreated
@@ -197,6 +206,18 @@ output pixel takes the scene sample nearest to it (jittered position), weighted 
 distance in output pixels; the 3×3 variance box comes from the texels under the pixel center (stable
 over the jitter) and the sky reprojection removes the jitter (output pixels are unjittered). The tone
 mapping pass reads IDs and debug textures at `gl_FragCoord × inputScale`; picking scales the request.
+
+**User performance settings** (`RenderQuality.h`; on the `SceneRenderer`, never stored in scenes):
+
+- `quality` (`GraphicsQuality` Low / Medium / High): `LimitQuality` lowers a copy of the scene's
+  settings for the frame and never raises one. Low: 1024² cascades without PCSS, 2 shadowed lights, no
+  AO, SSR or volumetric fog, 75 % render scale, LOD error 2 px. Medium: 2048² cascades, 4 shadowed
+  lights, 32 SSR steps, LOD error 1.5 px. High: the scene's settings.
+- `dynamicResolution` (target FPS, lowest scale; needs TAA and GPU timestamps):
+  `RenderScaleController` averages 12 GPU frame times and moves the scale in steps of 5 %: down when
+  the average exceeds 92 % of the budget, up when the next step is predicted to fit, no way up for 600
+  frames after a step up that did not. Changing the scale recreates the scene-sized targets only; the
+  TAA history and bloom stay.
 
 ## Decals
 

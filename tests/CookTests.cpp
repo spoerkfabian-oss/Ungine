@@ -1074,6 +1074,15 @@ TEST_CASE(Options_StoreRemapBlueprintsAndMenu)
         const std::uint32_t before = options.Values().shadowQuality;
         CHECK(menu.Handle(scene, options, {named("Options Shadows").at(0), UiEventType::Clicked}, closed));
         CHECK(options.Values().shadowQuality == (before + 1) % 4);
+        CHECK(menu.Handle(scene, options, {named("Options Quality").at(0), UiEventType::Clicked}, closed));
+        CHECK(options.Values().graphicsQuality == 0);
+        CHECK(menu.Handle(scene, options, {named("Options Render resolution").at(0), UiEventType::Clicked}, closed));
+        CHECK(options.Values().dynamicFps == 30);
+        CHECK(options.Save());
+        {
+            const GameOptions stored(project, options.File());
+            CHECK(stored.Values().graphicsQuality == 0 && stored.Values().dynamicFps == 30);
+        }
         CHECK(scene.GetRegistry().Get<UiWidget>(named("Options Shadows").at(0)).text.starts_with("Shadows: "));
         CHECK(menu.Handle(scene, options, {named("Volume Music").at(0), UiEventType::ValueChanged, 0.25f}, closed));
         CHECK(options.Values().audio.volume[static_cast<std::size_t>(AudioBus::Music)] == 0.25f);

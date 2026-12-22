@@ -33,6 +33,7 @@ add_library(Engine STATIC
     src/Renderer/TerrainRenderer.cpp
     src/Renderer/RangeAllocator.cpp
     src/Renderer/Renderer.cpp
+    src/Renderer/RenderQuality.cpp
     src/Renderer/SceneRenderer.cpp
     src/Renderer/TextOverlay.cpp
     src/Renderer/ShaderCompiler.cpp

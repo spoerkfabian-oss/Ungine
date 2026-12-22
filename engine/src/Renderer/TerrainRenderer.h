@@ -14,6 +14,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -108,14 +109,18 @@ public:
 
     void CreatePipelines(); // also on shader hot reload
     // Outside a rendering scope: syncs GPU copies with the store (uploads changed regions), selects
-    // the nodes of the camera and every cascade (LODs by the camera distance in all views).
+    // the nodes of the camera and every cascade (LODs by the camera distance in all views). A cascade
+    // without a frustum is not drawn this frame (cached).
     void Prepare(VkCommandBuffer cmd, Scene& scene, const glm::vec3& camera, const Frustum& cameraFrustum,
-                 const std::vector<Frustum>& cascades, bool shadows, std::uint32_t frameIndex);
+                 const std::vector<std::optional<Frustum>>& cascades, bool shadows, std::uint32_t frameIndex);
     // Inside the passes (bindless bound, viewport set).
     void DrawPrepass(VkCommandBuffer cmd, VkDeviceAddress frameAddress, bool picking);
     void DrawLighting(VkCommandBuffer cmd, VkDeviceAddress frameAddress);
     void DrawShadow(VkCommandBuffer cmd, VkDeviceAddress frameAddress, std::uint32_t cascade);
     [[nodiscard]] bool                      Empty() const { return m_Instances.empty(); }
+    // The last Prepare met other terrain than the one before (edits, placement, settings), or foliage
+    // that casts shadows (wind): cached shadow maps are out of date.
+    [[nodiscard]] bool                      ShadowsChanged() const { return m_ShadowsChanged; }
     [[nodiscard]] const TerrainRenderStats& Stats() const { return m_Stats; }
 
 private:
@@ -180,7 +185,7 @@ private:
     void Draw(VkCommandBuffer cmd, VkDeviceAddress frameAddress, const Instance& instance, VkDeviceAddress nodes,
               std::uint32_t count, std::uint32_t cascade);
     void PrepareFoliage(Instance& instance, const glm::vec3& camera, const Frustum& cameraFrustum,
-                        const std::vector<Frustum>& cascades, bool shadows);
+                        const std::vector<std::optional<Frustum>>& cascades, bool shadows);
     void MarkFoliageDirty(Instance& instance, const TerrainChanges& changes);
     void BuildChunk(const Instance& instance, const FoliageLayer& layer, std::uint32_t cx, std::uint32_t cz,
                     FoliageChunk& out) const;
@@ -206,6 +211,7 @@ private:
     double                                        m_StartTime  = 0.0; // wind clock
     std::uint64_t                                 m_Frame = 0;
     TerrainRenderStats                            m_Stats;
+    bool                                          m_ShadowsChanged = false;
 };
 
 } // namespace Engine

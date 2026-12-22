@@ -133,6 +133,7 @@ void GpuScene::Update(const Scene& scene, const SpatialIndex& spatial, const Ass
         }
     }
     m_Moved.clear();
+    m_PoseRegions.clear();
 
     // Released models: their pool ranges are freed a few frames from now, so the instances must
     // go now. Reloaded / failed / retried models (new revision): rebuild their draws. Both before
@@ -177,7 +178,7 @@ void GpuScene::Update(const Scene& scene, const SpatialIndex& spatial, const Ass
         for (const SpatialIndex::MeshProxy& proxy : spatial.Meshes())
             Upsert(scene, assets, proxy.entity);
         UpdateJointPalettes(scene, assets);
-    UpdateMorphWeights(scene, assets);
+        UpdateMorphWeights(scene, assets, spatial);
         return;
     }
     for (const Entity e : spatial.MeshUpdates()) {
@@ -187,7 +188,7 @@ void GpuScene::Update(const Scene& scene, const SpatialIndex& spatial, const Ass
             Remove(e);
     }
     UpdateJointPalettes(scene, assets);
-    UpdateMorphWeights(scene, assets);
+    UpdateMorphWeights(scene, assets, spatial);
 }
 
 void GpuScene::UpdateJointPalettes(const Scene& scene, const AssetManager& assets)
@@ -204,6 +205,7 @@ void GpuScene::UpdateJointPalettes(const Scene& scene, const AssetManager& asset
         RecordModelNode(nodeEntitiesByRoot[root], model ? model->nodes.size() : 0, reference.node, entity);
     });
 
+    std::swap(m_JointMatrixData, m_LastJointMatrixData);
     m_JointMatrixData.clear();
     for (std::uint32_t i = 0; i < m_Instances.size(); ++i) {
         const Entity entity = m_Instances[i].entity;
@@ -294,13 +296,27 @@ void GpuScene::UpdateJointPalettes(const Scene& scene, const AssetManager& asset
             gpu.skinnedBoundsMax = glm::vec4(bounds->second, 0.0f);
             gpu.flags |= kInstanceSkinBoundsValid;
         }
+        const auto* last = oldOffset != ~0u && oldCount == gpu.jointCount && oldOffset + oldCount <= m_LastJointMatrixData.size()
+                               ? m_LastJointMatrixData.data() + oldOffset
+                               : nullptr;
+        if (!last || !std::equal(last, last + oldCount, m_JointMatrixData.begin() + offset)) {
+            const auto region = [&](std::uint32_t flags, const glm::vec3& lo, const glm::vec3& hi) {
+                constexpr float kInfinity = std::numeric_limits<float>::infinity();
+                m_PoseRegions.push_back((flags & kInstanceSkinBoundsValid) != 0 ? TransformAabb({lo, hi}, meshWorld)
+                                                                                : Aabb{glm::vec3(-kInfinity), glm::vec3(kInfinity)});
+            };
+            region(gpu.flags, glm::vec3(gpu.skinnedBoundsMin), glm::vec3(gpu.skinnedBoundsMax));
+            if (last)
+                region(oldFlags, oldBoundsMin, oldBoundsMax);
+        }
         markIfChanged();
     }
 }
 
-void GpuScene::UpdateMorphWeights(const Scene& scene, const AssetManager& assets)
+void GpuScene::UpdateMorphWeights(const Scene& scene, const AssetManager& assets, const SpatialIndex& spatial)
 {
     const Registry& registry = scene.GetRegistry();
+    std::swap(m_MorphWeightData, m_LastMorphWeightData);
     m_MorphWeightData.clear();
     for (std::uint32_t i = 0; i < m_Instances.size(); ++i) {
         GpuInstance&        gpu       = m_InstanceData[i];
@@ -324,6 +340,11 @@ void GpuScene::UpdateMorphWeights(const Scene& scene, const AssetManager& assets
                 // Last frame's weights of this instance sit in the other buffer at its old offset.
                 if (oldOffset != ~0u && oldCount == count)
                     gpu.prevMorphWeightOffset = oldOffset;
+                const bool known = oldOffset != ~0u && oldCount == count && oldOffset + count <= m_LastMorphWeightData.size();
+                if (!known || !std::equal(m_LastMorphWeightData.begin() + oldOffset, m_LastMorphWeightData.begin() + oldOffset + count,
+                                          m_MorphWeightData.begin() + gpu.morphWeightOffset))
+                    if (const SpatialIndex::MeshProxy* proxy = spatial.FindMesh(entity))
+                        m_PoseRegions.push_back(proxy->bounds);
             }
         }
         if (gpu.morphWeightOffset != oldOffset || gpu.prevMorphWeightOffset != oldPrev || gpu.morphWeightCount != oldCount)

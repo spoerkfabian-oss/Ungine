@@ -6,7 +6,8 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 ## Platform
 
 - No macOS. Without `VK_EXT_swapchain_maintenance1` resizing and VSync changes wait for device idle.
-- Windows runtime paths and the installer behavior are built in CI but not run (see verification).
+- Windows: CI runs the tests and smokes on a software Vulkan driver; real GPUs, audio devices and the
+  installer are not covered (see verification).
 
 ## Core, uploads and assets
 
@@ -26,21 +27,22 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 - Shader hot reload blocks the main thread and needs glslc + the build tree; ImGui pipelines are
   excluded. The validation warning "OutputNotConsumed" (mesh.vert locations 5/6 in the prepass) is
   harmless.
-- glTF: no COLOR_0, samplers, UV sets > 0, morph targets, basisu/webp, specular/clearcoat/
+- glTF: no COLOR_0, samplers, UV sets > 0, basisu/webp, specular/clearcoat/
   transmission. Blending sorts per object (no OIT, no sorting within a mesh).
 
 ## Rendering
 
-- No mesh shaders/meshlets, no deferred path, no PCSS, no area/IES lights, simple analytic sky; IBL
+- No mesh shaders/meshlets, no deferred path, no area/IES lights, simple analytic sky; IBL
   regenerates completely on every sun change.
-- AO is screen-space only (no temporal filter, no depth mip chain); auto exposure has no center
+- AO is screen-space only (temporal filter only with TAA, no depth mip chain); auto exposure has no center
   weighting; bloom has no lens dirt and is dominated by the sun disc.
-- CSM: cascades every frame (casters culled against the camera Hi-Z); cascade 0 can get very small
-  with a wide camera.
+- CSM: the near half of the cascades is drawn every frame (casters culled against the camera Hi-Z),
+  the far half is cached: shadows of moving casters there update every 2nd / 4th frame, and streamed-in
+  mask textures reach them within 32 frames. Cascade 0 can get very small with a wide camera.
 - Lights: fixed 16 × 9 × 24 cluster grid, 256 lights per cluster, no depth min/max culling;
   intensities relative to the sun.
 - Local shadows: invalidation by range sphere, moving lights re-render every frame, cache lost outside
-  the view/budget, simple eviction, material changes do not invalidate, tile sizes jump with
+  the view/budget, simple eviction, material changes and animated materials do not invalidate, tile sizes jump with
   importance, spots > 85° only partly covered, cube faces not culled against the camera frustum.
 - GPU-driven: fixed-size geometry pool (full = load error), full-size visible lists per view, local
   shadow tiles only frustum-culled, no material/depth sorting in opaque buckets, culling dispatch
@@ -48,7 +50,7 @@ These are known, accepted limitations — not regressions. Unverified platforms 
   `RenderOutput` and swapchain share visibility. LODs are chosen by camera distance only (also for
   shadows); shadows do not cross-fade LODs; LOD errors of skinned meshes are measured in the bind pose;
 non-indexed glTF meshes (e.g. the Fox) get no LODs (every edge is an open border).
-- TAA: no upscaling, no reactive mask (fast particles/transparents may smear), fixed 8 Halton
+- TAA: no reactive mask (fast particles/transparents may smear), fixed 8 Halton
   positions; pixel-exact comparisons need TAA off.
 - Decals only on opaque surfaces, 32 per cluster, normal decals replace the normal proportionally, no
   atlases/mip bias.
@@ -57,7 +59,9 @@ non-indexed glTF meshes (e.g. the Fox) get no LODs (every edge is an open border
 - Fog: froxels fixed at 16 px × 64 slices, one shadow tap per froxel (noise averaged by jitter +
   history; light leaks at thin walls), fog volumes only boxes (max 64), no noise/wind, isotropic sky
   ambient, reprojection assumes perspective cameras, ~10 frames history lag for volume changes,
-  transparents/particles use fog up to their own depth. No player options for TAA/SSR/fog.
+  transparents/particles use fog up to their own depth.
+- Dynamic resolution recreates the scene targets on every step (AO, SSR and fog histories restart);
+  it cannot shrink costs that do not depend on the resolution (shadow maps, CPU).
 - The picking result is two frames late; the outline covers visible pixels only.
 
 ## Scenes, prefabs and streaming
@@ -158,8 +162,7 @@ non-indexed glTF meshes (e.g. the Fox) get no LODs (every edge is an open border
   revocation; losing it means a new key and a full re-release). Patches cover `Content/` and the
   project file, not the player or shaders; no DLC or download/update client.
 - Save versions: migration only via the Blueprint event, the version is raised by hand.
-- Options: the menu shows/remaps only an action's first key; no resolution/monitor/LOD/texture
-  quality; axis remap changes keys only; no gamepad bindings; graphics options cap the level settings
+- Options: the menu shows/remaps only an action's first key; no resolution/monitor/texture quality; axis remap changes keys only; no gamepad bindings; graphics options cap the level settings
   and apply only in the player.
 
 ## Particles

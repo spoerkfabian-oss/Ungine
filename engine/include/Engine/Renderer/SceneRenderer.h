@@ -7,6 +7,7 @@
 #include "Engine/Renderer/Environment.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/ShadowAtlas.h"
+#include "Engine/Renderer/RenderQuality.h"
 #include "Engine/Renderer/ShadowCascades.h"
 #include "Engine/Renderer/Vulkan/Pipeline.h"
 #include "Engine/Scene/Camera.h"
@@ -176,6 +177,18 @@ struct CullingSettings {
     bool          shadowOcclusion = true;
 };
 
+// The scene settings a quality level can lower (RenderQuality.h).
+struct SceneFeatures {
+    ShadowSettings      shadows;
+    LocalShadowSettings localShadows;
+    AoSettings          ao;
+    SsrSettings         ssr;
+    FogSettings         fog;
+    TaaSettings         taa;
+    CullingSettings     culling;
+};
+void LimitQuality(SceneFeatures& features, GraphicsQuality quality); // never raises anything
+
 // Projected decals (Decal components): clustered like the lights, applied to opaque surfaces
 // before lighting, in sort order.
 inline constexpr std::uint32_t kClusterMaxDecals = ENGINE_CLUSTER_MAX_DECALS; // per cluster (engine_shared.h)
@@ -250,6 +263,7 @@ struct SceneRenderStats {
     std::uint32_t renderHeight = 0;
     std::uint32_t drawCalls   = 0; // CPU: draw commands recorded; GPU: indirect multi-draws recorded
     std::uint32_t culled      = 0; // submeshes rejected by frustum (and occlusion) culling (camera)
+    std::uint32_t cascadesDrawn = 0; // sun cascades drawn this frame (the others were cached)
     std::uint32_t shadowDraws = 0; // over all cascades (GPU: draws emitted by the culling pass)
     std::uint64_t triangles   = 0;
     std::uint32_t lights      = 0; // punctual lights after frustum culling (sent to the GPU)
@@ -345,6 +359,10 @@ public:
     DecalSettings                         decals;
     SsrSettings                           ssr;
     FogSettings                           fog;
+    // The user's choices: applied on top of the settings above while rendering (these stay as they
+    // are), not stored in scenes.
+    GraphicsQuality                       quality = GraphicsQuality::High;
+    DynamicResolutionSettings             dynamicResolution;
     // Particle effects to draw (ParticleWorld::RenderData, after its Update); null: none.
     const ParticleWorld*                  particles = nullptr;
 
@@ -373,6 +391,9 @@ private:
         VkDeviceAddress            address = 0;
     };
 
+    [[nodiscard]] SceneFeatures Features() const { return {shadows, localShadows, ao, ssr, fog, taa, culling}; }
+    void SetFeatures(const SceneFeatures& f);
+    void RenderScene(const FrameContext& frame, Scene& scene, const CameraData& camera, const RenderOutput& output);
     void EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent); // scene targets, output-sized history + bloom
     void EnsureShadowMap();
     // CPU path: draws of the meshes the BVH finds in the frustum (+ within `sphere` if radius > 0).
@@ -429,7 +450,7 @@ private:
     void AssignLocalShadows(const CameraData& camera);
     void RenderLocalShadows(VkCommandBuffer cmd, VkDeviceAddress frameAddress);
     void RenderShadows(VkCommandBuffer cmd, VkDeviceAddress frameAddress,
-                       const std::array<Cascade, kMaxCascades>& cascades, std::uint32_t cascadeCount);
+                       const std::array<Cascade, kMaxCascades>& cascades);
     void RenderPrepass(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAddress frameAddress, std::uint32_t frameIndex);
     void EnsurePickingTarget(VkExtent2D extent);
     void ReleasePickingTarget();
@@ -445,6 +466,9 @@ private:
     void RenderExposure(VkCommandBuffer cmd, std::uint32_t frameIndex, float deltaTime);
     void ReadExposure(std::uint32_t frameIndex);
     void ReleaseTargets();
+    void ReleaseSceneTargets();  // sized by the render scale
+    void CreateOutputTargets(VkExtent2D outputExtent);
+    void ReleaseOutputTargets(); // TAA history, bloom
     void ReleaseShadowMap();
 
     Renderer&           m_Renderer;
@@ -532,6 +556,12 @@ private:
     Image                                   m_ShadowMap;
     std::vector<ImageView>                  m_ShadowViews;
     std::array<std::uint32_t, kMaxCascades> m_ShadowSlots{};
+    bool                                    m_ShadowMapWritten = false; // has left UNDEFINED
+    CascadeCache                            m_CascadeCache;
+    std::uint32_t                           m_CascadesToDraw = 0;          // this frame, bit per cascade
+    std::array<std::uint32_t, kMaxCascades> m_CascadeGpuView{};            // GPU path: culling view (drawn ones)
+    glm::vec3                               m_CascadeCamera{0.0f};         // last frame's camera (terrain LODs)
+    RenderScaleController                   m_ScaleController;
 
     SpatialIndex                m_Spatial;
     std::unique_ptr<GpuScene>   m_GpuScene;   // persistent instances / draw records (both paths draw them)

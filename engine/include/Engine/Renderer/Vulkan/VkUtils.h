@@ -18,6 +18,8 @@ struct ImageBarrier {
     VkImageAspectFlags    aspect    = VK_IMAGE_ASPECT_COLOR_BIT;
     std::uint32_t         baseMip   = 0;
     std::uint32_t         mipCount  = VK_REMAINING_MIP_LEVELS;
+    std::uint32_t         baseLayer  = 0;
+    std::uint32_t         layerCount = VK_REMAINING_ARRAY_LAYERS;
     std::uint32_t         srcFamily = VK_QUEUE_FAMILY_IGNORED; // set both for ownership transfers
     std::uint32_t         dstFamily = VK_QUEUE_FAMILY_IGNORED;
 };

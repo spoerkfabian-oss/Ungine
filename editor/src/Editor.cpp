@@ -42,7 +42,10 @@
 #include <glm/gtx/matrix_decompose.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <format>
+#include <string_view>
 #include <utility>
 
 namespace Engine {
@@ -69,6 +72,44 @@ bool SetWorldMatrix(Scene& scene, Entity entity, const glm::mat4& world)
 }
 } // namespace
 
+namespace {
+// Renderer > Performance: [Performance][Viewport] in the layout file.
+void RegisterPerformanceSettings(SceneRenderer& renderer)
+{
+    ImGuiSettingsHandler handler;
+    handler.TypeName   = "Performance";
+    handler.TypeHash   = ImHashStr("Performance");
+    handler.UserData   = &renderer;
+    handler.ReadOpenFn = [](ImGuiContext*, ImGuiSettingsHandler* h, const char*) { return h->UserData; };
+    handler.ReadLineFn = [](ImGuiContext*, ImGuiSettingsHandler*, void* entry, const char* line) {
+        SceneRenderer& sr      = *static_cast<SceneRenderer*>(entry);
+        const std::string_view text(line);
+        const auto             equals = text.find('=');
+        if (equals == std::string_view::npos)
+            return;
+        const std::string_view key   = text.substr(0, equals);
+        const float            value = std::strtof(line + equals + 1, nullptr);
+        if (!std::isfinite(value))
+            return;
+        if (key == "Quality" && value >= 0.0f && value < static_cast<float>(kGraphicsQualityCount))
+            sr.quality = static_cast<GraphicsQuality>(static_cast<std::uint32_t>(value));
+        else if (key == "DynamicResolution")
+            sr.dynamicResolution.enabled = value != 0.0f;
+        else if (key == "TargetFps")
+            sr.dynamicResolution.targetFps = std::clamp(value, 20.0f, 240.0f);
+        else if (key == "MinScale")
+            sr.dynamicResolution.minScale = std::clamp(value, 0.5f, 1.0f);
+    };
+    handler.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
+        const SceneRenderer& sr = *static_cast<const SceneRenderer*>(h->UserData);
+        out->appendf("[%s][Viewport]\nQuality=%u\nDynamicResolution=%d\nTargetFps=%.0f\nMinScale=%.2f\n\n", h->TypeName,
+                     static_cast<unsigned>(sr.quality), sr.dynamicResolution.enabled ? 1 : 0,
+                     static_cast<double>(sr.dynamicResolution.targetFps), static_cast<double>(sr.dynamicResolution.minScale));
+    };
+    ImGui::AddSettingsHandler(&handler);
+}
+} // namespace
+
 Editor::Editor(const EditorContext& context)
     : m_Ctx(context),
       m_ImGui(std::make_unique<ImGuiLayer>(context.window, context.renderer, PathToUtf8(context.layoutFile))),
@@ -84,6 +125,7 @@ Editor::Editor(const EditorContext& context)
 {
     m_Ctx.camera.moveRequiresLook       = true; // WASD would fight the W/E/R gizmo hotkeys otherwise
     m_Ctx.sceneRenderer.overlay.picking = true;
+    RegisterPerformanceSettings(m_Ctx.sceneRenderer); // before the first frame reads the layout file
     ReloadScriptRegistry();
     if (m_Ctx.project) {
         m_Graphs->SetSearchRoot(m_Ctx.project->ContentDirectory()); // Find in Blueprints

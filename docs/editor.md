@@ -156,8 +156,10 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
   fullscreen. Caches in `Saved/` (development) or `UserConfigDirectory()/Games/<Name>`; log file
   `player.log`; prints audio/particle/navigation/animation stats on exit.
 - Open Level loads asynchronously behind a loading screen (see [scene.md](scene.md#level-streaming)).
+- The editor's own performance settings (Renderer > *Performance*: quality, dynamic resolution) apply to
+  its viewport only and are kept in the layout file (`[Performance]` in `Saved/EditorLayout.ini`).
 - **Options** (`Core/GameOptions.h`, `apps/player/OptionsMenu.h`): `UserSettings` (fullscreen,
-  vsync, window size, shadow quality 0–3, AO, bloom, bus volumes/mute, remapped actions/axes) with
+  vsync, window size, quality 0–2, dynamic resolution FPS, shadow quality 0–3, AO, bloom, bus volumes/mute, remapped actions/axes) with
   project defaults, saved as `Settings.json` (`{version, graphics, audio, input}`) per user.
   `Input()` = project map + overrides; `RemapAction / RemapAxis`, `Conflicts`, `ResetInput /
   ResetToDefaults`. `ApplyOptions`: fullscreen, `Window::SetSize`, `Renderer::SetVSync`, caps shadow/

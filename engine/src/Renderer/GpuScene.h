@@ -6,6 +6,7 @@
 #include "Engine/Renderer/RangeAllocator.h"
 #include "Engine/Renderer/Vulkan/Buffer.h"
 #include "Engine/Renderer/Vulkan/Pipeline.h"
+#include "Engine/Scene/Frustum.h"
 
 #include "engine_shared.h" // constants shared with the shaders (engine/shaders/include)
 
@@ -157,6 +158,10 @@ public:
     void Upload(VkCommandBuffer cmd);
     void RebuildPipelines(); // shader hot reload
 
+    // World boxes (old and new pose) of skinned and morphed meshes whose shape changed in the last
+    // Update: SpatialIndex::ChangedRegions only knows entities that moved. Cached shadows need both.
+    [[nodiscard]] std::span<const Aabb> PoseRegions() const { return m_PoseRegions; }
+
     // CPU path / stats
     [[nodiscard]] const GpuInstance* FindInstance(Entity entity) const;
     [[nodiscard]] const GpuDraw&     Draw(std::uint32_t index) const { return m_Draws[index]; }
@@ -225,7 +230,7 @@ private:
     [[nodiscard]] std::uint32_t AcquireMaterialSlot(MaterialHandle handle, const MaterialAsset& material);
     void ReleaseMaterialSlot(std::uint32_t slot);
     void UpdateJointPalettes(const Scene& scene, const AssetManager& assets);
-    void UpdateMorphWeights(const Scene& scene, const AssetManager& assets);
+    void UpdateMorphWeights(const Scene& scene, const AssetManager& assets, const SpatialIndex& spatial);
     void UseModel(const AssetManager& assets, ModelHandle model);
     void UnuseModel(ModelHandle model);
     void Remove(Entity entity);
@@ -291,6 +296,9 @@ private:
     // Instances whose model matrix changed last frame: prevModel catches up this frame.
     std::vector<std::uint32_t> m_Moved;
     std::vector<bool>          m_MovedFlag;
+    std::vector<Aabb>          m_PoseRegions; // of this Update
+    std::vector<glm::mat4>     m_LastJointMatrixData; // last Update's palettes and weights
+    std::vector<float>         m_LastMorphWeightData;
 
     // Pending uploads
     std::vector<std::uint32_t> m_DirtyInstances, m_DirtyDraws;

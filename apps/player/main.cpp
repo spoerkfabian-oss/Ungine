@@ -416,6 +416,10 @@ private:
         m_SceneRenderer->ao         = m_LevelAo;
         m_SceneRenderer->ao.enabled = m_LevelAo.enabled && u.ambientOcclusion;
         m_SceneRenderer->post.bloom = m_LevelBloom && u.bloom;
+        m_SceneRenderer->quality    = static_cast<GraphicsQuality>(std::min(u.graphicsQuality, kGraphicsQualityCount - 1));
+        m_SceneRenderer->dynamicResolution.enabled = u.dynamicFps > 0;
+        if (u.dynamicFps > 0)
+            m_SceneRenderer->dynamicResolution.targetFps = static_cast<float>(u.dynamicFps);
     }
 
     Entity AddUiEntity(std::string name, Entity parent, const UiWidget& widget)

@@ -1863,6 +1863,7 @@ TEST_CASE(Render_TransparentAndShadowOcclusion)
 
     renderer.shadows.resolution      = 512;
     renderer.shadows.maxDistance     = 20.0f;
+    renderer.shadows.cacheFar        = false; // the caster is in a far cascade; cached ones skip the Hi-Z
     renderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(0.01f, -1.0f, 0.02f));
     const glm::vec3  eye{0.0f, 1.0f, 8.0f};
     const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
@@ -2836,6 +2837,26 @@ TEST_CASE(Render_SkinnedAnimationInstancesAndPrefabs)
     const Entity stray = scene.CreateEntity("Stray", root);
     scene.GetRegistry().Emplace<ModelNodeRef>(stray, ModelNodeRef{.node = 0xFFFFFFF0u});
     checkSkinned(root, "with a stray node reference");
+
+    // Cached shadows follow the pose although no mesh entity moves (they used to freeze).
+    const Entity lamp = scene.CreateEntity("Lamp");
+    scene.GetRegistry().Emplace<Light>(lamp, Light{.type = LightType::Point, .intensity = 50.0f, .range = 10.0f});
+    scene.EditTransform(lamp).position = {0.5f, 1.0f, 2.0f};
+    (void)pose(root, 0.0f);
+    (void)RenderImage(renderer, scene, camera, 1);
+    CHECK(renderer.Stats().shadowTiles == 6 && renderer.Stats().shadowTilesRendered == 0);
+    Animator& animator   = scene.GetRegistry().Get<Animator>(root);
+    animator.timeSeconds = 1.0f;
+    UpdateAnimations(scene, *F().assets, 0.0f);
+    scene.UpdateTransforms();
+    (void)RenderImage(renderer, scene, camera, 1);
+    CHECK(renderer.Stats().shadowTilesRendered == 6);
+    int farDrawn = static_cast<int>(renderer.Stats().cascadesDrawn) - 2;
+    for (int i = 0; i < 4; ++i) { // sun cascades: the cached ones within 4 frames
+        (void)RenderImage(renderer, scene, camera, 1);
+        farDrawn += static_cast<int>(renderer.Stats().cascadesDrawn) - 2;
+    }
+    CHECK(farDrawn >= 1 && renderer.Stats().shadowTilesRendered == 0);
 
     scene.Clear();
     for (ModelHandle h : models)
@@ -6918,6 +6939,103 @@ TEST_CASE(Render_SoftShadowsContactHardening)
     SceneRenderer copy(*F().renderer, *F().context, *F().assets);
     ApplyRendererSettingsText(copy, RendererSettingsText(renderer));
     CHECK(copy.shadows.sunAngle == 4.0f && copy.shadows.maxSoftness == 32.0f && copy.localShadows.maxSoftness == 32.0f);
+    F().assets->Release(box);
+}
+
+// Cached far cascades look like freshly drawn ones, stay correct when a caster moves or goes, and
+// the user's quality level never changes the scene's settings.
+TEST_CASE(Render_CachedCascades)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const ModelHandle   box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    Scene      scene;
+    Registry&  r   = scene.GetRegistry();
+    const auto add = [&](glm::vec3 position, glm::vec3 scale) {
+        const Entity e = scene.CreateEntity("E");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    };
+    add({0.0f, -0.5f, -20.0f}, {80.0f, 1.0f, 80.0f});
+    for (int i = 0; i < 6; ++i)
+        add({-6.0f + 2.4f * static_cast<float>(i), 1.5f, -6.0f - 5.0f * static_cast<float>(i)}, {0.8f, 3.0f, 0.8f});
+    const Entity mover = add({4.0f, 2.0f, -28.0f}, {3.0f, 4.0f, 3.0f});
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled               = false;
+    renderer.post.autoExposure         = false;
+    renderer.ao.enabled                = false;
+    renderer.ssr.enabled               = false;
+    renderer.shadows.maxDistance       = 60.0f;
+    renderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(0.6f, -0.7f, -0.3f));
+    const auto cameraAt = [](const glm::vec3& eye) {
+        return CameraData{.view       = glm::lookAt(eye, eye + glm::vec3(0.0f, -0.35f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                          .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                          .position   = eye};
+    };
+    for (const bool gpuDriven : {true, false}) {
+        renderer.culling.gpuDriven = gpuDriven;
+        const CameraData home = cameraAt({0.0f, 6.0f, 4.0f}), step = cameraAt({0.4f, 6.0f, 3.7f});
+        renderer.shadows.cacheFar = true;
+        (void)RenderImage(renderer, scene, home, 4);
+        CHECK(renderer.Stats().cascadesDrawn == 2);
+        // Casters hidden from `home` but not from `step` are in the kept maps too.
+        const auto cached = RenderImage(renderer, scene, step, 1);
+        CHECK(renderer.Stats().cascadesDrawn == 2);
+        renderer.shadows.cacheFar = false;
+        const auto fresh = RenderImage(renderer, scene, step, 2);
+        CHECK(renderer.Stats().cascadesDrawn == 4);
+        renderer.shadows.enabled = false;
+        const auto none = RenderImage(renderer, scene, step, 2);
+        renderer.shadows.enabled = true;
+        std::printf("    %s: cached differs from fresh in %zu pixels (shadows cover %zu)\n", gpuDriven ? "GPU" : "CPU",
+                    DifferentPixels(cached, fresh), DifferentPixels(none, fresh));
+        CHECK(DifferentPixels(none, fresh) > 150);
+        CHECK(DifferentPixels(cached, fresh) < DifferentPixels(none, fresh) / 6); // shadow edges, 12 % larger texels
+
+        // The far box moves: after 4 frames the kept maps show it at its new place.
+        renderer.shadows.cacheFar = true;
+        (void)RenderImage(renderer, scene, step, 4);
+        scene.EditTransform(mover).position.x = -5.0f;
+        scene.UpdateTransforms();
+        const auto moved = RenderImage(renderer, scene, step, 5);
+        renderer.shadows.cacheFar = false;
+        const auto movedFresh = RenderImage(renderer, scene, step, 2);
+        CHECK(DifferentPixels(moved, fresh) > 150);
+        CHECK(DifferentPixels(moved, movedFresh) < DifferentPixels(none, fresh) / 6);
+        scene.EditTransform(mover).position.x = 4.0f;
+        scene.UpdateTransforms();
+    }
+
+    // Quality level: drawn with less, stored as before.
+    renderer.shadows.cacheFar = true;
+    renderer.taa.enabled      = true;
+    renderer.ao.enabled       = true;
+    const std::string settings = RendererSettingsText(renderer);
+    renderer.quality           = GraphicsQuality::Low;
+    (void)RenderImage(renderer, scene, cameraAt({0.0f, 6.0f, 4.0f}), 2);
+    CHECK(renderer.Stats().renderWidth == 120); // 75 %
+    CHECK(RendererSettingsText(renderer) == settings);
+    SceneFeatures features;
+    features.shadows.resolution = 512;
+    features.taa.renderScale    = 0.6f;
+    LimitQuality(features, GraphicsQuality::Low); // never raises
+    CHECK(features.shadows.resolution == 512 && features.taa.renderScale == 0.6f && !features.ssr.enabled);
+
+    // Dynamic resolution: an impossible frame rate ends at the lowest scale; the output keeps its
+    // size and the TAA history survives the new scene targets.
+    renderer.quality = GraphicsQuality::High;
+    if (F().renderer->Profiler().Supported()) {
+        renderer.dynamicResolution = {.enabled = true, .targetFps = 100000.0f};
+        (void)RenderImage(renderer, scene, cameraAt({0.0f, 6.0f, 4.0f}), 60);
+        CHECK(renderer.Stats().renderWidth == 80 && renderer.Stats().renderHeight == 60);
+        renderer.dynamicResolution.enabled = false;
+        (void)RenderImage(renderer, scene, cameraAt({0.0f, 6.0f, 4.0f}), 1);
+        CHECK(renderer.Stats().renderWidth == 160);
+    }
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
     F().assets->Release(box);
 }
 

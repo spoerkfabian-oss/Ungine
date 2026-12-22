@@ -411,6 +411,7 @@ void TerrainRenderer::Sync(VkCommandBuffer cmd, Instance& instance)
     if (changes.kinds == 0 && !changes.full)
         return;
     instance.revision = current;
+    m_ShadowsChanged  = true;
     MarkFoliageDirty(instance, changes);
     if (changes.kinds & (TerrainChangeHeights | TerrainChangeSettings)) {
         const glm::uvec4 rect = SampleRect(changes.rect, data.resolution, changes.full);
@@ -444,10 +445,11 @@ void TerrainRenderer::Sync(VkCommandBuffer cmd, Instance& instance)
 }
 
 void TerrainRenderer::Prepare(VkCommandBuffer cmd, Scene& scene, const glm::vec3& camera, const Frustum& cameraFrustum,
-                              const std::vector<Frustum>& cascades, bool shadows, std::uint32_t frameIndex)
+                              const std::vector<std::optional<Frustum>>& cascades, bool shadows, std::uint32_t frameIndex)
 {
     ++m_Frame;
     m_Stats      = {};
+    m_ShadowsChanged = false;
     m_FrameIndex = frameIndex % kFramesInFlight;
     m_FoliageScratch.clear();
     TerrainStore& store    = TerrainStore::Instance();
@@ -470,19 +472,24 @@ void TerrainRenderer::Prepare(VkCommandBuffer cmd, Scene& scene, const glm::vec3
             instance.foliage.clear();
             ReleaseTextures(instance);
         }
+        const glm::vec3 origin = glm::vec3(world.matrix[3]) - glm::vec3(0.5f * instance.data->size, 0.0f, 0.5f * instance.data->size);
+        const float     lodDistance = std::max(terrain.lodDistance, 1.0f);
+        m_ShadowsChanged |= instance.seen == 0 || instance.origin != origin || instance.lodDistance != lodDistance ||
+                            instance.castShadows != terrain.castShadows;
         instance.seen        = m_Frame;
-        instance.lodDistance = std::max(terrain.lodDistance, 1.0f);
+        instance.lodDistance = lodDistance;
         instance.castShadows = terrain.castShadows;
         instance.foliageDensity  = std::max(terrain.foliageDensity, 0.0f);
         instance.foliageDistance = std::max(terrain.foliageDistance, 0.0f);
         instance.size        = instance.data->size;
-        instance.origin      = glm::vec3(world.matrix[3]) - glm::vec3(0.5f * instance.size, 0.0f, 0.5f * instance.size);
+        instance.origin      = origin;
     });
     // Terrains whose entity, component or data went away.
     for (auto it = m_Instances.begin(); it != m_Instances.end();) {
         if ((*it)->seen != m_Frame) {
             ReleaseTextures(**it);
             it = m_Instances.erase(it);
+            m_ShadowsChanged = true;
         } else {
             ++it;
         }
@@ -528,8 +535,8 @@ void TerrainRenderer::Prepare(VkCommandBuffer cmd, Scene& scene, const glm::vec3
         instance.cameraAddress = pushNodes(instance.cameraNodes);
         for (std::size_t c = 0; c < instance.cascadeNodes.size(); ++c) {
             instance.cascadeNodes[c].clear();
-            if (shadows && instance.castShadows && c < cascades.size())
-                Select(instance, camera, cascades[c], instance.cascadeNodes[c]);
+            if (shadows && instance.castShadows && c < cascades.size() && cascades[c])
+                Select(instance, camera, *cascades[c], instance.cascadeNodes[c]);
             instance.cascadeAddress[c] = pushNodes(instance.cascadeNodes[c]);
             m_Stats.shadowNodes += static_cast<std::uint32_t>(instance.cascadeNodes[c].size());
         }
@@ -691,7 +698,7 @@ ModelHandle TerrainRenderer::FoliageMesh(const std::string& path)
 }
 
 void TerrainRenderer::PrepareFoliage(Instance& instance, const glm::vec3& camera, const Frustum& cameraFrustum,
-                                     const std::vector<Frustum>& cascades, bool shadows)
+                                     const std::vector<std::optional<Frustum>>& cascades, bool shadows)
 {
     const TerrainData& data = *instance.data;
     instance.foliage.resize(data.foliage.size());
@@ -789,9 +796,11 @@ void TerrainRenderer::PrepareFoliage(Instance& instance, const glm::vec3& camera
             stat += view.count;
         };
         gather(cameraFrustum, state.camera, m_Stats.foliageInstances);
+        m_ShadowsChanged |= castShadows;
         if (castShadows)
             for (std::size_t c = 0; c < cascades.size() && c < state.cascades.size(); ++c)
-                gather(cascades[c], state.cascades[c], m_Stats.foliageShadowInstances);
+                if (cascades[c])
+                    gather(*cascades[c], state.cascades[c], m_Stats.foliageShadowInstances);
     }
 }
 

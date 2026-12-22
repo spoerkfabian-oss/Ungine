@@ -1900,6 +1900,43 @@ void Editor::DrawRendererSettings()
         ImGui::TextDisabled("Sun/sky changes regenerate the IBL maps.");
     }
 
+    // Not part of the scene: how this editor draws it (kept in the layout file, see Editor::Editor).
+    if (ImGui::CollapsingHeader("Performance (this editor)", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("performance")) {
+        bool changed = false;
+        PropertyRow("Quality");
+        if (ImGui::BeginCombo("##v", ToString(sr.quality))) {
+            for (std::uint32_t i = 0; i < kGraphicsQualityCount; ++i) {
+                const auto level = static_cast<GraphicsQuality>(i);
+                if (ImGui::Selectable(ToString(level), level == sr.quality)) {
+                    sr.quality = level;
+                    changed    = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Low suits integrated GPUs. Lowers the settings below while drawing; the scene keeps them.");
+        ImGui::PopID();
+        DynamicResolutionSettings& d = sr.dynamicResolution;
+        ImGui::BeginDisabled(!sr.taa.enabled);
+        changed |= CheckboxRow("Dynamic resolution", &d.enabled);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Lowers the render scale when the GPU cannot keep the target frame rate (needs TAA)");
+        ImGui::BeginDisabled(!d.enabled);
+        SliderFloatRow("Target FPS", &d.targetFps, 20.0f, 240.0f, "%.0f");
+        changed |= ImGui::IsItemDeactivatedAfterEdit();
+        SliderFloatRow("Lowest scale", &d.minScale, 0.5f, 1.0f, "%.2f");
+        changed |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        PropertyRow("This frame");
+        ImGui::Text("%u x %u, %u sun cascades drawn", sr.Stats().renderWidth, sr.Stats().renderHeight, sr.Stats().cascadesDrawn);
+        ImGui::PopID();
+        ImGui::EndTable();
+        if (changed)
+            ImGui::MarkIniSettingsDirty();
+    }
+
     if (ImGui::CollapsingHeader("Post processing", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("post")) {
         PostSettings& post = sr.post;
         EnumComboRow("Tonemapper", &post.tonemapper);
@@ -2022,6 +2059,9 @@ void Editor::DrawRendererSettings()
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Angular diameter of the sun (real: 0.53): > 0 gives contact-hardening soft shadows");
         SliderFloatRow("Max softness", &s.maxSoftness, 0.0f, 32.0f, "%.1f");
+        CheckboxRow("Cache far cascades", &s.cacheFar);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Draw the far half of the cascades only when the camera leaves them or something in them changes");
         CheckboxRow("Debug cascades", &s.debugCascades);
         ImGui::EndTable();
     }

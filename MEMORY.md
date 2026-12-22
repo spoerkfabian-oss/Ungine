@@ -29,6 +29,9 @@ project state materially changes.
   818cdcf..6250183 (27 findings, all confirmed by two reviewers): editor content operations, runtime
   (audio streaming, uploads, `GameSystems`), renderer cleanup and shared constants, CI/release
   pinning and test hygiene. See section 5, item 6.
+- **Phase 44** (owner request 2026-12-22, "1+2+3+4", on `branch`, same PR #29 as phase 43), in parts:
+  44a performance on integrated GPUs (cached far cascades, quality levels, dynamic resolution; done);
+  44b editor tools; 44c content; 44d shadow Hi-Z + meshlets.
 - No GitHub release published yet; the one-click release workflow replaces pushing tags by hand.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.
 
@@ -249,6 +252,8 @@ and targeted tests. Still open:
 - 2026-12-21: fix all findings of the second team review, refactors included (phase 43).
 - 2026-12-22: sun shadow default 2048 instead of 4096 (owner's Iris Xe: 8.6 ms of the GPU frame at any
   window size); scenes that store 4096 keep it.
+- 2026-12-22: phase 44 = all four candidate areas (iGPU performance, content, editor tools, shadow Hi-Z
+  + meshlets), delivered into PR #29 instead of a new PR.
 
 ## 7. Merge log
 

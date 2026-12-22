@@ -19,6 +19,7 @@
 #include "Engine/Renderer/RangeAllocator.h"
 #include "Engine/Renderer/ShaderReload.h"
 #include "Engine/Renderer/ShadowAtlas.h"
+#include "Engine/Renderer/RenderQuality.h"
 #include "Engine/Renderer/ShadowCascades.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/AabbTree.h"
@@ -274,6 +275,115 @@ TEST_CASE(Cascades_ResolutionIsClamped)
     const auto capped = ComputeCascades(camera, light, ShadowSettings{.resolution = 4096});
     for (std::uint32_t c = 0; c < kMaxCascades; ++c)
         CHECK(huge[c].texelWorldSize == capped[c].texelWorldSize && huge[c].viewProj == capped[c].viewProj);
+}
+
+// Far cascades are kept while the camera stays inside their margin, redrawn at once when it leaves,
+// and every few frames while something in them changes.
+TEST_CASE(Cascades_CacheFarOnes)
+{
+    const ShadowSettings settings{.resolution = 2048, .maxDistance = 80.0f};
+    const glm::vec3      light = glm::normalize(glm::vec3(-0.4f, -0.8f, -0.3f));
+    CascadeCache         cache;
+    std::array<Cascade, kMaxCascades> cascades{};
+    const auto frame = [&](const glm::vec3& position, float yaw, const glm::vec3& sun, const ShadowSettings& s) {
+        cascades = ComputeCascades(TestCamera(position, yaw), sun, s);
+        return cache.Update(cascades, s.cascadeCount, sun, s);
+    };
+    const glm::vec3 home{0.0f, 2.0f, 0.0f};
+    CHECK(frame(home, 0.1f, light, settings) == 0b1111u);
+    const std::array<Cascade, kMaxCascades> first = cascades;
+    for (int i = 0; i < 8; ++i)
+        CHECK(frame(home, 0.1f, light, settings) == 0b0011u);
+
+    // A small step: the near cascades follow, the far ones keep their matrices and still hold every
+    // corner of the new slice.
+    CHECK(frame(home + glm::vec3(0.3f, 0.0f, 0.2f), 0.1f, light, settings) == 0b0011u);
+    CHECK(cascades[3].viewProj == first[3].viewProj && cascades[0].viewProj != first[0].viewProj);
+    const auto covered = [&](const CameraData& camera) {
+        const glm::mat4 world = glm::inverse(camera.view);
+        bool            ok    = true;
+        for (std::uint32_t c = 0; c < settings.cascadeCount; ++c)
+            for (const float d : {c == 0 ? camera.nearPlane : cascades[c - 1].splitFar, cascades[c].splitFar})
+                for (const float sx : {-1.0f, 1.0f})
+                    for (const float sy : {-1.0f, 1.0f}) {
+                        const glm::vec4 q = cascades[c].viewProj * world *
+                                            glm::vec4(sx * d / camera.projection[0][0], sy * d / camera.projection[1][1], -d, 1.0f);
+                        ok &= std::abs(q.x) <= 1.0f && std::abs(q.y) <= 1.0f && q.z >= 0.0f && q.z <= 1.0f;
+                    }
+        return ok;
+    };
+    // A walk with turns: always covered, and most frames keep the far maps.
+    int farDrawn = 0;
+    for (int i = 0; i < 200; ++i) {
+        const glm::vec3 position = home + glm::vec3(0.07f * static_cast<float>(i), 0.0f, 0.03f * static_cast<float>(i));
+        const float     yaw      = 0.1f + 0.01f * static_cast<float>(i);
+        farDrawn += (frame(position, yaw, light, settings) & 0b1000u) != 0 ? 1 : 0;
+        CHECK(covered(TestCamera(position, yaw)));
+    }
+    std::printf("    last cascade drawn in %d of 200 frames of walking\n", farDrawn);
+    CHECK(farDrawn > 0 && farDrawn < 60);
+    CHECK((frame({500.0f, 2.0f, 0.0f}, 0.1f, light, settings) & 0b1100u) == 0b1100u); // teleport: now
+
+    // Changing content: at most every 2nd / 4th frame, in the same view. Far away: nothing.
+    CHECK((frame({500.0f, 2.0f, 0.0f}, 0.1f, light, settings) & 0b1100u) == 0u);
+    cache.MarkChanged(Aabb{{-900.0f, 0.0f, 0.0f}, {-899.0f, 1.0f, 1.0f}});
+    for (int i = 0; i < 4; ++i)
+        CHECK((frame({500.0f, 2.0f, 0.0f}, 0.1f, light, settings) & 0b1100u) == 0u);
+    int second = 0, last = 0;
+    for (int i = 0; i < 16; ++i) {
+        cache.MarkChanged(Aabb{{500.0f, 0.0f, 0.0f}, {501.0f, 1.0f, 1.0f}});
+        const std::uint32_t draw = frame({500.0f, 2.0f, 0.0f}, 0.1f, light, settings);
+        second += (draw & 0b0100u) != 0 ? 1 : 0;
+        last += (draw & 0b1000u) != 0 ? 1 : 0;
+    }
+    CHECK(second == 8 && last == 4);
+    // A caster between the light and the map counts, one behind the map does not; infinite: always.
+    const Cascade&  map = cascades[2];
+    const glm::vec3 up  = map.sliceCenter - light * (map.depthRange * 3.0f), down = map.sliceCenter + light * (map.depthRange * 3.0f);
+    CHECK(CascadeAffected(map, {up - 0.5f, up + 0.5f}) && !CascadeAffected(map, {down - 0.5f, down + 0.5f}));
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    CHECK(CascadeAffected(map, {glm::vec3(-kInf), glm::vec3(kInf)}));
+
+    // Settings: at once. Off: every cascade, every frame, without the margin.
+    ShadowSettings changed = settings;
+    changed.slopeBias      = 3.0f;
+    CHECK(frame({500.0f, 2.0f, 0.0f}, 0.1f, light, changed) == 0b1111u);
+    changed.cacheFar = false;
+    for (int i = 0; i < 3; ++i)
+        CHECK(frame({500.0f, 2.0f, 0.0f}, 0.1f, light, changed) == 0b1111u);
+}
+
+// Dynamic resolution: finds a scale that fits, stays there, goes back up when there is room.
+TEST_CASE(RenderScale_FollowsTheFrameTime)
+{
+    RenderScaleController     control;
+    DynamicResolutionSettings settings{.enabled = false, .targetFps = 60.0f};
+    CHECK(control.Update(settings, 0.8f, 100.0) == 0.8f); // off: the scene's scale
+    settings.enabled = true;
+    // GPU model: a fixed part (shadow maps) + a part per pixel; the timings arrive 2 frames late.
+    double fixedMs = 6.0, pixelMs = 20.0;
+    std::array<float, 2> late{1.0f, 1.0f};
+    const auto run = [&](int frames) {
+        int   changes = 0;
+        float scale   = late[1];
+        for (int i = 0; i < frames; ++i) {
+            const double s = static_cast<double>(late[0]);
+            scale          = control.Update(settings, 1.0f, fixedMs + pixelMs * s * s);
+            changes += scale != late[1] ? 1 : 0;
+            late = {late[1], scale};
+        }
+        return std::pair{scale, changes};
+    };
+    const auto [scale, changes] = run(300);
+    const double ms = fixedMs + pixelMs * static_cast<double>(scale) * static_cast<double>(scale);
+    std::printf("    settled at %.2f (%.1f ms) after %d changes\n", static_cast<double>(scale), ms, changes);
+    CHECK(ms <= 1000.0 / 60.0 && scale > 0.6f && changes <= 4);
+    CHECK(run(2000).second <= 8); // no pumping between two scales
+    pixelMs = 4.0;
+    CHECK(run(1500).first == 1.0f);
+    fixedMs = 100.0; // hopeless: the lowest scale, no further
+    CHECK(run(400).first == 0.5f);
+    CHECK(control.Update(settings, 1.0f, 0.0) == 0.5f); // no timestamps: keeps the scale
 }
 
 TEST_CASE(Cascades_StableUnderCameraMotion)
