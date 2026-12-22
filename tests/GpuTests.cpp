@@ -20,6 +20,7 @@
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Core/GameSystems.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Core/Window.h"
@@ -3454,6 +3455,161 @@ TEST_CASE(Editor_ContentRelocationRepairsEverything)
         CHECK(editor.Undo() && fs::exists(impact));
         material.Close();
         particles.Close();
+    }
+    for (ModelHandle h : modelRefs)
+        F().assets->Release(h);
+    F().context->WaitIdle();
+    fs::remove_all(root, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_ContentMovesKeepDocumentsModelsAndNames)
+{
+    // Content browser regressions: an open document moved together with the files it uses is read
+    // again from its new folder (its stored values do not change); moving a model back and forth
+    // keeps one keep-alive reference per old model instead of one per undo / redo; redoing a delete
+    // closes a document reopened after the undo; names Windows cannot store are refused; terrain
+    // files (binary, JSON settings inside) have their layer paths repaired.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      root = fs::temp_directory_path() / std::format("ungine_moves_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(root, ec);
+    const auto templates = ProjectTemplates();
+    const auto blank     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Blank"; });
+    CHECK(blank != templates.end());
+    if (blank == templates.end())
+        return;
+    std::optional<Project> project = Project::Create(root / "Game", "MovesGame", *blank);
+    CHECK(project.has_value());
+    if (!project)
+        return;
+    const fs::path content = fs::absolute(project->ContentDirectory()).lexically_normal();
+    for (const char* folder : {"Effects", "Models", "Textures", "Terrains", "Moved"})
+        fs::create_directories(content / folder, ec);
+    WriteFile(content / "Effects" / "fire.png", SolidPng(250, 120, 20));
+    const fs::path fire = content / "Effects" / "Fire.uparticle";
+    {
+        ParticleEffect effect                  = MakeDefaultParticleEffect();
+        effect.emitters.front().render.texture = PathToUtf8(content / "Effects" / "fire.png");
+        CHECK(SaveParticleEffect(fire, effect));
+    }
+    const fs::path paint = content / "Effects" / "Paint.umat";
+    {
+        MaterialGraph graph = MakeDefaultMaterialGraph();
+        graph.parameters.push_back(
+            {.name = "Grain", .type = MaterialParameterType::Texture, .texture = PathToUtf8(content / "Effects" / "fire.png")});
+        CHECK(SaveMaterialGraph(paint, graph));
+    }
+    fs::copy_file(fs::path(ENGINE_ASSET_DIR) / "models" / "BoxTextured.glb", content / "Models" / "Box.glb", ec);
+    WriteFile(content / "Textures" / "grass.png", SolidPng(40, 160, 40));
+    const fs::path land = content / "Terrains" / "Land.uterrain";
+    TerrainData    terrain = MakeFlatTerrain(17, 16.0f);
+    for (std::size_t i = 0; i < terrain.heights.size(); ++i)
+        terrain.heights[i] = static_cast<std::uint16_t>(i * 131);
+    terrain.layers.front().albedo = PathToUtf8(content / "Textures" / "grass.png");
+    CHECK(SaveTerrain(land, terrain));
+    const auto text = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+
+    Scene                    scene;
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    {
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .project       = &*project,
+                       .layoutFile    = {}});
+
+        // Open documents moved together with their texture: the paths follow the folder.
+        ParticleEditor& particles = editor.Particles();
+        MaterialEditor& material  = editor.MaterialWindow();
+        particles.Open(fire);
+        material.Open(paint);
+        CHECK(editor.MoveContent(content / "Effects", content / "Moved" / "Effects"));
+        const fs::path movedTexture = content / "Moved" / "Effects" / "fire.png";
+        CHECK(particles.File() == content / "Moved" / "Effects" / "Fire.uparticle");
+        CHECK(PathFromUtf8(particles.Effect().emitters.front().render.texture) == movedTexture);
+        CHECK(PathFromUtf8(material.Graph().FindParameter("Grain")->texture) == movedTexture);
+        particles.Effect().warmup = 2.0f;
+        particles.Commit();
+        CHECK(particles.Save());
+        CHECK(material.Save());
+        CHECK(PathFromUtf8(LoadParticleEffect(particles.File()).value().emitters.front().render.texture) == movedTexture);
+        CHECK(PathFromUtf8(LoadMaterialGraph(material.File()).value().FindParameter("Grain")->texture) == movedTexture);
+        CHECK(text(particles.File()).find("\"fire.png\"") != std::string::npos);
+        CHECK(editor.Undo() && particles.File() == fire);
+        CHECK(PathFromUtf8(particles.Effect().emitters.front().render.texture) == content / "Effects" / "fire.png");
+        material.Close();
+        particles.Close();
+
+        // A placed model renamed, then undone / redone: modelRefs stops growing after the first round.
+        const ModelHandle box = F().assets->LoadModel(content / "Models" / "Box.glb");
+        modelRefs.push_back(box);
+        const Entity crate = scene.CreateEntity("Crate");
+        scene.GetRegistry().Emplace<MeshRenderer>(crate, MeshRenderer{.model = box, .meshIndex = 0});
+        const auto crateFile = [&] {
+            return F().assets->Source(scene.GetRegistry().Get<MeshRenderer>(crate).model).file.filename();
+        };
+        CHECK(editor.RenameContent(content / "Models" / "Box.glb", "Crate.glb") && crateFile() == "Crate.glb");
+        CHECK(editor.Undo() && crateFile() == "Box.glb");
+        const std::size_t refs = modelRefs.size();
+        for (int i = 0; i < 4; ++i) {
+            CHECK(editor.Redo() && crateFile() == "Crate.glb");
+            CHECK(editor.Undo() && crateFile() == "Box.glb");
+            CHECK(modelRefs.size() == refs);
+        }
+        for (const ModelHandle handle : modelRefs)
+            CHECK(F().assets->State(handle) != AssetState::Invalid);
+
+        // Redo of a delete closes a document opened again after the undo (Save would recreate it).
+        const fs::path smoke = content / "Effects" / "Smoke.uparticle";
+        CHECK(SaveParticleEffect(smoke, MakeDefaultParticleEffect()));
+        CHECK(editor.DeleteContent(smoke) && !fs::exists(smoke));
+        CHECK(editor.Undo() && fs::exists(smoke));
+        particles.Open(smoke);
+        CHECK(particles.IsOpen());
+        CHECK(editor.Redo());
+        CHECK(!particles.IsOpen() && !fs::exists(smoke));
+        CHECK(editor.Undo() && fs::exists(smoke)); // the restore still works
+        particles.Open(smoke);
+        particles.Effect().warmup = 3.0f;
+        particles.Commit();
+        CHECK(editor.Redo()); // refused: the edits stay, the file stays
+        CHECK(particles.IsOpen() && fs::exists(smoke) && editor.Status().find("unsaved changes") != std::string::npos);
+        particles.Close();
+
+        // Names every platform can store.
+        for (const char* bad : {"con", "CON.txt", "nul.wav", "Aux .png", "com1", "LPT9.ugraph", "name.", "name ", "a<b", "a|b",
+                                "what?", "star*", "quote\"", ""})
+            CHECK(!ContentNameProblem(bad).empty());
+        for (const char* good : {"console.txt", "com10.wav", "COM0", "lpt", "a.b.c", " lead", "nulls.png", "Con-1.txt"})
+            CHECK(ContentNameProblem(good).empty());
+        const fs::path grass = content / "Textures" / "grass.png";
+        for (const char* bad : {"con.png", "grass.png.", "LPT1"})
+            CHECK(!editor.RenameContent(grass, bad) && fs::exists(grass));
+
+        // Terrain layer textures follow a rename and a move of the terrain; the payload stays.
+        CHECK(editor.RenameContent(grass, "turf.png"));
+        const auto loaded = LoadTerrain(land);
+        CHECK(loaded && PathFromUtf8(loaded->layers.front().albedo) == content / "Textures" / "turf.png");
+        CHECK(loaded && loaded->heights == terrain.heights);
+        fs::create_directories(content / "Deep", ec);
+        CHECK(editor.MoveContent(content / "Terrains", content / "Deep" / "Terrains"));
+        const fs::path deepLand = content / "Deep" / "Terrains" / "Land.uterrain";
+        const auto     settings = TerrainFileSettings(Vfs::Read(deepLand).value_or(std::vector<std::byte>{}));
+        CHECK(settings && settings->find("\"../../Textures/turf.png\"") != std::string::npos);
+        CHECK(editor.Undo() && editor.Undo());
+        const auto restored = LoadTerrain(land);
+        CHECK(restored && PathFromUtf8(restored->layers.front().albedo) == grass && restored->heights == terrain.heights);
+        editor.NewScene();
     }
     for (ModelHandle h : modelRefs)
         F().assets->Release(h);

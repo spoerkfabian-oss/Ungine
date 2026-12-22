@@ -375,9 +375,7 @@ void ParticleEditor::Relocate(const std::filesystem::path& file, const DocumentR
     const std::filesystem::path target    = std::filesystem::absolute(file).lexically_normal();
     const std::filesystem::path oldFolder = m_File.parent_path(), newFolder = target.parent_path();
     const auto                  map       = [&](ParticleEffect& effect) {
-        if (const auto text = rewrite(ParticleEffectToJson(effect, oldFolder), oldFolder, newFolder))
-            if (auto parsed = ParseParticleEffect(*text, newFolder))
-                effect = std::move(*parsed);
+        RewriteDocumentState(effect, rewrite, oldFolder, newFolder, &ParticleEffectToJson, &ParseParticleEffect);
     };
     for (ParticleEffect* effect : {&m_Effect, &m_Committed, &m_Saved})
         map(*effect);

@@ -16,6 +16,7 @@
 #include "Engine/Assets/ContentCooker.h"
 #include "Engine/Assets/Texture.h"
 #include "Engine/Audio/AudioSystem.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Assets/Packaging.h"
@@ -39,9 +40,11 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <format>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <unordered_map>
 #include <variant>
@@ -167,16 +170,30 @@ std::string GenericUtf8(const fs::path& path)
     return {generic.begin(), generic.end()};
 }
 
+// `path` relative to `folder` when it is `folder` (".") or lies below it, compared lexically
+// (both normalized); nullopt otherwise. The one containment check of content moves.
+std::optional<fs::path> RelativeBelow(const fs::path& path, const fs::path& folder)
+{
+    fs::path relative = path.lexically_normal().lexically_relative(folder.lexically_normal());
+    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
+        return std::nullopt;
+    return relative;
+}
+
+// `file` is `folder` or lies below it (lexically).
+bool InsideOrSame(const fs::path& file, const fs::path& folder)
+{
+    return RelativeBelow(file, folder).has_value();
+}
+
 // Where `file` (a path after the move from -> to) was before it.
 fs::path LocationBeforeMove(const fs::path& file, const fs::path& from, const fs::path& to, bool directory)
 {
     const fs::path normal = file.lexically_normal();
     if (!directory)
         return normal == to.lexically_normal() ? from.lexically_normal() : normal;
-    const fs::path relative = normal.lexically_relative(to.lexically_normal());
-    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
-        return normal;
-    return (from / relative).lexically_normal();
+    const auto relative = RelativeBelow(normal, to);
+    return relative ? (from / *relative).lexically_normal() : normal;
 }
 
 // The stored paths of one document (AssetPaths.h) after a move from -> to. ownerDirectory: the
@@ -210,22 +227,20 @@ std::size_t RewriteDocumentPaths(StoredPathDocument type, nlohmann::json& docume
                 return;
             decoded = *uri;
         }
-        const bool projectBased = info.base == StoredPathBase::Project;
-        fs::path   reference    = PathFromUtf8(decoded);
-        const bool wasRelative  = reference.is_relative();
-        if (wasRelative)
-            reference = (projectBased ? project : oldOwner) / reference;
-        const auto relocated = RelocateReference(PathToUtf8(reference), from, to, directory);
+        const bool     projectBased = info.base == StoredPathBase::Project;
+        const bool     wasRelative  = PathFromUtf8(decoded).is_relative();
+        const fs::path reference    = PathFromUtf8(ResolveStoredPath(decoded, projectBased ? project : oldOwner));
+        const auto     relocated    = RelocateReference(PathToUtf8(reference), from, to, directory);
         if (!relocated && !(wasRelative && ownerMoved && !projectBased))
             return;
-        const fs::path target = relocated ? *relocated : reference.lexically_normal();
+        const fs::path target = relocated ? *relocated : reference;
         std::string    replacement;
         if (wasRelative) {
-            const fs::path relative = target.lexically_relative(projectBased ? project : owner);
-            if (!relative.empty() && !relative.is_absolute())
+            const fs::path relative = PathFromUtf8(StoreRelativePath(GenericUtf8(target), projectBased ? project : owner));
+            if (relative.is_relative())
                 replacement = info.kind == StoredPathKind::Uri ? EncodeUriPath(relative) : GenericUtf8(relative);
             else
-                replacement = PathToUtf8(fs::absolute(target, ec).lexically_normal()); // another drive
+                replacement = PathToUtf8(target); // another drive
         } else {
             replacement = PathToUtf8(target);
         }
@@ -262,12 +277,27 @@ bool RepairStoredReferences(const fs::path& contentRoot, const fs::path& from, c
             error = "Cannot inspect references in " + PathToUtf8(it->path());
             continue;
         }
-        nlohmann::json document;
-        try {
-            input >> document;
-        } catch (const std::exception&) {
-            error = "Skipped invalid JSON file while repairing references: " + PathToUtf8(it->path());
-            continue;
+        nlohmann::json         document;
+        std::vector<std::byte> terrainFile; // terrains: the whole binary file; only its JSON settings change
+        if (type == StoredPathDocument::Terrain) {
+            const std::string bytes(std::istreambuf_iterator<char>(input), {});
+            terrainFile.resize(bytes.size());
+            if (!bytes.empty())
+                std::memcpy(terrainFile.data(), bytes.data(), bytes.size());
+            const auto settings = TerrainFileSettings(terrainFile);
+            if (settings)
+                document = nlohmann::json::parse(*settings, nullptr, false);
+            if (!settings || document.is_discarded()) {
+                error = "Skipped invalid terrain file while repairing references: " + PathToUtf8(it->path());
+                continue;
+            }
+        } else {
+            try {
+                input >> document;
+            } catch (const std::exception&) {
+                error = "Skipped invalid JSON file while repairing references: " + PathToUtf8(it->path());
+                continue;
+            }
         }
         // Files that moved along (the file itself, or one below a moved folder) rebase their own
         // relative paths from where they were.
@@ -295,7 +325,15 @@ bool RepairStoredReferences(const fs::path& contentRoot, const fs::path& from, c
             removePreparedFiles();
             return false;
         }
-        output << document.dump(2) << '\n';
+        if (type == StoredPathDocument::Terrain) {
+            const auto bytes = ReplaceTerrainFileSettings(terrainFile, document.dump()); // compact, like SaveTerrain
+            if (bytes)
+                output.write(reinterpret_cast<const char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+            else
+                output.setstate(std::ios::failbit);
+        } else {
+            output << document.dump(2) << '\n';
+        }
         output.close();
         if (!output) {
             error = "Cannot write reference update for " + PathToUtf8(plan.path);
@@ -381,17 +419,10 @@ std::optional<fs::path> RelocateReference(const std::string& reference, const fs
     }
     if (!directory)
         return std::nullopt;
-    const fs::path relative = path.lexically_relative(absolute);
-    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
+    const auto relative = RelativeBelow(path, absolute);
+    if (!relative)
         return std::nullopt;
-    return (to / relative).lexically_normal();
-}
-
-// `file` is `folder` or lies below it (lexically).
-bool InsideOrSame(const fs::path& file, const fs::path& folder)
-{
-    const fs::path relative = file.lexically_normal().lexically_relative(folder.lexically_normal());
-    return !relative.empty() && !relative.is_absolute() && *relative.begin() != "..";
+    return (to / *relative).lexically_normal();
 }
 
 struct TrashMove {
@@ -898,8 +929,7 @@ void Editor::ImportContentFile(const fs::path& source)
         m_Status = "Cannot resolve the import target folder: " + ec.message();
         return;
     }
-    const fs::path relative = targetDir.lexically_relative(targetRoot);
-    if (ec || relative.empty() || relative.is_absolute() || (relative != "." && *relative.begin() == "..")) {
+    if (!InsideOrSame(targetDir, targetRoot)) {
         m_Status = "Import target must be inside the project's Content folder";
         return;
     }
@@ -1142,12 +1172,37 @@ void Editor::UpdateContentImport()
     }
 }
 
-bool Editor::RenameContent(const fs::path& item, const std::string& newName)
+std::string ContentNameProblem(std::string_view name)
 {
     // A plain name: separators, "." / ".." and drive / stream colons would move the item elsewhere.
-    if (newName.empty() || newName == "." || newName == ".." || newName.find_first_of("/\\:") != std::string::npos ||
-        std::ranges::any_of(newName, [](unsigned char c) { return c < 0x20; })) {
-        m_Status = "'" + newName + "' is not a valid name (no separators, '.' or '..')";
+    if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string_view::npos ||
+        std::ranges::any_of(name, [](unsigned char c) { return c < 0x20; }))
+        return "is not a valid name (no separators, '.' or '..')";
+    if (name.find_first_of("<>\"|?*") != std::string_view::npos)
+        return "contains a character Windows cannot store (< > \" | ? *)";
+    if (name.back() == '.' || name.back() == ' ')
+        return "ends with a dot or a space (Windows drops them)";
+    // Device names are reserved with any extension ("con.txt") and trailing spaces before it.
+    std::string_view base = name.substr(0, name.find('.'));
+    while (!base.empty() && base.back() == ' ')
+        base.remove_suffix(1);
+    const std::string upper = [&] {
+        std::string s(base);
+        std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        return s;
+    }();
+    const bool device = upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL" ||
+                        (upper.size() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) && upper[3] >= '1' &&
+                         upper[3] <= '9');
+    if (device)
+        return "is a reserved device name on Windows";
+    return {};
+}
+
+bool Editor::RenameContent(const fs::path& item, const std::string& newName)
+{
+    if (const std::string problem = ContentNameProblem(newName); !problem.empty()) {
+        m_Status = "'" + newName + "' " + problem;
         return false;
     }
     return RelocateContentAsset(item, item.parent_path() / PathFromUtf8(newName));
@@ -1294,19 +1349,30 @@ bool Editor::PerformRelocation(const fs::path& sourcePath, const fs::path& targe
         const auto path = RelocateReference(PathToUtf8(modelSource.file), source, target, wasDirectory);
         if (!path)
             return std::nullopt;
-        const std::size_t ownedRefs = static_cast<std::size_t>(std::ranges::count(m_Ctx.modelRefs, oldHandle));
+        // modelRefs holds one reference per entry; a handle in m_RelocationKeepAlive has one extra
+        // entry there that only keeps it alive for scene undo snapshots naming it (at most one per
+        // handle: moving back and forth must not add one per undo / redo).
+        const bool        keptAlive = std::ranges::find(m_RelocationKeepAlive, oldHandle) != m_RelocationKeepAlive.end();
+        const std::size_t entries   = static_cast<std::size_t>(std::ranges::count(m_Ctx.modelRefs, oldHandle));
+        const std::size_t ownedRefs = keptAlive && entries > 0 ? entries - 1 : entries;
         const ModelHandle newHandle = m_Ctx.assets.LoadModel(*path);
         for (std::size_t i = 1; i < std::max<std::size_t>(ownedRefs, 1); ++i)
             (void)m_Ctx.assets.LoadModel(*path);
         if (ownedRefs == 0) {
             m_Ctx.modelRefs.push_back(newHandle);
         } else {
+            std::size_t moved = 0;
             for (ModelHandle& handle : m_Ctx.modelRefs)
-                if (handle == oldHandle)
+                if (handle == oldHandle && moved < ownedRefs) {
                     handle = newHandle;
-            for (std::size_t i = 1; i < ownedRefs; ++i)
+                    ++moved;
+                }
+            for (std::size_t i = keptAlive ? 0 : 1; i < ownedRefs; ++i)
                 m_Ctx.assets.Release(oldHandle);
-            m_Ctx.modelRefs.push_back(oldHandle); // keep the old source alive for scene undo
+            if (!keptAlive) { // keep the old source alive for scene undo
+                m_Ctx.modelRefs.push_back(oldHandle);
+                m_RelocationKeepAlive.push_back(oldHandle);
+            }
         }
         relocatedModels.emplace(oldHandle, newHandle);
         return newHandle;
@@ -1356,8 +1422,15 @@ void Editor::RelocateOpenDocuments(const fs::path& from, const fs::path& to, boo
         return [type, from, to, directory, projectRoot](const std::string& text, const fs::path& oldFolder,
                                                        const fs::path& newFolder) -> std::optional<std::string> {
             nlohmann::json document = nlohmann::json::parse(text, nullptr, false);
-            if (document.is_discarded() ||
-                RewriteDocumentPaths(type, document, newFolder, oldFolder, from, to, directory, projectRoot) == 0)
+            if (document.is_discarded())
+                return std::nullopt;
+            // A document that moved is read again from its new folder even when no stored value
+            // changes (it moved together with its files): its in-memory paths are resolved against
+            // the folder it was read from, and Save would write them from there.
+            std::error_code ec;
+            const bool      moved   = fs::absolute(oldFolder, ec).lexically_normal() != fs::absolute(newFolder, ec).lexically_normal();
+            const auto      changed = RewriteDocumentPaths(type, document, newFolder, oldFolder, from, to, directory, projectRoot);
+            if (changed == 0 && !moved)
                 return std::nullopt;
             return document.dump(2);
         };
@@ -1486,7 +1559,11 @@ bool Editor::DeleteContent(const fs::path& target)
                      m_Status = "Restored " + name;
                      RefreshContent();
                  };
-    command.redo = [this, moves, name, forget] {
+    command.redo = [this, target, moves, name, forget] {
+                     if (!CloseDocumentsOf(target)) { // reopened since the undo: Save would recreate the file
+                         m_Status = "Cannot delete " + name + " again: " + m_Status;
+                         return;
+                     }
                      std::error_code e;
                      for (const TrashMove& m : moves)
                          if (fs::exists(m.to, e) || !MoveContentPath(m.from, m.to, e)) {

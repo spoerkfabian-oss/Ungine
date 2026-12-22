@@ -55,6 +55,7 @@ enum class StoredPathDocument : std::uint8_t {
     AnimGraph,
     Material,
     MaterialInstance,
+    Terrain, // the JSON settings of a binary .uterrain (TerrainFileSettings)
 };
 [[nodiscard]] StoredPathDocument StoredPathDocumentOf(const std::filesystem::path& file);
 // Every path of a whole document of that type (malformed parts are skipped).

@@ -580,6 +580,7 @@ private:
     struct TypeEdit;                    // the enum / struct / interface edited there
     std::shared_ptr<TypeEdit> m_TypeEdit;
     std::uint32_t m_TrashCounter = 0; // makes trash folders of one second unique
+    std::vector<ModelHandle> m_RelocationKeepAlive; // models with one keep-alive entry in modelRefs (content moves)
     bool m_ProjectDirty = false; // project settings changed outside the Project Settings window (audio)
     bool m_AskQuit = false, m_QuitConfirmed = false;
 
@@ -652,5 +653,11 @@ private:
 // Content browser file moves (trash, restore): a rename; copy + remove only across volumes (a
 // partly failed remove is restored from the copy). False: ec says why.
 bool MoveContentPath(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec);
+
+// Why `name` cannot name a content file or folder (empty when it can). Projects move between
+// platforms, so names are checked against all of them: a plain name (no separators, '.', '..',
+// drive or stream colons, control characters) that Windows can store too (none of <>"|?*, no
+// trailing dot or space, no reserved device name such as CON, nul.txt or COM1, in any case).
+[[nodiscard]] std::string ContentNameProblem(std::string_view name);
 
 } // namespace Engine

@@ -2,7 +2,9 @@
 
 ## Data (`Terrain/TerrainData.h`)
 
-`.uterrain` = "UTRN" v1: JSON settings followed by raw data; paths relative to the file.
+`.uterrain` = "UTRN" v1: JSON settings followed by raw data; paths relative to the file. Content
+moves repair them (`StoredPathDocument::Terrain`): `ReplaceTerrainFileSettings` swaps the settings
+and keeps the raw data byte for byte.
 
 - Square height grid (`resolution` samples, uint16 × heightScale / 65535, row-major z/x).
 - Splat map `splatResolution`² × 8 weights (interleaved).

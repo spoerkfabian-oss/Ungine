@@ -160,9 +160,7 @@ void AnimGraphEditor::Relocate(const std::filesystem::path& file, const Document
     const std::filesystem::path target    = std::filesystem::absolute(file).lexically_normal();
     const std::filesystem::path oldFolder = m_File.parent_path(), newFolder = target.parent_path();
     const auto                  map       = [&](AnimGraph& graph) {
-        if (const auto text = rewrite(AnimGraphToJson(graph, oldFolder), oldFolder, newFolder))
-            if (auto parsed = ParseAnimGraph(*text, newFolder))
-                graph = std::move(*parsed);
+        RewriteDocumentState(graph, rewrite, oldFolder, newFolder, &AnimGraphToJson, &ParseAnimGraph);
     };
     for (AnimGraph* graph : {&m_Graph, &m_Committed, &m_Saved})
         map(*graph);

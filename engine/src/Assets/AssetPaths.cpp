@@ -5,6 +5,7 @@
 #include "Engine/Core/Platform.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Particles/ParticleEffect.h"
+#include "Engine/Terrain/TerrainData.h"
 
 #include <nlohmann/json.hpp>
 
@@ -228,6 +229,8 @@ StoredPathDocument StoredPathDocumentOf(const std::filesystem::path& file)
         return StoredPathDocument::Material;
     if (EndsWith(name, ".uminst"))
         return StoredPathDocument::MaterialInstance;
+    if (EndsWith(name, kTerrainExtension))
+        return StoredPathDocument::Terrain;
     return StoredPathDocument::None;
 }
 
@@ -254,6 +257,17 @@ void VisitDocumentPaths(StoredPathDocument type, json& document, const StoredPat
     case StoredPathDocument::MaterialInstance:
         Leaf(Member(document, "parent"), kFile, visit);
         ForEach(Member(document, "overrides"), [&](json& value) { TextureValue(value, visit); });
+        break;
+    case StoredPathDocument::Terrain:
+        ForEach(Member(document, "layers"), [&](json& layer) {
+            Leaf(Member(layer, "albedo"), kColor, visit);
+            Leaf(Member(layer, "normal"), kNormal, visit);
+            Leaf(Member(layer, "orm"), kLinear, visit);
+        });
+        ForEach(Member(document, "foliage"), [&](json& foliage) {
+            Leaf(Member(foliage, "texture"), kColor, visit);
+            Leaf(Member(foliage, "mesh"), kFile, visit);
+        });
         break;
     }
 }

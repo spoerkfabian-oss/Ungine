@@ -1,11 +1,14 @@
 #pragma once
 #include <glm/glm.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Engine {
@@ -102,6 +105,12 @@ void SanitizeTerrain(TerrainData& terrain);
 // File I/O (.uterrain: "UTRN" header, JSON settings, raw arrays). Load reads through the VFS.
 [[nodiscard]] bool SaveTerrain(const std::filesystem::path& file, const TerrainData& terrain, std::string* error = nullptr);
 [[nodiscard]] std::optional<TerrainData> LoadTerrain(const std::filesystem::path& file, std::string* error = nullptr);
+// The JSON settings of a terrain file's bytes (they hold the stored paths, AssetPaths.h), and the
+// same file with other settings: the header is rewritten, the raw arrays after it stay byte for
+// byte. nullopt: not a terrain file this version reads.
+[[nodiscard]] std::optional<std::string>            TerrainFileSettings(std::span<const std::byte> file);
+[[nodiscard]] std::optional<std::vector<std::byte>> ReplaceTerrainFileSettings(std::span<const std::byte> file,
+                                                                               std::string_view settings);
 
 // Heightmap exchange: 8/16-bit grayscale PNG or square little-endian 16-bit RAW (.raw/.r16), resampled
 // to the terrain's resolution on import. Export writes 16-bit PNG or RAW at the terrain resolution.

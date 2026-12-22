@@ -215,14 +215,10 @@ void MaterialEditor::Relocate(const std::filesystem::path& file, const DocumentR
     const std::filesystem::path target    = std::filesystem::absolute(file).lexically_normal();
     const std::filesystem::path oldFolder = m_File.parent_path(), newFolder = target.parent_path();
     const auto                  map       = [&](State& state) {
-        if (m_IsInstance) {
-            if (const auto text = rewrite(MaterialInstanceToJson(state.instance, oldFolder), oldFolder, newFolder))
-                if (auto parsed = ParseMaterialInstance(*text, newFolder))
-                    state.instance = std::move(*parsed);
-        } else if (const auto text = rewrite(MaterialGraphToJson(state.graph, oldFolder), oldFolder, newFolder)) {
-            if (auto parsed = ParseMaterialGraph(*text, newFolder))
-                state.graph = std::move(*parsed);
-        }
+        if (m_IsInstance)
+            RewriteDocumentState(state.instance, rewrite, oldFolder, newFolder, &MaterialInstanceToJson, &ParseMaterialInstance);
+        else
+            RewriteDocumentState(state.graph, rewrite, oldFolder, newFolder, &MaterialGraphToJson, &ParseMaterialGraph);
     };
     State current = Current();
     map(current);

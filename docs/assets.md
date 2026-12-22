@@ -110,7 +110,10 @@ textures → `BuildModelMaterials` (materials and `GpuSubmesh` records; CPU copy
 `Assets/AssetPaths.h` is the single list of file paths stored in asset files: `VisitEntityPaths`
 (components of scene / prefab entities and override patches) and `VisitDocumentPaths` (whole
 scenes, Blueprints, glTF, sound cues, particle effects, animation graphs, materials and instances,
-recognized by `StoredPathDocumentOf`). Each path carries its base (the file's folder or the project
+terrains, recognized by `StoredPathDocumentOf`; a terrain's paths are in the JSON settings of its
+binary file, read and replaced with `TerrainFileSettings` / `ReplaceTerrainFileSettings`).
+`AssetPaths_EveryPathDocumentTypeIsListed` saves one document per path-bearing serializer with every
+path field set and checks that each stored value is visited. Each path carries its base (the file's folder or the project
 root) and kind (plain file, model reference, percent-encoded glTF uri, image with texture kind).
 Scene serialization, prefab patches, the cooker and the editor's reference repair all visit paths
 through it, so a new path-bearing field is added there once. `AssetPathPins` lists the Blueprint

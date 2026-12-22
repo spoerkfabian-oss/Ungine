@@ -1,6 +1,7 @@
 // Blueprint inheritance: resolving the parent chain (editor, validation) and merging it into one
 // graph before compiling (the VM itself knows nothing about classes except IsA).
 #include "ScriptExpand.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Script/ScriptNodes.h"
 
@@ -190,9 +191,9 @@ std::string ResolveScriptParent(ScriptGraph& graph, const std::filesystem::path&
 
 std::string ScriptParentPath(const std::filesystem::path& childFile, const std::filesystem::path& parentFile)
 {
-    const std::filesystem::path rel = Normal(parentFile).lexically_relative(Normal(childFile).parent_path());
-    const std::u8string         s   = (rel.empty() ? Normal(parentFile) : rel).generic_u8string();
-    return {s.begin(), s.end()};
+    // Stored like every asset path (relative to the child's folder; '/' also in the absolute fallback).
+    const std::u8string parent = Normal(parentFile).generic_u8string();
+    return StoreRelativePath(std::string(parent.begin(), parent.end()), Normal(childFile).parent_path());
 }
 
 std::vector<std::filesystem::path> ScriptParentChain(const ScriptGraph& graph)

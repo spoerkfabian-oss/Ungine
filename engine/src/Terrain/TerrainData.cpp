@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 
 namespace Engine {
 
@@ -507,6 +508,50 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
     }
     SanitizeTerrain(t);
     return t;
+}
+
+namespace {
+
+constexpr std::size_t kHeaderSize = 12; // magic, version, settings size
+
+// The settings' size of a terrain file's bytes (checked against the file).
+std::optional<std::uint32_t> TerrainSettingsSize(std::span<const std::byte> file)
+{
+    if (file.size() < kHeaderSize || std::memcmp(file.data(), kMagic, 4) != 0)
+        return std::nullopt;
+    std::uint32_t version = 0, size = 0;
+    std::memcpy(&version, file.data() + 4, 4);
+    std::memcpy(&size, file.data() + 8, 4);
+    if (version > kFileVersion || size > file.size() - kHeaderSize)
+        return std::nullopt;
+    return size;
+}
+
+} // namespace
+
+std::optional<std::string> TerrainFileSettings(std::span<const std::byte> file)
+{
+    const auto size = TerrainSettingsSize(file);
+    if (!size)
+        return std::nullopt;
+    return std::string(reinterpret_cast<const char*>(file.data() + kHeaderSize), *size);
+}
+
+std::optional<std::vector<std::byte>> ReplaceTerrainFileSettings(std::span<const std::byte> file, std::string_view settings)
+{
+    const auto size = TerrainSettingsSize(file);
+    if (!size || settings.size() > std::numeric_limits<std::uint32_t>::max())
+        return std::nullopt;
+    const auto             payload = file.subspan(kHeaderSize + *size);
+    std::vector<std::byte> out(kHeaderSize + settings.size() + payload.size());
+    const std::uint32_t    newSize = static_cast<std::uint32_t>(settings.size());
+    std::memcpy(out.data(), file.data(), 8); // magic and version as they were
+    std::memcpy(out.data() + 8, &newSize, 4);
+    if (!settings.empty())
+        std::memcpy(out.data() + kHeaderSize, settings.data(), settings.size());
+    if (!payload.empty())
+        std::memcpy(out.data() + kHeaderSize + settings.size(), payload.data(), payload.size());
+    return out;
 }
 
 bool ImportHeightmap(TerrainData& terrain, const fs::path& file, std::string* error)

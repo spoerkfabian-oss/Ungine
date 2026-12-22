@@ -5,18 +5,25 @@
 
 #include "Engine/Particles/ParticleEffect.h"
 
+#include "Engine/Animation/AnimGraph.h"
+#include "Engine/Assets/AssetPaths.h"
 #include "Engine/Assets/ContentCooker.h"
 #include "Engine/Assets/GltfLoader.h"
 #include "Engine/Assets/TextureCooker.h"
 #include "Engine/Audio/Sound.h"
+#include "Engine/Audio/SoundCue.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/GameOptions.h"
 #include "Engine/Core/Input.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Assets/Packaging.h"
 #include "Engine/Core/Project.h"
+#include "Engine/Material/MaterialGraph.h"
+#include "Engine/Physics/PhysicsMaterial.h"
+#include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Script/ScriptRegistry.h"
+#include "Engine/Terrain/TerrainData.h"
 
 #include "../apps/player/OptionsMenu.h"
 
@@ -28,10 +35,12 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <fstream>
 #include <iterator>
 #include <mutex>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -1157,6 +1166,161 @@ TEST_CASE(Options_StoreRemapBlueprintsAndMenu)
         CHECK(menu.Handle(scene, options, {named("Options Back").at(0), UiEventType::Clicked}, closed) && closed);
         CHECK(GameOptions(project, dir / "Settings.json").Values() == options.Values());
     }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(AssetPaths_EveryPathDocumentTypeIsListed)
+{
+    // Content moves repair the paths of the documents AssetPaths lists (StoredPathDocumentOf). Every
+    // serializer that stores asset paths writes one document with all of its path fields set; every
+    // such value in the file must be visited for the file's type (a terrain's paths sit in the JSON
+    // settings of its binary file). Formats without paths must stay out of the list.
+    const fs::path dir   = TempDir("storedpaths");
+    const auto     asset = [&](const char* name) { return PathToUtf8(dir / "Assets" / (std::string(name) + ".marker")); };
+    std::vector<fs::path> files;
+
+    SoundCue cue;
+    cue.variants.push_back({.sound = asset("cue_sound")});
+    files.push_back(dir / "Cue.ucue");
+    CHECK(SaveSoundCue(files.back(), cue));
+
+    ParticleEffect effect = MakeDefaultParticleEffect();
+    effect.emitters.front().render.texture = asset("particle_texture");
+    effect.emitters.front().render.mesh    = asset("particle_mesh");
+    files.push_back(dir / "Fx.uparticle");
+    CHECK(SaveParticleEffect(files.back(), effect));
+
+    AnimGraph anim = MakeDefaultAnimGraph();
+    anim.previewModel = asset("anim_preview");
+    anim.animationSources.push_back(asset("anim_source"));
+    CHECK(!anim.layers.empty() && !anim.layers.front().states.empty());
+    if (!anim.layers.empty() && !anim.layers.front().states.empty())
+        anim.layers.front().states.front().notifies.push_back({.name = "Step", .sound = asset("notify_sound"), .effect = asset("notify_effect")});
+    files.push_back(dir / "Anim.uanim");
+    CHECK(SaveAnimGraph(files.back(), anim));
+
+    MaterialGraph material = MakeDefaultMaterialGraph();
+    material.parameters.push_back({.name = "Grain", .type = MaterialParameterType::Texture, .texture = asset("material_parameter")});
+    (void)material.AddNode("Texture.Sample", {0.0f, 0.0f}, asset("material_node"));
+    files.push_back(dir / "Mat.umat");
+    CHECK(SaveMaterialGraph(files.back(), material));
+
+    MaterialInstanceFile instance;
+    instance.parent = asset("instance_parent");
+    instance.overrides.push_back({.name = "Grain", .type = MaterialParameterType::Texture, .texture = asset("instance_texture")});
+    files.push_back(dir / "Inst.uminst");
+    CHECK(SaveMaterialInstance(files.back(), instance));
+
+    TerrainData terrain = MakeFlatTerrain(17, 16.0f);
+    terrain.layers.front().albedo = asset("terrain_albedo");
+    terrain.layers.front().normal = asset("terrain_normal");
+    terrain.layers.front().orm    = asset("terrain_orm");
+    terrain.foliage.resize(2);
+    terrain.foliage[0].texture = asset("foliage_texture");
+    terrain.foliage[1].kind    = FoliageKind::Mesh;
+    terrain.foliage[1].mesh    = asset("foliage_mesh");
+    files.push_back(dir / "Land.uterrain");
+    CHECK(SaveTerrain(files.back(), terrain));
+
+    ScriptGraph graph;
+    graph.parent = "Parent.marker.ugraph";
+    (void)graph.AddNode("Class.IsA", {}, "Content/Enemy.marker.ugraph");
+    const std::uint32_t play = graph.AddNode("Audio.PlaySound", {});
+    graph.FindNode(play)->defaults["Sound"] = std::string("Content/pin_sound.marker");
+    files.push_back(dir / "Graph.ugraph");
+    SaveScriptGraph(files.back(), graph);
+
+    const std::size_t markers = 19; // path values written above
+    std::size_t       found   = 0;
+    for (const fs::path& file : files) {
+        const auto bytes = Vfs::Read(file);
+        CHECK(bytes.has_value());
+        if (!bytes)
+            continue;
+        const StoredPathDocument type = StoredPathDocumentOf(file);
+        CHECK(type != StoredPathDocument::None);
+        std::string text(reinterpret_cast<const char*>(bytes->data()), bytes->size());
+        if (type == StoredPathDocument::Terrain) {
+            const auto settings = TerrainFileSettings(*bytes);
+            CHECK(settings.has_value());
+            text = settings.value_or("{}");
+        }
+        nlohmann::json document = nlohmann::json::parse(text, nullptr, false);
+        CHECK(!document.is_discarded());
+        std::vector<std::string> stored; // every string naming a marker file
+        const std::function<void(const nlohmann::json&)> collect = [&](const nlohmann::json& j) {
+            if (j.is_string() && j.get_ref<const std::string&>().find(".marker") != std::string::npos)
+                stored.push_back(j.get<std::string>());
+            if (j.is_structured())
+                for (const auto& child : j)
+                    collect(child);
+        };
+        collect(document);
+        found += stored.size();
+        std::vector<std::string> visited;
+        VisitDocumentPaths(type, document, [&](nlohmann::json& value, const StoredPathInfo&) {
+            if (value.is_string())
+                visited.push_back(value.get<std::string>());
+        });
+        for (const std::string& path : stored) {
+            const bool listed = std::ranges::find(visited, path) != visited.end();
+            if (!listed)
+                std::printf("  %s: stored path '%s' is not visited\n", PathToUtf8(file.filename()).c_str(), path.c_str());
+            CHECK(listed);
+        }
+    }
+    CHECK(found == markers);
+
+    // Every asset extension the engine reads: the ones above (and scenes, prefabs, glTF) store
+    // paths, the others do not.
+    for (const char* name : {"Level.scene.json", "Thing.uprefab", "Model.gltf", "Cue.ucue", "Fx.uparticle", "Anim.uanim", "Mat.umat",
+                             "Inst.uminst", "Land.uterrain", "Graph.ugraph", "LAND.UTERRAIN"})
+        CHECK(StoredPathDocumentOf(dir / name) != StoredPathDocument::None);
+    CHECK(StoredPathDocumentOf(dir / "Scenes" / "Old.json") == StoredPathDocument::Scene);
+    CHECK(StoredPathDocumentOf(dir / "Prefabs" / (std::string("Thing") + std::string(kPrefabExtension))) == StoredPathDocument::Scene);
+    for (const std::string& name : {std::string("Ice") + std::string(kPhysicsMaterialExtension), std::string("Kind.uenum"),
+                                   std::string("Data.ustruct"), std::string("Api.uinterface"), std::string("Level.unav"),
+                                   std::string("Model.glb"), std::string("Tex.png"), std::string("Game.ungineproj")})
+        CHECK(StoredPathDocumentOf(dir / name) == StoredPathDocument::None);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Terrain_FileSettingsRewriteKeepsThePayload)
+{
+    // Reference repair rewrites the JSON settings of a .uterrain in place: heights, splat weights,
+    // holes and foliage maps after it must survive byte for byte; damaged files are refused.
+    const fs::path dir  = TempDir("terrainsettings");
+    const fs::path file = dir / "Land.uterrain";
+    TerrainData    terrain = MakeFlatTerrain(17, 16.0f);
+    for (std::size_t i = 0; i < terrain.heights.size(); ++i)
+        terrain.heights[i] = static_cast<std::uint16_t>(i * 97);
+    terrain.layers.front().albedo = PathToUtf8(dir / "Textures" / "grass.png");
+    CHECK(SaveTerrain(file, terrain));
+    const auto bytes = Vfs::Read(file);
+    CHECK(bytes.has_value());
+    if (!bytes)
+        return;
+    const auto settings = TerrainFileSettings(*bytes);
+    CHECK(settings.has_value());
+    nlohmann::json doc = nlohmann::json::parse(settings.value_or("{}"), nullptr, false);
+    CHECK(doc["layers"][0]["albedo"] == "Textures/grass.png");
+    doc["layers"][0]["albedo"] = "Ground/Long/Folder/Name/grass.png"; // longer: the payload moves
+    const auto rewritten = ReplaceTerrainFileSettings(*bytes, doc.dump());
+    CHECK(rewritten.has_value());
+    if (!rewritten)
+        return;
+    WriteBytes(file, *rewritten);
+    const auto loaded = LoadTerrain(file);
+    CHECK(loaded.has_value());
+    if (loaded) {
+        CHECK(PathFromUtf8(loaded->layers.front().albedo) == (dir / "Ground" / "Long" / "Folder" / "Name" / "grass.png").lexically_normal());
+        CHECK(loaded->heights == terrain.heights && loaded->splat == terrain.splat);
+    }
+    CHECK(TerrainFileSettings(std::span(*bytes).first(11)) == std::nullopt);  // no header
+    CHECK(TerrainFileSettings(std::span(*bytes).first(20)) == std::nullopt);  // settings cut off
+    CHECK(ReplaceTerrainFileSettings(Bytes("not a terrain file"), "{}") == std::nullopt);
     std::error_code ec;
     fs::remove_all(dir, ec);
 }

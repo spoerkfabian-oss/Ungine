@@ -510,6 +510,7 @@ void Editor::ReleaseModelRefs()
         if (m_Ctx.assets.State(h) != AssetState::Invalid)
             m_Ctx.assets.Release(h);
     m_Ctx.modelRefs.clear();
+    m_RelocationKeepAlive.clear();
 }
 
 void Editor::RequestSceneChange(std::function<void()> action)
