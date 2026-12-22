@@ -404,7 +404,7 @@ index 35c48d4..54bc456 100644
  // Same memory as FrameData.clusters, but writable (the fragment stage only gets a readonly view).
  layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer ClusterOutput {
 diff --git a/engine/src/Renderer/GpuCulling.cpp b/engine/src/Renderer/GpuCulling.cpp
-index 96619ab..8f1b056 100644
+index 96619ab..5d4efb3 100644
 --- a/engine/src/Renderer/GpuCulling.cpp
 +++ b/engine/src/Renderer/GpuCulling.cpp
 @@ -3,6 +3,7 @@
@@ -433,6 +433,19 @@ index 96619ab..8f1b056 100644
  
  struct HiZPush { // mirrors HiZPush in hiz.comp
      VkDeviceAddress src;
+@@ -208,8 +220,10 @@ void GpuCulling::CullEarly(VkCommandBuffer cmd, const GpuScene& scene, std::span
+                         .pad             = 0};
+     m_CullData = m_Renderer.PushTransient(m_Data, 16);
+ 
+-    // Earlier frames: indirect reads, vertex shader reads of the lists, culling (WAR / WAW), stats copy.
+-    Barrier(cmd, kDrawStages | kCompute | VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
++    // Earlier frames: indirect reads, vertex shader reads of the lists, culling (WAR / WAW), stats copy
++    // (also of destroyed buffers whose memory a new buffer reuses: WAW with their copy writes).
++    Barrier(cmd, kDrawStages | kCompute | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
++            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+             VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | kCompute, VK_ACCESS_2_TRANSFER_WRITE_BIT | kRW);
+     vkCmdFillBuffer(cmd, m_Counters.Handle(), 0, VkDeviceSize{m_ViewCount} * m_BatchCapacity * 4, 0);
+     vkCmdFillBuffer(cmd, m_DrawCounts.Handle(), 0, VkDeviceSize{m_ViewCount} * m_BucketStride * 4, 0);
 diff --git a/engine/src/Renderer/GpuCulling.h b/engine/src/Renderer/GpuCulling.h
 index 8ea5770..67cfed4 100644
 --- a/engine/src/Renderer/GpuCulling.h
@@ -448,7 +461,7 @@ index 8ea5770..67cfed4 100644
      std::uint32_t tested    = 0; // camera: draw records (instance x submesh) tested
      std::uint32_t frustum   = 0; // camera: outside the frustum
 diff --git a/engine/src/Renderer/GpuScene.cpp b/engine/src/Renderer/GpuScene.cpp
-index 3d938d7..d99c14c 100644
+index 3d938d7..e46bf1d 100644
 --- a/engine/src/Renderer/GpuScene.cpp
 +++ b/engine/src/Renderer/GpuScene.cpp
 @@ -86,11 +86,6 @@ GpuScene::~GpuScene()
@@ -463,6 +476,20 @@ index 3d938d7..d99c14c 100644
  LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const glm::vec3& boundsMax, const glm::mat4& model,
                      const glm::vec4& lodCamera, std::uint32_t forced, float displacement)
  {
+@@ -840,8 +835,11 @@ void GpuScene::Upload(VkCommandBuffer cmd)
+         return;
+ 
+     // Earlier frames' culling, vertex and (material parameters) fragment shaders read these buffers (WAR).
+-    Barrier(cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, // + WAW with earlier uploads
++    // Transfers too: new buffers may reuse memory that destroyed buffers' copies (e.g. culling stats
++    // readbacks, fenced long ago) touched, and sync validation does not always see that host wait.
++    Barrier(cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
++                     VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
++            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, // + WAW with earlier uploads
+             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
+     if (newVisible) // stale visibility only costs one frame of extra early draws: start from "not visible"
 diff --git a/engine/src/Renderer/GpuScene.h b/engine/src/Renderer/GpuScene.h
 index 98523a6..b253d1f 100644
 --- a/engine/src/Renderer/GpuScene.h
@@ -617,7 +644,7 @@ index 52839d6..9dd2259 100644
          frame.textureTable = Buffer(m_Ctx, {.size      = std::max<VkDeviceSize>(bytes * 2, bytes + kMidFrameRoom),
                                              .usage     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
 diff --git a/engine/src/Renderer/SceneRenderer.cpp b/engine/src/Renderer/SceneRenderer.cpp
-index 0ed4ddc..b7556c9 100644
+index 0ed4ddc..8f2cc58 100644
 --- a/engine/src/Renderer/SceneRenderer.cpp
 +++ b/engine/src/Renderer/SceneRenderer.cpp
 @@ -215,7 +215,7 @@ struct LightCullPush { // mirrors CullPush in light_cull.comp
@@ -695,6 +722,18 @@ index 0ed4ddc..b7556c9 100644
  void SceneRenderer::DrawGpuShadow(VkCommandBuffer cmd, std::uint32_t view, VkDeviceAddress frameAddress,
                                    std::uint32_t cascade, const Pipeline& plain, const Pipeline& masked, MeshPass pass)
  {
+@@ -2868,8 +2867,9 @@ void SceneRenderer::RenderExposure(VkCommandBuffer cmd, std::uint32_t frameIndex
+     if (!m_ExposureInitialized) { // zero histogram, "not adapted yet" state
+         // New buffers may reuse memory that earlier (fenced, finished) frames read. That is safe, but
+         // sync validation does not always see the host fence wait: make the order explicit.
+-        MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+-                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
++        // Writes too (WAW: e.g. a destroyed buffer's readback copy, its only barrier to the host).
++        MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
++                      VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+         vkCmdFillBuffer(cmd, m_LuminanceHistogram.Handle(), 0, VK_WHOLE_SIZE, 0);
+         vkCmdFillBuffer(cmd, m_ExposureState.Handle(), 0, VK_WHOLE_SIZE, 0);
+         MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, // fill: COPY or CLEAR
 diff --git a/engine/src/UI/UiLayout.cpp b/engine/src/UI/UiLayout.cpp
 index 966ba8f..ecd13ed 100644
 --- a/engine/src/UI/UiLayout.cpp

@@ -508,6 +508,116 @@ index 97e43b3..529328a 100644
      std::filesystem::path                  m_StartScript; // --script
      Engine::Subscription                   m_CollisionSub;
      std::uint32_t                          m_Collisions = 0; // Begin events since the last title update
+diff --git a/docs/architecture.md b/docs/architecture.md
+index e312585..366b7c7 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -100,10 +100,15 @@ Generated/ignored: `build*/`, `.deps/` (FetchContent sources), `asset_cache/` (s
+   EndFrame`. Frame time is clamped to 0.25 s.
+ - While minimized (or started at 0×0) rendering waits, but uploads and asset loads continue
+   (`Flush` + `AssetManager::Update`).
+-- `GameSystems` (Core): physics, audio, visual scripts, level streaming, particles, navigation and
+-  animation, created and wired to each other once for the editor, the player and the sandbox
+-  (scripts reach every system, animation plays sounds and effects, the scene renderer draws the
+-  particles); destroyed in reverse order after unwiring, physics last.
++- `GameSystems` (`Engine/Game/GameSystems.h`, `engine/src/Game/`: the layer above Core that may use
++  Renderer, Script, Physics, Navigation, Audio, Animation and Particles): physics, audio, visual
++  scripts, level streaming, particles, navigation and animation, created and wired to each other once
++  for the editor, the player and the sandbox (scripts reach every system, animation plays sounds and
++  effects, the scene renderer draws the particles); destroyed in reverse order after unwiring, physics
++  last (navigation stops its character agents in the physics on the way out). A constructor that
++  throws part-way tears down what it built the same way; the scene renderer gets the particles only
++  from a fully built object (`Desc::failAfterForTesting` injects the failure). The apps keep the
++  `GameSystems` object and reach the systems through accessors, never through pointers into it.
+ 
+ ### Events
+ 
+@@ -204,7 +209,8 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex
+ ### Deferred destruction and transient memory
+ 
+ - `DeferRelease` / `DeferCall` (main thread only) free resources once the frame slot comes round
+-  again after its fence wait. Upload resources may be released only after `IsReady(ticket)`.
++  again after its fence wait. Upload resources may be released only after `IsSettled(ticket)`
++  (`IsReady`, or failed with every other batch of the ticket done).
+ - Transient allocator: 8 MB per frame, host-visible with BDA (`PushTransient<T>`).
+ 
+ ### UploadQueue
+@@ -214,7 +220,10 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex
+   64 MB, 16 B alignment, wraps; uploads larger than half the ring or a full ring get a dedicated
+   staging buffer, counted in `Stats().dedicatedStaging`). The memcpy runs without the lock; copy
+   recording is serialized into the open batch. A batch over `frameBudget` (32 MB) is closed.
+-  `CreateTexture` uploads all mips (BCn, no blits). A ticket is the batch's timeline value.
++  `CreateTexture` uploads all mips (BCn, no blits). A ticket covers the range of batches its uploads
++  went into: the last batch's timeline value (low 40 bits) and the distance to the first (high 24
++  bits, saturating to "from the first batch"); a ticket of one batch is its timeline value. Calls
++  that take a ticket widen it (`CombineTicket`); it is never lowered.
+ - **Main thread:** `Renderer::BeginFrame` calls `Submit()` (oldest batches up to the budget, at least
+   one, to the transfer queue, signalling the timeline) and `RecordAcquires(cmd)` (acquire barriers for
+   finished batches — queue family ownership transfer — plus mip blits on the graphics queue). The frame
+@@ -222,11 +231,15 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex
+ - The transfer side writes mip 0 only and ends a batch with release barriers when ownership changes;
+   without a separate family it ends with a global memory barrier (avoids a sync-validation false
+   positive). Batches start with a global barrier (memory reuse).
+-- `IsReady(t)` = the acquire was recorded in a frame. `Flush()` blocks (startup/shutdown).
++- `IsReady(t)` = the acquire of every batch of the ticket was recorded in a frame. `Flush()` blocks
++  (startup/shutdown).
+ - Failures: a failed staging allocation only gives its reservation back (the batch and the uploads
+   already recorded into it stay valid). A failure while recording a copy poisons the batch: it is
+-  never submitted (also not while it waits to be discarded behind a batch in flight) and its ticket
+-  never reads as ready (`IsReady` checks the discarded values), although later batches complete.
++  never submitted (also not while it waits to be discarded behind a batch in flight). Every ticket
++  whose range contains a discarded batch is `IsFailed` (final, conservative for ranges that only span
++  it) and never `IsReady`, also when it was widened by later batches that completed; its resources
++  are destroyed once `IsSettled`. The AssetManager fails such a texture or model load ("upload
++  failed") instead of waiting for it forever.
+   Tests inject failures with `InjectFailuresForTesting`.
+   `ImmediateSubmit` blocks on the graphics queue.
+ 
+diff --git a/docs/assets.md b/docs/assets.md
+index fb25a2d..3f0c40d 100644
+--- a/docs/assets.md
++++ b/docs/assets.md
+@@ -133,6 +133,11 @@ with a warning), sorted, reproducibly:
+ - At runtime `LoadModel` tries `LoadCookedModel` first (only if the mesh settings hash matches;
+   `ModelData::optimized` skips re-optimization) and `CookTexture` looks in the pak, then the disk
+   cache, then encodes (with a mounted pak this logs "not cooked into the pak").
++- `DeserializeModelData` reads through `Core/BinaryReader.h` (the same bounds-safe reader as navmesh
++  bake files): every read is checked against the remaining bytes, element counts (`Count`, `String`,
++  `Array`, u64 prefixes) against the smallest serialized record before anything is allocated, and a
++  failed read does not move. The cooker's adapter turns failures into "cooked model: truncated" /
++  "bad element count".
+ 
+ ## Packaging
+ 
+diff --git a/docs/audio.md b/docs/audio.md
+index ac6a7c0..1e50625 100644
+--- a/docs/audio.md
++++ b/docs/audio.md
+@@ -26,11 +26,19 @@ Audio uses miniaudio 0.11.22 (only `AudioEngine.cpp`, `Sound.cpp` and `SoundFile
+   ramps for fades and `SetVolume(fade)`, occlusion = one-pole low-pass 20 kHz → 800 Hz plus up to
+   −12 dB, 30 ms smoothing) → bus. `Stop(fade)`; `IsPlaying` is false right after Stop; `Update()`
+   reaps finished voices.
+-- **Streaming** (`src/Audio/SoundStream.h`): `Play` opens the file (pak or disk), seeks to the start
+-  offset and decodes 0.25 s on the calling thread; the `SoundStreamer` thread keeps a 1 s
+-  single-producer/single-consumer ring buffer per stream filled. The audio thread only copies frames
+-  out (no file access, locks or allocation); an underrun is silence, loops wrap in the producer,
+-  seeks drop the stale frames. Offline `Render` waits until the streams are buffered per 0.25 s block.
++- **Streaming** (`src/Audio/SoundStream.h`): `Play` only checks that the file still exists (a vanished
++  file returns 0) and creates the stream with the format the sound was loaded with
++  (`SoundStream::OpenDeferred`); the `SoundStreamer` thread opens the decoder (pak entries, also
++  compressed ones, are read there), seeks to the start offset, decodes a 0.25 s prefill and keeps a
++  1 s single-producer/single-consumer ring buffer per stream filled. Until the prefill is there the
++  voice is silent without starting (cursor unchanged, no underrun); a file that no longer decodes
++  with that format ends the voice with a warning. The loop state is known before the prefill, and
++  looping switched on after a stream reached its end continues at the start (clips shorter than the
++  prefill loop). The audio thread only copies frames out (no file access, locks or allocation); an
++  underrun is silence, loops wrap in the producer, seeks drop the stale frames. The streaming thread
++  sleeps on an atomic wait: it is woken by new streams, seeks, looping, `WaitSaturated`, shutdown and
++  lock-free by the audio thread when a buffer runs half empty — no polling, no wake-ups without
++  streams. Offline `Render` waits until the streams are buffered per 0.25 s block.
+ - Gains are atomics with 10 ms ramps (miniaudio's smoothed `ma_sound` volume is not thread-safe);
+   the listener's world-up is fixed to +Y (`ma_engine_listener_set_world_up` is not synchronized).
+ - **Priority and limits:** `VoiceDesc::priority / group / groupLimit / groupLimitMode`. `Admit` checks
 diff --git a/engine/CMakeLists.txt b/engine/CMakeLists.txt
 index 693ead0..fcf1e99 100644
 --- a/engine/CMakeLists.txt
@@ -842,7 +952,7 @@ index 3563205..494449a 100644
          ReleaseTexture(m_Renderer, std::move(*g.first));
          return true;
 diff --git a/engine/src/Assets/ContentCooker.cpp b/engine/src/Assets/ContentCooker.cpp
-index 6f9bb8d..700e5b3 100644
+index 6f9bb8d..10de9a8 100644
 --- a/engine/src/Assets/ContentCooker.cpp
 +++ b/engine/src/Assets/ContentCooker.cpp
 @@ -6,6 +6,7 @@
@@ -867,9 +977,10 @@ index 6f9bb8d..700e5b3 100644
      {
 -        static_assert(std::is_trivially_copyable_v<T>);
 -        Need(sizeof(T));
-         T value;
+-        T value;
 -        std::memcpy(&value, m_In.data() + m_At, sizeof(T));
 -        m_At += sizeof(T);
++        T value{};
 +        if (!m_In.Read(value))
 +            throw std::runtime_error("cooked model: truncated");
          return value;
@@ -935,6 +1046,510 @@ index 6f9bb8d..700e5b3 100644
  };
  
  // Layouts written as raw arrays must not contain padding (uninitialized bytes would make the
+diff --git a/engine/src/Audio/AudioEngine.cpp b/engine/src/Audio/AudioEngine.cpp
+index bc39144..3aeac60 100644
+--- a/engine/src/Audio/AudioEngine.cpp
++++ b/engine/src/Audio/AudioEngine.cpp
+@@ -1,4 +1,5 @@
+ #include "Engine/Audio/AudioEngine.h"
++#include "Engine/Core/FileSystem.h"
+ #include "Engine/Core/Log.h"
+ #include "Engine/Core/Platform.h"
+ 
+@@ -714,16 +715,18 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
+ 
+     ma_data_source* source = nullptr;
+     if (v.data->Streamed()) {
+-        // Opened, sought and prefilled here (main thread); the streaming thread keeps it filled.
+-        const double  rate  = v.data->sampleRate > 0 ? v.data->sampleRate : 48000.0;
+-        const auto    start = desc.startSeconds > 0.0 ? static_cast<std::uint64_t>(desc.startSeconds * rate) : 0;
+-        std::string   error;
+-        v.stream.stream = SoundStream::Open(v.data->streamFile, start, static_cast<std::uint32_t>(kStreamBufferSeconds * rate),
+-                                            static_cast<std::uint32_t>(kStreamPrefillSeconds * rate), &error);
+-        if (!v.stream.stream) {
+-            ENGINE_WARN("Audio: cannot stream '{}' ({})", Engine::PathToUtf8(v.data->streamFile), error);
++        // Opened, sought and prefilled by the streaming thread (no file access or decompression on
++        // the caller's thread); the voice starts once the prefill is there. The format is the one
++        // the sound was loaded with; a file that vanished since does not play.
++        if (v.data->channels == 0 || v.data->sampleRate == 0 || !Vfs::Exists(v.data->streamFile)) {
++            ENGINE_WARN("Audio: cannot stream '{}' (missing or unsupported)", Engine::PathToUtf8(v.data->streamFile));
+             return 0;
+         }
++        const double rate  = v.data->sampleRate;
++        const auto   start = desc.startSeconds > 0.0 ? static_cast<std::uint64_t>(desc.startSeconds * rate) : 0;
++        v.stream.stream    = SoundStream::OpenDeferred(v.data->streamFile, start, static_cast<std::uint32_t>(kStreamBufferSeconds * rate),
++                                                       static_cast<std::uint32_t>(kStreamPrefillSeconds * rate), v.data->channels,
++                                                       v.data->sampleRate, v.data->frames, desc.loop);
+         ma_data_source_config base = ma_data_source_config_init();
+         base.vtable                = &g_StreamSourceVTable;
+         if (ma_data_source_init(&base, &v.stream.base) != MA_SUCCESS)
+diff --git a/engine/src/Audio/Sound.cpp b/engine/src/Audio/Sound.cpp
+index dc9e51f..3a8bf50 100644
+--- a/engine/src/Audio/Sound.cpp
++++ b/engine/src/Audio/Sound.cpp
+@@ -1,5 +1,6 @@
+ #include "Engine/Audio/Sound.h"
+ #include "Engine/Core/FileSystem.h"
++#include "Engine/Core/Log.h"
+ #include "Engine/Core/Platform.h"
+ 
+ #include "SoundFile.h"
+@@ -230,51 +231,119 @@ struct SoundStream::Decoder {
+ };
+ 
+ std::shared_ptr<SoundStream> SoundStream::Open(const fs::path& file, std::uint64_t startFrame, std::uint32_t bufferFrames,
+-                                               std::uint32_t prefillFrames, std::string* error)
++                                               std::uint32_t prefillFrames, std::string* error, bool loop)
+ {
+     std::shared_ptr<SoundStream> stream(new SoundStream());
+-    stream->m_Decoder              = std::make_unique<Decoder>();
+-    const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0); // native channels / rate
+-    const ma_result         result = InitFileDecoder(file, config, stream->m_Decoder->decoder);
+-    if (result != MA_SUCCESS) {
++    stream->m_File       = file;
++    stream->m_StartFrame = startFrame;
++    stream->m_Capacity   = std::max<std::uint64_t>(bufferFrames, 256);
++    stream->m_Looping.store(loop, std::memory_order_relaxed);
++    std::string message;
++    if (!stream->OpenDecoder(message)) {
+         if (error)
+-            *error = ResultText(result);
++            *error = message;
+         return nullptr;
+     }
+-    stream->m_Decoder->open = true;
+-    ma_decoder& decoder     = stream->m_Decoder->decoder;
+-    ma_format   format      = ma_format_f32;
+-    ma_decoder_get_data_format(&decoder, &format, &stream->m_Channels, &stream->m_SampleRate, nullptr, 0);
+-    if (stream->m_Channels == 0 || stream->m_SampleRate == 0) {
+-        if (error)
+-            *error = "unsupported audio format";
+-        return nullptr;
+-    }
+-    ma_uint64 length = 0;
+-    if (ma_decoder_get_length_in_pcm_frames(&decoder, &length) == MA_SUCCESS)
+-        stream->m_Length = length;
+-    if (startFrame > 0 && ma_decoder_seek_to_pcm_frame(&decoder, startFrame) != MA_SUCCESS)
+-        startFrame = 0;
+-    stream->m_CursorBase = startFrame;
+-    stream->m_Cursor.store(startFrame, std::memory_order_relaxed);
+-    stream->m_Capacity = std::max<std::uint64_t>(bufferFrames, 256);
++    stream->m_Length = stream->m_DecoderLength;
+     stream->m_Ring.assign(static_cast<std::size_t>(stream->m_Capacity * stream->m_Channels), 0.0f);
++    stream->m_Opened.store(true, std::memory_order_release);
+     stream->Fill(prefillFrames);
+     return stream;
+ }
+ 
++std::shared_ptr<SoundStream> SoundStream::OpenDeferred(const fs::path& file, std::uint64_t startFrame, std::uint32_t bufferFrames,
++                                                       std::uint32_t prefillFrames, std::uint32_t channels,
++                                                       std::uint32_t sampleRate, std::uint64_t length, bool loop)
++{
++    std::shared_ptr<SoundStream> stream(new SoundStream());
++    stream->m_File       = file;
++    stream->m_StartFrame = startFrame;
++    stream->m_Prefill    = prefillFrames;
++    stream->m_Channels   = channels;
++    stream->m_SampleRate = sampleRate;
++    stream->m_Length     = length;
++    stream->m_Capacity   = std::max<std::uint64_t>(bufferFrames, 256);
++    stream->m_CursorBase = startFrame;
++    stream->m_Cursor.store(startFrame, std::memory_order_relaxed);
++    stream->m_Looping.store(loop, std::memory_order_relaxed);
++    if (channels == 0 || sampleRate == 0) {
++        stream->m_Failed.store(true, std::memory_order_release);
++        stream->m_Ended.store(true, std::memory_order_release);
++        return stream;
++    }
++    stream->m_Ring.assign(static_cast<std::size_t>(stream->m_Capacity * channels), 0.0f);
++    return stream;
++}
++
++// Producer (or Open): the decoder at the start frame. A deferred stream keeps the format it was
++// created with; the consumer does not read the cursor fields before m_Opened is published.
++bool SoundStream::OpenDecoder(std::string& error)
++{
++    m_Decoder                      = std::make_unique<Decoder>();
++    const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0); // native channels / rate
++    const ma_result         result = InitFileDecoder(m_File, config, m_Decoder->decoder);
++    if (result != MA_SUCCESS) {
++        error = ResultText(result);
++        m_Decoder.reset();
++        return false;
++    }
++    m_Decoder->open     = true;
++    ma_decoder& decoder = m_Decoder->decoder;
++    ma_format   format  = ma_format_f32;
++    ma_uint32   channels = 0, sampleRate = 0;
++    ma_decoder_get_data_format(&decoder, &format, &channels, &sampleRate, nullptr, 0);
++    if (channels == 0 || sampleRate == 0) {
++        error = "unsupported audio format";
++        return false;
++    }
++    if (m_Channels == 0) { // Open: the format comes from here
++        m_Channels   = channels;
++        m_SampleRate = sampleRate;
++    } else if (channels != m_Channels || sampleRate != m_SampleRate) {
++        error = "the file changed its format";
++        return false;
++    }
++    ma_uint64 length = 0;
++    m_DecoderLength  = ma_decoder_get_length_in_pcm_frames(&decoder, &length) == MA_SUCCESS ? length : 0;
++    std::uint64_t start = m_StartFrame;
++    if (start > 0 && ma_decoder_seek_to_pcm_frame(&decoder, start) != MA_SUCCESS)
++        start = 0;
++    m_CursorBase = start;
++    m_Cursor.store(start, std::memory_order_relaxed);
++    return true;
++}
++
+ SoundStream::~SoundStream() = default;
+ 
+ bool SoundStream::Saturated() const
+ {
+     if (m_SeekEpoch.load(std::memory_order_acquire) != m_AckEpoch.load(std::memory_order_acquire))
+         return false;
+-    return m_Ended.load(std::memory_order_acquire) ||
+-           m_Write.load(std::memory_order_relaxed) - m_Read.load(std::memory_order_acquire) >= m_Capacity;
++    if (m_Failed.load(std::memory_order_acquire))
++        return true;
++    if (!m_Opened.load(std::memory_order_acquire))
++        return false;
++    if (m_Ended.load(std::memory_order_acquire))
++        return !m_Looping.load(std::memory_order_acquire); // looping switched on after the end: rewind
++    return m_Write.load(std::memory_order_relaxed) - m_Read.load(std::memory_order_acquire) >= m_Capacity;
+ }
+ 
+ std::uint64_t SoundStream::Fill(std::uint64_t maxFrames)
+ {
++    m_WakePending.store(false, std::memory_order_relaxed);
++    if (m_Failed.load(std::memory_order_relaxed))
++        return 0;
++    const bool opening = !m_Opened.load(std::memory_order_relaxed);
++    if (opening) { // deferred: the decoder opens here, off the caller's thread
++        std::string error;
++        if (!OpenDecoder(error)) {
++            ENGINE_WARN("Audio: cannot stream '{}' ({})", PathToUtf8(m_File), error);
++            m_Ended.store(true, std::memory_order_relaxed);
++            m_Failed.store(true, std::memory_order_release);
++            return 0;
++        }
++        maxFrames = std::max(maxFrames, m_Prefill);
++    }
+     ma_decoder& decoder = m_Decoder->decoder;
+     if (const std::uint32_t epoch = m_SeekEpoch.load(std::memory_order_acquire); epoch != m_HandledEpoch) {
+         const std::uint64_t target = m_SeekTarget.load(std::memory_order_relaxed);
+@@ -285,6 +354,14 @@ std::uint64_t SoundStream::Fill(std::uint64_t maxFrames)
+         m_AckWritten.store(m_Write.load(std::memory_order_relaxed), std::memory_order_relaxed); // stale from here back
+         m_AckEpoch.store(epoch, std::memory_order_release);
+     }
++    // Looping switched on after the end was reached (e.g. a clip shorter than the prefill): go on
++    // at the start instead of ending.
++    if (m_Ended.load(std::memory_order_relaxed) && m_Looping.load(std::memory_order_relaxed)) {
++        if (ma_decoder_seek_to_pcm_frame(&decoder, 0) == MA_SUCCESS)
++            m_Ended.store(false, std::memory_order_relaxed);
++        else
++            m_Failed.store(true, std::memory_order_release);
++    }
+     std::uint64_t decoded = 0;
+     bool          rewound = false; // looping: one rewind without new frames means an empty stream
+     while (decoded < maxFrames && !m_Ended.load(std::memory_order_relaxed)) {
+@@ -302,15 +379,19 @@ std::uint64_t SoundStream::Fill(std::uint64_t maxFrames)
+             rewound = false;
+         }
+         if (got < want || (result != MA_SUCCESS && result != MA_AT_END)) {
+-            const bool failed = result != MA_SUCCESS && result != MA_AT_END;
+-            if (!failed && !rewound && m_Looping.load(std::memory_order_relaxed) &&
+-                ma_decoder_seek_to_pcm_frame(&decoder, 0) == MA_SUCCESS) {
++            const bool failed  = result != MA_SUCCESS && result != MA_AT_END;
++            const bool looping = m_Looping.load(std::memory_order_relaxed);
++            if (!failed && !rewound && looping && ma_decoder_seek_to_pcm_frame(&decoder, 0) == MA_SUCCESS) {
+                 rewound = true; // seamless loop: the next frames continue at the start
+                 continue;
+             }
++            if (failed || looping) // a decode error, or a looping stream without frames: final
++                m_Failed.store(true, std::memory_order_release);
+             m_Ended.store(true, std::memory_order_release);
+         }
+     }
++    if (opening)
++        m_Opened.store(true, std::memory_order_release); // the consumer starts with the prefilled frames
+     return decoded;
+ }
+ 
+@@ -323,12 +404,26 @@ void SoundStream::Copy(float* out, std::uint64_t from, std::uint64_t frames) con
+         std::memcpy(out + first * m_Channels, m_Ring.data(), static_cast<std::size_t>((frames - first) * m_Channels) * sizeof(float));
+ }
+ 
++void SoundStream::Wake()
++{
++    if (std::atomic<std::uint32_t>* signal = m_Waker.load(std::memory_order_acquire)) {
++        signal->fetch_add(1, std::memory_order_release);
++        signal->notify_one();
++    }
++}
++
+ std::uint64_t SoundStream::Read(float* out, std::uint64_t frames)
+ {
+     const auto silence = [&](std::uint64_t from) {
+         if (out && frames > from)
+             std::fill(out + from * m_Channels, out + frames * m_Channels, 0.0f);
+     };
++    if (!m_Opened.load(std::memory_order_acquire)) { // deferred and not open yet: not started
++        if (m_Failed.load(std::memory_order_acquire))
++            return 0; // it never will: the end
++        silence(0);
++        return frames;
++    }
+     const std::uint32_t requested = m_SeekEpoch.load(std::memory_order_acquire);
+     const std::uint32_t acked     = m_AckEpoch.load(std::memory_order_acquire);
+     if (requested != acked) { // the producer has not seeked yet: everything buffered is stale
+@@ -347,19 +442,24 @@ std::uint64_t SoundStream::Read(float* out, std::uint64_t frames)
+         m_CursorBase    = m_AckTarget.load(std::memory_order_relaxed);
+         m_Played        = 0;
+     }
+-    const bool          ended     = m_Ended.load(std::memory_order_acquire); // before the write count
+-    const std::uint64_t available = m_Write.load(std::memory_order_acquire) - read;
++    // Before the write count: the frames written up to the end are all visible then.
++    const bool          looping   = m_Looping.load(std::memory_order_relaxed);
++    const bool          finished  = m_Failed.load(std::memory_order_acquire) || (m_Ended.load(std::memory_order_acquire) && !looping);
++    const std::uint64_t written   = m_Write.load(std::memory_order_acquire);
++    const std::uint64_t available = written - read;
+     const std::uint64_t n         = std::min(available, frames);
+     if (out && n > 0)
+         Copy(out, read, n);
+     m_Read.store(read + n, std::memory_order_release);
+     m_Played += n;
+     const std::uint64_t position = m_CursorBase + m_Played;
+-    m_Cursor.store(m_Looping.load(std::memory_order_relaxed) && m_Length > 0 ? position % m_Length : position,
+-                   std::memory_order_relaxed);
++    m_Cursor.store(looping && m_Length > 0 ? position % m_Length : position, std::memory_order_relaxed);
++    // Half empty: wake the producer (once until it starts filling).
++    if (!finished && (written - (read + n)) * 2 <= m_Capacity && !m_WakePending.exchange(true, std::memory_order_relaxed))
++        Wake();
+     if (n == frames)
+         return frames;
+-    if (ended && n == available)
++    if (finished && n == available)
+         return n; // the end of the stream
+     m_Underruns.fetch_add(1, std::memory_order_relaxed);
+     silence(n);
+@@ -370,6 +470,14 @@ void SoundStream::RequestSeek(std::uint64_t frame)
+ {
+     m_SeekTarget.store(frame, std::memory_order_relaxed);
+     m_SeekEpoch.fetch_add(1, std::memory_order_release);
++    Wake();
++}
++
++void SoundStream::SetLooping(bool loop)
++{
++    m_Looping.store(loop, std::memory_order_release);
++    if (loop)
++        Wake(); // an ended stream continues at the start
+ }
+ 
+ SoundStreamer::~SoundStreamer()
+@@ -377,27 +485,41 @@ SoundStreamer::~SoundStreamer()
+     {
+         std::lock_guard lock(m_Mutex);
+         m_Stop = true;
++        for (const std::shared_ptr<SoundStream>& stream : m_Streams)
++            stream->m_Waker.store(nullptr, std::memory_order_release);
+     }
+-    m_Wake.notify_all();
++    Signal();
+     if (m_Thread.joinable())
+         m_Thread.join();
+ }
+ 
++void SoundStreamer::Signal()
++{
++    m_Signal.fetch_add(1, std::memory_order_release);
++    m_Signal.notify_one();
++}
++
+ void SoundStreamer::Add(std::shared_ptr<SoundStream> stream)
+ {
+     {
+         std::lock_guard lock(m_Mutex);
++        stream->m_Waker.store(&m_Signal, std::memory_order_release);
+         m_Streams.push_back(std::move(stream));
+         if (!m_Thread.joinable())
+             m_Thread = std::thread([this] { Run(); });
+     }
+-    m_Wake.notify_all();
++    Signal();
+ }
+ 
+ void SoundStreamer::Remove(const SoundStream* stream)
+ {
+     std::lock_guard lock(m_Mutex);
+-    std::erase_if(m_Streams, [&](const std::shared_ptr<SoundStream>& s) { return s.get() == stream; });
++    std::erase_if(m_Streams, [&](const std::shared_ptr<SoundStream>& s) {
++        if (s.get() != stream)
++            return false;
++        s->m_Waker.store(nullptr, std::memory_order_release);
++        return true;
++    });
+ }
+ 
+ bool SoundStreamer::Empty()
+@@ -409,7 +531,7 @@ bool SoundStreamer::Empty()
+ bool SoundStreamer::WaitSaturated(double timeoutSeconds)
+ {
+     std::unique_lock lock(m_Mutex);
+-    m_Wake.notify_all();
++    Signal();
+     return m_Filled.wait_for(lock, std::chrono::duration<double>(timeoutSeconds), [&] {
+         return std::ranges::all_of(m_Streams, [](const std::shared_ptr<SoundStream>& s) { return s->Saturated(); });
+     });
+@@ -421,16 +543,22 @@ void SoundStreamer::Run()
+     std::vector<std::shared_ptr<SoundStream>> streams;
+     std::unique_lock lock(m_Mutex);
+     while (!m_Stop) {
++        // Read before the pass: work signalled during it makes the wait below return at once.
++        const std::uint32_t signal = m_Signal.load(std::memory_order_acquire);
+         streams = m_Streams;
+         lock.unlock();
+         bool worked = false;
+         for (const std::shared_ptr<SoundStream>& stream : streams)
+             worked = stream->Fill(kChunkFrames) > 0 || worked;
+         streams.clear(); // a removed stream is destroyed here, off the audio thread
++        m_Passes.fetch_add(1, std::memory_order_relaxed);
+         lock.lock();
+         m_Filled.notify_all();
+-        if (!worked && !m_Stop) // the audio thread does not signal: poll while buffers drain
+-            m_Wake.wait_for(lock, std::chrono::milliseconds(5));
++        if (!worked && !m_Stop) { // full or finished: sleep until a stream, the audio thread or a caller signals
++            lock.unlock();
++            m_Signal.wait(signal, std::memory_order_acquire);
++            lock.lock();
++        }
+     }
+ }
+ 
+diff --git a/engine/src/Audio/SoundStream.h b/engine/src/Audio/SoundStream.h
+index 1340a60..b3a30d5 100644
+--- a/engine/src/Audio/SoundStream.h
++++ b/engine/src/Audio/SoundStream.h
+@@ -17,11 +17,21 @@ namespace Engine {
+ class SoundStream {
+ public:
+     // Opens `file` (pak entry or disk) at `startFrame` with room for `bufferFrames` decoded frames
+-    // and decodes up to `prefillFrames` of them right away (caller's thread). Null if the file
++    // and decodes up to `prefillFrames` of them right away (caller's thread). `loop` is the initial
++    // looping state, so a sound shorter than the prefill loops already there. Null if the file
+     // cannot be decoded (`error` says why).
+     [[nodiscard]] static std::shared_ptr<SoundStream> Open(const std::filesystem::path& file, std::uint64_t startFrame,
+                                                            std::uint32_t bufferFrames, std::uint32_t prefillFrames,
+-                                                           std::string* error = nullptr);
++                                                           std::string* error = nullptr, bool loop = false);
++    // Like Open, but nothing is read here: the first Fill (the streaming thread) opens the decoder,
++    // seeks and decodes at least `prefillFrames`. The format comes from the caller (the decoded
++    // header, SoundData); a file that no longer opens with that format fails the stream (Read then
++    // reports the end). Until the first Fill, Read returns silence without starting: the cursor
++    // stays and no underrun is counted.
++    [[nodiscard]] static std::shared_ptr<SoundStream> OpenDeferred(const std::filesystem::path& file, std::uint64_t startFrame,
++                                                                   std::uint32_t bufferFrames, std::uint32_t prefillFrames,
++                                                                   std::uint32_t channels, std::uint32_t sampleRate,
++                                                                   std::uint64_t length, bool loop = false);
+     ~SoundStream();
+     SoundStream(const SoundStream&)            = delete;
+     SoundStream& operator=(const SoundStream&) = delete;
+@@ -30,30 +40,41 @@ public:
+     [[nodiscard]] std::uint32_t SampleRate() const { return m_SampleRate; }
+     [[nodiscard]] std::uint64_t Length() const { return m_Length; } // frames; 0 if the format cannot tell
+ 
+-    // Producer: one thread at a time (Open's caller, then the streaming thread). Handles a pending
+-    // seek, then decodes into the free space, at most `maxFrames`; loops at the end when looping.
++    // Producer: one thread at a time (Open's caller, then the streaming thread). Opens a deferred
++    // stream, handles a pending seek, then decodes into the free space, at most `maxFrames`; loops
++    // at the end when looping (also when looping was switched on after the end was reached).
+     // Returns the frames decoded (0: buffer full, stream ended or failed).
+     std::uint64_t Fill(std::uint64_t maxFrames = ~std::uint64_t{0});
+-    // Nothing for the producer to do: the buffer is full or the stream ended (and no seek is pending).
++    // Nothing for the producer to do: the buffer is full or the stream is finished (ended and not
++    // looping, or failed), and no seek is pending.
+     [[nodiscard]] bool Saturated() const;
+ 
+     // Consumer (audio thread): writes `frames` interleaved frames to `out` (null: skip them).
+     // Frames the producer has not delivered yet are silence: an underrun never stalls the mix.
+-    // Returns fewer frames only at the end of a non-looping stream.
++    // Returns fewer frames only at the end of a non-looping stream (or a failed one). Wakes the
++    // streaming thread (lock-free) when the buffer runs half empty.
+     std::uint64_t Read(float* out, std::uint64_t frames);
+ 
+     // Any thread.
+     void RequestSeek(std::uint64_t frame); // frames read until the producer has seeked are silence
+-    void SetLooping(bool loop) { m_Looping.store(loop, std::memory_order_relaxed); }
++    void SetLooping(bool loop);
+     [[nodiscard]] std::uint64_t Cursor() const { return m_Cursor.load(std::memory_order_relaxed); }
+     [[nodiscard]] std::uint32_t Underruns() const { return m_Underruns.load(std::memory_order_relaxed); }
++    [[nodiscard]] bool          Failed() const { return m_Failed.load(std::memory_order_acquire); }
+ 
+ private:
++    friend class SoundStreamer;
+     struct Decoder;
+     SoundStream() = default;
++    bool OpenDecoder(std::string& error);
+     void Copy(float* out, std::uint64_t from, std::uint64_t frames) const;
++    void Wake(); // tells the streaming thread there is work (lock-free; no-op without one)
+ 
+     std::unique_ptr<Decoder> m_Decoder;
++    std::filesystem::path    m_File;         // deferred open
++    std::uint64_t            m_StartFrame = 0;
++    std::uint64_t            m_Prefill    = 0;
++    std::uint64_t            m_DecoderLength = 0; // producer: what the opened decoder reports
+     std::uint32_t            m_Channels   = 0;
+     std::uint32_t            m_SampleRate = 0;
+     std::uint64_t            m_Length     = 0;
+@@ -63,8 +84,12 @@ private:
+     // Monotonic frame counters: written by the producer / read by the consumer.
+     std::atomic<std::uint64_t> m_Write{0};
+     std::atomic<std::uint64_t> m_Read{0};
+-    std::atomic<bool>          m_Ended{false};   // producer: the decoder reached the end (not looping) or failed
++    std::atomic<bool>          m_Ended{false};   // producer: the decoder reached the end (rewound if looping is switched on)
++    std::atomic<bool>          m_Failed{false};  // producer: cannot produce any more (decode error, empty loop, open failed)
++    std::atomic<bool>          m_Opened{false};  // producer: decoder open and prefilled (deferred streams start here)
+     std::atomic<bool>          m_Looping{false};
++    std::atomic<bool>          m_WakePending{false}; // consumer asked for a fill the producer has not started yet
++    std::atomic<std::atomic<std::uint32_t>*> m_Waker{nullptr}; // the streamer's signal while registered
+     // Seeks: requests count up m_SeekEpoch; the producer seeks and acknowledges with the frame
+     // count written before the seek (those frames are stale) and the new cursor.
+     std::atomic<std::uint64_t> m_SeekTarget{0};
+@@ -81,7 +106,9 @@ private:
+ };
+ 
+ // The streaming thread: keeps the buffers of all registered streams filled. Started with the
+-// first stream; joined by the destructor.
++// first stream; joined by the destructor. It sleeps until there is work: a new stream, a stream's
++// buffer running half empty (signalled lock-free by the audio thread), a seek, looping switched on,
++// WaitSaturated or shutdown. No streams, or only full / finished ones: no wake-ups at all.
+ class SoundStreamer {
+ public:
+     SoundStreamer() = default;
+@@ -95,16 +122,20 @@ public:
+     // Blocks until every stream is saturated (offline mixing must not underrun). False on timeout.
+     bool WaitSaturated(double timeoutSeconds = 5.0);
+     [[nodiscard]] bool Empty();
++    // Fill passes the thread has made (tests: an idle thread does not spin).
++    [[nodiscard]] std::uint64_t Passes() const { return m_Passes.load(std::memory_order_relaxed); }
+ 
+ private:
+     void Run();
++    void Signal();
+ 
+     std::mutex                                m_Mutex;
+-    std::condition_variable                   m_Wake;   // new work for the thread
+     std::condition_variable                   m_Filled; // a pass ended
+     std::vector<std::shared_ptr<SoundStream>> m_Streams;
+     std::thread                               m_Thread;
+     bool                                      m_Stop = false;
++    std::atomic<std::uint32_t>                m_Signal{0}; // bumped (and notified) for new work
++    std::atomic<std::uint64_t>                m_Passes{0};
+ };
+ 
+ } // namespace Engine
 diff --git a/engine/src/Game/GameSystems.cpp b/engine/src/Game/GameSystems.cpp
 new file mode 100644
 index 0000000..104856a
@@ -1132,6 +1747,109 @@ index 811699c..523be73 100644
      return image;
  }
  
+diff --git a/tests/AudioTests.cpp b/tests/AudioTests.cpp
+index 9e68f48..b01d594 100644
+--- a/tests/AudioTests.cpp
++++ b/tests/AudioTests.cpp
+@@ -736,6 +736,98 @@ TEST_CASE(Audio_StreamRingBuffer)
+     fs::remove_all(dir, ec);
+ }
+ 
++// A streamed sound shorter than the 0.25 s prefill loops: the loop state is known before the
++// prefill reaches the end, and looping switched on after the end continues at the start.
++TEST_CASE(Audio_ShortStreamLoops)
++{
++    const fs::path dir = AudioTempDir("audio_short_loop");
++    WriteWav(dir / "blip.wav", MakeTone(500.0f, 0.1f, 22050, 0.5f)); // 0.1 s < prefill
++    const auto mix = [&](SoundLoadMode mode) {
++        AudioEngine   audio(Offline());
++        const auto    sound = Share(LoadSoundFile(dir / "blip.wav", mode));
++        VoiceDesc     desc;
++        desc.loop           = true;
++        const VoiceId voice = audio.Play(sound, desc);
++        CHECK(voice != 0 && sound->Streamed() == (mode == SoundLoadMode::Stream));
++        std::vector<float> out = Mix(audio, 1.0);
++        CHECK(audio.IsPlaying(voice));
++        return out;
++    };
++    const std::vector<float> decoded  = mix(SoundLoadMode::Decode);
++    const std::vector<float> streamed = mix(SoundLoadMode::Stream);
++    CHECK(Rms(decoded, 0, 0.8, 1.0) > 0.1f && Rms(streamed, 0, 0.8, 1.0) > 0.1f && streamed == decoded);
++
++    // Stream level: the prefill ran into the end before looping was switched on.
++    const SoundData clip   = LoadSoundFile(dir / "blip.wav", SoundLoadMode::Decode);
++    auto            stream = SoundStream::Open(dir / "blip.wav", 0, 8192, 8192);
++    CHECK(stream && stream->Saturated());
++    stream->SetLooping(true);
++    CHECK(!stream->Saturated()); // the producer has to rewind
++    std::vector<float> played;
++    for (int i = 0; i < 8; ++i) {
++        stream->Fill();
++        std::vector<float> chunk(1000);
++        CHECK(stream->Read(chunk.data(), 1000) == 1000);
++        played.insert(played.end(), chunk.begin(), chunk.end());
++    }
++    bool same = true;
++    for (std::size_t i = 0; i < played.size(); ++i)
++        same = same && played[i] == clip.samples[i % clip.samples.size()];
++    CHECK(same && stream->Underruns() == 0 && !stream->Failed());
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++}
++
++// Deferred streams open on the producer: silent without starting until then, the end when the
++// file cannot be opened. The streaming thread sleeps while there is nothing to do and is woken by
++// the consumer when a buffer runs half empty.
++TEST_CASE(Audio_StreamerSleepsAndOpensOffThread)
++{
++    const fs::path dir = AudioTempDir("audio_streamer_idle");
++    WriteWav(dir / "tone.wav", MakeTone(440.0f, 2.0f, 22050, 0.5f));
++    const SoundData decoded = LoadSoundFile(dir / "tone.wav", SoundLoadMode::Decode);
++
++    auto deferred = SoundStream::OpenDeferred(dir / "tone.wav", 1000, 4096, 2048, 1, 22050, decoded.frames);
++    std::vector<float> out(100, 1.0f);
++    CHECK(deferred->Read(out.data(), 100) == 100 && out[0] == 0.0f && deferred->Underruns() == 0 && deferred->Cursor() == 1000);
++    CHECK(!deferred->Saturated() && deferred->Fill(16) == 2048); // opened, sought, prefilled
++    CHECK(deferred->Read(out.data(), 100) == 100 && out[0] == decoded.samples[1000] && out[99] == decoded.samples[1099]);
++    CHECK(deferred->Cursor() == 1100 && deferred->Length() == decoded.frames);
++    auto missing = SoundStream::OpenDeferred(dir / "missing.wav", 0, 4096, 2048, 1, 22050, 0);
++    CHECK(missing->Fill() == 0 && missing->Failed() && missing->Saturated() && missing->Read(out.data(), 100) == 0);
++    auto changed = SoundStream::OpenDeferred(dir / "tone.wav", 0, 4096, 2048, 2, 22050, 0); // other format
++    CHECK(changed->Fill() == 0 && changed->Failed());
++
++    SoundStreamer streamer;
++    auto          stream = SoundStream::OpenDeferred(dir / "tone.wav", 0, 8192, 2048, 1, 22050, decoded.frames);
++    streamer.Add(stream);
++    CHECK(streamer.WaitSaturated());
++    // Full buffer: the thread sleeps (the old poll made a pass every 5 ms).
++    std::uint64_t passes = streamer.Passes();
++    std::this_thread::sleep_for(std::chrono::milliseconds(150));
++    CHECK(streamer.Passes() - passes <= 1);
++    // Reading past half of the buffer wakes it: refilled without WaitSaturated.
++    std::vector<float> chunk(6000);
++    CHECK(stream->Read(chunk.data(), 6000) == 6000);
++    bool refilled = false;
++    for (int i = 0; i < 200 && !refilled; ++i) {
++        refilled = stream->Saturated();
++        if (!refilled)
++            std::this_thread::sleep_for(std::chrono::milliseconds(5));
++    }
++    CHECK(refilled);
++    std::vector<float> next(100);
++    CHECK(stream->Read(next.data(), 100) == 100 && next[0] == decoded.samples[6000] && stream->Underruns() == 0);
++    // No streams: no passes either.
++    streamer.Remove(stream.get());
++    std::this_thread::sleep_for(std::chrono::milliseconds(20));
++    passes = streamer.Passes();
++    std::this_thread::sleep_for(std::chrono::milliseconds(150));
++    CHECK(streamer.Empty() && streamer.Passes() - passes <= 1);
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++}
++
+ // Through the engine: a streamed voice mixes exactly the samples of the same sound decoded in
+ // memory (also across loops and with a start offset).
+ TEST_CASE(Audio_StreamedVoiceMatchesDecoded)
 diff --git a/tests/CoreTests.cpp b/tests/CoreTests.cpp
 index 8f06d7c..9e1f4d0 100644
 --- a/tests/CoreTests.cpp
@@ -1312,7 +2030,7 @@ index 8f06d7c..9e1f4d0 100644
 +    CHECK(zeroReleased.size() == 1);
 +}
 diff --git a/tests/GpuTests.cpp b/tests/GpuTests.cpp
-index 0983e9c..a2b9625 100644
+index 0983e9c..4f47bd0 100644
 --- a/tests/GpuTests.cpp
 +++ b/tests/GpuTests.cpp
 @@ -19,7 +19,7 @@
@@ -1324,3 +2042,160 @@ index 0983e9c..a2b9625 100644
  #include "Engine/Core/Platform.h"
  #include "Engine/Core/ThreadPool.h"
  #include "Engine/Core/Window.h"
+@@ -1691,6 +1691,23 @@ TEST_CASE(Upload_InjectedFailuresKeepTicketsHonest)
+     CHECK(tD > tC);
+     q.Flush();
+     CHECK(q.IsReady(tD) && !q.IsReady(tC));
++    CHECK(q.IsFailed(tC) && q.IsSettled(tC) && !q.IsFailed(tD) && q.IsSettled(tD) && !q.IsFailed(tA));
++
++    // A ticket that covers a discarded batch and a later good one fails as a whole (it was max()-
++    // combined before and read as ready, although its first upload never ran).
++    UploadTicket tX = 0;
++    Buffer       x1 = q.CreateBuffer(small, usage, tX);
++    const UploadTicket first = tX;
++    q.InjectFailuresForTesting(0, 1);
++    CHECK(fails(small)); // discards the batch of x1
++    Buffer x2 = q.CreateBuffer(small, usage, tX);
++    CHECK(UploadQueue::LastValue(tX) > first && UploadQueue::FirstValue(tX) == first);
++    q.Flush();
++    CHECK(!q.IsReady(tX) && q.IsFailed(tX) && q.IsSettled(tX) && q.IsFailed(first));
++    UploadTicket later = 0;
++    Buffer       x3    = q.CreateBuffer(small, usage, later);
++    q.Flush();
++    CHECK(q.IsReady(later) && !q.IsFailed(later));
+ 
+     // A failed batch that cannot be discarded yet (a batch is in flight) is not submitted either.
+     UploadTicket tE = 0, tF = 0;
+@@ -3579,31 +3596,119 @@ TEST_CASE(Editor_DocumentWindowsOwnTheirShortcuts)
+ TEST_CASE(GameSystems_WiringAndTeardown)
+ {
+     // One owner builds physics, audio, scripts, streaming, particles, navigation and animation,
+-    // hands the particles to the scene renderer and takes everything back in reverse order.
++    // hands the particles to the scene renderer and takes everything back in reverse order. The
++    // scene keeps every system busy when the systems go (still playing): a looping audio source,
++    // the Fox with an animation graph, a particle effect, a script waiting in a Delay and a
++    // navigation agent driving a character controller (navigation stops it in the physics when
++    // it goes, so physics must outlive it).
++    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
++    const fs::path      dir          = fs::temp_directory_path() / std::format("ungine_gamesystems_{}", std::random_device{}());
++    fs::create_directories(dir);
++    WriteWav(dir / "hum.wav", MakeTone(220.0f, 0.5f, 22050, 0.3f));
++    const auto soundsBefore = F().assets->Sounds().size(), texturesBefore = F().assets->Textures().size();
++    const ModelHandle fox = F().assets->LoadModel(fs::path(ENGINE_ASSET_DIR) / "models" / "Fox.glb");
++    CHECK(F().Pump([&] { return Settled(fox); }));
++    const Model* foxModel = F().assets->Get(fox);
++    CHECK(foxModel != nullptr);
++    if (!foxModel) {
++        F().assets->Release(fox);
++        return;
++    }
++
+     SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+     AudioEngine   engine(AudioEngineDesc{.device = false});
+     Scene         scene;
++    Registry&     r = scene.GetRegistry();
++    const Entity  ground = scene.CreateEntity("Ground");
++    scene.EditTransform(ground).position = {0.0f, -0.5f, 0.0f};
++    r.Emplace<Collider>(ground, Collider{.shape = ColliderShape::Box, .halfExtents = {10.0f, 0.5f, 10.0f}});
++    r.Emplace<RigidBody>(ground, RigidBody{.type = BodyType::Static});
++    r.Emplace<NavMeshBounds>(scene.CreateEntity("Bounds"), NavMeshBounds{.halfExtents = {12.0f, 4.0f, 12.0f}});
++    const Entity walker = scene.CreateEntity("Walker");
++    scene.EditTransform(walker).position = {-5.0f, 0.0f, 0.0f};
++    r.Emplace<CharacterController>(walker, CharacterController{.radius = 0.3f, .height = 1.8f});
++    r.Emplace<NavAgent>(walker);
++    const Entity speaker = scene.CreateEntity("Speaker");
++    r.Emplace<AudioSource>(speaker, AudioSource{.sound = PathToUtf8(dir / "hum.wav"), .loop = true, .spatial = false});
++    const Entity foxRoot = InstantiateModel(scene, fox, *foxModel);
++    scene.EditTransform(foxRoot).scale = glm::vec3(0.01f);
++    r.Emplace<AnimationController>(
++        foxRoot, AnimationController{.graph = PathToUtf8(TemplateDirectory() / "Physics" / "Content" / "Animations" / "Fox.uanim")});
++    const Entity sparks = scene.CreateEntity("Sparks");
++    r.Emplace<ParticleSystem>(
++        sparks, ParticleSystem{.effect = PathToUtf8(TemplateDirectory() / "Physics" / "Content" / "Effects" / "SparkFountain.uparticle")});
++    ScriptGraph         waiter;
++    const std::uint32_t begin = waiter.AddNode("Event.BeginPlay", {0.0f, 0.0f});
++    const std::uint32_t delay = waiter.AddNode("Flow.Delay", {200.0f, 0.0f});
++    CHECK(waiter.Connect(begin, "Out", delay, "In").empty());
++    waiter.FindNode(delay)->defaults["Duration"] = 100.0f;
++    r.Emplace<ScriptComponent>(scene.CreateEntity("Waiter"), ScriptComponent{"waiter.ugraph"});
++    scene.UpdateTransforms();
+     {
+         GameSystems systems({.jobs = *F().jobs, .events = F().events, .assets = *F().assets, .audio = engine,
+                              .sceneRenderer = &sceneRenderer});
+         CHECK(sceneRenderer.particles == &systems.Particles());
+-        const Entity e = scene.CreateEntity("Thing");
+-        (void)e;
++        systems.Scripts().Provide("waiter.ugraph", waiter);
++        systems.Physics().Sync(scene);
++        systems.Navigation().Build(scene);
+         systems.Audio().Begin(scene);
+         systems.Scripts().Begin(scene);
+-        for (int i = 0; i < 3; ++i) {
+-            systems.Scripts().Update(scene, 1.0f / 60.0f);
+-            systems.Animation().Update(scene, 1.0f / 60.0f);
+-            systems.Particles().Update(scene, 1.0f / 60.0f);
+-            systems.Navigation().Update(scene, 1.0f / 60.0f);
++        const auto busy = [&] {
++            return systems.Audio().Stats().playing == 1 && systems.Animation().Stats().instances == 1 &&
++                   systems.Particles().Stats().instances == 1 && systems.Navigation().Stats().agents == 1 &&
++                   systems.Scripts().Stats().waiting == 1 && engine.Stats().voices == 1;
++        };
++        bool moving = false;
++        CHECK(F().Pump([&] {
++            constexpr float dt = 1.0f / 60.0f;
++            systems.Scripts().Update(scene, dt);
++            systems.Animation().Update(scene, dt);
++            systems.Particles().Update(scene, dt);
++            systems.Navigation().Update(scene, dt);
+             systems.Streamer().Update(scene, glm::vec3(0.0f));
+-            systems.Physics().Step(scene, 1.0f / 60.0f);
+-        }
+-        systems.Scripts().End(scene);
+-        systems.Audio().End(scene);
+-    }
++            systems.Physics().Step(scene, dt);
++            systems.Audio().Update(scene, dt);
++            engine.Update();
++            if (!moving && systems.Navigation().Stats().tiles > 0) {
++                systems.Navigation().MoveTo(walker, {5.0f, 0.0f, 0.0f});
++                moving = true;
++            }
++            return moving && busy();
++        }, 600));
++        CHECK(busy());
++    } // still playing: every system stops what it runs on its way out
+     CHECK(sceneRenderer.particles == nullptr);
++    engine.Update();
++    CHECK(engine.Stats().voices == 0);
++    F().Pump([] { return false; }, 3); // releases take effect in the asset manager's update
++    CHECK(F().assets->Sounds().size() == soundsBefore && F().assets->Textures().size() <= texturesBefore + foxModel->textures.size());
+     scene.Clear();
++    F().assets->Release(fox);
++    F().context->WaitIdle();
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
++}
++
++// A system constructor that throws part-way: what was built is torn down in reverse order and
++// the scene renderer never points to particles that are gone.
++TEST_CASE(GameSystems_ConstructorFailureLeavesNothingDangling)
++{
++    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
++    AudioEngine   engine(AudioEngineDesc{.device = false});
++    for (std::uint32_t failAfter = 1; failAfter <= 7; ++failAfter) {
++        bool threw = false;
++        try {
++            GameSystems systems({.jobs = *F().jobs, .events = F().events, .assets = *F().assets, .audio = engine,
++                                 .sceneRenderer = &sceneRenderer, .failAfterForTesting = failAfter});
++        } catch (const std::runtime_error&) {
++            threw = true;
++        }
++        CHECK(threw && sceneRenderer.particles == nullptr);
++    }
++    GameSystems systems({.jobs = *F().jobs, .events = F().events, .assets = *F().assets, .audio = engine,
++                         .sceneRenderer = &sceneRenderer});
++    CHECK(sceneRenderer.particles == &systems.Particles());
+ }
+ 
+ TEST_CASE(Asset_LifecycleStress)
