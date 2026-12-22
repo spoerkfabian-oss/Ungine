@@ -16,7 +16,6 @@ add_library(Engine STATIC
     src/Core/Application.cpp
     src/Core/FileReloadCache.cpp
     src/Core/FileSystem.cpp
-    src/Core/GameSystems.cpp
     src/Core/GameOptions.cpp
     src/Core/Input.cpp
     src/Core/Platform.cpp
@@ -24,6 +23,7 @@ add_library(Engine STATIC
     src/Core/ThreadPool.cpp
     src/Core/Window.cpp
     src/Events/EventBus.cpp
+    src/Game/GameSystems.cpp
     src/Renderer/Environment.cpp
     src/Renderer/GeometryPool.cpp
     src/Renderer/GpuCulling.cpp

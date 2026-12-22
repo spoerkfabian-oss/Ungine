@@ -136,6 +136,11 @@ with a warning), sorted, reproducibly:
 - At runtime `LoadModel` tries `LoadCookedModel` first (only if the mesh settings hash matches;
   `ModelData::optimized` skips re-optimization) and `CookTexture` looks in the pak, then the disk
   cache, then encodes (with a mounted pak this logs "not cooked into the pak").
+- `DeserializeModelData` reads through `Core/BinaryReader.h` (the same bounds-safe reader as navmesh
+  bake files): every read is checked against the remaining bytes, element counts (`Count`, `String`,
+  `Array`, u64 prefixes) against the smallest serialized record before anything is allocated, and a
+  failed read does not move. The cooker's adapter turns failures into "cooked model: truncated" /
+  "bad element count".
 
 ## Packaging
 

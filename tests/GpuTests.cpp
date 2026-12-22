@@ -19,8 +19,8 @@
 #include "Engine/Audio/SoundCue.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
-#include "Engine/Core/GameSystems.h"
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Game/GameSystems.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Core/Window.h"
@@ -1692,6 +1692,23 @@ TEST_CASE(Upload_InjectedFailuresKeepTicketsHonest)
     CHECK(tD > tC);
     q.Flush();
     CHECK(q.IsReady(tD) && !q.IsReady(tC));
+    CHECK(q.IsFailed(tC) && q.IsSettled(tC) && !q.IsFailed(tD) && q.IsSettled(tD) && !q.IsFailed(tA));
+
+    // A ticket that covers a discarded batch and a later good one fails as a whole (it was max()-
+    // combined before and read as ready, although its first upload never ran).
+    UploadTicket tX = 0;
+    Buffer       x1 = q.CreateBuffer(small, usage, tX);
+    const UploadTicket first = tX;
+    q.InjectFailuresForTesting(0, 1);
+    CHECK(fails(small)); // discards the batch of x1
+    Buffer x2 = q.CreateBuffer(small, usage, tX);
+    CHECK(UploadQueue::LastValue(tX) > first && UploadQueue::FirstValue(tX) == first);
+    q.Flush();
+    CHECK(!q.IsReady(tX) && q.IsFailed(tX) && q.IsSettled(tX) && q.IsFailed(first));
+    UploadTicket later = 0;
+    Buffer       x3    = q.CreateBuffer(small, usage, later);
+    q.Flush();
+    CHECK(q.IsReady(later) && !q.IsFailed(later));
 
     // A failed batch that cannot be discarded yet (a batch is in flight) is not submitted either.
     UploadTicket tE = 0, tF = 0;
@@ -3735,31 +3752,119 @@ TEST_CASE(Editor_DocumentWindowsOwnTheirShortcuts)
 TEST_CASE(GameSystems_WiringAndTeardown)
 {
     // One owner builds physics, audio, scripts, streaming, particles, navigation and animation,
-    // hands the particles to the scene renderer and takes everything back in reverse order.
+    // hands the particles to the scene renderer and takes everything back in reverse order. The
+    // scene keeps every system busy when the systems go (still playing): a looping audio source,
+    // the Fox with an animation graph, a particle effect, a script waiting in a Delay and a
+    // navigation agent driving a character controller (navigation stops it in the physics when
+    // it goes, so physics must outlive it).
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir          = fs::temp_directory_path() / std::format("ungine_gamesystems_{}", std::random_device{}());
+    fs::create_directories(dir);
+    WriteWav(dir / "hum.wav", MakeTone(220.0f, 0.5f, 22050, 0.3f));
+    const auto soundsBefore = F().assets->Sounds().size(), texturesBefore = F().assets->Textures().size();
+    const ModelHandle fox = F().assets->LoadModel(fs::path(ENGINE_ASSET_DIR) / "models" / "Fox.glb");
+    CHECK(F().Pump([&] { return Settled(fox); }));
+    const Model* foxModel = F().assets->Get(fox);
+    CHECK(foxModel != nullptr);
+    if (!foxModel) {
+        F().assets->Release(fox);
+        return;
+    }
+
     SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
     AudioEngine   engine(AudioEngineDesc{.device = false});
     Scene         scene;
+    Registry&     r = scene.GetRegistry();
+    const Entity  ground = scene.CreateEntity("Ground");
+    scene.EditTransform(ground).position = {0.0f, -0.5f, 0.0f};
+    r.Emplace<Collider>(ground, Collider{.shape = ColliderShape::Box, .halfExtents = {10.0f, 0.5f, 10.0f}});
+    r.Emplace<RigidBody>(ground, RigidBody{.type = BodyType::Static});
+    r.Emplace<NavMeshBounds>(scene.CreateEntity("Bounds"), NavMeshBounds{.halfExtents = {12.0f, 4.0f, 12.0f}});
+    const Entity walker = scene.CreateEntity("Walker");
+    scene.EditTransform(walker).position = {-5.0f, 0.0f, 0.0f};
+    r.Emplace<CharacterController>(walker, CharacterController{.radius = 0.3f, .height = 1.8f});
+    r.Emplace<NavAgent>(walker);
+    const Entity speaker = scene.CreateEntity("Speaker");
+    r.Emplace<AudioSource>(speaker, AudioSource{.sound = PathToUtf8(dir / "hum.wav"), .loop = true, .spatial = false});
+    const Entity foxRoot = InstantiateModel(scene, fox, *foxModel);
+    scene.EditTransform(foxRoot).scale = glm::vec3(0.01f);
+    r.Emplace<AnimationController>(
+        foxRoot, AnimationController{.graph = PathToUtf8(TemplateDirectory() / "Physics" / "Content" / "Animations" / "Fox.uanim")});
+    const Entity sparks = scene.CreateEntity("Sparks");
+    r.Emplace<ParticleSystem>(
+        sparks, ParticleSystem{.effect = PathToUtf8(TemplateDirectory() / "Physics" / "Content" / "Effects" / "SparkFountain.uparticle")});
+    ScriptGraph         waiter;
+    const std::uint32_t begin = waiter.AddNode("Event.BeginPlay", {0.0f, 0.0f});
+    const std::uint32_t delay = waiter.AddNode("Flow.Delay", {200.0f, 0.0f});
+    CHECK(waiter.Connect(begin, "Out", delay, "In").empty());
+    waiter.FindNode(delay)->defaults["Duration"] = 100.0f;
+    r.Emplace<ScriptComponent>(scene.CreateEntity("Waiter"), ScriptComponent{"waiter.ugraph"});
+    scene.UpdateTransforms();
     {
         GameSystems systems({.jobs = *F().jobs, .events = F().events, .assets = *F().assets, .audio = engine,
                              .sceneRenderer = &sceneRenderer});
         CHECK(sceneRenderer.particles == &systems.Particles());
-        const Entity e = scene.CreateEntity("Thing");
-        (void)e;
+        systems.Scripts().Provide("waiter.ugraph", waiter);
+        systems.Physics().Sync(scene);
+        systems.Navigation().Build(scene);
         systems.Audio().Begin(scene);
         systems.Scripts().Begin(scene);
-        for (int i = 0; i < 3; ++i) {
-            systems.Scripts().Update(scene, 1.0f / 60.0f);
-            systems.Animation().Update(scene, 1.0f / 60.0f);
-            systems.Particles().Update(scene, 1.0f / 60.0f);
-            systems.Navigation().Update(scene, 1.0f / 60.0f);
+        const auto busy = [&] {
+            return systems.Audio().Stats().playing == 1 && systems.Animation().Stats().instances == 1 &&
+                   systems.Particles().Stats().instances == 1 && systems.Navigation().Stats().agents == 1 &&
+                   systems.Scripts().Stats().waiting == 1 && engine.Stats().voices == 1;
+        };
+        bool moving = false;
+        CHECK(F().Pump([&] {
+            constexpr float dt = 1.0f / 60.0f;
+            systems.Scripts().Update(scene, dt);
+            systems.Animation().Update(scene, dt);
+            systems.Particles().Update(scene, dt);
+            systems.Navigation().Update(scene, dt);
             systems.Streamer().Update(scene, glm::vec3(0.0f));
-            systems.Physics().Step(scene, 1.0f / 60.0f);
-        }
-        systems.Scripts().End(scene);
-        systems.Audio().End(scene);
-    }
+            systems.Physics().Step(scene, dt);
+            systems.Audio().Update(scene, dt);
+            engine.Update();
+            if (!moving && systems.Navigation().Stats().tiles > 0) {
+                systems.Navigation().MoveTo(walker, {5.0f, 0.0f, 0.0f});
+                moving = true;
+            }
+            return moving && busy();
+        }, 600));
+        CHECK(busy());
+    } // still playing: every system stops what it runs on its way out
     CHECK(sceneRenderer.particles == nullptr);
+    engine.Update();
+    CHECK(engine.Stats().voices == 0);
+    F().Pump([] { return false; }, 3); // releases take effect in the asset manager's update
+    CHECK(F().assets->Sounds().size() == soundsBefore && F().assets->Textures().size() <= texturesBefore + foxModel->textures.size());
     scene.Clear();
+    F().assets->Release(fox);
+    F().context->WaitIdle();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+// A system constructor that throws part-way: what was built is torn down in reverse order and
+// the scene renderer never points to particles that are gone.
+TEST_CASE(GameSystems_ConstructorFailureLeavesNothingDangling)
+{
+    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+    AudioEngine   engine(AudioEngineDesc{.device = false});
+    for (std::uint32_t failAfter = 1; failAfter <= 7; ++failAfter) {
+        bool threw = false;
+        try {
+            GameSystems systems({.jobs = *F().jobs, .events = F().events, .assets = *F().assets, .audio = engine,
+                                 .sceneRenderer = &sceneRenderer, .failAfterForTesting = failAfter});
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        CHECK(threw && sceneRenderer.particles == nullptr);
+    }
+    GameSystems systems({.jobs = *F().jobs, .events = F().events, .assets = *F().assets, .audio = engine,
+                         .sceneRenderer = &sceneRenderer});
+    CHECK(sceneRenderer.particles == &systems.Particles());
 }
 
 TEST_CASE(Asset_LifecycleStress)

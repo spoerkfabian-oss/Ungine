@@ -9,7 +9,7 @@
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Core/Application.h"
-#include "Engine/Core/GameSystems.h"
+#include "Engine/Game/GameSystems.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Core/Window.h"

@@ -295,10 +295,54 @@ void UploadQueue::ReleaseReservationLocked(Batch& batch, VkDeviceSize bytes)
         m_WritesDone.notify_all();
 }
 
-bool UploadQueue::IsDiscarded(UploadTicket ticket) const
+UploadTicket UploadQueue::CombineTicket(UploadTicket ticket, std::uint64_t value) noexcept
 {
-    std::scoped_lock lock{m_Mutex};
-    return std::ranges::find(m_DiscardedValues, ticket) != m_DiscardedValues.end();
+    assert(value > 0 && value <= kTicketValueMask);
+    if (ticket == 0)
+        return value;
+    const bool          saturated = (ticket >> kTicketValueBits) == kTicketMaxSpan;
+    const std::uint64_t first     = std::min(FirstValue(ticket), value);
+    const std::uint64_t last      = std::max(LastValue(ticket), value);
+    const std::uint64_t span      = saturated ? kTicketMaxSpan : std::min(last - first, kTicketMaxSpan);
+    return (span << kTicketValueBits) | last;
+}
+
+std::uint64_t UploadQueue::FirstValue(UploadTicket ticket) noexcept
+{
+    const std::uint64_t span = ticket >> kTicketValueBits;
+    const std::uint64_t last = LastValue(ticket);
+    return span == kTicketMaxSpan || span >= last ? std::min<std::uint64_t>(last, 1) : last - span;
+}
+
+bool UploadQueue::IsDiscardedLocked(std::uint64_t value) const
+{
+    return std::ranges::find(m_DiscardedValues, value) != m_DiscardedValues.end();
+}
+
+bool UploadQueue::IsFailed(UploadTicket ticket) const
+{
+    if (ticket == 0 || !m_AnyDiscarded.load(std::memory_order_acquire))
+        return false;
+    const std::uint64_t first = FirstValue(ticket), last = LastValue(ticket);
+    std::scoped_lock    lock{m_Mutex};
+    return std::ranges::any_of(m_DiscardedValues, [&](std::uint64_t v) { return v >= first && v <= last; });
+}
+
+bool UploadQueue::IsSettled(UploadTicket ticket) const
+{
+    const std::uint64_t acquired = m_AcquiredValue.load(std::memory_order_acquire);
+    std::uint64_t       last     = LastValue(ticket);
+    if (last <= acquired)
+        return true;
+    if (!m_AnyDiscarded.load(std::memory_order_acquire))
+        return false;
+    // Batches are acquired in value order: settled when the newest batch of the range that was
+    // not discarded has been acquired (or every batch of it was discarded).
+    const std::uint64_t first = FirstValue(ticket);
+    std::scoped_lock    lock{m_Mutex};
+    while (last >= first && last > acquired && IsDiscardedLocked(last))
+        --last;
+    return last < first || last <= acquired;
 }
 
 void UploadQueue::InjectFailuresForTesting(std::uint32_t stagingAllocations, std::uint32_t recordings)
@@ -319,7 +363,7 @@ Buffer UploadQueue::CreateBuffer(std::span<const std::byte> data, VkBufferUsageF
         const VkBufferCopy region{offset, 0, size};
         vkCmdCopyBuffer(cmd, src, dst, 1, &region);
     });
-    ticket = std::max(ticket, t);
+    ticket = CombineTicket(ticket, t);
     return buffer;
 }
 
@@ -331,7 +375,7 @@ void UploadQueue::WriteBuffer(VkBuffer dst, VkDeviceSize dstOffset, std::span<co
         const VkBufferCopy region{offset, dstOffset, size};
         vkCmdCopyBuffer(cmd, src, dst, 1, &region);
     });
-    ticket = std::max(ticket, t);
+    ticket = CombineTicket(ticket, t);
 }
 
 Image UploadQueue::CreateTexture2D(const TextureDesc& desc, UploadTicket& ticket)
@@ -376,7 +420,7 @@ Image UploadQueue::CreateTexture2D(const TextureDesc& desc, UploadTicket& ticket
         copy.imageExtent      = {desc.width, desc.height, 1};
         vkCmdCopyBufferToImage(cmd, src, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     });
-    ticket = std::max(ticket, t);
+    ticket = CombineTicket(ticket, t);
     return image;
 }
 
@@ -410,7 +454,7 @@ Image UploadQueue::CreateTexture(VkFormat format, std::uint32_t width, std::uint
             regions[i].bufferOffset = offset + mips[i].offset;
         vkCmdCopyBufferToImage(cmd, src, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
     });
-    ticket = std::max(ticket, t);
+    ticket = CombineTicket(ticket, t);
     return image;
 }
 

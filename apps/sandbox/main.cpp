@@ -4,12 +4,11 @@
 #include "Engine/Assets/Primitives.h"
 #include "Engine/Audio/AudioSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
-#include "Engine/Core/Platform.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Scene/Decals.h"
 #include "Engine/Core/Application.h"
-#include "Engine/Core/GameSystems.h"
+#include "Engine/Game/GameSystems.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Events/Events.h"
 #include "Engine/Physics/PhysicsWorld.h"
@@ -72,21 +71,14 @@ protected:
                                                                                        .audio         = GetAudio(),
                                                                                        .input         = &GetInput(),
                                                                                        .sceneRenderer = m_SceneRenderer.get()});
-        m_Physics    = &m_Systems->Physics();
-        m_Audio      = &m_Systems->Audio();
-        m_Scripts    = &m_Systems->Scripts(); // visual scripts run in the game view; the editor runs them only while playing
-        m_Streamer   = &m_Systems->Streamer(); // editor previews
-        m_Particles  = &m_Systems->Particles();
-        m_Navigation = &m_Systems->Navigation();
-        m_Animation  = &m_Systems->Animation();
         m_CollisionSub = GetEvents().Subscribe<Engine::CollisionEvent>([this](const Engine::CollisionEvent& e) {
             m_Collisions += e.begin ? 1u : 0u;
             if (e.begin && !e.trigger)
                 PlayImpact(e);
         });
         if (!m_StartWithEditor) {
-            m_Audio->Begin(m_Scene);
-            m_Scripts->Begin(m_Scene);
+            Audio().Begin(m_Scene);
+            Scripts().Begin(m_Scene);
         }
         SetEditorEnabled(m_StartWithEditor);
 
@@ -141,18 +133,18 @@ protected:
         }
         AnimateInstances(static_cast<float>(dt));
         if (!m_Editor) // Space etc. belong to the character in character mode
-            m_Scripts->Update(m_Scene, static_cast<float>(dt), !m_CharacterMode);
+            Scripts().Update(m_Scene, static_cast<float>(dt), !m_CharacterMode);
         m_Scene.UpdateTransforms(); // only the dirty subtrees
         m_ImpactsThisFrame = 0;
         if (m_Editor) {
             m_Editor->Update(static_cast<float>(dt)); // updates the audio too
         } else {
             const Engine::CameraData view = m_Camera.GetData(1.0f);
-            m_Audio->Update(m_Scene, static_cast<float>(dt), &view);
-            m_Animation->Update(m_Scene, static_cast<float>(dt));
-            m_Navigation->Update(m_Scene, static_cast<float>(dt));
+            Audio().Update(m_Scene, static_cast<float>(dt), &view);
+            Animation().Update(m_Scene, static_cast<float>(dt));
+            Navigation().Update(m_Scene, static_cast<float>(dt));
             Engine::UpdateDecals(m_Scene, static_cast<float>(dt));
-            m_Particles->Update(m_Scene, static_cast<float>(dt));
+            Particles().Update(m_Scene, static_cast<float>(dt));
         }
 
         if (m_LoadDone && m_ExitAfterFrames > 0 && ++m_FramesSinceLoad >= m_ExitAfterFrames)
@@ -164,7 +156,7 @@ protected:
             const auto& stats  = m_SceneRenderer->Stats();
             const auto& post   = m_SceneRenderer->post;
             const char* status = m_LoadFailed ? " | load failed" : (m_LoadDone ? "" : " | loading...");
-            const auto& phys = m_Physics->Stats();
+            const auto& phys = Physics().Stats();
             GetWindow().SetTitle(std::format(
                 "Sandbox | {} FPS | {:.2f} ms | {} | {} draws ({} culled, {} shadow) | {} tris | {}/{} lights | "
                 "phys {} ({} active) {:.2f} ms, {} hits | "
@@ -191,7 +183,7 @@ protected:
         if (m_Editor)
             m_Editor->FixedUpdate(static_cast<float>(dt));
         else
-            m_Physics->Step(m_Scene, static_cast<float>(dt));
+            Physics().Step(m_Scene, static_cast<float>(dt));
     }
 
     void OnRender(const Engine::FrameContext& frame, double alpha) override
@@ -200,7 +192,7 @@ protected:
             m_Editor->Render(frame, static_cast<float>(alpha));
             return;
         }
-        m_Physics->Interpolate(m_Scene, static_cast<float>(alpha)); // smooth motion between fixed steps
+        Physics().Interpolate(m_Scene, static_cast<float>(alpha)); // smooth motion between fixed steps
         if (m_CharacterMode && m_Scene.GetRegistry().Valid(m_Player))
             FollowPlayer();
         const float aspect = static_cast<float>(frame.extent.width) / static_cast<float>(frame.extent.height);
@@ -210,10 +202,8 @@ protected:
     void OnShutdown() override
     {
         m_Editor.reset(); // unloads streamed levels
-        m_Scripts->End(m_Scene); // releases spawned models
-        m_Audio->End(m_Scene);
-        m_Physics = nullptr, m_Audio = nullptr, m_Scripts = nullptr, m_Streamer = nullptr;
-        m_Particles = nullptr, m_Navigation = nullptr, m_Animation = nullptr;
+        Scripts().End(m_Scene); // releases spawned models
+        Audio().End(m_Scene);
         m_Systems.reset(); // reverse construction order
         if (m_InstanceModel)
             GetAssets().Release(m_InstanceModel);
@@ -231,6 +221,16 @@ protected:
     }
 
 private:
+    // The game systems, owned by m_Systems (valid from OnInit until OnShutdown resets it). Accessors
+    // instead of pointers into it, so nothing here can outlive it.
+    [[nodiscard]] Engine::PhysicsWorld&    Physics() { return m_Systems->Physics(); }
+    [[nodiscard]] Engine::AudioSystem&     Audio() { return m_Systems->Audio(); }
+    [[nodiscard]] Engine::ScriptSystem&    Scripts() { return m_Systems->Scripts(); }
+    [[nodiscard]] Engine::LevelStreamer&   Streamer() { return m_Systems->Streamer(); }
+    [[nodiscard]] Engine::ParticleWorld&   Particles() { return m_Systems->Particles(); }
+    [[nodiscard]] Engine::NavigationWorld& Navigation() { return m_Systems->Navigation(); }
+    [[nodiscard]] Engine::AnimationSystem& Animation() { return m_Systems->Animation(); }
+
     // F1 toggles between the editor (dockable panels, scene in a viewport) and the plain game view.
     void SetEditorEnabled(bool enabled)
     {
@@ -239,8 +239,8 @@ private:
         if (enabled)
             SetCharacterMode(false);
         if (enabled) {
-            m_Scripts->End(m_Scene); // edit mode: scripts and audio sources run again when playing
-            m_Audio->End(m_Scene);
+            Scripts().End(m_Scene); // edit mode: scripts and audio sources run again when playing
+            Audio().End(m_Scene);
             m_Editor = std::make_unique<Engine::Editor>(Engine::EditorContext{
                 .window        = GetWindow(),
                 .renderer      = GetRenderer(),
@@ -249,17 +249,17 @@ private:
                 .sceneRenderer = *m_SceneRenderer,
                 .camera        = m_Camera,
                 .modelRefs     = m_EditorModels,
-                .physics       = m_Physics,
-                .scripts       = m_Scripts,
-                .audio         = m_Audio,
-                .streaming     = m_Streamer,
-                .particles     = m_Particles,
-                .navigation    = m_Navigation,
-                .animation     = m_Animation});
+                .physics       = &Physics(),
+                .scripts       = &Scripts(),
+                .audio         = &Audio(),
+                .streaming     = &Streamer(),
+                .particles     = &Particles(),
+                .navigation    = &Navigation(),
+                .animation     = &Animation()});
         } else {
             m_Editor.reset(); // waits for the GPU once
-            m_Audio->Begin(m_Scene);
-            m_Scripts->Begin(m_Scene);
+            Audio().Begin(m_Scene);
+            Scripts().Begin(m_Scene);
         }
     }
 
@@ -271,7 +271,7 @@ private:
             return;
         ++m_ImpactsThisFrame;
         std::uniform_real_distribution<float> pitch(0.8f, 1.25f);
-        (void)m_Audio->PlayAt("assets/sounds/impact.wav", glm::vec3(r.Get<Engine::WorldTransform>(e.a).matrix[3]), 0.6f,
+        (void)Audio().PlayAt("assets/sounds/impact.wav", glm::vec3(r.Get<Engine::WorldTransform>(e.a).matrix[3]), 0.6f,
                               pitch(m_Random));
     }
 
@@ -438,10 +438,10 @@ private:
             const glm::vec4         mid  = inv * glm::vec4(ndc, 0.5f, 1.0f);
             const glm::vec3         from = glm::vec3(near) / near.w;
             const glm::vec3         dir  = glm::normalize(glm::vec3(mid) / mid.w - from);
-            if (const auto hit = m_Physics->Raycast(from, dir, 1000.0f, m_Player)) {
+            if (const auto hit = Physics().Raycast(from, dir, 1000.0f, m_Player)) {
                 const Engine::RigidBody* body = m_Scene.GetRegistry().TryGet<Engine::RigidBody>(hit->entity);
                 if (body && body->type == Engine::BodyType::Dynamic)
-                    m_Physics->AddImpulseAt(hit->entity, (dir + glm::vec3(0.0f, 0.3f, 0.0f)) * (body->mass * 6.0f), hit->point);
+                    Physics().AddImpulseAt(hit->entity, (dir + glm::vec3(0.0f, 0.3f, 0.0f)) * (body->mass * 6.0f), hit->point);
             }
         }
     }
@@ -496,7 +496,7 @@ private:
         if (input.IsKeyDown(Engine::Key::A)) move -= right;
         if (glm::dot(move, move) > 0.0f)
             move = glm::normalize(move) * (input.IsKeyDown(Engine::Key::LeftShift) ? 6.0f : 3.0f);
-        m_Physics->SetCharacterInput(m_Player, move, input.WasKeyPressed(Engine::Key::Space));
+        Physics().SetCharacterInput(m_Player, move, input.WasKeyPressed(Engine::Key::Space));
         FollowPlayer();
     }
 
@@ -652,15 +652,8 @@ private:
     std::vector<Engine::Entity>            m_AnimatedInstances;
     Engine::Entity                         m_LightRoot      = Engine::NullEntity;
     std::unique_ptr<Engine::SceneRenderer> m_SceneRenderer;
-    std::unique_ptr<Engine::GameSystems>   m_Systems; // owns the systems below (one wiring, reverse teardown)
-    Engine::PhysicsWorld*                  m_Physics    = nullptr;
-    Engine::AudioSystem*                   m_Audio      = nullptr;
+    std::unique_ptr<Engine::GameSystems>   m_Systems; // OnInit .. OnShutdown; reached through the accessors
     std::uint32_t                          m_ImpactsThisFrame = 0;
-    Engine::ScriptSystem*                  m_Scripts    = nullptr;
-    Engine::LevelStreamer*                 m_Streamer   = nullptr;
-    Engine::ParticleWorld*                 m_Particles  = nullptr;
-    Engine::NavigationWorld*               m_Navigation = nullptr;
-    Engine::AnimationSystem*               m_Animation  = nullptr;
     std::filesystem::path                  m_StartScript; // --script
     Engine::Subscription                   m_CollisionSub;
     std::uint32_t                          m_Collisions = 0; // Begin events since the last title update

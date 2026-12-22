@@ -25,7 +25,10 @@ struct TextureDesc {
     const char*   debugName    = nullptr;
 };
 
-// Timeline value of the transfer batch an upload was recorded into. 0 = nothing to wait for.
+// The transfer batches the uploads behind a ticket were recorded into: the timeline value of the
+// last one (low 40 bits) and how far before it the first one is (high 24 bits; all ones: from the
+// first batch on). A ticket of a single batch is that batch's timeline value; 0 = nothing to wait
+// for. Opaque otherwise: combined only by the UploadQueue calls that take a ticket.
 using UploadTicket = std::uint64_t;
 
 // One mip level of a pre-built image (CreateTexture): byte range in the source data.
@@ -86,15 +89,28 @@ public:
     // transfer: the frame's wait on the upload timeline makes the data visible).
     void WriteBuffer(VkBuffer dst, VkDeviceSize dstOffset, std::span<const std::byte> data, UploadTicket& ticket);
 
-    // True once the graphics-side acquire has been recorded into a frame: usable in that
-    // frame's commands and every later graphics submission. Never true for the ticket of a batch
-    // that was discarded because recording into it failed (its copies never ran).
+    // True once the graphics-side acquire of every batch of the ticket has been recorded into a
+    // frame: usable in that frame's commands and every later graphics submission. Never true for a
+    // failed ticket.
     [[nodiscard]] bool IsReady(UploadTicket ticket) const
     {
-        if (ticket > m_AcquiredValue.load(std::memory_order_acquire))
+        if (LastValue(ticket) > m_AcquiredValue.load(std::memory_order_acquire))
             return false;
-        return !m_AnyDiscarded.load(std::memory_order_acquire) || !IsDiscarded(ticket);
+        return !m_AnyDiscarded.load(std::memory_order_acquire) || !IsFailed(ticket);
     }
+    // A batch in the ticket's range was discarded because a recording into it failed: some of its
+    // uploads never ran (conservative: a range that only spans a discarded batch fails too). Final:
+    // the resources never become ready; destroy them once IsSettled.
+    [[nodiscard]] bool IsFailed(UploadTicket ticket) const;
+    // The transfer queue no longer touches the ticket's resources: every batch of it was acquired
+    // or discarded. True whenever IsReady; the condition for destroying the resources of a failed
+    // ticket.
+    [[nodiscard]] bool IsSettled(UploadTicket ticket) const;
+
+    // `ticket` raised to also cover the batch with timeline value `value`.
+    [[nodiscard]] static UploadTicket CombineTicket(UploadTicket ticket, std::uint64_t value) noexcept;
+    [[nodiscard]] static std::uint64_t LastValue(UploadTicket ticket) noexcept { return ticket & kTicketValueMask; }
+    [[nodiscard]] static std::uint64_t FirstValue(UploadTicket ticket) noexcept;
 
     // Tests: the next `stagingAllocations` dedicated staging buffers / `recordings` copy
     // recordings fail with an exception (failure injection).
@@ -115,6 +131,10 @@ public:
     [[nodiscard]] bool UsesOwnershipTransfer() const { return m_OwnershipTransfer; }
 
 private:
+    static constexpr unsigned      kTicketValueBits = 40;
+    static constexpr std::uint64_t kTicketValueMask = (std::uint64_t{1} << kTicketValueBits) - 1;
+    static constexpr std::uint64_t kTicketMaxSpan   = (std::uint64_t{1} << (64 - kTicketValueBits)) - 1; // saturated
+
     struct PendingAcquire {
         VkBuffer      buffer    = VK_NULL_HANDLE; // either a buffer ...
         VkImage       image     = VK_NULL_HANDLE; // ... or an image (mip 0 uploaded); neither: no barriers
@@ -147,7 +167,7 @@ private:
     [[nodiscard]] std::optional<VkDeviceSize> RingAllocateLocked(VkDeviceSize size, Batch& batch);
     void SubmitBatches(bool all);
     void SubmitBatch(std::unique_ptr<Batch> batch);
-    [[nodiscard]] bool IsDiscarded(UploadTicket ticket) const;
+    [[nodiscard]] bool IsDiscardedLocked(std::uint64_t value) const;
     void               ReleaseReservationLocked(Batch& batch, VkDeviceSize bytes);
     void RecycleBatch(std::unique_ptr<Batch> batch);
 
@@ -172,8 +192,8 @@ private:
 
     std::deque<std::unique_ptr<Batch>> m_InFlight; // main thread only, ascending values
     std::atomic<std::uint64_t>         m_AcquiredValue{0};
-    // Values of batches discarded because a recording into them failed (never submitted): their
-    // tickets never become ready although later values are acquired. Guarded by m_Mutex.
+    // Values of batches discarded because a recording into them failed (never submitted): tickets
+    // that include them fail although later values are acquired. Guarded by m_Mutex.
     std::vector<std::uint64_t> m_DiscardedValues;
     std::atomic<bool>          m_AnyDiscarded{false};
     std::atomic<std::uint32_t> m_InjectStagingFailures{0}, m_InjectRecordFailures{0};

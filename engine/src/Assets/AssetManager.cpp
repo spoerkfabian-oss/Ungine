@@ -410,7 +410,7 @@ void AssetManager::DestroyModel(std::unique_ptr<Model> model, UploadTicket ticke
         Release(t);
     model->textures.clear();
     // Never free what the transfer queue may still write, nor skip the acquire it is queued for.
-    if (m_Renderer.GetUploader().IsReady(ticket))
+    if (m_Renderer.GetUploader().IsSettled(ticket))
         ReleaseModel(m_Renderer, std::move(*model));
     else
         m_ModelGraveyard.emplace_back(std::move(model), ticket);
@@ -689,7 +689,7 @@ void AssetManager::DestroyTexture(std::unique_ptr<Texture> texture, UploadTicket
 {
     if (!texture)
         return;
-    if (m_Renderer.GetUploader().IsReady(ticket))
+    if (m_Renderer.GetUploader().IsSettled(ticket))
         ReleaseTexture(m_Renderer, std::move(*texture));
     else
         m_TextureGraveyard.emplace_back(std::move(texture), ticket);
@@ -1327,6 +1327,11 @@ void AssetManager::Update()
         TextureEntry* e = m_Textures.Find(h);
         if (!e || !e->pending)
             return true; // released in the meantime
+        if (uploader.IsFailed(e->pendingTicket)) { // its copies never ran: a failed load
+            DestroyTexture(std::move(e->pending), std::exchange(e->pendingTicket, 0));
+            FailTexture(h, *e, "upload failed");
+            return true;
+        }
         if (!uploader.IsReady(e->pendingTicket))
             return false;
         const bool reload = e->state == AssetState::Ready;
@@ -1352,6 +1357,11 @@ void AssetManager::Update()
         ModelEntry* e = m_Models.Find(h);
         if (!e || !e->pending)
             return true;
+        if (uploader.IsFailed(e->pendingTicket)) {
+            DestroyModel(std::move(e->pending), std::exchange(e->pendingTicket, 0));
+            FailModel(h, *e, "upload failed");
+            return true;
+        }
         if (!uploader.IsReady(e->pendingTicket) || !TexturesSettled(*e->pending))
             return false;
         const bool reload = e->state == AssetState::Ready;
@@ -1423,13 +1433,13 @@ void AssetManager::Update()
     }
 
     std::erase_if(m_ModelGraveyard, [&](auto& g) {
-        if (!uploader.IsReady(g.second))
+        if (!uploader.IsSettled(g.second))
             return false;
         ReleaseModel(m_Renderer, std::move(*g.first));
         return true;
     });
     std::erase_if(m_TextureGraveyard, [&](auto& g) {
-        if (!uploader.IsReady(g.second))
+        if (!uploader.IsSettled(g.second))
             return false;
         ReleaseTexture(m_Renderer, std::move(*g.first));
         return true;

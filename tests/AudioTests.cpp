@@ -736,6 +736,98 @@ TEST_CASE(Audio_StreamRingBuffer)
     fs::remove_all(dir, ec);
 }
 
+// A streamed sound shorter than the 0.25 s prefill loops: the loop state is known before the
+// prefill reaches the end, and looping switched on after the end continues at the start.
+TEST_CASE(Audio_ShortStreamLoops)
+{
+    const fs::path dir = AudioTempDir("audio_short_loop");
+    WriteWav(dir / "blip.wav", MakeTone(500.0f, 0.1f, 22050, 0.5f)); // 0.1 s < prefill
+    const auto mix = [&](SoundLoadMode mode) {
+        AudioEngine   audio(Offline());
+        const auto    sound = Share(LoadSoundFile(dir / "blip.wav", mode));
+        VoiceDesc     desc;
+        desc.loop           = true;
+        const VoiceId voice = audio.Play(sound, desc);
+        CHECK(voice != 0 && sound->Streamed() == (mode == SoundLoadMode::Stream));
+        std::vector<float> out = Mix(audio, 1.0);
+        CHECK(audio.IsPlaying(voice));
+        return out;
+    };
+    const std::vector<float> decoded  = mix(SoundLoadMode::Decode);
+    const std::vector<float> streamed = mix(SoundLoadMode::Stream);
+    CHECK(Rms(decoded, 0, 0.8, 1.0) > 0.1f && Rms(streamed, 0, 0.8, 1.0) > 0.1f && streamed == decoded);
+
+    // Stream level: the prefill ran into the end before looping was switched on.
+    const SoundData clip   = LoadSoundFile(dir / "blip.wav", SoundLoadMode::Decode);
+    auto            stream = SoundStream::Open(dir / "blip.wav", 0, 8192, 8192);
+    CHECK(stream && stream->Saturated());
+    stream->SetLooping(true);
+    CHECK(!stream->Saturated()); // the producer has to rewind
+    std::vector<float> played;
+    for (int i = 0; i < 8; ++i) {
+        stream->Fill();
+        std::vector<float> chunk(1000);
+        CHECK(stream->Read(chunk.data(), 1000) == 1000);
+        played.insert(played.end(), chunk.begin(), chunk.end());
+    }
+    bool same = true;
+    for (std::size_t i = 0; i < played.size(); ++i)
+        same = same && played[i] == clip.samples[i % clip.samples.size()];
+    CHECK(same && stream->Underruns() == 0 && !stream->Failed());
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// Deferred streams open on the producer: silent without starting until then, the end when the
+// file cannot be opened. The streaming thread sleeps while there is nothing to do and is woken by
+// the consumer when a buffer runs half empty.
+TEST_CASE(Audio_StreamerSleepsAndOpensOffThread)
+{
+    const fs::path dir = AudioTempDir("audio_streamer_idle");
+    WriteWav(dir / "tone.wav", MakeTone(440.0f, 2.0f, 22050, 0.5f));
+    const SoundData decoded = LoadSoundFile(dir / "tone.wav", SoundLoadMode::Decode);
+
+    auto deferred = SoundStream::OpenDeferred(dir / "tone.wav", 1000, 4096, 2048, 1, 22050, decoded.frames);
+    std::vector<float> out(100, 1.0f);
+    CHECK(deferred->Read(out.data(), 100) == 100 && out[0] == 0.0f && deferred->Underruns() == 0 && deferred->Cursor() == 1000);
+    CHECK(!deferred->Saturated() && deferred->Fill(16) == 2048); // opened, sought, prefilled
+    CHECK(deferred->Read(out.data(), 100) == 100 && out[0] == decoded.samples[1000] && out[99] == decoded.samples[1099]);
+    CHECK(deferred->Cursor() == 1100 && deferred->Length() == decoded.frames);
+    auto missing = SoundStream::OpenDeferred(dir / "missing.wav", 0, 4096, 2048, 1, 22050, 0);
+    CHECK(missing->Fill() == 0 && missing->Failed() && missing->Saturated() && missing->Read(out.data(), 100) == 0);
+    auto changed = SoundStream::OpenDeferred(dir / "tone.wav", 0, 4096, 2048, 2, 22050, 0); // other format
+    CHECK(changed->Fill() == 0 && changed->Failed());
+
+    SoundStreamer streamer;
+    auto          stream = SoundStream::OpenDeferred(dir / "tone.wav", 0, 8192, 2048, 1, 22050, decoded.frames);
+    streamer.Add(stream);
+    CHECK(streamer.WaitSaturated());
+    // Full buffer: the thread sleeps (the old poll made a pass every 5 ms).
+    std::uint64_t passes = streamer.Passes();
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(streamer.Passes() - passes <= 1);
+    // Reading past half of the buffer wakes it: refilled without WaitSaturated.
+    std::vector<float> chunk(6000);
+    CHECK(stream->Read(chunk.data(), 6000) == 6000);
+    bool refilled = false;
+    for (int i = 0; i < 200 && !refilled; ++i) {
+        refilled = stream->Saturated();
+        if (!refilled)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(refilled);
+    std::vector<float> next(100);
+    CHECK(stream->Read(next.data(), 100) == 100 && next[0] == decoded.samples[6000] && stream->Underruns() == 0);
+    // No streams: no passes either.
+    streamer.Remove(stream.get());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    passes = streamer.Passes();
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    CHECK(streamer.Empty() && streamer.Passes() - passes <= 1);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 // Through the engine: a streamed voice mixes exactly the samples of the same sound decoded in
 // memory (also across loops and with a start offset).
 TEST_CASE(Audio_StreamedVoiceMatchesDecoded)

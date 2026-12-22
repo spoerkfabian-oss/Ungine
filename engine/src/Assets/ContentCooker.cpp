@@ -6,6 +6,7 @@
 #include "Engine/Animation/AnimGraph.h"
 #include "Engine/Particles/ParticleEffect.h"
 #include "Engine/Assets/GltfLoader.h"
+#include "Engine/Core/BinaryReader.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
@@ -91,6 +92,7 @@ public:
     }
 };
 
+// The cooked-model reader: BinaryReader's bounds checks, failures as exceptions.
 class Reader {
 public:
     explicit Reader(std::span<const std::byte> bytes) : m_In(bytes) {}
@@ -98,11 +100,9 @@ public:
     template <class T>
     T Pod()
     {
-        static_assert(std::is_trivially_copyable_v<T>);
-        Need(sizeof(T));
-        T value;
-        std::memcpy(&value, m_In.data() + m_At, sizeof(T));
-        m_At += sizeof(T);
+        T value{};
+        if (!m_In.Read(value))
+            throw std::runtime_error("cooked model: truncated");
         return value;
     }
     std::uint8_t  U8() { return Pod<std::uint8_t>(); }
@@ -113,26 +113,24 @@ public:
     bool          Bool() { return U8() != 0; }
     std::size_t   Count(std::size_t elementSize)
     {
-        const std::uint64_t n = U64();
-        if (elementSize > 0 && n > (m_In.size() - m_At) / elementSize)
-            throw std::runtime_error("cooked model: bad element count");
-        return static_cast<std::size_t>(n);
+        std::size_t n = 0;
+        if (!m_In.Count(elementSize, n))
+            Fail();
+        return n;
     }
     std::string String()
     {
-        const std::size_t n = Count(1);
-        std::string       s(reinterpret_cast<const char*>(m_In.data() + m_At), n);
-        m_At += n;
+        std::string s;
+        if (!m_In.String(s))
+            Fail();
         return s;
     }
     template <class T>
     std::vector<T> Array()
     {
-        const std::size_t n = Count(sizeof(T));
-        std::vector<T>    values(n);
-        if (n > 0) // memcpy from / to null is undefined even for 0 bytes
-            std::memcpy(values.data(), m_In.data() + m_At, n * sizeof(T));
-        m_At += n * sizeof(T);
+        std::vector<T> values;
+        if (!m_In.Array(values))
+            Fail();
         return values;
     }
     Engine::Transform Transform()
@@ -143,16 +141,16 @@ public:
         t.scale    = Pod<glm::vec3>();
         return t;
     }
-    [[nodiscard]] bool AtEnd() const { return m_At == m_In.size(); }
+    [[nodiscard]] bool AtEnd() const { return m_In.AtEnd(); }
 
 private:
-    void Need(std::size_t n) const
+    // A count prefix that is missing is truncation; one that is there claims too much.
+    [[noreturn]] void Fail() const
     {
-        if (n > m_In.size() - m_At)
-            throw std::runtime_error("cooked model: truncated");
+        throw std::runtime_error(m_In.Remaining() < sizeof(std::uint64_t) ? "cooked model: truncated"
+                                                                          : "cooked model: bad element count");
     }
-    std::span<const std::byte> m_In;
-    std::size_t                m_At = 0;
+    BinaryReader m_In;
 };
 
 // Layouts written as raw arrays must not contain padding (uninitialized bytes would make the

@@ -1,4 +1,5 @@
 #include "Engine/Audio/AudioEngine.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 
@@ -714,16 +715,18 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
 
     ma_data_source* source = nullptr;
     if (v.data->Streamed()) {
-        // Opened, sought and prefilled here (main thread); the streaming thread keeps it filled.
-        const double  rate  = v.data->sampleRate > 0 ? v.data->sampleRate : 48000.0;
-        const auto    start = desc.startSeconds > 0.0 ? static_cast<std::uint64_t>(desc.startSeconds * rate) : 0;
-        std::string   error;
-        v.stream.stream = SoundStream::Open(v.data->streamFile, start, static_cast<std::uint32_t>(kStreamBufferSeconds * rate),
-                                            static_cast<std::uint32_t>(kStreamPrefillSeconds * rate), &error);
-        if (!v.stream.stream) {
-            ENGINE_WARN("Audio: cannot stream '{}' ({})", Engine::PathToUtf8(v.data->streamFile), error);
+        // Opened, sought and prefilled by the streaming thread (no file access or decompression on
+        // the caller's thread); the voice starts once the prefill is there. The format is the one
+        // the sound was loaded with; a file that vanished since does not play.
+        if (v.data->channels == 0 || v.data->sampleRate == 0 || !Vfs::Exists(v.data->streamFile)) {
+            ENGINE_WARN("Audio: cannot stream '{}' (missing or unsupported)", Engine::PathToUtf8(v.data->streamFile));
             return 0;
         }
+        const double rate  = v.data->sampleRate;
+        const auto   start = desc.startSeconds > 0.0 ? static_cast<std::uint64_t>(desc.startSeconds * rate) : 0;
+        v.stream.stream    = SoundStream::OpenDeferred(v.data->streamFile, start, static_cast<std::uint32_t>(kStreamBufferSeconds * rate),
+                                                       static_cast<std::uint32_t>(kStreamPrefillSeconds * rate), v.data->channels,
+                                                       v.data->sampleRate, v.data->frames, desc.loop);
         ma_data_source_config base = ma_data_source_config_init();
         base.vtable                = &g_StreamSourceVTable;
         if (ma_data_source_init(&base, &v.stream.base) != MA_SUCCESS)

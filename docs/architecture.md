@@ -100,10 +100,15 @@ Generated/ignored: `build*/`, `.deps/` (FetchContent sources), `asset_cache/` (s
   EndFrame`. Frame time is clamped to 0.25 s.
 - While minimized (or started at 0×0) rendering waits, but uploads and asset loads continue
   (`Flush` + `AssetManager::Update`).
-- `GameSystems` (Core): physics, audio, visual scripts, level streaming, particles, navigation and
-  animation, created and wired to each other once for the editor, the player and the sandbox
-  (scripts reach every system, animation plays sounds and effects, the scene renderer draws the
-  particles); destroyed in reverse order after unwiring, physics last.
+- `GameSystems` (`Engine/Game/GameSystems.h`, `engine/src/Game/`: the layer above Core that may use
+  Renderer, Script, Physics, Navigation, Audio, Animation and Particles): physics, audio, visual
+  scripts, level streaming, particles, navigation and animation, created and wired to each other once
+  for the editor, the player and the sandbox (scripts reach every system, animation plays sounds and
+  effects, the scene renderer draws the particles); destroyed in reverse order after unwiring, physics
+  last (navigation stops its character agents in the physics on the way out). A constructor that
+  throws part-way tears down what it built the same way; the scene renderer gets the particles only
+  from a fully built object (`Desc::failAfterForTesting` injects the failure). The apps keep the
+  `GameSystems` object and reach the systems through accessors, never through pointers into it.
 
 ### Events
 
@@ -204,7 +209,8 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex 
 ### Deferred destruction and transient memory
 
 - `DeferRelease` / `DeferCall` (main thread only) free resources once the frame slot comes round
-  again after its fence wait. Upload resources may be released only after `IsReady(ticket)`.
+  again after its fence wait. Upload resources may be released only after `IsSettled(ticket)`
+  (`IsReady`, or failed with every other batch of the ticket done).
 - Transient allocator: 8 MB per frame, host-visible with BDA (`PushTransient<T>`).
 
 ### UploadQueue
@@ -214,7 +220,10 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex 
   64 MB, 16 B alignment, wraps; uploads larger than half the ring or a full ring get a dedicated
   staging buffer, counted in `Stats().dedicatedStaging`). The memcpy runs without the lock; copy
   recording is serialized into the open batch. A batch over `frameBudget` (32 MB) is closed.
-  `CreateTexture` uploads all mips (BCn, no blits). A ticket is the batch's timeline value.
+  `CreateTexture` uploads all mips (BCn, no blits). A ticket covers the range of batches its uploads
+  went into: the last batch's timeline value (low 40 bits) and the distance to the first (high 24
+  bits, saturating to "from the first batch"); a ticket of one batch is its timeline value. Calls
+  that take a ticket widen it (`CombineTicket`); it is never lowered.
 - **Main thread:** `Renderer::BeginFrame` calls `Submit()` (oldest batches up to the budget, at least
   one, to the transfer queue, signalling the timeline) and `RecordAcquires(cmd)` (acquire barriers for
   finished batches — queue family ownership transfer — plus mip blits on the graphics queue). The frame
@@ -222,11 +231,15 @@ Buffers are accessed through buffer device addresses (vertex pulling, no vertex 
 - The transfer side writes mip 0 only and ends a batch with release barriers when ownership changes;
   without a separate family it ends with a global memory barrier (avoids a sync-validation false
   positive). Batches start with a global barrier (memory reuse).
-- `IsReady(t)` = the acquire was recorded in a frame. `Flush()` blocks (startup/shutdown).
+- `IsReady(t)` = the acquire of every batch of the ticket was recorded in a frame. `Flush()` blocks
+  (startup/shutdown).
 - Failures: a failed staging allocation only gives its reservation back (the batch and the uploads
   already recorded into it stay valid). A failure while recording a copy poisons the batch: it is
-  never submitted (also not while it waits to be discarded behind a batch in flight) and its ticket
-  never reads as ready (`IsReady` checks the discarded values), although later batches complete.
+  never submitted (also not while it waits to be discarded behind a batch in flight). Every ticket
+  whose range contains a discarded batch is `IsFailed` (final, conservative for ranges that only span
+  it) and never `IsReady`, also when it was widened by later batches that completed; its resources
+  are destroyed once `IsSettled`. The AssetManager fails such a texture or model load ("upload
+  failed") instead of waiting for it forever.
   Tests inject failures with `InjectFailuresForTesting`.
   `ImmediateSubmit` blocks on the graphics queue.
 
