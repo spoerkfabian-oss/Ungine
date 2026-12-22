@@ -1,0 +1,1326 @@
+diff --git a/apps/editor/main.cpp b/apps/editor/main.cpp
+index ca2f458..4fa4bd3 100644
+--- a/apps/editor/main.cpp
++++ b/apps/editor/main.cpp
+@@ -9,7 +9,7 @@
+ #include "Engine/Navigation/NavigationWorld.h"
+ #include "Engine/Particles/ParticleWorld.h"
+ #include "Engine/Core/Application.h"
+-#include "Engine/Core/GameSystems.h"
++#include "Engine/Game/GameSystems.h"
+ #include "Engine/Core/Platform.h"
+ #include "Engine/Core/Project.h"
+ #include "Engine/Core/Window.h"
+diff --git a/apps/player/main.cpp b/apps/player/main.cpp
+index cf009bb..18e2452 100644
+--- a/apps/player/main.cpp
++++ b/apps/player/main.cpp
+@@ -11,7 +11,7 @@
+ #include "Engine/Scene/Decals.h"
+ #include "Engine/Core/Application.h"
+ #include "Engine/Core/FileSystem.h"
+-#include "Engine/Core/GameSystems.h"
++#include "Engine/Game/GameSystems.h"
+ #include "Engine/Core/GameOptions.h"
+ #include "Engine/Core/Platform.h"
+ #include "Engine/Assets/Packaging.h"
+@@ -81,18 +81,11 @@ protected:
+                                                                        .input         = &GetInput(),
+                                                                        .sceneRenderer = m_SceneRenderer.get(),
+                                                                        .settings      = &m_Project.settings});
+-        m_Physics    = &m_Systems->Physics();
+-        m_Audio      = &m_Systems->Audio();
+-        m_Scripts    = &m_Systems->Scripts();
+-        m_Streamer   = &m_Systems->Streamer();
+-        m_Particles  = &m_Systems->Particles();
+-        m_Navigation = &m_Systems->Navigation();
+-        m_Animation  = &m_Systems->Animation();
+-        m_Scripts->SetInputMap(m_Project.settings.input);
+-        m_Scripts->SetSaveDirectory(m_SaveDirectory);
+-        m_Scripts->SetSaveVersion(m_Project.settings.saveVersion);
++        Scripts().SetInputMap(m_Project.settings.input);
++        Scripts().SetSaveDirectory(m_SaveDirectory);
++        Scripts().SetSaveVersion(m_Project.settings.saveVersion);
+         // The player's own options (Settings.json): window, graphics caps, mixer, key bindings.
+-        m_Scripts->SetGameOptions(&m_Options);
++        Scripts().SetGameOptions(&m_Options);
+         m_Options.SetApply([this](const GameOptions& options) { ApplyOptions(options); });
+         ApplyOptions(m_Options);
+         m_Loader = std::make_unique<LevelLoader>(GetJobs(), &GetAssets());
+@@ -112,7 +105,7 @@ protected:
+     {
+         try {
+             m_Models = LoadSceneFile(scene, m_Scene, GetAssets(),
+-                                     {.renderer = m_SceneRenderer.get(), .camera = &m_FallbackCamera, .physics = &m_Physics->settings});
++                                     {.renderer = m_SceneRenderer.get(), .camera = &m_FallbackCamera, .physics = &Physics().settings});
+         } catch (const std::exception& e) {
+             ENGINE_ERROR("Cannot load the scene: {}", e.what());
+             return false;
+@@ -130,17 +123,17 @@ protected:
+         m_LevelBloom        = m_SceneRenderer->post.bloom;
+         ApplyGraphics();
+         m_Scene.UpdateTransforms();
+-        m_Physics->Sync(m_Scene);
++        Physics().Sync(m_Scene);
+         // The level's baked navmesh (Main.unav next to Main.scene.json); tiles of what changed since,
+         // or everything without a file, are built in the background.
+         if (const fs::path baked = NavMeshFileFor(scene); Vfs::Exists(baked)) {
+             std::string error;
+-            if (!m_Navigation->LoadBaked(baked, &error))
++            if (!Navigation().LoadBaked(baked, &error))
+                 ENGINE_WARN("Navigation: {} (rebuilding)", error);
+         }
+-        m_Audio->Begin(m_Scene);
+-        m_Scripts->SetCurrentLevel(m_Project.Relative(scene));
+-        m_Scripts->Begin(m_Scene);
++        Audio().Begin(m_Scene);
++        Scripts().SetCurrentLevel(m_Project.Relative(scene));
++        Scripts().Begin(m_Scene);
+         CreatePauseMenu();
+         ENGINE_INFO("Playing '{}' ({})", m_Project.settings.name, PathToUtf8(scene));
+     }
+@@ -158,7 +151,7 @@ protected:
+             return;
+         }
+         m_LoadingName = scene;
+-        m_Audio->SetPaused(true);
++        Audio().SetPaused(true);
+     }
+ 
+     [[nodiscard]] bool LoadingLevel() const { return m_Loader && m_Loader->State() != LevelState::Unloaded; }
+@@ -169,27 +162,27 @@ protected:
+         if (m_Loader->State() == LevelState::Failed) {
+             ENGINE_ERROR("Open Level '{}' failed: {}", m_LoadingName, m_Loader->Error());
+             m_Loader->Cancel();
+-            m_Audio->SetPaused(false);
++            Audio().SetPaused(false);
+             return;
+         }
+         if (m_Loader->State() != LevelState::Ready)
+             return;
+         const fs::path                     file   = m_Loader->File();
+         std::optional<LevelLoader::Result> result = m_Loader->Take();
+-        m_Scripts->End(m_Scene);
+-        m_Audio->End(m_Scene);
+-        m_Audio->SetPaused(false);
++        Scripts().End(m_Scene);
++        Audio().End(m_Scene);
++        Audio().SetPaused(false);
+         m_Scene.Clear();
+-        m_Streamer->Reset(); // the streamed levels went with the scene
+-        m_Physics->Reset();
+-        m_Particles->Reset();
+-        m_Navigation->Reset();
+-        m_Animation->Reset();
++        Streamer().Reset(); // the streamed levels went with the scene
++        Physics().Reset();
++        Particles().Reset();
++        Navigation().Reset();
++        Animation().Reset();
+         m_SceneRenderer->ResetHistory(); // camera cut
+         const std::vector<ModelHandle> previous = std::exchange(m_Models, {}); // released after the new level holds its models
+         try {
+             (void)InstantiatePreparedScene(*result->scene, m_Scene, &GetAssets(), result->models,
+-                                           {.renderer = m_SceneRenderer.get(), .camera = &m_FallbackCamera, .physics = &m_Physics->settings});
++                                           {.renderer = m_SceneRenderer.get(), .camera = &m_FallbackCamera, .physics = &Physics().settings});
+         } catch (const std::exception& e) {
+             ENGINE_ERROR("Open Level '{}' failed: {}", m_LoadingName, e.what());
+             m_Failed = true;
+@@ -256,7 +249,7 @@ protected:
+     void OnFixedUpdate(double dt) override
+     {
+         if (!m_Failed && !m_Paused && !LoadingLevel())
+-            m_Physics->Step(m_Scene, static_cast<float>(dt));
++            Physics().Step(m_Scene, static_cast<float>(dt));
+     }
+ 
+     void OnUpdate(double dt) override
+@@ -268,15 +261,15 @@ protected:
+             return;
+         }
+         // Mouse / camera nodes work in window coordinates of the whole window.
+-        m_Scripts->SetViewport({.origin = glm::vec2(0.0f), .size = GetWindow().WindowSize()});
++        Scripts().SetViewport({.origin = glm::vec2(0.0f), .size = GetWindow().WindowSize()});
+         if (m_OptionsMenu.Capturing()) // "press a key": Escape cancels the capture, not the pause
+             m_OptionsMenu.Update(m_Scene, m_Options, GetInput());
+         else if (GetInput().WasKeyPressed(Key::Escape))
+             SetPaused(!m_Paused);
+         if (!m_Paused)
+-            m_Scripts->Update(m_Scene, static_cast<float>(dt));
++            Scripts().Update(m_Scene, static_cast<float>(dt));
+         if (!m_Paused) {
+-            if (const auto request = m_Scripts->TakeLevelRequest()) {
++            if (const auto request = Scripts().TakeLevelRequest()) {
+                 if (request->quit)
+                     GetWindow().RequestClose();
+                 else
+@@ -289,29 +282,29 @@ protected:
+         m_Ui.SyncAssets(m_Scene, GetAssets());
+         for (const UiEvent& event : m_Ui.Events()) {
+             HandleMenuEvent(event);
+-            m_Scripts->DispatchUiEvent(m_Scene, event);
++            Scripts().DispatchUiEvent(m_Scene, event);
+         }
+         UpdateAnimations(m_Scene, GetAssets(), static_cast<float>(dt));
+         // Animation graphs after the scripts set their parameters (paused menu: frozen pose).
+-        m_Animation->SetPaused(m_Paused);
+-        m_Animation->Update(m_Scene, static_cast<float>(dt));
++        Animation().SetPaused(m_Paused);
++        Animation().Update(m_Scene, static_cast<float>(dt));
+         m_Scene.UpdateTransforms();
+         // Sub-levels follow the streaming sources (else the camera).
+         if (!m_Paused) {
+-            m_Streamer->Update(m_Scene, CurrentCamera(1.0f).position);
++            Streamer().Update(m_Scene, CurrentCamera(1.0f).position);
+             m_Scene.UpdateTransforms();
+         }
+         // Heard from an Audio Listener, else the primary camera, else the saved camera.
+         const CameraData view = m_FallbackCamera.GetData(1.0f);
+-        m_Audio->Update(m_Scene, static_cast<float>(dt), &view);
++        Audio().Update(m_Scene, static_cast<float>(dt), &view);
+         // Agents after the scripts gave their orders (characters: input for the next physics steps).
+         if (!m_Paused) {
+-            m_Navigation->Update(m_Scene, static_cast<float>(dt));
++            Navigation().Update(m_Scene, static_cast<float>(dt));
+             UpdateDecals(m_Scene, static_cast<float>(dt)); // lifetimes
+         }
+         // Particles after physics / scripts / animation moved things (paused menu: frozen).
+-        m_Particles->SetPaused(m_Paused);
+-        m_Particles->Update(m_Scene, static_cast<float>(dt));
++        Particles().SetPaused(m_Paused);
++        Particles().Update(m_Scene, static_cast<float>(dt));
+         if (m_ExitAfterFrames > 0 && ++m_Frames >= m_ExitAfterFrames) // smoke tests
+             GetWindow().RequestClose();
+     }
+@@ -324,7 +317,7 @@ protected:
+             DrawLoadingScreen(frame);
+             return;
+         }
+-        m_Physics->Interpolate(m_Scene, static_cast<float>(alpha));
++        Physics().Interpolate(m_Scene, static_cast<float>(alpha));
+         const float aspect = static_cast<float>(frame.extent.width) / static_cast<float>(std::max(frame.extent.height, 1u));
+         m_SceneRenderer->Render(frame, m_Scene, CurrentCamera(aspect));
+         m_Ui.Draw(m_Scene, *m_Text);
+@@ -338,7 +331,7 @@ protected:
+         const float     dpi    = window.x > 0.0f ? static_cast<float>(frame.extent.width) / window.x : 1.0f;
+         const float     scale  = 2.0f * dpi;
+         float           y      = 8.0f * dpi;
+-        const auto      prints = m_Scripts->Messages();
++        const auto      prints = Scripts().Messages();
+         for (auto it = prints.rbegin(); it != prints.rend() && y < static_cast<float>(frame.extent.height); ++it) {
+             m_Text->Add(it->text, {8.0f * dpi, y}, it->error ? glm::vec4(1.0f, 0.45f, 0.4f, 1.0f) : glm::vec4(0.35f, 0.8f, 1.0f, 1.0f),
+                         scale);
+@@ -349,24 +342,22 @@ protected:
+ 
+     void OnShutdown() override
+     {
+-        m_Scripts->End(m_Scene);
+-        m_Audio->End(m_Scene);
+-        const AudioSystemStats& audio = m_Audio->Stats();
++        Scripts().End(m_Scene);
++        Audio().End(m_Scene);
++        const AudioSystemStats& audio = Audio().Stats();
+         ENGINE_INFO("Audio: {} source(s), {} playing, {} voice(s) on '{}'", audio.sources, audio.playing,
+-                    m_Audio->Engine().Stats().voices,
++                    Audio().Engine().Stats().voices,
+                     GetAudio().HasDevice() ? GetAudio().DeviceName() : std::string("no device"));
+-        const ParticleWorldStats& particles = m_Particles->Stats();
++        const ParticleWorldStats& particles = Particles().Stats();
+         ENGINE_INFO("Particles: {} effect(s), {} particle(s)", particles.instances, particles.particles);
+-        const AnimationStats& anim = m_Animation->Stats();
++        const AnimationStats& anim = Animation().Stats();
+         ENGINE_INFO("Animation: {} graph instance(s), {} graph file(s)", anim.instances, anim.graphs);
+-        const NavStats& nav = m_Navigation->Stats();
++        const NavStats& nav = Navigation().Stats();
+         ENGINE_INFO("Navigation: {} tile(s), {} polygon(s), {} agent(s)", nav.tiles, nav.polygons, nav.agents);
+         m_Scene.Clear();
+-        m_Streamer->Reset();
++        Streamer().Reset();
+         m_Loader->Cancel();
+         // Reverse construction order (animation before the audio and particles it uses).
+-        m_Physics = nullptr, m_Audio = nullptr, m_Scripts = nullptr, m_Streamer = nullptr;
+-        m_Particles = nullptr, m_Navigation = nullptr, m_Animation = nullptr;
+         m_Systems.reset();
+         for (ModelHandle h : m_Models)
+             GetAssets().Release(h);
+@@ -376,6 +367,16 @@ protected:
+     }
+ 
+ private:
++    // The game systems, owned by m_Systems (valid from OnInit until OnShutdown resets it). Accessors
++    // instead of pointers into it, so nothing here can outlive it.
++    [[nodiscard]] PhysicsWorld&    Physics() { return m_Systems->Physics(); }
++    [[nodiscard]] AudioSystem&     Audio() { return m_Systems->Audio(); }
++    [[nodiscard]] ScriptSystem&    Scripts() { return m_Systems->Scripts(); }
++    [[nodiscard]] LevelStreamer&   Streamer() { return m_Systems->Streamer(); }
++    [[nodiscard]] ParticleWorld&   Particles() { return m_Systems->Particles(); }
++    [[nodiscard]] NavigationWorld& Navigation() { return m_Systems->Navigation(); }
++    [[nodiscard]] AnimationSystem& Animation() { return m_Systems->Animation(); }
++
+     // Window, renderer, mixer and key bindings from the user's options.
+     void ApplyOptions(const GameOptions& options)
+     {
+@@ -392,10 +393,10 @@ private:
+         for (std::size_t i = 0; i < kAudioBusCount; ++i) {
+             const auto bus    = static_cast<AudioBus>(i);
+             const bool paused = m_Paused && std::ranges::find(kPausedBuses, bus) != kPausedBuses.end();
+-            m_Audio->Engine().SetBusVolume(bus, u.audio.volume[i]);
+-            m_Audio->Engine().SetBusMuted(bus, paused || u.audio.muted[i]);
++            Audio().Engine().SetBusVolume(bus, u.audio.volume[i]);
++            Audio().Engine().SetBusMuted(bus, paused || u.audio.muted[i]);
+         }
+-        m_Scripts->SetInputMap(options.Input());
++        Scripts().SetInputMap(options.Input());
+     }
+ 
+     // The level's shadow / AO / bloom settings, capped by the graphics options.
+@@ -471,7 +472,7 @@ private:
+         // The game's buses are muted while paused (the menu's UI bus stays); unpausing restores the
+         // options' mutes.
+         for (const AudioBus bus : kPausedBuses)
+-            m_Audio->Engine().SetBusMuted(bus, paused || m_Options.Values().audio.muted[static_cast<std::size_t>(bus)]);
++            Audio().Engine().SetBusMuted(bus, paused || m_Options.Values().audio.muted[static_cast<std::size_t>(bus)]);
+     }
+ 
+     void HandleMenuEvent(const UiEvent& event)
+@@ -518,14 +519,7 @@ private:
+     std::uint32_t                 m_AppliedWidth = 0, m_AppliedHeight = 0;
+     static constexpr std::array<AudioBus, 3> kPausedBuses{AudioBus::World, AudioBus::Music, AudioBus::Ambient};
+     bool                          m_Paused = false;
+-    std::unique_ptr<GameSystems>   m_Systems; // owns the systems below (one wiring, reverse teardown)
+-    PhysicsWorld*                  m_Physics    = nullptr;
+-    AudioSystem*                   m_Audio      = nullptr;
+-    ScriptSystem*                  m_Scripts    = nullptr;
+-    LevelStreamer*                 m_Streamer   = nullptr;
+-    ParticleWorld*                 m_Particles  = nullptr;
+-    NavigationWorld*               m_Navigation = nullptr;
+-    AnimationSystem*               m_Animation  = nullptr;
++    std::unique_ptr<GameSystems>   m_Systems; // OnInit .. OnShutdown; reached through the accessors
+     std::unique_ptr<LevelLoader>   m_Loader;
+     std::string                    m_LoadingName;
+     Scene                          m_LoadingScene; // the project's loading screen (UI)
+diff --git a/apps/sandbox/main.cpp b/apps/sandbox/main.cpp
+index 97e43b3..529328a 100644
+--- a/apps/sandbox/main.cpp
++++ b/apps/sandbox/main.cpp
+@@ -4,12 +4,11 @@
+ #include "Engine/Assets/Primitives.h"
+ #include "Engine/Audio/AudioSystem.h"
+ #include "Engine/Animation/AnimationSystem.h"
+-#include "Engine/Core/Platform.h"
+ #include "Engine/Navigation/NavigationWorld.h"
+ #include "Engine/Particles/ParticleWorld.h"
+ #include "Engine/Scene/Decals.h"
+ #include "Engine/Core/Application.h"
+-#include "Engine/Core/GameSystems.h"
++#include "Engine/Game/GameSystems.h"
+ #include "Engine/Core/Platform.h"
+ #include "Engine/Events/Events.h"
+ #include "Engine/Physics/PhysicsWorld.h"
+@@ -72,21 +71,14 @@ protected:
+                                                                                        .audio         = GetAudio(),
+                                                                                        .input         = &GetInput(),
+                                                                                        .sceneRenderer = m_SceneRenderer.get()});
+-        m_Physics    = &m_Systems->Physics();
+-        m_Audio      = &m_Systems->Audio();
+-        m_Scripts    = &m_Systems->Scripts(); // visual scripts run in the game view; the editor runs them only while playing
+-        m_Streamer   = &m_Systems->Streamer(); // editor previews
+-        m_Particles  = &m_Systems->Particles();
+-        m_Navigation = &m_Systems->Navigation();
+-        m_Animation  = &m_Systems->Animation();
+         m_CollisionSub = GetEvents().Subscribe<Engine::CollisionEvent>([this](const Engine::CollisionEvent& e) {
+             m_Collisions += e.begin ? 1u : 0u;
+             if (e.begin && !e.trigger)
+                 PlayImpact(e);
+         });
+         if (!m_StartWithEditor) {
+-            m_Audio->Begin(m_Scene);
+-            m_Scripts->Begin(m_Scene);
++            Audio().Begin(m_Scene);
++            Scripts().Begin(m_Scene);
+         }
+         SetEditorEnabled(m_StartWithEditor);
+ 
+@@ -141,18 +133,18 @@ protected:
+         }
+         AnimateInstances(static_cast<float>(dt));
+         if (!m_Editor) // Space etc. belong to the character in character mode
+-            m_Scripts->Update(m_Scene, static_cast<float>(dt), !m_CharacterMode);
++            Scripts().Update(m_Scene, static_cast<float>(dt), !m_CharacterMode);
+         m_Scene.UpdateTransforms(); // only the dirty subtrees
+         m_ImpactsThisFrame = 0;
+         if (m_Editor) {
+             m_Editor->Update(static_cast<float>(dt)); // updates the audio too
+         } else {
+             const Engine::CameraData view = m_Camera.GetData(1.0f);
+-            m_Audio->Update(m_Scene, static_cast<float>(dt), &view);
+-            m_Animation->Update(m_Scene, static_cast<float>(dt));
+-            m_Navigation->Update(m_Scene, static_cast<float>(dt));
++            Audio().Update(m_Scene, static_cast<float>(dt), &view);
++            Animation().Update(m_Scene, static_cast<float>(dt));
++            Navigation().Update(m_Scene, static_cast<float>(dt));
+             Engine::UpdateDecals(m_Scene, static_cast<float>(dt));
+-            m_Particles->Update(m_Scene, static_cast<float>(dt));
++            Particles().Update(m_Scene, static_cast<float>(dt));
+         }
+ 
+         if (m_LoadDone && m_ExitAfterFrames > 0 && ++m_FramesSinceLoad >= m_ExitAfterFrames)
+@@ -164,7 +156,7 @@ protected:
+             const auto& stats  = m_SceneRenderer->Stats();
+             const auto& post   = m_SceneRenderer->post;
+             const char* status = m_LoadFailed ? " | load failed" : (m_LoadDone ? "" : " | loading...");
+-            const auto& phys = m_Physics->Stats();
++            const auto& phys = Physics().Stats();
+             GetWindow().SetTitle(std::format(
+                 "Sandbox | {} FPS | {:.2f} ms | {} | {} draws ({} culled, {} shadow) | {} tris | {}/{} lights | "
+                 "phys {} ({} active) {:.2f} ms, {} hits | "
+@@ -191,7 +183,7 @@ protected:
+         if (m_Editor)
+             m_Editor->FixedUpdate(static_cast<float>(dt));
+         else
+-            m_Physics->Step(m_Scene, static_cast<float>(dt));
++            Physics().Step(m_Scene, static_cast<float>(dt));
+     }
+ 
+     void OnRender(const Engine::FrameContext& frame, double alpha) override
+@@ -200,7 +192,7 @@ protected:
+             m_Editor->Render(frame, static_cast<float>(alpha));
+             return;
+         }
+-        m_Physics->Interpolate(m_Scene, static_cast<float>(alpha)); // smooth motion between fixed steps
++        Physics().Interpolate(m_Scene, static_cast<float>(alpha)); // smooth motion between fixed steps
+         if (m_CharacterMode && m_Scene.GetRegistry().Valid(m_Player))
+             FollowPlayer();
+         const float aspect = static_cast<float>(frame.extent.width) / static_cast<float>(frame.extent.height);
+@@ -210,10 +202,8 @@ protected:
+     void OnShutdown() override
+     {
+         m_Editor.reset(); // unloads streamed levels
+-        m_Scripts->End(m_Scene); // releases spawned models
+-        m_Audio->End(m_Scene);
+-        m_Physics = nullptr, m_Audio = nullptr, m_Scripts = nullptr, m_Streamer = nullptr;
+-        m_Particles = nullptr, m_Navigation = nullptr, m_Animation = nullptr;
++        Scripts().End(m_Scene); // releases spawned models
++        Audio().End(m_Scene);
+         m_Systems.reset(); // reverse construction order
+         if (m_InstanceModel)
+             GetAssets().Release(m_InstanceModel);
+@@ -231,6 +221,16 @@ protected:
+     }
+ 
+ private:
++    // The game systems, owned by m_Systems (valid from OnInit until OnShutdown resets it). Accessors
++    // instead of pointers into it, so nothing here can outlive it.
++    [[nodiscard]] Engine::PhysicsWorld&    Physics() { return m_Systems->Physics(); }
++    [[nodiscard]] Engine::AudioSystem&     Audio() { return m_Systems->Audio(); }
++    [[nodiscard]] Engine::ScriptSystem&    Scripts() { return m_Systems->Scripts(); }
++    [[nodiscard]] Engine::LevelStreamer&   Streamer() { return m_Systems->Streamer(); }
++    [[nodiscard]] Engine::ParticleWorld&   Particles() { return m_Systems->Particles(); }
++    [[nodiscard]] Engine::NavigationWorld& Navigation() { return m_Systems->Navigation(); }
++    [[nodiscard]] Engine::AnimationSystem& Animation() { return m_Systems->Animation(); }
++
+     // F1 toggles between the editor (dockable panels, scene in a viewport) and the plain game view.
+     void SetEditorEnabled(bool enabled)
+     {
+@@ -239,8 +239,8 @@ private:
+         if (enabled)
+             SetCharacterMode(false);
+         if (enabled) {
+-            m_Scripts->End(m_Scene); // edit mode: scripts and audio sources run again when playing
+-            m_Audio->End(m_Scene);
++            Scripts().End(m_Scene); // edit mode: scripts and audio sources run again when playing
++            Audio().End(m_Scene);
+             m_Editor = std::make_unique<Engine::Editor>(Engine::EditorContext{
+                 .window        = GetWindow(),
+                 .renderer      = GetRenderer(),
+@@ -249,17 +249,17 @@ private:
+                 .sceneRenderer = *m_SceneRenderer,
+                 .camera        = m_Camera,
+                 .modelRefs     = m_EditorModels,
+-                .physics       = m_Physics,
+-                .scripts       = m_Scripts,
+-                .audio         = m_Audio,
+-                .streaming     = m_Streamer,
+-                .particles     = m_Particles,
+-                .navigation    = m_Navigation,
+-                .animation     = m_Animation});
++                .physics       = &Physics(),
++                .scripts       = &Scripts(),
++                .audio         = &Audio(),
++                .streaming     = &Streamer(),
++                .particles     = &Particles(),
++                .navigation    = &Navigation(),
++                .animation     = &Animation()});
+         } else {
+             m_Editor.reset(); // waits for the GPU once
+-            m_Audio->Begin(m_Scene);
+-            m_Scripts->Begin(m_Scene);
++            Audio().Begin(m_Scene);
++            Scripts().Begin(m_Scene);
+         }
+     }
+ 
+@@ -271,7 +271,7 @@ private:
+             return;
+         ++m_ImpactsThisFrame;
+         std::uniform_real_distribution<float> pitch(0.8f, 1.25f);
+-        (void)m_Audio->PlayAt("assets/sounds/impact.wav", glm::vec3(r.Get<Engine::WorldTransform>(e.a).matrix[3]), 0.6f,
++        (void)Audio().PlayAt("assets/sounds/impact.wav", glm::vec3(r.Get<Engine::WorldTransform>(e.a).matrix[3]), 0.6f,
+                               pitch(m_Random));
+     }
+ 
+@@ -438,10 +438,10 @@ private:
+             const glm::vec4         mid  = inv * glm::vec4(ndc, 0.5f, 1.0f);
+             const glm::vec3         from = glm::vec3(near) / near.w;
+             const glm::vec3         dir  = glm::normalize(glm::vec3(mid) / mid.w - from);
+-            if (const auto hit = m_Physics->Raycast(from, dir, 1000.0f, m_Player)) {
++            if (const auto hit = Physics().Raycast(from, dir, 1000.0f, m_Player)) {
+                 const Engine::RigidBody* body = m_Scene.GetRegistry().TryGet<Engine::RigidBody>(hit->entity);
+                 if (body && body->type == Engine::BodyType::Dynamic)
+-                    m_Physics->AddImpulseAt(hit->entity, (dir + glm::vec3(0.0f, 0.3f, 0.0f)) * (body->mass * 6.0f), hit->point);
++                    Physics().AddImpulseAt(hit->entity, (dir + glm::vec3(0.0f, 0.3f, 0.0f)) * (body->mass * 6.0f), hit->point);
+             }
+         }
+     }
+@@ -496,7 +496,7 @@ private:
+         if (input.IsKeyDown(Engine::Key::A)) move -= right;
+         if (glm::dot(move, move) > 0.0f)
+             move = glm::normalize(move) * (input.IsKeyDown(Engine::Key::LeftShift) ? 6.0f : 3.0f);
+-        m_Physics->SetCharacterInput(m_Player, move, input.WasKeyPressed(Engine::Key::Space));
++        Physics().SetCharacterInput(m_Player, move, input.WasKeyPressed(Engine::Key::Space));
+         FollowPlayer();
+     }
+ 
+@@ -652,15 +652,8 @@ private:
+     std::vector<Engine::Entity>            m_AnimatedInstances;
+     Engine::Entity                         m_LightRoot      = Engine::NullEntity;
+     std::unique_ptr<Engine::SceneRenderer> m_SceneRenderer;
+-    std::unique_ptr<Engine::GameSystems>   m_Systems; // owns the systems below (one wiring, reverse teardown)
+-    Engine::PhysicsWorld*                  m_Physics    = nullptr;
+-    Engine::AudioSystem*                   m_Audio      = nullptr;
++    std::unique_ptr<Engine::GameSystems>   m_Systems; // OnInit .. OnShutdown; reached through the accessors
+     std::uint32_t                          m_ImpactsThisFrame = 0;
+-    Engine::ScriptSystem*                  m_Scripts    = nullptr;
+-    Engine::LevelStreamer*                 m_Streamer   = nullptr;
+-    Engine::ParticleWorld*                 m_Particles  = nullptr;
+-    Engine::NavigationWorld*               m_Navigation = nullptr;
+-    Engine::AnimationSystem*               m_Animation  = nullptr;
+     std::filesystem::path                  m_StartScript; // --script
+     Engine::Subscription                   m_CollisionSub;
+     std::uint32_t                          m_Collisions = 0; // Begin events since the last title update
+diff --git a/engine/CMakeLists.txt b/engine/CMakeLists.txt
+index 693ead0..fcf1e99 100644
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -16,7 +16,6 @@ add_library(Engine STATIC
+     src/Core/Application.cpp
+     src/Core/FileReloadCache.cpp
+     src/Core/FileSystem.cpp
+-    src/Core/GameSystems.cpp
+     src/Core/GameOptions.cpp
+     src/Core/Input.cpp
+     src/Core/Platform.cpp
+@@ -24,6 +23,7 @@ add_library(Engine STATIC
+     src/Core/ThreadPool.cpp
+     src/Core/Window.cpp
+     src/Events/EventBus.cpp
++    src/Game/GameSystems.cpp
+     src/Renderer/Environment.cpp
+     src/Renderer/GeometryPool.cpp
+     src/Renderer/GpuCulling.cpp
+diff --git a/engine/include/Engine/Core/BinaryReader.h b/engine/include/Engine/Core/BinaryReader.h
+index d5bbb76..0611ebb 100644
+--- a/engine/include/Engine/Core/BinaryReader.h
++++ b/engine/include/Engine/Core/BinaryReader.h
+@@ -1,15 +1,19 @@
+ #pragma once
+ #include <cstddef>
++#include <cstdint>
+ #include <cstring>
++#include <limits>
+ #include <span>
++#include <string>
+ #include <type_traits>
++#include <vector>
+ 
+ namespace Engine {
+ 
+ // Bounds-safe reader over untrusted binary data (cooked models, navmesh bake files). Every read
+ // checks the size against the remaining bytes (`size > remaining`, never `position + size`, which
+-// can wrap) and fails without moving when the data is too short. Callers check element counts
+-// against Remaining() before they size containers.
++// can wrap) and fails without moving when the data is too short. Element counts (Count, String,
++// Array) are checked against the remaining bytes before anything is allocated.
+ class BinaryReader {
+ public:
+     explicit BinaryReader(std::span<const std::byte> data) noexcept : m_Data(data) {}
+@@ -35,7 +39,60 @@ public:
+         return true;
+     }
+ 
++    // A u64 element count. With `minElementBytes` > 0 it must fit the remaining bytes when every
++    // element takes at least that many (so a crafted count cannot size a container far beyond the
++    // data); 0 leaves it unchecked except for fitting std::size_t. Fails without moving.
++    [[nodiscard]] bool Count(std::size_t minElementBytes, std::size_t& out) noexcept
++    {
++        const std::size_t start = m_Pos;
++        std::uint64_t     n     = 0;
++        if (!Read(n))
++            return false;
++        bool fits = minElementBytes == 0 || n <= Remaining() / minElementBytes;
++        if constexpr (sizeof(std::size_t) < sizeof(std::uint64_t))
++            fits = fits && n <= std::numeric_limits<std::size_t>::max();
++        if (!fits) {
++            m_Pos = start;
++            return false;
++        }
++        out = static_cast<std::size_t>(n);
++        return true;
++    }
++
++    // A string with a u64 byte length in front. Fails without moving.
++    [[nodiscard]] bool String(std::string& out)
++    {
++        const std::size_t          start = m_Pos;
++        std::size_t                n     = 0;
++        std::span<const std::byte> bytes;
++        if (!Count(1, n) || !Bytes(n, bytes)) {
++            m_Pos = start;
++            return false;
++        }
++        out.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
++        return true;
++    }
++
++    // Trivially copyable elements with a u64 element count in front. Fails without moving.
++    template <class T>
++    [[nodiscard]] bool Array(std::vector<T>& out)
++    {
++        static_assert(std::is_trivially_copyable_v<T>);
++        const std::size_t          start = m_Pos;
++        std::size_t                n     = 0;
++        std::span<const std::byte> bytes;
++        if (!Count(sizeof(T), n) || !Bytes(n * sizeof(T), bytes)) {
++            m_Pos = start;
++            return false;
++        }
++        out.resize(n);
++        if (n > 0) // memcpy from / to null is undefined even for 0 bytes
++            std::memcpy(out.data(), bytes.data(), bytes.size());
++        return true;
++    }
++
+     [[nodiscard]] std::size_t Remaining() const noexcept { return m_Data.size() - m_Pos; }
++    [[nodiscard]] std::size_t Position() const noexcept { return m_Pos; }
+     [[nodiscard]] bool        AtEnd() const noexcept { return m_Pos == m_Data.size(); }
+ 
+ private:
+diff --git a/engine/include/Engine/Game/GameSystems.h b/engine/include/Engine/Game/GameSystems.h
+new file mode 100644
+index 0000000..84e324c
+--- /dev/null
++++ b/engine/include/Engine/Game/GameSystems.h
+@@ -0,0 +1,77 @@
++#pragma once
++#include <cstdint>
++#include <memory>
++
++namespace Engine {
++
++class AnimationSystem;
++class AssetManager;
++class AudioEngine;
++class AudioSystem;
++class EventBus;
++class Input;
++class LevelStreamer;
++class NavigationWorld;
++class ParticleWorld;
++class PhysicsWorld;
++class SceneRenderer;
++class ScriptSystem;
++class ThreadPool;
++struct ProjectSettings;
++
++// The gameplay systems a game, the editor or the sandbox runs a scene with: physics, audio, visual
++// scripts, level streaming, particles, navigation and animation, wired to each other once (scripts
++// reach every system, animation plays sounds and effects, streamed sub-levels end their scripts,
++// the scene renderer draws the particles). Destruction runs in reverse order and unwires first, so
++// no system outlives one it points to (animation before audio and particles, navigation before
++// physics (its character agents), scripts before audio, physics last). A constructor that throws
++// part-way tears down what it built the same way and leaves the scene renderer untouched.
++// Main thread; End the scripts / audio of a playing scene before destroying it.
++//
++// The accessors return references that stay valid for the lifetime of the GameSystems object;
++// owners keep the object (not pointers into it) and reach the systems through it.
++class GameSystems {
++public:
++    struct Desc {
++        ThreadPool&    jobs;
++        EventBus&      events;
++        AssetManager&  assets;
++        AudioEngine&   audio;
++        const Input*   input         = nullptr;
++        SceneRenderer* sceneRenderer = nullptr; // draws the particles (optional)
++        // Audio mix and navigation settings of the project (optional: defaults).
++        const ProjectSettings* settings = nullptr;
++        // Tests: the constructor throws after building this many systems (1..7; 0 = never).
++        std::uint32_t failAfterForTesting = 0;
++    };
++
++    explicit GameSystems(const Desc& desc);
++    ~GameSystems();
++
++    GameSystems(const GameSystems&)            = delete;
++    GameSystems& operator=(const GameSystems&) = delete;
++
++    [[nodiscard]] PhysicsWorld&    Physics() { return *m_Physics; }
++    [[nodiscard]] AudioSystem&     Audio() { return *m_Audio; }
++    [[nodiscard]] ScriptSystem&    Scripts() { return *m_Scripts; }
++    [[nodiscard]] LevelStreamer&   Streamer() { return *m_Streamer; }
++    [[nodiscard]] ParticleWorld&   Particles() { return *m_Particles; }
++    [[nodiscard]] NavigationWorld& Navigation() { return *m_Navigation; }
++    [[nodiscard]] AnimationSystem& Animation() { return *m_Animation; }
++
++private:
++    void Build(const Desc& desc);
++    void Teardown() noexcept; // reverse order; also for a partially built object
++
++    SceneRenderer*                   m_SceneRenderer = nullptr;
++    // Construction order; destroyed in reverse (see ~GameSystems).
++    std::unique_ptr<PhysicsWorld>    m_Physics;
++    std::unique_ptr<AudioSystem>     m_Audio;
++    std::unique_ptr<ScriptSystem>    m_Scripts;
++    std::unique_ptr<LevelStreamer>   m_Streamer;
++    std::unique_ptr<ParticleWorld>   m_Particles;
++    std::unique_ptr<NavigationWorld> m_Navigation;
++    std::unique_ptr<AnimationSystem> m_Animation;
++};
++
++} // namespace Engine
+diff --git a/engine/include/Engine/Renderer/Vulkan/Upload.h b/engine/include/Engine/Renderer/Vulkan/Upload.h
+index a26750e..599b9ec 100644
+--- a/engine/include/Engine/Renderer/Vulkan/Upload.h
++++ b/engine/include/Engine/Renderer/Vulkan/Upload.h
+@@ -25,7 +25,10 @@ struct TextureDesc {
+     const char*   debugName    = nullptr;
+ };
+ 
+-// Timeline value of the transfer batch an upload was recorded into. 0 = nothing to wait for.
++// The transfer batches the uploads behind a ticket were recorded into: the timeline value of the
++// last one (low 40 bits) and how far before it the first one is (high 24 bits; all ones: from the
++// first batch on). A ticket of a single batch is that batch's timeline value; 0 = nothing to wait
++// for. Opaque otherwise: combined only by the UploadQueue calls that take a ticket.
+ using UploadTicket = std::uint64_t;
+ 
+ // One mip level of a pre-built image (CreateTexture): byte range in the source data.
+@@ -86,15 +89,28 @@ public:
+     // transfer: the frame's wait on the upload timeline makes the data visible).
+     void WriteBuffer(VkBuffer dst, VkDeviceSize dstOffset, std::span<const std::byte> data, UploadTicket& ticket);
+ 
+-    // True once the graphics-side acquire has been recorded into a frame: usable in that
+-    // frame's commands and every later graphics submission. Never true for the ticket of a batch
+-    // that was discarded because recording into it failed (its copies never ran).
++    // True once the graphics-side acquire of every batch of the ticket has been recorded into a
++    // frame: usable in that frame's commands and every later graphics submission. Never true for a
++    // failed ticket.
+     [[nodiscard]] bool IsReady(UploadTicket ticket) const
+     {
+-        if (ticket > m_AcquiredValue.load(std::memory_order_acquire))
++        if (LastValue(ticket) > m_AcquiredValue.load(std::memory_order_acquire))
+             return false;
+-        return !m_AnyDiscarded.load(std::memory_order_acquire) || !IsDiscarded(ticket);
++        return !m_AnyDiscarded.load(std::memory_order_acquire) || !IsFailed(ticket);
+     }
++    // A batch in the ticket's range was discarded because a recording into it failed: some of its
++    // uploads never ran (conservative: a range that only spans a discarded batch fails too). Final:
++    // the resources never become ready; destroy them once IsSettled.
++    [[nodiscard]] bool IsFailed(UploadTicket ticket) const;
++    // The transfer queue no longer touches the ticket's resources: every batch of it was acquired
++    // or discarded. True whenever IsReady; the condition for destroying the resources of a failed
++    // ticket.
++    [[nodiscard]] bool IsSettled(UploadTicket ticket) const;
++
++    // `ticket` raised to also cover the batch with timeline value `value`.
++    [[nodiscard]] static UploadTicket CombineTicket(UploadTicket ticket, std::uint64_t value) noexcept;
++    [[nodiscard]] static std::uint64_t LastValue(UploadTicket ticket) noexcept { return ticket & kTicketValueMask; }
++    [[nodiscard]] static std::uint64_t FirstValue(UploadTicket ticket) noexcept;
+ 
+     // Tests: the next `stagingAllocations` dedicated staging buffers / `recordings` copy
+     // recordings fail with an exception (failure injection).
+@@ -115,6 +131,10 @@ public:
+     [[nodiscard]] bool UsesOwnershipTransfer() const { return m_OwnershipTransfer; }
+ 
+ private:
++    static constexpr unsigned      kTicketValueBits = 40;
++    static constexpr std::uint64_t kTicketValueMask = (std::uint64_t{1} << kTicketValueBits) - 1;
++    static constexpr std::uint64_t kTicketMaxSpan   = (std::uint64_t{1} << (64 - kTicketValueBits)) - 1; // saturated
++
+     struct PendingAcquire {
+         VkBuffer      buffer    = VK_NULL_HANDLE; // either a buffer ...
+         VkImage       image     = VK_NULL_HANDLE; // ... or an image (mip 0 uploaded); neither: no barriers
+@@ -147,7 +167,7 @@ private:
+     [[nodiscard]] std::optional<VkDeviceSize> RingAllocateLocked(VkDeviceSize size, Batch& batch);
+     void SubmitBatches(bool all);
+     void SubmitBatch(std::unique_ptr<Batch> batch);
+-    [[nodiscard]] bool IsDiscarded(UploadTicket ticket) const;
++    [[nodiscard]] bool IsDiscardedLocked(std::uint64_t value) const;
+     void               ReleaseReservationLocked(Batch& batch, VkDeviceSize bytes);
+     void RecycleBatch(std::unique_ptr<Batch> batch);
+ 
+@@ -172,8 +192,8 @@ private:
+ 
+     std::deque<std::unique_ptr<Batch>> m_InFlight; // main thread only, ascending values
+     std::atomic<std::uint64_t>         m_AcquiredValue{0};
+-    // Values of batches discarded because a recording into them failed (never submitted): their
+-    // tickets never become ready although later values are acquired. Guarded by m_Mutex.
++    // Values of batches discarded because a recording into them failed (never submitted): tickets
++    // that include them fail although later values are acquired. Guarded by m_Mutex.
+     std::vector<std::uint64_t> m_DiscardedValues;
+     std::atomic<bool>          m_AnyDiscarded{false};
+     std::atomic<std::uint32_t> m_InjectStagingFailures{0}, m_InjectRecordFailures{0};
+diff --git a/engine/src/Assets/AssetManager.cpp b/engine/src/Assets/AssetManager.cpp
+index 3563205..494449a 100644
+--- a/engine/src/Assets/AssetManager.cpp
++++ b/engine/src/Assets/AssetManager.cpp
+@@ -410,7 +410,7 @@ void AssetManager::DestroyModel(std::unique_ptr<Model> model, UploadTicket ticke
+         Release(t);
+     model->textures.clear();
+     // Never free what the transfer queue may still write, nor skip the acquire it is queued for.
+-    if (m_Renderer.GetUploader().IsReady(ticket))
++    if (m_Renderer.GetUploader().IsSettled(ticket))
+         ReleaseModel(m_Renderer, std::move(*model));
+     else
+         m_ModelGraveyard.emplace_back(std::move(model), ticket);
+@@ -689,7 +689,7 @@ void AssetManager::DestroyTexture(std::unique_ptr<Texture> texture, UploadTicket
+ {
+     if (!texture)
+         return;
+-    if (m_Renderer.GetUploader().IsReady(ticket))
++    if (m_Renderer.GetUploader().IsSettled(ticket))
+         ReleaseTexture(m_Renderer, std::move(*texture));
+     else
+         m_TextureGraveyard.emplace_back(std::move(texture), ticket);
+@@ -1327,6 +1327,11 @@ void AssetManager::Update()
+         TextureEntry* e = m_Textures.Find(h);
+         if (!e || !e->pending)
+             return true; // released in the meantime
++        if (uploader.IsFailed(e->pendingTicket)) { // its copies never ran: a failed load
++            DestroyTexture(std::move(e->pending), std::exchange(e->pendingTicket, 0));
++            FailTexture(h, *e, "upload failed");
++            return true;
++        }
+         if (!uploader.IsReady(e->pendingTicket))
+             return false;
+         const bool reload = e->state == AssetState::Ready;
+@@ -1352,6 +1357,11 @@ void AssetManager::Update()
+         ModelEntry* e = m_Models.Find(h);
+         if (!e || !e->pending)
+             return true;
++        if (uploader.IsFailed(e->pendingTicket)) {
++            DestroyModel(std::move(e->pending), std::exchange(e->pendingTicket, 0));
++            FailModel(h, *e, "upload failed");
++            return true;
++        }
+         if (!uploader.IsReady(e->pendingTicket) || !TexturesSettled(*e->pending))
+             return false;
+         const bool reload = e->state == AssetState::Ready;
+@@ -1423,13 +1433,13 @@ void AssetManager::Update()
+     }
+ 
+     std::erase_if(m_ModelGraveyard, [&](auto& g) {
+-        if (!uploader.IsReady(g.second))
++        if (!uploader.IsSettled(g.second))
+             return false;
+         ReleaseModel(m_Renderer, std::move(*g.first));
+         return true;
+     });
+     std::erase_if(m_TextureGraveyard, [&](auto& g) {
+-        if (!uploader.IsReady(g.second))
++        if (!uploader.IsSettled(g.second))
+             return false;
+         ReleaseTexture(m_Renderer, std::move(*g.first));
+         return true;
+diff --git a/engine/src/Assets/ContentCooker.cpp b/engine/src/Assets/ContentCooker.cpp
+index 6f9bb8d..700e5b3 100644
+--- a/engine/src/Assets/ContentCooker.cpp
++++ b/engine/src/Assets/ContentCooker.cpp
+@@ -6,6 +6,7 @@
+ #include "Engine/Animation/AnimGraph.h"
+ #include "Engine/Particles/ParticleEffect.h"
+ #include "Engine/Assets/GltfLoader.h"
++#include "Engine/Core/BinaryReader.h"
+ #include "Engine/Core/FileSystem.h"
+ #include "Engine/Core/Log.h"
+ #include "Engine/Core/Platform.h"
+@@ -91,6 +92,7 @@ public:
+     }
+ };
+ 
++// The cooked-model reader: BinaryReader's bounds checks, failures as exceptions.
+ class Reader {
+ public:
+     explicit Reader(std::span<const std::byte> bytes) : m_In(bytes) {}
+@@ -98,11 +100,9 @@ public:
+     template <class T>
+     T Pod()
+     {
+-        static_assert(std::is_trivially_copyable_v<T>);
+-        Need(sizeof(T));
+         T value;
+-        std::memcpy(&value, m_In.data() + m_At, sizeof(T));
+-        m_At += sizeof(T);
++        if (!m_In.Read(value))
++            throw std::runtime_error("cooked model: truncated");
+         return value;
+     }
+     std::uint8_t  U8() { return Pod<std::uint8_t>(); }
+@@ -113,26 +113,24 @@ public:
+     bool          Bool() { return U8() != 0; }
+     std::size_t   Count(std::size_t elementSize)
+     {
+-        const std::uint64_t n = U64();
+-        if (elementSize > 0 && n > (m_In.size() - m_At) / elementSize)
+-            throw std::runtime_error("cooked model: bad element count");
+-        return static_cast<std::size_t>(n);
++        std::size_t n = 0;
++        if (!m_In.Count(elementSize, n))
++            Fail();
++        return n;
+     }
+     std::string String()
+     {
+-        const std::size_t n = Count(1);
+-        std::string       s(reinterpret_cast<const char*>(m_In.data() + m_At), n);
+-        m_At += n;
++        std::string s;
++        if (!m_In.String(s))
++            Fail();
+         return s;
+     }
+     template <class T>
+     std::vector<T> Array()
+     {
+-        const std::size_t n = Count(sizeof(T));
+-        std::vector<T>    values(n);
+-        if (n > 0) // memcpy from / to null is undefined even for 0 bytes
+-            std::memcpy(values.data(), m_In.data() + m_At, n * sizeof(T));
+-        m_At += n * sizeof(T);
++        std::vector<T> values;
++        if (!m_In.Array(values))
++            Fail();
+         return values;
+     }
+     Engine::Transform Transform()
+@@ -143,16 +141,16 @@ public:
+         t.scale    = Pod<glm::vec3>();
+         return t;
+     }
+-    [[nodiscard]] bool AtEnd() const { return m_At == m_In.size(); }
++    [[nodiscard]] bool AtEnd() const { return m_In.AtEnd(); }
+ 
+ private:
+-    void Need(std::size_t n) const
++    // A count prefix that is missing is truncation; one that is there claims too much.
++    [[noreturn]] void Fail() const
+     {
+-        if (n > m_In.size() - m_At)
+-            throw std::runtime_error("cooked model: truncated");
++        throw std::runtime_error(m_In.Remaining() < sizeof(std::uint64_t) ? "cooked model: truncated"
++                                                                          : "cooked model: bad element count");
+     }
+-    std::span<const std::byte> m_In;
+-    std::size_t                m_At = 0;
++    BinaryReader m_In;
+ };
+ 
+ // Layouts written as raw arrays must not contain padding (uninitialized bytes would make the
+diff --git a/engine/src/Game/GameSystems.cpp b/engine/src/Game/GameSystems.cpp
+new file mode 100644
+index 0000000..104856a
+--- /dev/null
++++ b/engine/src/Game/GameSystems.cpp
+@@ -0,0 +1,93 @@
++#include "Engine/Game/GameSystems.h"
++
++#include "Engine/Animation/AnimationSystem.h"
++#include "Engine/Audio/AudioSystem.h"
++#include "Engine/Core/Project.h"
++#include "Engine/Navigation/NavigationWorld.h"
++#include "Engine/Particles/ParticleWorld.h"
++#include "Engine/Physics/PhysicsWorld.h"
++#include "Engine/Renderer/SceneRenderer.h"
++#include "Engine/Scene/LevelStreaming.h"
++#include "Engine/Script/ScriptSystem.h"
++
++#include <stdexcept>
++
++namespace Engine {
++
++GameSystems::GameSystems(const Desc& desc)
++{
++    try {
++        Build(desc);
++    } catch (...) {
++        Teardown(); // the destructor does not run for a constructor that throws
++        throw;
++    }
++    // Only a fully built object hands its particles out: nothing can dangle if a system above throws.
++    m_SceneRenderer = desc.sceneRenderer;
++    if (m_SceneRenderer)
++        m_SceneRenderer->particles = m_Particles.get();
++}
++
++void GameSystems::Build(const Desc& desc)
++{
++    std::uint32_t built = 0;
++    const auto    step  = [&] {
++        if (++built == desc.failAfterForTesting)
++            throw std::runtime_error("GameSystems: injected construction failure");
++    };
++    m_Physics = std::make_unique<PhysicsWorld>(desc.jobs, desc.events, &desc.assets);
++    step();
++    m_Audio = std::make_unique<AudioSystem>(desc.audio, &desc.assets, m_Physics.get());
++    if (desc.settings)
++        m_Audio->Apply(desc.settings->audio);
++    step();
++    m_Scripts = std::make_unique<ScriptSystem>(desc.events, desc.input, m_Physics.get(), &desc.assets, m_Audio.get());
++    step();
++    m_Streamer = std::make_unique<LevelStreamer>(desc.jobs, &desc.assets, &desc.events);
++    ScriptSystem* scripts = m_Scripts.get();
++    m_Streamer->SetUnloadHook([scripts](Scene& scene, std::span<const Entity> roots) { scripts->EndPlayFor(scene, roots); });
++    m_Scripts->SetLevelStreamer(m_Streamer.get());
++    step();
++    m_Particles = std::make_unique<ParticleWorld>(&desc.jobs, &desc.assets, m_Physics.get());
++    m_Scripts->SetParticleWorld(m_Particles.get());
++    step();
++    m_Navigation = std::make_unique<NavigationWorld>(&desc.jobs, &desc.assets, m_Physics.get());
++    if (desc.settings)
++        m_Navigation->SetSettings(desc.settings->navigation);
++    m_Scripts->SetNavigationWorld(m_Navigation.get());
++    step();
++    m_Animation = std::make_unique<AnimationSystem>(&desc.assets, m_Physics.get(), &desc.events);
++    m_Animation->SetAudio(m_Audio.get());
++    m_Animation->SetParticles(m_Particles.get());
++    m_Scripts->SetAnimationSystem(m_Animation.get());
++    step();
++}
++
++GameSystems::~GameSystems() { Teardown(); }
++
++void GameSystems::Teardown() noexcept
++{
++    // Reverse construction order; every system is unwired before it goes. Members not built yet
++    // (a constructor that threw) are null.
++    if (m_Scripts)
++        m_Scripts->SetAnimationSystem(nullptr);
++    m_Animation.reset(); // points to audio and particles
++    if (m_Scripts)
++        m_Scripts->SetNavigationWorld(nullptr);
++    m_Navigation.reset(); // stops its character agents in the physics
++    if (m_Scripts)
++        m_Scripts->SetParticleWorld(nullptr);
++    if (m_SceneRenderer && m_Particles && m_SceneRenderer->particles == m_Particles.get())
++        m_SceneRenderer->particles = nullptr;
++    m_Particles.reset(); // releases its textures / meshes
++    if (m_Scripts)
++        m_Scripts->SetLevelStreamer(nullptr);
++    if (m_Streamer)
++        m_Streamer->SetUnloadHook({});
++    m_Streamer.reset();
++    m_Scripts.reset(); // points to audio and physics
++    m_Audio.reset();   // releases its sounds
++    m_Physics.reset();
++}
++
++} // namespace Engine
+diff --git a/engine/src/Renderer/Vulkan/Upload.cpp b/engine/src/Renderer/Vulkan/Upload.cpp
+index 811699c..523be73 100644
+--- a/engine/src/Renderer/Vulkan/Upload.cpp
++++ b/engine/src/Renderer/Vulkan/Upload.cpp
+@@ -295,10 +295,54 @@ void UploadQueue::ReleaseReservationLocked(Batch& batch, VkDeviceSize bytes)
+         m_WritesDone.notify_all();
+ }
+ 
+-bool UploadQueue::IsDiscarded(UploadTicket ticket) const
++UploadTicket UploadQueue::CombineTicket(UploadTicket ticket, std::uint64_t value) noexcept
+ {
+-    std::scoped_lock lock{m_Mutex};
+-    return std::ranges::find(m_DiscardedValues, ticket) != m_DiscardedValues.end();
++    assert(value > 0 && value <= kTicketValueMask);
++    if (ticket == 0)
++        return value;
++    const bool          saturated = (ticket >> kTicketValueBits) == kTicketMaxSpan;
++    const std::uint64_t first     = std::min(FirstValue(ticket), value);
++    const std::uint64_t last      = std::max(LastValue(ticket), value);
++    const std::uint64_t span      = saturated ? kTicketMaxSpan : std::min(last - first, kTicketMaxSpan);
++    return (span << kTicketValueBits) | last;
++}
++
++std::uint64_t UploadQueue::FirstValue(UploadTicket ticket) noexcept
++{
++    const std::uint64_t span = ticket >> kTicketValueBits;
++    const std::uint64_t last = LastValue(ticket);
++    return span == kTicketMaxSpan || span >= last ? std::min<std::uint64_t>(last, 1) : last - span;
++}
++
++bool UploadQueue::IsDiscardedLocked(std::uint64_t value) const
++{
++    return std::ranges::find(m_DiscardedValues, value) != m_DiscardedValues.end();
++}
++
++bool UploadQueue::IsFailed(UploadTicket ticket) const
++{
++    if (ticket == 0 || !m_AnyDiscarded.load(std::memory_order_acquire))
++        return false;
++    const std::uint64_t first = FirstValue(ticket), last = LastValue(ticket);
++    std::scoped_lock    lock{m_Mutex};
++    return std::ranges::any_of(m_DiscardedValues, [&](std::uint64_t v) { return v >= first && v <= last; });
++}
++
++bool UploadQueue::IsSettled(UploadTicket ticket) const
++{
++    const std::uint64_t acquired = m_AcquiredValue.load(std::memory_order_acquire);
++    std::uint64_t       last     = LastValue(ticket);
++    if (last <= acquired)
++        return true;
++    if (!m_AnyDiscarded.load(std::memory_order_acquire))
++        return false;
++    // Batches are acquired in value order: settled when the newest batch of the range that was
++    // not discarded has been acquired (or every batch of it was discarded).
++    const std::uint64_t first = FirstValue(ticket);
++    std::scoped_lock    lock{m_Mutex};
++    while (last >= first && last > acquired && IsDiscardedLocked(last))
++        --last;
++    return last < first || last <= acquired;
+ }
+ 
+ void UploadQueue::InjectFailuresForTesting(std::uint32_t stagingAllocations, std::uint32_t recordings)
+@@ -319,7 +363,7 @@ Buffer UploadQueue::CreateBuffer(std::span<const std::byte> data, VkBufferUsageF
+         const VkBufferCopy region{offset, 0, size};
+         vkCmdCopyBuffer(cmd, src, dst, 1, &region);
+     });
+-    ticket = std::max(ticket, t);
++    ticket = CombineTicket(ticket, t);
+     return buffer;
+ }
+ 
+@@ -331,7 +375,7 @@ void UploadQueue::WriteBuffer(VkBuffer dst, VkDeviceSize dstOffset, std::span<co
+         const VkBufferCopy region{offset, dstOffset, size};
+         vkCmdCopyBuffer(cmd, src, dst, 1, &region);
+     });
+-    ticket = std::max(ticket, t);
++    ticket = CombineTicket(ticket, t);
+ }
+ 
+ Image UploadQueue::CreateTexture2D(const TextureDesc& desc, UploadTicket& ticket)
+@@ -376,7 +420,7 @@ Image UploadQueue::CreateTexture2D(const TextureDesc& desc, UploadTicket& ticket
+         copy.imageExtent      = {desc.width, desc.height, 1};
+         vkCmdCopyBufferToImage(cmd, src, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+     });
+-    ticket = std::max(ticket, t);
++    ticket = CombineTicket(ticket, t);
+     return image;
+ }
+ 
+@@ -410,7 +454,7 @@ Image UploadQueue::CreateTexture(VkFormat format, std::uint32_t width, std::uint
+             regions[i].bufferOffset = offset + mips[i].offset;
+         vkCmdCopyBufferToImage(cmd, src, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
+     });
+-    ticket = std::max(ticket, t);
++    ticket = CombineTicket(ticket, t);
+     return image;
+ }
+ 
+diff --git a/tests/CoreTests.cpp b/tests/CoreTests.cpp
+index 8f06d7c..9e1f4d0 100644
+--- a/tests/CoreTests.cpp
++++ b/tests/CoreTests.cpp
+@@ -1,12 +1,15 @@
+ #include "Test.h"
++#include "AllocationProbe.h"
+ 
+ #include "Engine/Assets/AssetHandle.h"
++#include "Engine/Assets/AssetLeaseCache.h"
+ #include "Engine/Assets/Animation.h"
+ #include "Engine/Assets/GltfLoader.h"
+ #include "Engine/Assets/MeshOptimizer.h"
+ #include "Engine/Assets/Model.h"
+ #include "Engine/Assets/Primitives.h"
+ #include "Engine/Assets/TextureCooker.h"
++#include "Engine/Core/BinaryReader.h"
+ #include "Engine/Core/FlatMap.h"
+ #include "Engine/Core/Input.h"
+ #include "Engine/Core/ThreadPool.h"
+@@ -2063,3 +2066,158 @@ TEST_CASE(FlatMap_MapSubsetAndNothrowMove)
+     const FlatMap<std::string, int> expected{{"c", 3}};
+     CHECK(moved.size() == 1 && moved == expected);
+ }
++
++namespace {
++
++struct ByteWriter {
++    std::vector<std::byte> out;
++    template <class T>
++    ByteWriter& Pod(const T& value)
++    {
++        const auto* p = reinterpret_cast<const std::byte*>(&value);
++        out.insert(out.end(), p, p + sizeof(T));
++        return *this;
++    }
++    ByteWriter& Text(std::string_view s)
++    {
++        Pod(std::uint64_t{s.size()});
++        const auto* p = reinterpret_cast<const std::byte*>(s.data());
++        out.insert(out.end(), p, p + s.size());
++        return *this;
++    }
++};
++
++} // namespace
++
++// BinaryReader: every read is bounded by the remaining bytes, a failed read does not move, and
++// counts that claim more than the data holds (also ones that would overflow) fail before any
++// allocation.
++TEST_CASE(BinaryReader_BoundsCountsAndStrings)
++{
++    ByteWriter w;
++    w.Pod(std::uint32_t{0xA1B2C3D4u}).Pod(1.5f).Text("hello").Pod(std::uint64_t{3}).Pod(std::uint16_t{7}).Pod(std::uint16_t{8}).Pod(std::uint16_t{9});
++    w.Pod(std::uint8_t{42});
++    {
++        BinaryReader  r(w.out);
++        std::uint32_t u = 0;
++        float         f = 0.0f;
++        std::string   text;
++        std::vector<std::uint16_t> values;
++        std::uint8_t  last = 0;
++        CHECK(r.Read(u) && u == 0xA1B2C3D4u && r.Read(f) && f == 1.5f && r.Position() == 8);
++        CHECK(r.String(text) && text == "hello");
++        CHECK(r.Array(values) && values == (std::vector<std::uint16_t>{7, 8, 9}));
++        CHECK(r.Read(last) && last == 42 && r.AtEnd() && r.Remaining() == 0);
++        CHECK(!r.Read(last) && r.AtEnd()); // nothing left: fails, stays at the end
++    }
++
++    // Truncated input: every kind of read fails without moving.
++    {
++        ByteWriter t;
++        t.Pod(std::uint16_t{1});
++        BinaryReader  r(t.out);
++        std::uint32_t u = 99;
++        CHECK(!r.Read(u) && u == 99 && r.Position() == 0);
++        std::string text = "keep";
++        std::size_t n    = 5;
++        CHECK(!r.String(text) && text == "keep" && !r.Count(1, n) && n == 5 && r.Position() == 0);
++        std::span<const std::byte> bytes;
++        CHECK(!r.Bytes(3, bytes) && r.Bytes(2, bytes) && bytes.size() == 2 && r.AtEnd());
++    }
++    {
++        ByteWriter t; // a string whose length prefix claims more than follows
++        t.Text("abcdef");
++        t.out.resize(t.out.size() - 1);
++        BinaryReader r(t.out);
++        std::string  text;
++        CHECK(!r.String(text) && text.empty() && r.Position() == 0);
++    }
++    {
++        ByteWriter t; // an array cut in the middle of its last element
++        t.Pod(std::uint64_t{2}).Pod(std::uint32_t{1}).Pod(std::uint16_t{2});
++        BinaryReader               r(t.out);
++        std::vector<std::uint32_t> values{5};
++        CHECK(!r.Array(values) && values == std::vector<std::uint32_t>{5} && r.Position() == 0);
++    }
++
++    // Counts near the 64-bit limit: `count * size` would wrap, `position + size` too. They fail
++    // before anything is allocated (the probe refuses requests above 1 KB).
++    for (const std::uint64_t claimed : {std::numeric_limits<std::uint64_t>::max(), std::uint64_t{1} << 62,
++                                        std::numeric_limits<std::uint64_t>::max() / 4 + 1}) {
++        ByteWriter t;
++        t.Pod(claimed).Pod(std::uint64_t{0});
++        BinaryReader               r(t.out);
++        std::vector<std::uint32_t> values;
++        std::string                text;
++        std::size_t                n = 0;
++        AllocationProbe::Begin(1024);
++        const bool        readArray = r.Array(values), readString = r.String(text), readCount = r.Count(sizeof(std::uint32_t), n);
++        const std::size_t largest   = AllocationProbe::End();
++        CHECK(!readArray && !readString && !readCount && values.empty() && text.empty() && r.Position() == 0 && largest <= 1024);
++        CHECK(r.Count(0, n) == (sizeof(std::size_t) >= sizeof(std::uint64_t)) && (sizeof(std::size_t) < 8 || n == claimed));
++    }
++    std::span<const std::byte> bytes;
++    BinaryReader               empty({});
++    CHECK(empty.AtEnd() && empty.Bytes(0, bytes) && bytes.empty() && !empty.Bytes(1, bytes));
++}
++
++// AssetLeaseCache: Acquire loads a key once and reuses it, Touch / Acquire keep it alive, Tick
++// releases what was not used for more than keepTicks ticks, Clear and the destructor release the rest.
++TEST_CASE(AssetLeaseCache_LeaseReuseExpiryAndRelease)
++{
++    std::vector<int> released;
++    int              loads = 0;
++    {
++        AssetLeaseCache<int> cache([&](int h) { released.push_back(h); }, 2);
++        const auto           load = [&](int h) { return [&loads, h] { ++loads; return h; }; };
++        CHECK(cache.Acquire("a", load(1)) == 1 && cache.Acquire("b", load(2)) == 2);
++        CHECK(cache.Acquire("a", load(99)) == 1 && loads == 2 && cache.Size() == 2); // reused, not loaded again
++        CHECK(cache.Contains("a") && !cache.Contains("c"));
++        cache.Touch("c"); // not held: no-op
++        CHECK(!cache.Contains("c") && cache.Size() == 2);
++
++        // Unused for keepTicks ticks: still held; one more: released.
++        cache.Tick();
++        cache.Tick();
++        CHECK(cache.Size() == 2 && released.empty());
++        cache.Touch("a"); // a is kept, b expires on the next tick
++        cache.Tick();
++        CHECK(cache.Contains("a") && !cache.Contains("b") && released == std::vector<int>{2});
++
++        // A released key loads again on the next use.
++        CHECK(cache.Acquire("b", load(3)) == 3 && loads == 3);
++        cache.Tick();
++        CHECK(cache.Acquire("b", load(99)) == 3); // used again: its clock restarts
++        cache.Tick(); // a: last used 3 ticks ago
++        CHECK(cache.Contains("b") && !cache.Contains("a") && released == (std::vector<int>{2, 1}));
++
++        // A throwing load leaves nothing behind.
++        bool threw = false;
++        try {
++            cache.Acquire("bad", []() -> int { throw std::runtime_error("load failed"); });
++        } catch (const std::runtime_error&) {
++            threw = true;
++        }
++        CHECK(threw && !cache.Contains("bad") && cache.Size() == 1);
++
++        cache.Clear();
++        CHECK(cache.Size() == 0 && released == (std::vector<int>{2, 1, 3}));
++        cache.Tick(); // nothing to release twice
++        CHECK(released.size() == 3);
++        CHECK(cache.Acquire("c", load(4)) == 4 && cache.Acquire("d", load(5)) == 5);
++    }
++    // The destructor releases what is still held (each handle exactly once).
++    std::vector<int> tail(released.begin() + 3, released.end());
++    std::ranges::sort(tail);
++    CHECK(released.size() == 5 && tail == (std::vector<int>{4, 5}));
++
++    // keepTicks 0: released by the first tick it was not used in.
++    std::vector<int> zeroReleased;
++    {
++        AssetLeaseCache<int> cache([&](int h) { zeroReleased.push_back(h); }, 0);
++        cache.Acquire("x", [] { return 7; });
++        cache.Tick();
++        CHECK(zeroReleased == std::vector<int>{7} && cache.Size() == 0);
++    }
++    CHECK(zeroReleased.size() == 1);
++}
+diff --git a/tests/GpuTests.cpp b/tests/GpuTests.cpp
+index 0983e9c..a2b9625 100644
+--- a/tests/GpuTests.cpp
++++ b/tests/GpuTests.cpp
+@@ -19,7 +19,7 @@
+ #include "Engine/Audio/SoundCue.h"
+ #include "Engine/Navigation/NavigationWorld.h"
+ #include "Engine/Particles/ParticleWorld.h"
+-#include "Engine/Core/GameSystems.h"
++#include "Engine/Game/GameSystems.h"
+ #include "Engine/Core/Platform.h"
+ #include "Engine/Core/ThreadPool.h"
+ #include "Engine/Core/Window.h"

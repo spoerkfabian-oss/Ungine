@@ -1,0 +1,734 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index e892056..97dce16 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -3,7 +3,13 @@
+ # Mesa's Windows build on Windows) run for pull requests, on main and on manual runs - they take ~30
+ # minutes. Pushes to other branches do not run CI: a branch with a pull request is tested through it
+ # (a push used to start both a push and a pull_request run of every job), other branches can be
+-# tested with "Run workflow".
++# tested with "Run workflow". A Release build of the CPU tests (gcc) catches optimizer-only warnings
++# and tests that depend on assertions.
++#
++# Third-party downloads are pinned: actions by commit SHA (tag in the comment), the Vulkan SDK, the
++# Vulkan runtime and Mesa by version and SHA-256 (see the Windows job's env). To update one, change
++# the version and its hash together; LunarG's hashes are listed in the winget-pkgs manifests
++# KhronosGroup.VulkanSDK / KhronosGroup.VulkanRT, Mesa's hash is the sha256sum of the release asset.
+ name: CI
+ 
+ on:
+@@ -26,26 +32,37 @@ permissions:
+ 
+ jobs:
+   linux:
+-    name: Linux ${{ matrix.compiler }}
++    name: Linux ${{ matrix.name }}
+     runs-on: ubuntu-24.04
+     timeout-minutes: 120
+     strategy:
+       fail-fast: false
+       matrix:
+         include:
+-          - compiler: gcc
++          - name: gcc
++            compiler: gcc
+             cc: gcc
+             cxx: g++
++            build_type: Debug
+             gpu: true
+-          - compiler: clang
++          - name: clang
++            compiler: clang
+             cc: clang
+             cxx: clang++
++            build_type: Debug
++            gpu: false
++          - name: gcc Release
++            compiler: gcc
++            cc: gcc
++            cxx: g++
++            build_type: Release
+             gpu: false
+     env:
+       CC: ${{ matrix.cc }}
+       CXX: ${{ matrix.cxx }}
++      BUILD_TYPE: ${{ matrix.build_type }}
+     steps:
+-      - uses: actions/checkout@v5
++      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+ 
+       - name: Install packages
+         run: |
+@@ -55,20 +72,24 @@ jobs:
+             mesa-vulkan-drivers vulkan-validationlayers xvfb
+ 
+       - name: Cache dependencies
+-        uses: actions/cache@v5
++        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+         with:
+           path: .deps
+           key: deps-linux-${{ matrix.compiler }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+ 
+       - name: Configure
+         run: >
+-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGLFW_BUILD_WAYLAND=OFF
++          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DGLFW_BUILD_WAYLAND=OFF
+           -DENGINE_GPU_TESTS=ON -DENGINE_WARNINGS_AS_ERRORS=ON
+           -DFETCHCONTENT_BASE_DIR="$GITHUB_WORKSPACE/.deps"
+ 
+       - name: Build
+         run: cmake --build build --parallel
+ 
++      # Developer tools are EXCLUDE_FROM_ALL: built here so they keep compiling.
++      - name: Build tools (MakeSounds)
++        run: cmake --build build --parallel --target MakeSounds
++
+       - name: CPU tests
+         run: ctest --test-dir build -R "^EngineTests$" --output-on-failure
+ 
+@@ -87,46 +108,43 @@ jobs:
+     name: Windows MSVC
+     runs-on: windows-2022
+     timeout-minutes: 150
++    env:
++      # Pinned downloads, verified before use: update version and SHA-256 together.
++      VULKAN_SDK_VERSION: 1.4.370.0
++      VULKAN_SDK_SHA256: 05B984F7279C82B5E4CEE9DB326ADE1F759230FA07A37F5F1F486F158F3A4102 # vulkansdk-windows-X64-<v>.exe
++      VULKAN_RT_SHA256: 4F4951FBE5079805157D17A9138F1DCBC82EB4DAC6C362E646E98282A7E02856 # VulkanRT-X64-<v>-Installer.exe
++      MESA_VERSION: 26.3.2
++      MESA_SHA256: C84F03AB5732298821E9D72C9D459F5301A1F1A98CE9A195F0E5FABFC8056D08 # mesa3d-<v>-release-msvc.7z
+     steps:
+-      - uses: actions/checkout@v5
+-
+-      # Only glslc is needed (volk loads Vulkan at run time). LunarG renamed its installers, so
+-      # the current version is looked up and both file name schemes are tried.
+-      - name: Resolve Vulkan SDK version
+-        id: vulkan
+-        shell: pwsh
+-        run: |
+-          $version = (Invoke-RestMethod -Uri https://vulkan.lunarg.com/sdk/latest/windows.txt).Trim()
+-          if (-not $version) { throw 'Could not resolve the latest Vulkan SDK version' }
+-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+-          Write-Host "Vulkan SDK $version"
++      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+ 
++      # Only glslc is needed to build (volk loads Vulkan at run time); the GPU tests also use the
++      # SDK's Khronos validation layer.
+       - name: Cache Vulkan SDK
+         id: vulkan-cache
+-        uses: actions/cache@v5
++        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+         with:
+           path: C:\VulkanSDK
+-          key: vulkan-sdk-${{ steps.vulkan.outputs.version }}
++          key: vulkan-sdk-${{ env.VULKAN_SDK_VERSION }}
+ 
+       - name: Install Vulkan SDK (glslc)
+         if: steps.vulkan-cache.outputs.cache-hit != 'true'
+         shell: pwsh
+         run: |
+           $ProgressPreference = 'SilentlyContinue'
+-          $v = '${{ steps.vulkan.outputs.version }}'
+-          $urls = @("https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe",
+-                    "https://sdk.lunarg.com/sdk/download/$v/windows/VulkanSDK-$v-Installer.exe")
+-          $downloaded = $false
+-          foreach ($url in $urls) {
+-            try { Invoke-WebRequest -Uri $url -OutFile vulkan-sdk.exe; $downloaded = $true; Write-Host "Downloaded $url"; break }
+-            catch { Write-Host "Not available: $url" }
++          $v = $env:VULKAN_SDK_VERSION
++          $url = "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe"
++          try {
++            Invoke-WebRequest -Uri $url -OutFile vulkan-sdk.exe
++            $hash = (Get-FileHash -Algorithm SHA256 vulkan-sdk.exe).Hash
++            if ($hash -ne $env:VULKAN_SDK_SHA256) { throw "Vulkan SDK $v installer: SHA-256 $hash is not the pinned one" }
++            $p = Start-Process -FilePath .\vulkan-sdk.exe -Wait -PassThru -NoNewWindow -ArgumentList `
++              '--root', 'C:\VulkanSDK', '--accept-licenses', '--default-answer', '--confirm-command', 'install'
++            if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer failed ($($p.ExitCode))" }
++            if (-not (Test-Path C:\VulkanSDK\Bin\glslc.exe)) { throw 'glslc.exe missing after the install' }
++          } finally {
++            Remove-Item vulkan-sdk.exe -ErrorAction SilentlyContinue
+           }
+-          if (-not $downloaded) { throw "Vulkan SDK $v installer not found" }
+-          $p = Start-Process -FilePath .\vulkan-sdk.exe -Wait -PassThru -NoNewWindow -ArgumentList `
+-            '--root', 'C:\VulkanSDK', '--accept-licenses', '--default-answer', '--confirm-command', 'install'
+-          if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer failed ($($p.ExitCode))" }
+-          if (-not (Test-Path C:\VulkanSDK\Bin\glslc.exe)) { throw 'glslc.exe missing after the install' }
+-          Remove-Item vulkan-sdk.exe
+ 
+       - name: Vulkan SDK environment
+         shell: pwsh
+@@ -135,7 +153,7 @@ jobs:
+           "C:\VulkanSDK\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+ 
+       - name: Cache dependencies
+-        uses: actions/cache@v5
++        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+         with:
+           path: .deps
+           key: deps-windows-${{ hashFiles('cmake/Dependencies.cmake') }}
+@@ -149,27 +167,38 @@ jobs:
+       - name: Build
+         run: cmake --build build --config Debug --parallel
+ 
++      - name: Build tools (MakeSounds)
++        run: cmake --build build --config Debug --parallel --target MakeSounds
++
+       - name: CPU tests
+         run: ctest --test-dir build -C Debug -R "^EngineTests$" --output-on-failure
+ 
+       # Software Vulkan for the GPU tests: Mesa's lavapipe from the mesa-dist-win builds, with the
+-      # Vulkan SDK's loader and Khronos validation layer. Same gating as the Linux GPU tests.
+-      - name: Install Mesa lavapipe
++      # LunarG Vulkan runtime (loader) and the SDK's Khronos validation layer. Same gating as the
++      # Linux GPU tests.
++      - name: Install Mesa lavapipe and the Vulkan runtime
+         if: >-
+           github.event_name == 'pull_request' || github.ref == 'refs/heads/main' ||
+           (github.event_name == 'workflow_dispatch' && inputs.gpu)
+         shell: pwsh
+-        env:
+-          GH_TOKEN: ${{ github.token }}
+         run: |
+-          gh release download --repo pal1000/mesa-dist-win --pattern '*release-msvc.7z' --dir mesa-dl
+-          $archive = Get-ChildItem mesa-dl -Filter *.7z | Select-Object -First 1
+-          if (-not $archive) { throw 'Mesa release archive not found' }
+-          Write-Host "Mesa: $($archive.Name)"
+-          7z x -y -omesa $archive.FullName | Out-Null
++          $ProgressPreference = 'SilentlyContinue'
++          function Get-Pinned([string] $Url, [string] $OutFile, [string] $Sha256) {
++            Invoke-WebRequest -Uri $Url -OutFile $OutFile
++            $hash = (Get-FileHash -Algorithm SHA256 $OutFile).Hash
++            if ($hash -ne $Sha256) { throw "${Url}: SHA-256 $hash is not the pinned one" }
++          }
++          $m = $env:MESA_VERSION
++          try {
++            Get-Pinned "https://github.com/pal1000/mesa-dist-win/releases/download/$m/mesa3d-$m-release-msvc.7z" mesa.7z $env:MESA_SHA256
++            7z x -y -omesa mesa.7z | Out-Null
++            if ($LASTEXITCODE -ne 0) { throw "Could not unpack Mesa $m" }
++          } finally {
++            Remove-Item mesa.7z -ErrorAction SilentlyContinue
++          }
+           $icd = Get-ChildItem mesa\x64 -Filter 'lvp_icd*.json' | Select-Object -First 1
+           if (-not $icd) { throw 'lavapipe ICD manifest missing' }
+-          Get-Content $icd.FullName
++          Write-Host "Mesa $m lavapipe: $($icd.FullName)"
+           # The runner runs elevated, and an elevated loader ignores VK_DRIVER_FILES / VK_ADD_LAYER_PATH:
+           # driver and validation layer are registered like an installer does.
+           $drivers = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+@@ -178,41 +207,19 @@ jobs:
+           New-Item -Path $layers -Force | Out-Null
+           New-ItemProperty -Path $drivers -Name $icd.FullName -PropertyType DWord -Value 0 -Force | Out-Null
+           New-ItemProperty -Path $layers -Name 'C:\VulkanSDK\Bin\VkLayer_khronos_validation.json' -PropertyType DWord -Value 0 -Force | Out-Null
+-          # The runner has no Vulkan loader and the SDK installer does not install one: take it from
+-          # LunarG's runtime components archive of the same SDK version.
++          # The runner has no Vulkan loader and the SDK installer does not install one: LunarG's
++          # runtime installer of the same SDK version puts vulkan-1.dll into System32.
+           if (-not (Test-Path C:\Windows\System32\vulkan-1.dll)) {
+-            $ProgressPreference = 'SilentlyContinue'
+-            $v = '${{ steps.vulkan.outputs.version }}'
+-            $urls = @("https://sdk.lunarg.com/sdk/download/$v/windows/VulkanRT-X64-$v-Components.zip",
+-                      "https://sdk.lunarg.com/sdk/download/$v/windows/vulkan-runtime-components.zip")
+-            $downloaded = $false
+-            foreach ($url in $urls) {
+-              try { Invoke-WebRequest -Uri $url -OutFile vulkan-rt.zip; $downloaded = $true; Write-Host "Downloaded $url"; break }
+-              catch { Write-Host "Not available: $url" }
++            $v = $env:VULKAN_SDK_VERSION
++            try {
++              Get-Pinned "https://sdk.lunarg.com/sdk/download/$v/windows/VulkanRT-X64-$v-Installer.exe" vulkan-rt.exe $env:VULKAN_RT_SHA256
++              $p = Start-Process -FilePath .\vulkan-rt.exe -Wait -PassThru -NoNewWindow -ArgumentList '/S'
++              if ($p.ExitCode -ne 0) { throw "Vulkan runtime installer failed ($($p.ExitCode))" }
++            } finally {
++              Remove-Item vulkan-rt.exe -ErrorAction SilentlyContinue
+             }
+-            if (-not $downloaded) { throw "Vulkan runtime components $v not found" }
+-            Expand-Archive vulkan-rt.zip -DestinationPath vulkan-rt
+-            $loader = Get-ChildItem vulkan-rt -Recurse -Filter vulkan-1.dll | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+-            if (-not $loader) { $loader = Get-ChildItem vulkan-rt -Recurse -Filter vulkan-1.dll | Select-Object -First 1 }
+-            if (-not $loader) { throw 'vulkan-1.dll missing in the runtime components' }
+-            Write-Host "Loader: $($loader.FullName)"
+-            "$($loader.DirectoryName)" | Out-File -FilePath $env:GITHUB_PATH -Append
++            if (-not (Test-Path C:\Windows\System32\vulkan-1.dll)) { throw 'vulkan-1.dll missing after the runtime install' }
+           }
+-          Get-ChildItem C:\VulkanSDK\Bin -Filter 'VkLayer_khronos_validation*' | ForEach-Object { Write-Host "Layer: $($_.Name)" }
+-          Get-ChildItem mesa\x64 | ForEach-Object { Write-Host "Mesa file: $($_.Name)" }
+-
+-      - name: Vulkan diagnostics
+-        if: >-
+-          github.event_name == 'pull_request' || github.ref == 'refs/heads/main' ||
+-          (github.event_name == 'workflow_dispatch' && inputs.gpu)
+-        shell: pwsh
+-        env:
+-          VK_LOADER_DEBUG: error,warn
+-        run: |
+-          $info = Get-ChildItem C:\VulkanSDK\Bin -Filter 'vulkaninfo*.exe' | Select-Object -First 1
+-          if ($info) { & $info.FullName --summary 2>&1 | Select-Object -First 80 } else { Write-Host 'vulkaninfo not installed' }
+-          exit 0
+-          Remove-Item -Recurse -Force mesa-dl
+ 
+       - name: GPU tests (lavapipe + validation)
+         if: >-
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 32b46b8..e21515b 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -12,6 +12,9 @@
+ # then creates the tag v<version> on that commit and the GitHub release with the packages and
+ # SHA256SUMS.txt. Pushing a tag v<version> by hand does the same. Pushes to main, runs with
+ # "Publish" off and PRs that touch the packaging keep the packages as workflow artifacts (14 days).
++#
++# Actions are pinned by commit SHA (tag in the comment) and the Vulkan SDK by version and SHA-256,
++# the same pins as in ci.yml: update both workflows together.
+ name: Release
+ 
+ on:
+@@ -26,7 +29,11 @@ on:
+       - tests/PackageSmoke.cmake
+       - tests/MakeProject.cmake
+       - apps/CMakeLists.txt
++      - CMakeLists.txt
+       - resources/**
++      - templates/**
++      - assets/**
++      - engine/shaders/**
+   workflow_dispatch:
+     inputs:
+       version:
+@@ -57,7 +64,7 @@ jobs:
+       version: ${{ steps.v.outputs.version }}
+       publish: ${{ steps.v.outputs.publish }}
+     steps:
+-      - uses: actions/checkout@v5
++      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+         with:
+           fetch-depth: 0 # tags must point at a commit on main
+       - id: v
+@@ -99,7 +106,7 @@ jobs:
+     runs-on: ubuntu-24.04
+     timeout-minutes: 120
+     steps:
+-      - uses: actions/checkout@v5
++      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+ 
+       - name: Install packages
+         run: |
+@@ -109,15 +116,17 @@ jobs:
+             mesa-vulkan-drivers xvfb
+ 
+       - name: Cache dependencies
+-        uses: actions/cache@v5
++        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+         with:
+           path: .deps
+           key: deps-linux-release-${{ hashFiles('cmake/Dependencies.cmake') }}
+ 
+       - name: Configure
++        env:
++          PACKAGE_VERSION: ${{ needs.version.outputs.version }}
+         run: >
+           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGLFW_BUILD_WAYLAND=OFF -DENGINE_GPU_TESTS=OFF
+-          -DENGINE_PACKAGE_VERSION=${{ needs.version.outputs.version }}
++          -DENGINE_PACKAGE_VERSION="$PACKAGE_VERSION"
+           -DFETCHCONTENT_BASE_DIR="$GITHUB_WORKSPACE/.deps"
+ 
+       - name: Build
+@@ -137,7 +146,7 @@ jobs:
+           xvfb-run -a -s "-screen 0 1280x1024x24" cmake -DINSTALL="$root" -DWORK="$RUNNER_TEMP/smoke" -DRUN_PLAYER=ON \
+             -P tests/PackageSmoke.cmake
+ 
+-      - uses: actions/upload-artifact@v4
++      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+         with:
+           name: ungine-linux-x64
+           path: build/Ungine-*-linux-x64.tar.gz
+@@ -152,43 +161,38 @@ jobs:
+     needs: version
+     runs-on: windows-2022
+     timeout-minutes: 120
++    env:
++      # glslc only (volk loads Vulkan at run time); same pinned SDK as in ci.yml.
++      VULKAN_SDK_VERSION: 1.4.370.0
++      VULKAN_SDK_SHA256: 05B984F7279C82B5E4CEE9DB326ADE1F759230FA07A37F5F1F486F158F3A4102 # vulkansdk-windows-X64-<v>.exe
+     steps:
+-      - uses: actions/checkout@v5
+-
+-      # glslc only (volk loads Vulkan at run time); same lookup as in ci.yml.
+-      - name: Resolve Vulkan SDK version
+-        id: vulkan
+-        shell: pwsh
+-        run: |
+-          $version = (Invoke-RestMethod -Uri https://vulkan.lunarg.com/sdk/latest/windows.txt).Trim()
+-          if (-not $version) { throw 'Could not resolve the latest Vulkan SDK version' }
+-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
++      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+ 
+       - name: Cache Vulkan SDK
+         id: vulkan-cache
+-        uses: actions/cache@v5
++        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+         with:
+           path: C:\VulkanSDK
+-          key: vulkan-sdk-${{ steps.vulkan.outputs.version }}
++          key: vulkan-sdk-${{ env.VULKAN_SDK_VERSION }}
+ 
+       - name: Install Vulkan SDK (glslc)
+         if: steps.vulkan-cache.outputs.cache-hit != 'true'
+         shell: pwsh
+         run: |
+           $ProgressPreference = 'SilentlyContinue'
+-          $v = '${{ steps.vulkan.outputs.version }}'
+-          $urls = @("https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe",
+-                    "https://sdk.lunarg.com/sdk/download/$v/windows/VulkanSDK-$v-Installer.exe")
+-          $downloaded = $false
+-          foreach ($url in $urls) {
+-            try { Invoke-WebRequest -Uri $url -OutFile vulkan-sdk.exe; $downloaded = $true; break }
+-            catch { Write-Host "Not available: $url" }
++          $v = $env:VULKAN_SDK_VERSION
++          $url = "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe"
++          try {
++            Invoke-WebRequest -Uri $url -OutFile vulkan-sdk.exe
++            $hash = (Get-FileHash -Algorithm SHA256 vulkan-sdk.exe).Hash
++            if ($hash -ne $env:VULKAN_SDK_SHA256) { throw "Vulkan SDK $v installer: SHA-256 $hash is not the pinned one" }
++            $p = Start-Process -FilePath .\vulkan-sdk.exe -Wait -PassThru -NoNewWindow -ArgumentList `
++              '--root', 'C:\VulkanSDK', '--accept-licenses', '--default-answer', '--confirm-command', 'install'
++            if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer failed ($($p.ExitCode))" }
++            if (-not (Test-Path C:\VulkanSDK\Bin\glslc.exe)) { throw 'glslc.exe missing after the install' }
++          } finally {
++            Remove-Item vulkan-sdk.exe -ErrorAction SilentlyContinue
+           }
+-          if (-not $downloaded) { throw "Vulkan SDK $v installer not found" }
+-          $p = Start-Process -FilePath .\vulkan-sdk.exe -Wait -PassThru -NoNewWindow -ArgumentList `
+-            '--root', 'C:\VulkanSDK', '--accept-licenses', '--default-answer', '--confirm-command', 'install'
+-          if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer failed ($($p.ExitCode))" }
+-          Remove-Item vulkan-sdk.exe
+ 
+       - name: Tools environment (Vulkan SDK, NSIS)
+         shell: pwsh
+@@ -202,17 +206,19 @@ jobs:
+           'C:\Program Files (x86)\NSIS' | Out-File -FilePath $env:GITHUB_PATH -Append
+ 
+       - name: Cache dependencies
+-        uses: actions/cache@v5
++        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+         with:
+           path: .deps
+           key: deps-windows-release-${{ hashFiles('cmake/Dependencies.cmake') }}
+ 
+       - name: Configure
+         shell: pwsh
++        env:
++          PACKAGE_VERSION: ${{ needs.version.outputs.version }}
+         run: |
+           $deps = ($env:GITHUB_WORKSPACE -replace '\\', '/') + '/.deps'
+           cmake -B build -G "Visual Studio 17 2022" -A x64 -DENGINE_GPU_TESTS=OFF `
+-            "-DENGINE_PACKAGE_VERSION=${{ needs.version.outputs.version }}" "-DFETCHCONTENT_BASE_DIR=$deps"
++            "-DENGINE_PACKAGE_VERSION=$env:PACKAGE_VERSION" "-DFETCHCONTENT_BASE_DIR=$deps"
+ 
+       - name: Build
+         run: cmake --build build --config Release --parallel
+@@ -240,7 +246,7 @@ jobs:
+           cmake "-DINSTALL=$root" "-DWORK=$env:RUNNER_TEMP\smoke" -P tests/PackageSmoke.cmake
+           if ($LASTEXITCODE -ne 0) { throw 'Package smoke test failed' }
+ 
+-      - uses: actions/upload-artifact@v4
++      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+         with:
+           name: ungine-windows-x64
+           path: |
+@@ -261,7 +267,7 @@ jobs:
+     permissions:
+       contents: write
+     steps:
+-      - uses: actions/download-artifact@v4
++      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+         with:
+           path: packages
+           merge-multiple: true
+diff --git a/tests/Blueprint2Tests.cpp b/tests/Blueprint2Tests.cpp
+index 540e880..9c92cf6 100644
+--- a/tests/Blueprint2Tests.cpp
++++ b/tests/Blueprint2Tests.cpp
+@@ -1152,42 +1152,97 @@ TEST_CASE(Blueprint2_CollapseToFunctionAndMacro)
+ TEST_CASE(Blueprint2_DamagedSaveSlotShapes)
+ {
+     const fs::path dir = TempDir("ungine_bad_saves");
+-    Graph          s;
+-    s.g.variables.push_back({"found", PinType::Bool, true, false});
+-    const std::uint32_t begin = s.Node("Event.BeginPlay");
+-    const std::uint32_t get   = s.Node("SaveGame.GetValue", "int");
+-    s.Set(get, "Slot", std::string("Save1"));
+-    s.Set(get, "Key", std::string("best"));
+-    const std::uint32_t found = SetVar(s, begin, "Out", "found", get, "Found");
+-    const std::uint32_t set   = s.Node("SaveGame.SetValue", "int");
+-    s.Set(set, "Slot", std::string("Save1"));
+-    s.Set(set, "Key", std::string("best"));
+-    s.Set(set, "Value", std::int32_t{5});
+-    s.Link(found, "Then", set, "In");
+-    const std::uint32_t save = s.Node("SaveGame.Save");
+-    s.Set(save, "Slot", std::string("Save1"));
+-    s.Link(set, "Then", save, "In");
+-    CHECK(s.Valid());
++    {
++        Graph s;
++        s.g.variables.push_back({"found", PinType::Bool, true, false});
++        const std::uint32_t begin = s.Node("Event.BeginPlay");
++        const std::uint32_t get   = s.Node("SaveGame.GetValue", "int");
++        s.Set(get, "Slot", std::string("Save1"));
++        s.Set(get, "Key", std::string("best"));
++        const std::uint32_t found = SetVar(s, begin, "Out", "found", get, "Found");
++        const std::uint32_t set   = s.Node("SaveGame.SetValue", "int");
++        s.Set(set, "Slot", std::string("Save1"));
++        s.Set(set, "Key", std::string("best"));
++        s.Set(set, "Value", std::int32_t{5});
++        s.Link(found, "Then", set, "In");
++        const std::uint32_t save = s.Node("SaveGame.Save");
++        s.Set(save, "Slot", std::string("Save1"));
++        s.Link(set, "Then", save, "In");
++        CHECK(s.Valid());
+ 
+-    for (const char* text : {"[]", "42", R"({"values": []})", R"({"values": {"best": 3}})",
+-                             R"({"values": {"best": {"type": 4, "value": 3}}})"}) {
+-        { std::ofstream(dir / "Save1.sav") << text; }
+-        Runner       r;
+-        r.scripts.SetSaveDirectory(dir);
+-        const Entity e     = r.Add("Saver", "saver.ugraph", s.g);
+-        bool         threw = false;
+-        try {
+-            r.scripts.Begin(r.scene);
+-            r.Run(0.1f);
+-        } catch (const std::exception& ex) {
+-            std::printf("  '%s': %s\n", text, ex.what());
+-            threw = true;
++        for (const char* text : {"[]", "42", R"({"values": []})", R"({"values": {"best": 3}})",
++                                 R"({"values": {"best": {"type": 4, "value": 3}}})"}) {
++            { std::ofstream(dir / "Save1.sav") << text; }
++            Runner       r;
++            r.scripts.SetSaveDirectory(dir);
++            const Entity e     = r.Add("Saver", "saver.ugraph", s.g);
++            bool         threw = false;
++            try {
++                r.scripts.Begin(r.scene);
++                r.Run(0.1f);
++            } catch (const std::exception& ex) {
++                std::printf("  '%s': %s\n", text, ex.what());
++                threw = true;
++            }
++            CHECK(!threw && !std::get<bool>(r.Var("saver.ugraph", e, "found")));
++            r.scripts.End(r.scene);
++            std::ifstream  in(dir / "Save1.sav");
++            nlohmann::json written = nlohmann::json::parse(in, nullptr, false);
++            CHECK(written.is_object() && written.contains("values") && written["values"]["best"]["value"] == 5);
++        }
++    }
++
++    // Load reports damaged slots as failed, GetValue reads mistyped entries as missing (an entity
++    // with an unknown UUID reads as a null entity), SetValue on a damaged slot does not throw.
++    {
++        std::ofstream(dir / "List.sav") << "[1, 2]";
++        std::ofstream(dir / "Values.sav") << R"({"values": 5})";
++        std::ofstream(dir / "Entries.sav") << R"({"values": {"Points": 7, "Who": {"type": "entity", "value": {"$uuid": "x"}}}})";
++
++        Graph         g;
++        std::uint32_t last    = g.Node("Event.BeginPlay");
++        const char*   lastPin = "Out";
++        const auto print = [&](std::uint32_t source, const char* pin) {
++            const auto p = g.Node("Debug.Print");
++            g.Link(last, lastPin, p, "In");
++            g.Link(source, pin, p, "Text");
++            last    = p;
++            lastPin = "Then";
++        };
++        const auto chain = [&](std::uint32_t n) {
++            g.Link(last, lastPin, n, "In");
++            last    = n;
++            lastPin = "Then";
++        };
++        for (const char* slot : {"List", "Values", "Entries"}) {
++            const auto load = g.Node("SaveGame.Load");
++            g.Set(load, "Slot", std::string(slot));
++            chain(load);
++            print(load, "Success");
++        }
++        for (const char* key : {"Points", "Who"}) {
++            const auto get = g.Node("SaveGame.GetValue", key[0] == 'P' ? "int" : "entity");
++            g.Set(get, "Slot", std::string("Entries"));
++            g.Set(get, "Key", std::string(key));
++            print(get, "Found");
+         }
+-        CHECK(!threw && !std::get<bool>(r.Var("saver.ugraph", e, "found")));
++        const auto set = g.Node("SaveGame.SetValue", "int");
++        g.Set(set, "Slot", std::string("Values"));
++        g.Set(set, "Key", std::string("Points"));
++        chain(set);
++        CHECK(g.Valid());
++
++        Runner r;
++        r.scripts.SetSaveDirectory(dir);
++        r.Add("Loader", "loader.ugraph", g.g);
++        r.scripts.Begin(r.scene);
++        r.Run(0.2f);
++        std::vector<std::string> printed;
++        for (const ScriptMessage& m : r.scripts.Messages())
++            if (m.text == "true" || m.text == "false")
++                printed.push_back(m.text);
++        CHECK(printed == (std::vector<std::string>{"false", "false", "true", "false", "true"})); // Who: a null entity
+         r.scripts.End(r.scene);
+-        std::ifstream  in(dir / "Save1.sav");
+-        nlohmann::json written = nlohmann::json::parse(in, nullptr, false);
+-        CHECK(written.is_object() && written.contains("values") && written["values"]["best"]["value"] == 5);
+     }
+     fs::remove_all(dir);
+ }
+diff --git a/tests/CookTests.cpp b/tests/CookTests.cpp
+index 7380ecf..ebe6a82 100644
+--- a/tests/CookTests.cpp
++++ b/tests/CookTests.cpp
+@@ -969,64 +969,6 @@ TEST_CASE(SaveGame_VersionMigrationAndNewerSlots)
+     fs::remove_all(dir, ec);
+ }
+ 
+-// Damaged save slots (valid JSON of the wrong shape) are refused or read as missing values; they
+-// used to throw nlohmann type errors out of ScriptSystem::Update.
+-TEST_CASE(SaveGame_DamagedSlotsDoNotThrow)
+-{
+-    using namespace BlueprintTest;
+-    const fs::path dir = TempDir("save_damaged");
+-    std::ofstream(dir / "List.sav") << "[1, 2]";
+-    std::ofstream(dir / "Values.sav") << R"({"values": 5})";
+-    std::ofstream(dir / "Entries.sav") << R"({"values": {"Points": 7, "Who": {"type": "entity", "value": {"$uuid": "x"}}}})";
+-
+-    Graph         g;
+-    std::uint32_t last    = g.Node("Event.BeginPlay");
+-    const char*   lastPin = "Out";
+-    const auto print = [&](std::uint32_t source, const char* pin) {
+-        const auto p = g.Node("Debug.Print");
+-        g.Link(last, lastPin, p, "In");
+-        g.Link(source, pin, p, "Text");
+-        last    = p;
+-        lastPin = "Then";
+-    };
+-    const auto chain = [&](std::uint32_t n) {
+-        g.Link(last, lastPin, n, "In");
+-        last    = n;
+-        lastPin = "Then";
+-    };
+-    for (const char* slot : {"List", "Values", "Entries"}) {
+-        const auto load = g.Node("SaveGame.Load");
+-        g.Set(load, "Slot", std::string(slot));
+-        chain(load);
+-        print(load, "Success");
+-    }
+-    for (const char* key : {"Points", "Who"}) {
+-        const auto get = g.Node("SaveGame.GetValue", key[0] == 'P' ? "int" : "entity");
+-        g.Set(get, "Slot", std::string("Entries"));
+-        g.Set(get, "Key", std::string(key));
+-        print(get, "Found");
+-    }
+-    const auto set = g.Node("SaveGame.SetValue", "int");
+-    g.Set(set, "Slot", std::string("Values"));
+-    g.Set(set, "Key", std::string("Points"));
+-    chain(set);
+-    CHECK(g.Valid());
+-
+-    Runner r;
+-    r.scripts.SetSaveDirectory(dir);
+-    r.Add("Loader", "loader.ugraph", g.g);
+-    r.scripts.Begin(r.scene);
+-    r.Run(0.2f);
+-    std::vector<std::string> printed;
+-    for (const ScriptMessage& m : r.scripts.Messages())
+-        if (m.text == "true" || m.text == "false")
+-            printed.push_back(m.text);
+-    CHECK(printed == (std::vector<std::string>{"false", "false", "true", "false", "true"})); // Who: a null entity
+-    r.scripts.End(r.scene);
+-    std::error_code ec;
+-    fs::remove_all(dir, ec);
+-}
+-
+ TEST_CASE(Options_StoreRemapBlueprintsAndMenu)
+ {
+     using namespace BlueprintTest;
+diff --git a/tests/CoreTests.cpp b/tests/CoreTests.cpp
+index 8f06d7c..2149363 100644
+--- a/tests/CoreTests.cpp
++++ b/tests/CoreTests.cpp
+@@ -1362,36 +1362,6 @@ TEST_CASE(Physics_InvalidScaleDropsBody)
+     CHECK(std::abs(f.WorldPosition(ball).y - 0.5f) < 0.03f); // falls and rests on the ground
+ }
+ 
+-// NaN / Inf from scripts (impulses, velocities, character input, query arguments, transforms)
+-// never reach Jolt: the calls are ignored and bodies with a non-finite pose are not created.
+-TEST_CASE(Physics_NonFiniteInputsAreRefused)
+-{
+-    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+-    constexpr float inf = std::numeric_limits<float>::infinity();
+-    PhysicsFixture  f;
+-    f.Ground();
+-    const Entity ball  = f.Body("Ball", {0.0f, 3.0f, 0.0f}, BodyType::Dynamic, PhysicsFixture::Sphere(0.5f));
+-    const Entity stray = f.Body("Stray", {nan, 3.0f, 0.0f}, BodyType::Dynamic, PhysicsFixture::Sphere(0.5f));
+-    f.physics.Sync(f.scene);
+-    CHECK(f.physics.HasBody(ball) && !f.physics.HasBody(stray));
+-
+-    f.physics.AddImpulse(ball, glm::vec3(nan));
+-    f.physics.AddImpulseAt(ball, glm::vec3(1.0f), glm::vec3(inf));
+-    f.physics.SetLinearVelocity(ball, glm::vec3(0.0f, inf, 0.0f));
+-    CHECK(!f.physics.Raycast(glm::vec3(nan), {0.0f, -1.0f, 0.0f}, 10.0f));
+-    CHECK(!f.physics.Raycast({0.0f, 3.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, inf));
+-    CHECK(!f.physics.SphereCast({0.0f, 3.0f, 0.0f}, inf, {0.0f, -1.0f, 0.0f}, 10.0f));
+-    CHECK(f.physics.Raycast({0.0f, 3.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 10.0f).has_value());
+-    f.Run(2.0f);
+-    const glm::vec3 rest = f.WorldPosition(ball);
+-    CHECK(std::isfinite(rest.x) && std::isfinite(rest.z) && std::abs(rest.y - 0.5f) < 0.03f);
+-
+-    // A valid position brings the refused body in.
+-    f.scene.EditTransform(stray).position = {3.0f, 3.0f, 0.0f};
+-    f.physics.Sync(f.scene);
+-    CHECK(f.physics.HasBody(stray));
+-}
+-
+ TEST_CASE(Physics_LayerMatrixValidation)
+ {
+     PhysicsSettings settings;
+diff --git a/tests/PhysicsToolsTests.cpp b/tests/PhysicsToolsTests.cpp
+index 96e3d0b..1d63e79 100644
+--- a/tests/PhysicsToolsTests.cpp
++++ b/tests/PhysicsToolsTests.cpp
+@@ -651,15 +651,18 @@ TEST_CASE(Physics_StepsWhilePoolIsBusy)
+ }
+ 
+ // Engineering rule 7: NaN / infinity from scripts (Pow(-1, 0.5), Exp(100)), transforms or
+-// components never reach Jolt. Inputs are ignored, invalid transforms drop the body until valid,
++// components never reach Jolt. Inputs (impulses, velocities, character input, query arguments) are
++// ignored, bodies with a non-finite pose are not created / dropped until the transform is valid,
+ // and a pose write whose local transform is not finite leaves the transform untouched.
+ TEST_CASE(Physics_RejectsNonFiniteInput)
+ {
+     const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+     World       w;
+     w.Body("Ground", {0, -0.5f, 0}, BodyType::Static, World::Box({20, 0.5f, 20}));
+-    const Entity ball = w.Body("Ball", {0, 2, 0}, BodyType::Dynamic, World::Sphere(0.5f));
++    const Entity ball  = w.Body("Ball", {0, 2, 0}, BodyType::Dynamic, World::Sphere(0.5f));
++    const Entity stray = w.Body("Stray", {nan, 3, 0}, BodyType::Dynamic, World::Sphere(0.5f));
+     w.Run(0.1f);
++    CHECK(w.physics.HasBody(ball) && !w.physics.HasBody(stray)); // never created at a non-finite pose
+     w.physics.AddImpulse(ball, {nan, 0, 0});
+     w.physics.AddImpulseAt(ball, {0, inf, 0}, {0, 2, 0});
+     w.physics.AddImpulseAt(ball, {0, 1, 0}, {nan, 2, 0});
+@@ -668,6 +671,8 @@ TEST_CASE(Physics_RejectsNonFiniteInput)
+     CHECK(IsFinite(w.physics.LinearVelocity(ball)) && IsFinite(w.Position(ball)) && w.Position(ball).y > 1.0f);
+     CHECK(!w.physics.Raycast({nan, 5, 0}, {0, -1, 0}, 10.0f).has_value());
+     CHECK(!w.physics.Raycast({0, 5, 0}, {0, -inf, 0}, 10.0f).has_value());
++    CHECK(!w.physics.Raycast({0, 5, 0}, {0, -1, 0}, inf).has_value());
++    CHECK(!w.physics.SphereCast({0, 5, 0}, inf, {0, -1, 0}, 10.0f).has_value());
+     CHECK(w.physics.Raycast({0, 5, 0}, {0, -1, 0}, 10.0f).has_value());
+ 
+     // A non-finite translation drops the body until the transform is valid again.
+@@ -677,6 +682,9 @@ TEST_CASE(Physics_RejectsNonFiniteInput)
+     w.scene.EditTransform(ball).position = {0, 2, 0};
+     w.Run(0.05f);
+     CHECK(w.physics.HasBody(ball));
++    w.scene.EditTransform(stray).position = {0, 3, 6}; // a valid position brings the refused body in
++    w.Run(0.05f);
++    CHECK(w.physics.HasBody(stray));
+ 
+     // Characters: no character at a non-finite position, non-finite input ignored.
+     const Entity character = w.scene.CreateEntity("Character");

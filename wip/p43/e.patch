@@ -1,0 +1,771 @@
+diff --git a/editor/include/Editor/DocumentRewrite.h b/editor/include/Editor/DocumentRewrite.h
+index d323496..43ecab8 100644
+--- a/editor/include/Editor/DocumentRewrite.h
++++ b/editor/include/Editor/DocumentRewrite.h
+@@ -3,6 +3,8 @@
+ #include <functional>
+ #include <optional>
+ #include <string>
++#include <string_view>
++#include <utility>
+ 
+ namespace Engine {
+ 
+@@ -14,4 +16,18 @@ namespace Engine {
+ using DocumentRewrite = std::function<std::optional<std::string>(const std::string& json, const std::filesystem::path& oldFolder,
+                                                                  const std::filesystem::path& newFolder)>;
+ 
++// One state of a document window through `rewrite`: written as its file format would from
++// `oldFolder` (toJson), read back from `newFolder` (parse). A state the rewrite leaves alone, or
++// whose rewritten text does not parse, stays as it is.
++template <class Document>
++void RewriteDocumentState(Document& state, const DocumentRewrite& rewrite, const std::filesystem::path& oldFolder,
++                          const std::filesystem::path& newFolder,
++                          std::string (*toJson)(const Document&, const std::filesystem::path&),
++                          std::optional<Document> (*parse)(std::string_view, const std::filesystem::path&, std::string*))
++{
++    if (const auto text = rewrite(toJson(state, oldFolder), oldFolder, newFolder))
++        if (auto parsed = parse(*text, newFolder, nullptr))
++            state = std::move(*parsed);
++}
++
+ } // namespace Engine
+diff --git a/editor/include/Editor/Editor.h b/editor/include/Editor/Editor.h
+index 4c77d58..8bf89a4 100644
+--- a/editor/include/Editor/Editor.h
++++ b/editor/include/Editor/Editor.h
+@@ -580,6 +580,7 @@ private:
+     struct TypeEdit;                    // the enum / struct / interface edited there
+     std::shared_ptr<TypeEdit> m_TypeEdit;
+     std::uint32_t m_TrashCounter = 0; // makes trash folders of one second unique
++    std::vector<ModelHandle> m_RelocationKeepAlive; // models with one keep-alive entry in modelRefs (content moves)
+     bool m_ProjectDirty = false; // project settings changed outside the Project Settings window (audio)
+     bool m_AskQuit = false, m_QuitConfirmed = false;
+ 
+@@ -653,4 +654,10 @@ private:
+ // partly failed remove is restored from the copy). False: ec says why.
+ bool MoveContentPath(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec);
+ 
++// Why `name` cannot name a content file or folder (empty when it can). Projects move between
++// platforms, so names are checked against all of them: a plain name (no separators, '.', '..',
++// drive or stream colons, control characters) that Windows can store too (none of <>"|?*, no
++// trailing dot or space, no reserved device name such as CON, nul.txt or COM1, in any case).
++[[nodiscard]] std::string ContentNameProblem(std::string_view name);
++
+ } // namespace Engine
+diff --git a/editor/src/AnimGraphEditor.cpp b/editor/src/AnimGraphEditor.cpp
+index 2e31332..ecbad75 100644
+--- a/editor/src/AnimGraphEditor.cpp
++++ b/editor/src/AnimGraphEditor.cpp
+@@ -160,9 +160,7 @@ void AnimGraphEditor::Relocate(const std::filesystem::path& file, const Document
+     const std::filesystem::path target    = std::filesystem::absolute(file).lexically_normal();
+     const std::filesystem::path oldFolder = m_File.parent_path(), newFolder = target.parent_path();
+     const auto                  map       = [&](AnimGraph& graph) {
+-        if (const auto text = rewrite(AnimGraphToJson(graph, oldFolder), oldFolder, newFolder))
+-            if (auto parsed = ParseAnimGraph(*text, newFolder))
+-                graph = std::move(*parsed);
++        RewriteDocumentState(graph, rewrite, oldFolder, newFolder, &AnimGraphToJson, &ParseAnimGraph);
+     };
+     for (AnimGraph* graph : {&m_Graph, &m_Committed, &m_Saved})
+         map(*graph);
+diff --git a/editor/src/ContentBrowser.cpp b/editor/src/ContentBrowser.cpp
+index a1a421c..9aa1ab1 100644
+--- a/editor/src/ContentBrowser.cpp
++++ b/editor/src/ContentBrowser.cpp
+@@ -16,6 +16,7 @@
+ #include "Engine/Assets/ContentCooker.h"
+ #include "Engine/Assets/Texture.h"
+ #include "Engine/Audio/AudioSystem.h"
++#include "Engine/Core/FileSystem.h"
+ #include "Engine/Core/Log.h"
+ #include "Engine/Core/Platform.h"
+ #include "Engine/Assets/Packaging.h"
+@@ -39,9 +40,11 @@
+ #include <cctype>
+ #include <chrono>
+ #include <cmath>
++#include <cstring>
+ #include <format>
+ #include <fstream>
+ #include <functional>
++#include <iterator>
+ #include <limits>
+ #include <unordered_map>
+ #include <variant>
+@@ -167,16 +170,30 @@ std::string GenericUtf8(const fs::path& path)
+     return {generic.begin(), generic.end()};
+ }
+ 
++// `path` relative to `folder` when it is `folder` (".") or lies below it, compared lexically
++// (both normalized); nullopt otherwise. The one containment check of content moves.
++std::optional<fs::path> RelativeBelow(const fs::path& path, const fs::path& folder)
++{
++    fs::path relative = path.lexically_normal().lexically_relative(folder.lexically_normal());
++    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
++        return std::nullopt;
++    return relative;
++}
++
++// `file` is `folder` or lies below it (lexically).
++bool InsideOrSame(const fs::path& file, const fs::path& folder)
++{
++    return RelativeBelow(file, folder).has_value();
++}
++
+ // Where `file` (a path after the move from -> to) was before it.
+ fs::path LocationBeforeMove(const fs::path& file, const fs::path& from, const fs::path& to, bool directory)
+ {
+     const fs::path normal = file.lexically_normal();
+     if (!directory)
+         return normal == to.lexically_normal() ? from.lexically_normal() : normal;
+-    const fs::path relative = normal.lexically_relative(to.lexically_normal());
+-    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
+-        return normal;
+-    return (from / relative).lexically_normal();
++    const auto relative = RelativeBelow(normal, to);
++    return relative ? (from / *relative).lexically_normal() : normal;
+ }
+ 
+ // The stored paths of one document (AssetPaths.h) after a move from -> to. ownerDirectory: the
+@@ -210,22 +227,20 @@ std::size_t RewriteDocumentPaths(StoredPathDocument type, nlohmann::json& docume
+                 return;
+             decoded = *uri;
+         }
+-        const bool projectBased = info.base == StoredPathBase::Project;
+-        fs::path   reference    = PathFromUtf8(decoded);
+-        const bool wasRelative  = reference.is_relative();
+-        if (wasRelative)
+-            reference = (projectBased ? project : oldOwner) / reference;
+-        const auto relocated = RelocateReference(PathToUtf8(reference), from, to, directory);
++        const bool     projectBased = info.base == StoredPathBase::Project;
++        const bool     wasRelative  = PathFromUtf8(decoded).is_relative();
++        const fs::path reference    = PathFromUtf8(ResolveStoredPath(decoded, projectBased ? project : oldOwner));
++        const auto     relocated    = RelocateReference(PathToUtf8(reference), from, to, directory);
+         if (!relocated && !(wasRelative && ownerMoved && !projectBased))
+             return;
+-        const fs::path target = relocated ? *relocated : reference.lexically_normal();
++        const fs::path target = relocated ? *relocated : reference;
+         std::string    replacement;
+         if (wasRelative) {
+-            const fs::path relative = target.lexically_relative(projectBased ? project : owner);
+-            if (!relative.empty() && !relative.is_absolute())
++            const fs::path relative = PathFromUtf8(StoreRelativePath(GenericUtf8(target), projectBased ? project : owner));
++            if (relative.is_relative())
+                 replacement = info.kind == StoredPathKind::Uri ? EncodeUriPath(relative) : GenericUtf8(relative);
+             else
+-                replacement = PathToUtf8(fs::absolute(target, ec).lexically_normal()); // another drive
++                replacement = PathToUtf8(target); // another drive
+         } else {
+             replacement = PathToUtf8(target);
+         }
+@@ -262,12 +277,27 @@ bool RepairStoredReferences(const fs::path& contentRoot, const fs::path& from, c
+             error = "Cannot inspect references in " + PathToUtf8(it->path());
+             continue;
+         }
+-        nlohmann::json document;
+-        try {
+-            input >> document;
+-        } catch (const std::exception&) {
+-            error = "Skipped invalid JSON file while repairing references: " + PathToUtf8(it->path());
+-            continue;
++        nlohmann::json         document;
++        std::vector<std::byte> terrainFile; // terrains: the whole binary file; only its JSON settings change
++        if (type == StoredPathDocument::Terrain) {
++            const std::string bytes(std::istreambuf_iterator<char>(input), {});
++            terrainFile.resize(bytes.size());
++            if (!bytes.empty())
++                std::memcpy(terrainFile.data(), bytes.data(), bytes.size());
++            const auto settings = TerrainFileSettings(terrainFile);
++            if (settings)
++                document = nlohmann::json::parse(*settings, nullptr, false);
++            if (!settings || document.is_discarded()) {
++                error = "Skipped invalid terrain file while repairing references: " + PathToUtf8(it->path());
++                continue;
++            }
++        } else {
++            try {
++                input >> document;
++            } catch (const std::exception&) {
++                error = "Skipped invalid JSON file while repairing references: " + PathToUtf8(it->path());
++                continue;
++            }
+         }
+         // Files that moved along (the file itself, or one below a moved folder) rebase their own
+         // relative paths from where they were.
+@@ -295,7 +325,15 @@ bool RepairStoredReferences(const fs::path& contentRoot, const fs::path& from, c
+             removePreparedFiles();
+             return false;
+         }
+-        output << document.dump(2) << '\n';
++        if (type == StoredPathDocument::Terrain) {
++            const auto bytes = ReplaceTerrainFileSettings(terrainFile, document.dump()); // compact, like SaveTerrain
++            if (bytes)
++                output.write(reinterpret_cast<const char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
++            else
++                output.setstate(std::ios::failbit);
++        } else {
++            output << document.dump(2) << '\n';
++        }
+         output.close();
+         if (!output) {
+             error = "Cannot write reference update for " + PathToUtf8(plan.path);
+@@ -381,17 +419,10 @@ std::optional<fs::path> RelocateReference(const std::string& reference, const fs
+     }
+     if (!directory)
+         return std::nullopt;
+-    const fs::path relative = path.lexically_relative(absolute);
+-    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
++    const auto relative = RelativeBelow(path, absolute);
++    if (!relative)
+         return std::nullopt;
+-    return (to / relative).lexically_normal();
+-}
+-
+-// `file` is `folder` or lies below it (lexically).
+-bool InsideOrSame(const fs::path& file, const fs::path& folder)
+-{
+-    const fs::path relative = file.lexically_normal().lexically_relative(folder.lexically_normal());
+-    return !relative.empty() && !relative.is_absolute() && *relative.begin() != "..";
++    return (to / *relative).lexically_normal();
+ }
+ 
+ struct TrashMove {
+@@ -898,8 +929,7 @@ void Editor::ImportContentFile(const fs::path& source)
+         m_Status = "Cannot resolve the import target folder: " + ec.message();
+         return;
+     }
+-    const fs::path relative = targetDir.lexically_relative(targetRoot);
+-    if (ec || relative.empty() || relative.is_absolute() || (relative != "." && *relative.begin() == "..")) {
++    if (!InsideOrSame(targetDir, targetRoot)) {
+         m_Status = "Import target must be inside the project's Content folder";
+         return;
+     }
+@@ -1142,12 +1172,37 @@ void Editor::UpdateContentImport()
+     }
+ }
+ 
+-bool Editor::RenameContent(const fs::path& item, const std::string& newName)
++std::string ContentNameProblem(std::string_view name)
+ {
+     // A plain name: separators, "." / ".." and drive / stream colons would move the item elsewhere.
+-    if (newName.empty() || newName == "." || newName == ".." || newName.find_first_of("/\\:") != std::string::npos ||
+-        std::ranges::any_of(newName, [](unsigned char c) { return c < 0x20; })) {
+-        m_Status = "'" + newName + "' is not a valid name (no separators, '.' or '..')";
++    if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string_view::npos ||
++        std::ranges::any_of(name, [](unsigned char c) { return c < 0x20; }))
++        return "is not a valid name (no separators, '.' or '..')";
++    if (name.find_first_of("<>\"|?*") != std::string_view::npos)
++        return "contains a character Windows cannot store (< > \" | ? *)";
++    if (name.back() == '.' || name.back() == ' ')
++        return "ends with a dot or a space (Windows drops them)";
++    // Device names are reserved with any extension ("con.txt") and trailing spaces before it.
++    std::string_view base = name.substr(0, name.find('.'));
++    while (!base.empty() && base.back() == ' ')
++        base.remove_suffix(1);
++    const std::string upper = [&] {
++        std::string s(base);
++        std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
++        return s;
++    }();
++    const bool device = upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL" ||
++                        (upper.size() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) && upper[3] >= '1' &&
++                         upper[3] <= '9');
++    if (device)
++        return "is a reserved device name on Windows";
++    return {};
++}
++
++bool Editor::RenameContent(const fs::path& item, const std::string& newName)
++{
++    if (const std::string problem = ContentNameProblem(newName); !problem.empty()) {
++        m_Status = "'" + newName + "' " + problem;
+         return false;
+     }
+     return RelocateContentAsset(item, item.parent_path() / PathFromUtf8(newName));
+@@ -1294,19 +1349,30 @@ bool Editor::PerformRelocation(const fs::path& sourcePath, const fs::path& targe
+         const auto path = RelocateReference(PathToUtf8(modelSource.file), source, target, wasDirectory);
+         if (!path)
+             return std::nullopt;
+-        const std::size_t ownedRefs = static_cast<std::size_t>(std::ranges::count(m_Ctx.modelRefs, oldHandle));
++        // modelRefs holds one reference per entry; a handle in m_RelocationKeepAlive has one extra
++        // entry there that only keeps it alive for scene undo snapshots naming it (at most one per
++        // handle: moving back and forth must not add one per undo / redo).
++        const bool        keptAlive = std::ranges::find(m_RelocationKeepAlive, oldHandle) != m_RelocationKeepAlive.end();
++        const std::size_t entries   = static_cast<std::size_t>(std::ranges::count(m_Ctx.modelRefs, oldHandle));
++        const std::size_t ownedRefs = keptAlive && entries > 0 ? entries - 1 : entries;
+         const ModelHandle newHandle = m_Ctx.assets.LoadModel(*path);
+         for (std::size_t i = 1; i < std::max<std::size_t>(ownedRefs, 1); ++i)
+             (void)m_Ctx.assets.LoadModel(*path);
+         if (ownedRefs == 0) {
+             m_Ctx.modelRefs.push_back(newHandle);
+         } else {
++            std::size_t moved = 0;
+             for (ModelHandle& handle : m_Ctx.modelRefs)
+-                if (handle == oldHandle)
++                if (handle == oldHandle && moved < ownedRefs) {
+                     handle = newHandle;
+-            for (std::size_t i = 1; i < ownedRefs; ++i)
++                    ++moved;
++                }
++            for (std::size_t i = keptAlive ? 0 : 1; i < ownedRefs; ++i)
+                 m_Ctx.assets.Release(oldHandle);
+-            m_Ctx.modelRefs.push_back(oldHandle); // keep the old source alive for scene undo
++            if (!keptAlive) { // keep the old source alive for scene undo
++                m_Ctx.modelRefs.push_back(oldHandle);
++                m_RelocationKeepAlive.push_back(oldHandle);
++            }
+         }
+         relocatedModels.emplace(oldHandle, newHandle);
+         return newHandle;
+@@ -1356,8 +1422,15 @@ void Editor::RelocateOpenDocuments(const fs::path& from, const fs::path& to, boo
+         return [type, from, to, directory, projectRoot](const std::string& text, const fs::path& oldFolder,
+                                                        const fs::path& newFolder) -> std::optional<std::string> {
+             nlohmann::json document = nlohmann::json::parse(text, nullptr, false);
+-            if (document.is_discarded() ||
+-                RewriteDocumentPaths(type, document, newFolder, oldFolder, from, to, directory, projectRoot) == 0)
++            if (document.is_discarded())
++                return std::nullopt;
++            // A document that moved is read again from its new folder even when no stored value
++            // changes (it moved together with its files): its in-memory paths are resolved against
++            // the folder it was read from, and Save would write them from there.
++            std::error_code ec;
++            const bool      moved   = fs::absolute(oldFolder, ec).lexically_normal() != fs::absolute(newFolder, ec).lexically_normal();
++            const auto      changed = RewriteDocumentPaths(type, document, newFolder, oldFolder, from, to, directory, projectRoot);
++            if (changed == 0 && !moved)
+                 return std::nullopt;
+             return document.dump(2);
+         };
+@@ -1486,7 +1559,11 @@ bool Editor::DeleteContent(const fs::path& target)
+                      m_Status = "Restored " + name;
+                      RefreshContent();
+                  };
+-    command.redo = [this, moves, name, forget] {
++    command.redo = [this, target, moves, name, forget] {
++                     if (!CloseDocumentsOf(target)) { // reopened since the undo: Save would recreate the file
++                         m_Status = "Cannot delete " + name + " again: " + m_Status;
++                         return;
++                     }
+                      std::error_code e;
+                      for (const TrashMove& m : moves)
+                          if (fs::exists(m.to, e) || !MoveContentPath(m.from, m.to, e)) {
+diff --git a/editor/src/EditorCommands.cpp b/editor/src/EditorCommands.cpp
+index d48eadb..c77c852 100644
+--- a/editor/src/EditorCommands.cpp
++++ b/editor/src/EditorCommands.cpp
+@@ -510,6 +510,7 @@ void Editor::ReleaseModelRefs()
+         if (m_Ctx.assets.State(h) != AssetState::Invalid)
+             m_Ctx.assets.Release(h);
+     m_Ctx.modelRefs.clear();
++    m_RelocationKeepAlive.clear();
+ }
+ 
+ void Editor::RequestSceneChange(std::function<void()> action)
+diff --git a/editor/src/MaterialEditor.cpp b/editor/src/MaterialEditor.cpp
+index 7e7b3ee..be11f7e 100644
+--- a/editor/src/MaterialEditor.cpp
++++ b/editor/src/MaterialEditor.cpp
+@@ -215,14 +215,10 @@ void MaterialEditor::Relocate(const std::filesystem::path& file, const DocumentR
+     const std::filesystem::path target    = std::filesystem::absolute(file).lexically_normal();
+     const std::filesystem::path oldFolder = m_File.parent_path(), newFolder = target.parent_path();
+     const auto                  map       = [&](State& state) {
+-        if (m_IsInstance) {
+-            if (const auto text = rewrite(MaterialInstanceToJson(state.instance, oldFolder), oldFolder, newFolder))
+-                if (auto parsed = ParseMaterialInstance(*text, newFolder))
+-                    state.instance = std::move(*parsed);
+-        } else if (const auto text = rewrite(MaterialGraphToJson(state.graph, oldFolder), oldFolder, newFolder)) {
+-            if (auto parsed = ParseMaterialGraph(*text, newFolder))
+-                state.graph = std::move(*parsed);
+-        }
++        if (m_IsInstance)
++            RewriteDocumentState(state.instance, rewrite, oldFolder, newFolder, &MaterialInstanceToJson, &ParseMaterialInstance);
++        else
++            RewriteDocumentState(state.graph, rewrite, oldFolder, newFolder, &MaterialGraphToJson, &ParseMaterialGraph);
+     };
+     State current = Current();
+     map(current);
+diff --git a/editor/src/ParticleEditor.cpp b/editor/src/ParticleEditor.cpp
+index 2a6c03b..19b8be1 100644
+--- a/editor/src/ParticleEditor.cpp
++++ b/editor/src/ParticleEditor.cpp
+@@ -375,9 +375,7 @@ void ParticleEditor::Relocate(const std::filesystem::path& file, const DocumentR
+     const std::filesystem::path target    = std::filesystem::absolute(file).lexically_normal();
+     const std::filesystem::path oldFolder = m_File.parent_path(), newFolder = target.parent_path();
+     const auto                  map       = [&](ParticleEffect& effect) {
+-        if (const auto text = rewrite(ParticleEffectToJson(effect, oldFolder), oldFolder, newFolder))
+-            if (auto parsed = ParseParticleEffect(*text, newFolder))
+-                effect = std::move(*parsed);
++        RewriteDocumentState(effect, rewrite, oldFolder, newFolder, &ParticleEffectToJson, &ParseParticleEffect);
+     };
+     for (ParticleEffect* effect : {&m_Effect, &m_Committed, &m_Saved})
+         map(*effect);
+diff --git a/engine/include/Engine/Assets/AssetPaths.h b/engine/include/Engine/Assets/AssetPaths.h
+index 32abdd2..e1dda6e 100644
+--- a/engine/include/Engine/Assets/AssetPaths.h
++++ b/engine/include/Engine/Assets/AssetPaths.h
+@@ -55,6 +55,7 @@ enum class StoredPathDocument : std::uint8_t {
+     AnimGraph,
+     Material,
+     MaterialInstance,
++    Terrain, // the JSON settings of a binary .uterrain (TerrainFileSettings)
+ };
+ [[nodiscard]] StoredPathDocument StoredPathDocumentOf(const std::filesystem::path& file);
+ // Every path of a whole document of that type (malformed parts are skipped).
+diff --git a/engine/include/Engine/Terrain/TerrainData.h b/engine/include/Engine/Terrain/TerrainData.h
+index d0e09f3..f4b1e45 100644
+--- a/engine/include/Engine/Terrain/TerrainData.h
++++ b/engine/include/Engine/Terrain/TerrainData.h
+@@ -1,11 +1,14 @@
+ #pragma once
+ #include <glm/glm.hpp>
+ 
++#include <cstddef>
+ #include <cstdint>
+ #include <filesystem>
+ #include <memory>
+ #include <optional>
++#include <span>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ namespace Engine {
+@@ -102,6 +105,12 @@ void SanitizeTerrain(TerrainData& terrain);
+ // File I/O (.uterrain: "UTRN" header, JSON settings, raw arrays). Load reads through the VFS.
+ [[nodiscard]] bool SaveTerrain(const std::filesystem::path& file, const TerrainData& terrain, std::string* error = nullptr);
+ [[nodiscard]] std::optional<TerrainData> LoadTerrain(const std::filesystem::path& file, std::string* error = nullptr);
++// The JSON settings of a terrain file's bytes (they hold the stored paths, AssetPaths.h), and the
++// same file with other settings: the header is rewritten, the raw arrays after it stay byte for
++// byte. nullopt: not a terrain file this version reads.
++[[nodiscard]] std::optional<std::string>            TerrainFileSettings(std::span<const std::byte> file);
++[[nodiscard]] std::optional<std::vector<std::byte>> ReplaceTerrainFileSettings(std::span<const std::byte> file,
++                                                                               std::string_view settings);
+ 
+ // Heightmap exchange: 8/16-bit grayscale PNG or square little-endian 16-bit RAW (.raw/.r16), resampled
+ // to the terrain's resolution on import. Export writes 16-bit PNG or RAW at the terrain resolution.
+diff --git a/engine/src/Assets/AssetPaths.cpp b/engine/src/Assets/AssetPaths.cpp
+index c08e2ff..30957ec 100644
+--- a/engine/src/Assets/AssetPaths.cpp
++++ b/engine/src/Assets/AssetPaths.cpp
+@@ -5,6 +5,7 @@
+ #include "Engine/Core/Platform.h"
+ #include "Engine/Material/MaterialGraph.h"
+ #include "Engine/Particles/ParticleEffect.h"
++#include "Engine/Terrain/TerrainData.h"
+ 
+ #include <nlohmann/json.hpp>
+ 
+@@ -228,6 +229,8 @@ StoredPathDocument StoredPathDocumentOf(const std::filesystem::path& file)
+         return StoredPathDocument::Material;
+     if (EndsWith(name, ".uminst"))
+         return StoredPathDocument::MaterialInstance;
++    if (EndsWith(name, kTerrainExtension))
++        return StoredPathDocument::Terrain;
+     return StoredPathDocument::None;
+ }
+ 
+@@ -255,6 +258,17 @@ void VisitDocumentPaths(StoredPathDocument type, json& document, const StoredPat
+         Leaf(Member(document, "parent"), kFile, visit);
+         ForEach(Member(document, "overrides"), [&](json& value) { TextureValue(value, visit); });
+         break;
++    case StoredPathDocument::Terrain:
++        ForEach(Member(document, "layers"), [&](json& layer) {
++            Leaf(Member(layer, "albedo"), kColor, visit);
++            Leaf(Member(layer, "normal"), kNormal, visit);
++            Leaf(Member(layer, "orm"), kLinear, visit);
++        });
++        ForEach(Member(document, "foliage"), [&](json& foliage) {
++            Leaf(Member(foliage, "texture"), kColor, visit);
++            Leaf(Member(foliage, "mesh"), kFile, visit);
++        });
++        break;
+     }
+ }
+ 
+diff --git a/engine/src/Script/ScriptInherit.cpp b/engine/src/Script/ScriptInherit.cpp
+index 82366ab..13840c5 100644
+--- a/engine/src/Script/ScriptInherit.cpp
++++ b/engine/src/Script/ScriptInherit.cpp
+@@ -1,6 +1,7 @@
+ // Blueprint inheritance: resolving the parent chain (editor, validation) and merging it into one
+ // graph before compiling (the VM itself knows nothing about classes except IsA).
+ #include "ScriptExpand.h"
++#include "Engine/Core/FileSystem.h"
+ #include "Engine/Core/Platform.h"
+ #include "Engine/Script/ScriptNodes.h"
+ 
+@@ -190,9 +191,9 @@ std::string ResolveScriptParent(ScriptGraph& graph, const std::filesystem::path&
+ 
+ std::string ScriptParentPath(const std::filesystem::path& childFile, const std::filesystem::path& parentFile)
+ {
+-    const std::filesystem::path rel = Normal(parentFile).lexically_relative(Normal(childFile).parent_path());
+-    const std::u8string         s   = (rel.empty() ? Normal(parentFile) : rel).generic_u8string();
+-    return {s.begin(), s.end()};
++    // Stored like every asset path (relative to the child's folder; '/' also in the absolute fallback).
++    const std::u8string parent = Normal(parentFile).generic_u8string();
++    return StoreRelativePath(std::string(parent.begin(), parent.end()), Normal(childFile).parent_path());
+ }
+ 
+ std::vector<std::filesystem::path> ScriptParentChain(const ScriptGraph& graph)
+diff --git a/engine/src/Terrain/TerrainData.cpp b/engine/src/Terrain/TerrainData.cpp
+index 89e8883..f09e04b 100644
+--- a/engine/src/Terrain/TerrainData.cpp
++++ b/engine/src/Terrain/TerrainData.cpp
+@@ -13,6 +13,7 @@
+ #include <cmath>
+ #include <cstring>
+ #include <fstream>
++#include <limits>
+ 
+ namespace Engine {
+ 
+@@ -509,6 +510,50 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
+     return t;
+ }
+ 
++namespace {
++
++constexpr std::size_t kHeaderSize = 12; // magic, version, settings size
++
++// The settings' size of a terrain file's bytes (checked against the file).
++std::optional<std::uint32_t> TerrainSettingsSize(std::span<const std::byte> file)
++{
++    if (file.size() < kHeaderSize || std::memcmp(file.data(), kMagic, 4) != 0)
++        return std::nullopt;
++    std::uint32_t version = 0, size = 0;
++    std::memcpy(&version, file.data() + 4, 4);
++    std::memcpy(&size, file.data() + 8, 4);
++    if (version > kFileVersion || size > file.size() - kHeaderSize)
++        return std::nullopt;
++    return size;
++}
++
++} // namespace
++
++std::optional<std::string> TerrainFileSettings(std::span<const std::byte> file)
++{
++    const auto size = TerrainSettingsSize(file);
++    if (!size)
++        return std::nullopt;
++    return std::string(reinterpret_cast<const char*>(file.data() + kHeaderSize), *size);
++}
++
++std::optional<std::vector<std::byte>> ReplaceTerrainFileSettings(std::span<const std::byte> file, std::string_view settings)
++{
++    const auto size = TerrainSettingsSize(file);
++    if (!size || settings.size() > std::numeric_limits<std::uint32_t>::max())
++        return std::nullopt;
++    const auto           payload = file.subspan(kHeaderSize + *size);
++    std::vector<std::byte> out(kHeaderSize + settings.size() + payload.size());
++    const std::uint32_t  newSize = static_cast<std::uint32_t>(settings.size());
++    std::memcpy(out.data(), file.data(), 8); // magic and version as they were
++    std::memcpy(out.data() + 8, &newSize, 4);
++    if (!settings.empty())
++        std::memcpy(out.data() + kHeaderSize, settings.data(), settings.size());
++    if (!payload.empty())
++        std::memcpy(out.data() + kHeaderSize + settings.size(), payload.data(), payload.size());
++    return out;
++}
++
+ bool ImportHeightmap(TerrainData& terrain, const fs::path& file, std::string* error)
+ {
+     std::optional<std::vector<std::byte>> bytes;
+diff --git a/tests/CookTests.cpp b/tests/CookTests.cpp
+index 7380ecf..5e023ee 100644
+--- a/tests/CookTests.cpp
++++ b/tests/CookTests.cpp
+@@ -5,18 +5,25 @@
+ 
+ #include "Engine/Particles/ParticleEffect.h"
+ 
++#include "Engine/Animation/AnimGraph.h"
++#include "Engine/Assets/AssetPaths.h"
+ #include "Engine/Assets/ContentCooker.h"
+ #include "Engine/Assets/GltfLoader.h"
+ #include "Engine/Assets/TextureCooker.h"
+ #include "Engine/Audio/Sound.h"
++#include "Engine/Audio/SoundCue.h"
+ #include "Engine/Core/FileSystem.h"
+ #include "Engine/Core/GameOptions.h"
+ #include "Engine/Core/Input.h"
+ #include "Engine/Core/Platform.h"
+ #include "Engine/Assets/Packaging.h"
+ #include "Engine/Core/Project.h"
++#include "Engine/Material/MaterialGraph.h"
++#include "Engine/Physics/PhysicsMaterial.h"
++#include "Engine/Scene/Prefab.h"
+ #include "Engine/Scene/SceneSerializer.h"
+ #include "Engine/Script/ScriptRegistry.h"
++#include "Engine/Terrain/TerrainData.h"
+ 
+ #include "../apps/player/OptionsMenu.h"
+ 
+@@ -28,10 +35,12 @@
+ #include <cstring>
+ #include <filesystem>
+ #include <format>
++#include <functional>
+ #include <fstream>
+ #include <iterator>
+ #include <mutex>
+ #include <random>
++#include <span>
+ #include <string>
+ #include <vector>
+ 
+@@ -1160,3 +1169,156 @@ TEST_CASE(Options_StoreRemapBlueprintsAndMenu)
+     std::error_code ec;
+     fs::remove_all(dir, ec);
+ }
++
++TEST_CASE(AssetPaths_EveryPathDocumentTypeIsListed)
++{
++    // Content moves repair the paths of the documents AssetPaths lists (StoredPathDocumentOf). Every
++    // serializer that stores asset paths writes one document with all of its path fields set; every
++    // such value in the file must be visited for the file's type (a terrain's paths sit in the JSON
++    // settings of its binary file). Formats without paths must stay out of the list.
++    const fs::path dir   = TempDir("storedpaths");
++    const auto     asset = [&](const char* name) { return PathToUtf8(dir / "Assets" / (std::string(name) + ".marker")); };
++    std::vector<fs::path> files;
++
++    SoundCue cue;
++    cue.variants.push_back({.sound = asset("cue_sound")});
++    files.push_back(dir / "Cue.ucue");
++    CHECK(SaveSoundCue(files.back(), cue));
++
++    ParticleEffect effect = MakeDefaultParticleEffect();
++    effect.emitters.front().render.texture = asset("particle_texture");
++    effect.emitters.front().render.mesh    = asset("particle_mesh");
++    files.push_back(dir / "Fx.uparticle");
++    CHECK(SaveParticleEffect(files.back(), effect));
++
++    AnimGraph anim = MakeDefaultAnimGraph();
++    anim.previewModel = asset("anim_preview");
++    anim.animationSources.push_back(asset("anim_source"));
++    CHECK(!anim.layers.empty() && !anim.layers.front().states.empty());
++    if (!anim.layers.empty() && !anim.layers.front().states.empty())
++        anim.layers.front().states.front().notifies.push_back({.name = "Step", .sound = asset("notify_sound"), .effect = asset("notify_effect")});
++    files.push_back(dir / "Anim.uanim");
++    CHECK(SaveAnimGraph(files.back(), anim));
++
++    MaterialGraph material = MakeDefaultMaterialGraph();
++    material.parameters.push_back({.name = "Grain", .type = MaterialParameterType::Texture, .texture = asset("material_parameter")});
++    (void)material.AddNode("Texture.Sample", {0.0f, 0.0f}, asset("material_node"));
++    files.push_back(dir / "Mat.umat");
++    CHECK(SaveMaterialGraph(files.back(), material));
++
++    MaterialInstanceFile instance;
++    instance.parent = asset("instance_parent");
++    instance.overrides.push_back({.name = "Grain", .type = MaterialParameterType::Texture, .texture = asset("instance_texture")});
++    files.push_back(dir / "Inst.uminst");
++    CHECK(SaveMaterialInstance(files.back(), instance));
++
++    TerrainData terrain = MakeFlatTerrain(17, 16.0f);
++    terrain.layers.front().albedo = asset("terrain_albedo");
++    terrain.layers.front().normal = asset("terrain_normal");
++    terrain.layers.front().orm    = asset("terrain_orm");
++    terrain.foliage.push_back({.name = "Grass", .texture = asset("foliage_texture")});
++    terrain.foliage.push_back({.name = "Rocks", .kind = FoliageKind::Mesh, .mesh = asset("foliage_mesh")});
++    files.push_back(dir / "Land.uterrain");
++    CHECK(SaveTerrain(files.back(), terrain));
++
++    ScriptGraph graph;
++    graph.parent = "Parent.marker.ugraph";
++    (void)graph.AddNode("Class.IsA", {}, "Content/Enemy.marker.ugraph");
++    const std::uint32_t play = graph.AddNode("Audio.PlaySound", {});
++    graph.FindNode(play)->defaults["Sound"] = std::string("Content/pin_sound.marker");
++    files.push_back(dir / "Graph.ugraph");
++    SaveScriptGraph(files.back(), graph);
++
++    const std::size_t markers = 19; // path values written above
++    std::size_t       found   = 0;
++    for (const fs::path& file : files) {
++        const auto bytes = Vfs::Read(file);
++        CHECK(bytes.has_value());
++        if (!bytes)
++            continue;
++        const StoredPathDocument type = StoredPathDocumentOf(file);
++        CHECK(type != StoredPathDocument::None);
++        std::string text(reinterpret_cast<const char*>(bytes->data()), bytes->size());
++        if (type == StoredPathDocument::Terrain) {
++            const auto settings = TerrainFileSettings(*bytes);
++            CHECK(settings.has_value());
++            text = settings.value_or("{}");
++        }
++        nlohmann::json document = nlohmann::json::parse(text, nullptr, false);
++        CHECK(!document.is_discarded());
++        std::vector<std::string> stored; // every string naming a marker file
++        const std::function<void(const nlohmann::json&)> collect = [&](const nlohmann::json& j) {
++            if (j.is_string() && j.get_ref<const std::string&>().find(".marker") != std::string::npos)
++                stored.push_back(j.get<std::string>());
++            if (j.is_structured())
++                for (const auto& child : j)
++                    collect(child);
++        };
++        collect(document);
++        found += stored.size();
++        std::vector<std::string> visited;
++        VisitDocumentPaths(type, document, [&](nlohmann::json& value, const StoredPathInfo&) {
++            if (value.is_string())
++                visited.push_back(value.get<std::string>());
++        });
++        for (const std::string& path : stored) {
++            const bool listed = std::ranges::find(visited, path) != visited.end();
++            if (!listed)
++                std::printf("  %s: stored path '%s' is not visited\n", PathToUtf8(file.filename()).c_str(), path.c_str());
++            CHECK(listed);
++        }
++    }
++    CHECK(found == markers);
++
++    // Every asset extension the engine reads: the ones above (and scenes, prefabs, glTF) store
++    // paths, the others do not.
++    for (const char* name : {"Level.scene.json", "Thing.uprefab", "Model.gltf", "Cue.ucue", "Fx.uparticle", "Anim.uanim", "Mat.umat",
++                             "Inst.uminst", "Land.uterrain", "Graph.ugraph", "LAND.UTERRAIN"})
++        CHECK(StoredPathDocumentOf(dir / name) != StoredPathDocument::None);
++    CHECK(StoredPathDocumentOf(dir / "Scenes" / "Old.json") == StoredPathDocument::Scene);
++    CHECK(StoredPathDocumentOf(dir / "Prefabs" / (std::string("Thing") + std::string(kPrefabExtension))) == StoredPathDocument::Scene);
++    for (const std::string name : {std::string("Ice") + std::string(kPhysicsMaterialExtension), std::string("Kind.uenum"),
++                                   std::string("Data.ustruct"), std::string("Api.uinterface"), std::string("Level.unav"),
++                                   std::string("Model.glb"), std::string("Tex.png"), std::string("Game.ungineproj")})
++        CHECK(StoredPathDocumentOf(dir / name) == StoredPathDocument::None);
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++}
++
++TEST_CASE(Terrain_FileSettingsRewriteKeepsThePayload)
++{
++    // Reference repair rewrites the JSON settings of a .uterrain in place: heights, splat weights,
++    // holes and foliage maps after it must survive byte for byte; damaged files are refused.
++    const fs::path dir  = TempDir("terrainsettings");
++    const fs::path file = dir / "Land.uterrain";
++    TerrainData    terrain = MakeFlatTerrain(17, 16.0f);
++    for (std::size_t i = 0; i < terrain.heights.size(); ++i)
++        terrain.heights[i] = static_cast<std::uint16_t>(i * 97);
++    terrain.layers.front().albedo = PathToUtf8(dir / "Textures" / "grass.png");
++    CHECK(SaveTerrain(file, terrain));
++    const auto bytes = Vfs::Read(file);
++    CHECK(bytes.has_value());
++    if (!bytes)
++        return;
++    const auto settings = TerrainFileSettings(*bytes);
++    CHECK(settings.has_value());
++    nlohmann::json doc = nlohmann::json::parse(settings.value_or("{}"), nullptr, false);
++    CHECK(doc["layers"][0]["albedo"] == "Textures/grass.png");
++    doc["layers"][0]["albedo"] = "Ground/Long/Folder/Name/grass.png"; // longer: the payload moves
++    const auto rewritten = ReplaceTerrainFileSettings(*bytes, doc.dump());
++    CHECK(rewritten.has_value());
++    if (!rewritten)
++        return;
++    WriteBytes(file, *rewritten);
++    const auto loaded = LoadTerrain(file);
++    CHECK(loaded.has_value());
++    if (loaded) {
++        CHECK(PathFromUtf8(loaded->layers.front().albedo) == (dir / "Ground" / "Long" / "Folder" / "Name" / "grass.png").lexically_normal());
++        CHECK(loaded->heights == terrain.heights && loaded->splat == terrain.splat);
++    }
++    CHECK(TerrainFileSettings(std::span(*bytes).first(11)) == std::nullopt);  // no header
++    CHECK(TerrainFileSettings(std::span(*bytes).first(20)) == std::nullopt);  // settings cut off
++    CHECK(ReplaceTerrainFileSettings(Bytes("not a terrain file"), "{}") == std::nullopt);
++    std::error_code ec;
++    fs::remove_all(dir, ec);
++}
