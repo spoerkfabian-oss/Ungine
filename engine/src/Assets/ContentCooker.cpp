@@ -538,6 +538,20 @@ bool IsSceneLike(const fs::path& p)
 
 } // namespace
 
+namespace {
+
+// The DLC a file belongs to (its path relative to Content/: "DLC/<name>/..."); empty: the base game.
+std::string DlcOf(const fs::path& relative)
+{
+    auto it = relative.begin();
+    if (it == relative.end() || *it != fs::path(kDlcFolder) || ++it == relative.end())
+        return {};
+    const std::string name = PathToUtf8(*it);
+    return ++it == relative.end() ? std::string() : name; // a loose file in DLC/ is base content
+}
+
+} // namespace
+
 CookReport CookProjectContent(const Project& project, const fs::path& pakFile, const CookOptions& options)
 {
     const auto  start = std::chrono::steady_clock::now();
@@ -555,9 +569,14 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
     const fs::path root    = fs::absolute(project.Root()).lexically_normal();
     const fs::path content = fs::absolute(project.ContentDirectory()).lexically_normal();
     const auto     entryPath = [&](const fs::path& file) { return GenericUtf8(file.lexically_relative(root)); };
-    const auto     inContent = [&](const fs::path& file) {
+    // Whether a referenced file is there in the game: below Content/ and not part of a DLC other
+    // than the one being cooked. The player has base files without a DLC, never the other way round.
+    const auto inContent = [&](const fs::path& file) {
         const fs::path relative = file.lexically_relative(content);
-        return !relative.empty() && !GenericUtf8(relative).starts_with("..");
+        if (relative.empty() || *relative.begin() == "..")
+            return false;
+        const std::string dlc = DlcOf(relative);
+        return dlc.empty() || dlc == options.dlc;
     };
 
     // Every regular file below Content/ (sorted: the pak does not depend on directory order). Symlinks
@@ -583,7 +602,9 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                                           "' links to a file outside Content/ and was not packaged");
                 continue;
             }
-            files.push_back(it->path().lexically_normal());
+            const fs::path file = it->path().lexically_normal();
+            if (DlcOf(file.lexically_relative(content)) == options.dlc)
+                files.push_back(file);
         }
         if (ec)
             report.errors.push_back("cannot list '" + PathToUtf8(content) + "': " + ec.message());
@@ -631,7 +652,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                         addTexture(bytes, t.kind, PathToUtf8(image.filename()));
                         // The game finds the cooked texture by its source bytes: the image must ship too.
                         if (!inContent(image))
-                            report.warnings.push_back(std::format("'{}': texture '{}' is outside Content/ and not packaged",
+                            report.warnings.push_back(std::format("'{}': texture '{}' is outside Content/ or in another DLC and not packaged",
                                                                   entryPath(file), PathToUtf8(image)));
                     } else {
                         report.warnings.push_back(std::format("'{}': texture '{}' is missing", entryPath(file), PathToUtf8(image)));
@@ -669,7 +690,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             if (!fs::is_regular_file(target, ec))
                 report.warnings.push_back(std::format("'{}': missing sound '{}'", entryPath(file), variant.sound));
             else if (!inContent(target))
-                report.warnings.push_back(std::format("'{}': '{}' is outside Content/ and not packaged", entryPath(file), variant.sound));
+                report.warnings.push_back(std::format("'{}': '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), variant.sound));
         }
     }
 
@@ -694,7 +715,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                     return false;
                 }
                 if (!inContent(target))
-                    report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ and not packaged", entryPath(file), what, path));
+                    report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), what, path));
                 return true;
             };
             if (check(emitter.render.texture, "texture")) {
@@ -729,7 +750,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             if (!fs::is_regular_file(target, ec))
                 report.warnings.push_back(std::format("'{}': missing {} '{}'", entryPath(file), what, path));
             else if (!inContent(target))
-                report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ and not packaged", entryPath(file), what, path));
+                report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), what, path));
         };
         for (const AnimLayer& layer : graph->layers)
             for (const AnimState& state : layer.states)
@@ -761,7 +782,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                 return;
             }
             if (!inContent(target)) {
-                report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ and not packaged", entryPath(file), what, path));
+                report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), what, path));
                 return;
             }
             if (kind)
@@ -797,7 +818,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             if (!fs::is_regular_file(target, ec))
                 report.warnings.push_back(std::format("'{}': missing texture '{}'", entryPath(file), path));
             else if (!inContent(target))
-                report.warnings.push_back(std::format("'{}': texture '{}' is outside Content/ and not packaged", entryPath(file), path));
+                report.warnings.push_back(std::format("'{}': texture '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), path));
             else if (const auto bytes = readShared(target)) {
                 usedImages.insert(PathToUtf8(target));
                 addTexture(bytes, kind, PathToUtf8(target.filename()));
@@ -837,7 +858,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                 break;
             }
             if (!inContent(parent))
-                report.warnings.push_back(std::format("'{}': parent '{}' is outside Content/ and not packaged", entryPath(file),
+                report.warnings.push_back(std::format("'{}': parent '{}' is outside Content/ or in another DLC and not packaged", entryPath(file),
                                                       PathToUtf8(parent)));
             if (IsMaterialFile(parent)) {
                 graph = LoadMaterialGraph(parent, &error);
@@ -878,7 +899,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             if (!fs::is_regular_file(target, ec))
                 report.warnings.push_back(std::format("'{}': missing file '{}'", entryPath(file), reference));
             else if (!inside)
-                report.warnings.push_back(std::format("'{}': '{}' is outside Content/ and not packaged", entryPath(file), reference));
+                report.warnings.push_back(std::format("'{}': '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), reference));
             else if (image) {
                 usedImages.insert(PathToUtf8(target));
                 addTexture(readShared(target), *image, PathToUtf8(target.filename()));

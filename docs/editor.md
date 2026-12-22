@@ -85,11 +85,16 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   Particle, Animation Graph and Material documents follow a move with their unsaved edits and history
   (every held state is rewritten through `DocumentRewrite` / `RewriteDocumentState`; a document whose
   folder moved is read again from the new folder even when no stored value changes); one with
-  unsaved changes blocks a delete, also when the delete is redone after reopening it. Placed models
+  unsaved changes blocks a delete, also when the delete is redone after reopening it. The same holds for
+  the sound cue, physics material and Blueprint type windows and for terrains of the open scene
+  (`TerrainStore::Relocate` takes loaded terrains to their new path, unsaved edits included). Placed models
   follow a move with a new handle; the old one keeps one keep-alive entry in `modelRefs` for scene
   undo (`m_RelocationKeepAlive`, at most one per model however often the move is undone / redone). Moves never replace an existing item; across volumes they copy, and a removal that fails
   half way is restored from the copy (`MoveContentPath`).
-- Shortcuts: while the Blueprint, Particle, Animation Graph or Material window has the focus, Ctrl+Z /
+- Sound cue, physics material and Blueprint type windows (`AssetDocument`): each has its own undo
+  history (deleting a variant, value or field included), Undo / Redo buttons and an undoable Revert;
+  one with unsaved changes keeps them when another file is opened; *Save all* and quitting include them.
+- Shortcuts: while any of these document windows (Blueprint, Particle, Animation Graph, Material too) has the focus, Ctrl+Z /
   Ctrl+Y / Ctrl+S belong to that document only (Ctrl+P still plays).
 - Other windows: Blueprint, Blueprint types, Find in Blueprints, Particle Effect, Animation Graph,
   Material, Sound Cue, Physics material, Terrain, Navigation, Levels, Project Settings (incl. input,
@@ -169,7 +174,9 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
 
 ## UngineCook (`apps/cook`)
 
-Console tool: `UngineCook <project> <out> [--pak-only | --patch] [--key <file>]` (`PackageProject`,
+**Package DLC** lists the folders below `Content/DLC/` and writes `DLC_<name>.upak` into a chosen folder.
+
+Console tool: `UngineCook <project> <out> [--pak-only | --patch | --dlc <name>] [--key <file>]` (`PackageProject`,
 `CookPak` for `--pak-only` with the same output-folder and start-scene checks, `PackagePatch`; see
 [assets.md](assets.md#packaging)).
 

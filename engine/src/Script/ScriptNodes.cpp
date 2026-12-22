@@ -10,8 +10,10 @@
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Physics/Ragdoll.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/GameOptions.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Project.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/LevelStreaming.h"
@@ -3158,6 +3160,15 @@ std::vector<NodeDesc> BuildRegistry()
                "Ends the game after this frame (in the editor: stops playing)"));
     add(Pure("Game.CurrentLevel", "Get Current Level", "Game", {Out("Scene", P::String)},
              [](ScriptContext& c) { c.Out(0, c.CurrentLevel()); }, "The scene file being played"));
+    add(Pure("Game.IsDlcInstalled", "Is DLC Installed", "Game", {In("Name", P::String), Out("Installed", P::Bool)},
+             [](ScriptContext& c) {
+                 // Content/DLC/<name>/ holds files: from its pak, or the folder itself during development.
+                 const std::string name = c.InString(0);
+                 c.Out(0, IsValidProjectName(name) &&
+                              !Vfs::ListFiles(std::filesystem::path("Content/DLC") / PathFromUtf8(name), true).empty());
+             },
+             "Whether the player has the DLC (Content/DLC/<name>, packaged as DLC_<name>.upak). Ask before opening its levels; "
+             "keep the answer in a variable instead of asking every frame"));
 
     // Level streaming: sub-levels added to / removed from the running scene (LevelStreamer).
     // Latent: they wait (re-checked every update) until the level is in / out of the scene.

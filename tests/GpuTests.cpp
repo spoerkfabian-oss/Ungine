@@ -3689,6 +3689,29 @@ TEST_CASE(Editor_ContentMovesKeepDocumentsModelsAndNames)
         CHECK(editor.Undo() && editor.Undo());
         const auto restored = LoadTerrain(land);
         CHECK(restored && PathFromUtf8(restored->layers.front().albedo) == grass && restored->heights == terrain.heights);
+
+        // A terrain with unsaved edits follows a move of its folder and of its texture: the edits
+        // stay unsaved and go to the new file; a delete is refused while they exist.
+        TerrainStore& store  = TerrainStore::Instance();
+        const Entity  ground = editor.PlaceTerrain(land, glm::vec3(0.0f));
+        const auto    stored = [&] { return scene.GetRegistry().Get<Terrain>(ground).data; };
+        CHECK(ground != NullEntity && store.Get(stored()) != nullptr);
+        if (const auto live = store.Get(stored())) {
+            live->heights.front() = 4321;
+            store.MarkDirty(stored(), TerrainChangeHeights);
+        }
+        CHECK(!editor.DeleteContent(land) && fs::exists(land) && editor.Status().find("unsaved changes") != std::string::npos);
+        CHECK(editor.MoveContent(content / "Terrains", content / "Deep" / "Terrains") && editor.RenameContent(grass, "turf.png"));
+        CHECK(PathFromUtf8(stored()) == deepLand && store.Dirty(stored()));
+        CHECK(store.Get(stored()) && store.Get(stored())->heights.front() == 4321);
+        CHECK(store.Get(stored()) && PathFromUtf8(store.Get(stored())->layers.front().albedo) == content / "Textures" / "turf.png");
+        CHECK(LoadTerrain(deepLand).value().heights.front() == 0); // still unsaved
+        CHECK(store.Save(stored()));
+        CHECK(LoadTerrain(deepLand).value().heights.front() == 4321);
+        CHECK(PathFromUtf8(LoadTerrain(deepLand).value().layers.front().albedo) == content / "Textures" / "turf.png");
+        CHECK(editor.Undo() && editor.Undo() && PathFromUtf8(stored()) == land);
+        CHECK(LoadTerrain(land).value().heights.front() == 4321);
+        CHECK(store.Get(stored()) && PathFromUtf8(store.Get(stored())->layers.front().albedo) == grass);
         editor.NewScene();
     }
     for (ModelHandle h : modelRefs)
@@ -3726,6 +3749,113 @@ TEST_CASE(Editor_MoveContentPathKeepsDataOnErrors)
         fs::remove_all(other, ec);
     }
     fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Editor_AssetWindowsUndoAndFollowMoves)
+{
+    // The small asset windows (sound cue, physics material, Blueprint types): deleting a variant,
+    // value or field is undoable; unsaved edits survive moves and are never dropped by opening
+    // another file; a delete is refused while they exist and closes the window afterwards.
+    const fs::path  root = fs::temp_directory_path() / std::format("ungine_assetwindows_{}", std::random_device{}());
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    const auto templates = ProjectTemplates();
+    const auto blank     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Blank"; });
+    CHECK(blank != templates.end());
+    if (blank == templates.end())
+        return;
+    std::optional<Project> project = Project::Create(root / "Game", "WindowsGame", *blank);
+    CHECK(project.has_value());
+    if (!project)
+        return;
+    const fs::path content = fs::absolute(project->ContentDirectory()).lexically_normal();
+    for (const char* folder : {"Audio", "Types", "Moved"})
+        fs::create_directories(content / folder, ec);
+    const fs::path blip = content / "Audio" / "Blip.ucue", other = content / "Audio" / "Other.ucue";
+    WriteWav(content / "Audio" / "low.wav", MakeTone(300.0f, 0.1f, 22050, 0.5f));
+    WriteWav(content / "Audio" / "high.wav", MakeTone(900.0f, 0.1f, 22050, 0.5f));
+    SoundCue cue;
+    cue.variants = {{.sound = PathToUtf8(content / "Audio" / "low.wav")}, {.sound = PathToUtf8(content / "Audio" / "high.wav")}};
+    CHECK(SaveSoundCue(blip, cue) && SaveSoundCue(other, cue));
+    const fs::path felt = content / "Audio" / "Felt.uphysmat", color = content / "Types" / "Color.uenum",
+                   item = content / "Types" / "Item.ustruct";
+    CHECK(SavePhysicsMaterial(felt, {.surface = "Felt"}));
+    ScriptRegistry::SaveEnumFile(color, {.name = "Color", .values = {"Red", "Green", "Blue"}, .file = {}});
+    ScriptRegistry::SaveStructFile(item, {.name = "Item", .fields = {{"Count", PinType::Int, 3}, {"Price", PinType::Float, 2.5f}}, .file = {}});
+
+    Scene                    scene;
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    {
+        Editor     editor({.window        = *F().window,
+                           .renderer      = *F().renderer,
+                           .scene         = scene,
+                           .assets        = *F().assets,
+                           .sceneRenderer = sceneRenderer,
+                           .camera        = camera,
+                           .modelRefs     = modelRefs,
+                           .project       = &*project,
+                           .layoutFile    = {}});
+        const auto runFrames = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                F().window->PollEvents();
+                F().events.Flush();
+                F().assets->Update();
+                editor.Update(1.0f / 60.0f);
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame, 0.5f);
+                    F().renderer->EndFrame(*frame);
+                }
+            }
+        };
+        auto& sound = editor.SoundCueWindow();
+        editor.OpenAsset(blip);
+        CHECK(sound.IsOpen() && !sound.Dirty() && !sound.CanUndo());
+        sound.state.variants.erase(sound.state.variants.begin()); // the window's "x"
+        runFrames(2);                                             // it commits the step itself
+        CHECK(sound.Dirty() && sound.CanUndo());
+        CHECK(sound.Undo() && sound.state == cue && !sound.Dirty());
+        CHECK(sound.Redo() && sound.state.variants.size() == 1);
+        editor.OpenAsset(other); // keeps the edits
+        CHECK(sound.File() == blip && sound.state.variants.size() == 1 && editor.Status().starts_with("Save or revert Blip.ucue"));
+        CHECK(!editor.DeleteContent(blip) && fs::exists(blip));
+
+        // The folder moves: file, variants and every undo state follow; nothing is saved by it.
+        const fs::path moved = content / "Moved" / "Audio";
+        CHECK(editor.MoveContent(content / "Audio", moved));
+        CHECK(sound.File() == moved / "Blip.ucue" && sound.Dirty());
+        CHECK(PathFromUtf8(sound.state.variants.front().sound) == moved / "high.wav");
+        CHECK(sound.Undo() && PathFromUtf8(sound.state.variants.front().sound) == moved / "low.wav" && !sound.Dirty());
+        CHECK(sound.Redo() && editor.SaveAll() && !sound.Dirty());
+        CHECK(LoadSoundCue(moved / "Blip.ucue").value().variants.size() == 1 && !fs::exists(blip));
+        CHECK(editor.DeleteContent(moved / "Blip.ucue") && !sound.IsOpen());
+        runFrames(2);
+        CHECK(editor.SaveAll() && !fs::exists(moved / "Blip.ucue")); // nothing writes it back
+
+        auto& material = editor.PhysicsMaterialWindow();
+        editor.OpenAsset(moved / "Felt.uphysmat");
+        material.state.friction = 0.9f;
+        runFrames(2);
+        material.Revert();
+        CHECK(!material.Dirty() && material.Undo() && material.state.friction == 0.9f);
+        CHECK(editor.SaveAll() && LoadPhysicsMaterial(moved / "Felt.uphysmat").value().friction == 0.9f);
+
+        auto& type = editor.BlueprintTypeWindow();
+        editor.OpenAsset(color);
+        std::get<ScriptEnum>(type.state).values.erase(std::get<ScriptEnum>(type.state).values.begin());
+        runFrames(2);
+        CHECK(type.Dirty() && type.Undo() && !type.Dirty() && std::get<ScriptEnum>(type.state).values.size() == 3);
+        editor.OpenAsset(item);
+        std::get<ScriptStructDef>(type.state).fields.pop_back();
+        runFrames(2);
+        CHECK(type.Dirty() && editor.RenameContent(item, "Loot.ustruct") && type.File() == content / "Types" / "Loot.ustruct");
+        CHECK(type.Undo() && !type.Dirty());
+        const auto& fields = std::get<ScriptStructDef>(type.state).fields;
+        CHECK(fields.size() == 2 && ValuesEqual(fields.back().value, ScriptValue(2.5f)));
+    }
+    F().context->WaitIdle();
+    fs::remove_all(root, ec);
 }
 
 TEST_CASE(Editor_DocumentWindowsOwnTheirShortcuts)
@@ -4957,6 +5087,21 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
     CHECK(ag.Preview().HasInstance(ag.PreviewEntity()));
     CHECK(ag.Preview().CurrentState(ag.PreviewEntity()) == "Locomotion");
     CHECK(ag.Preview().Parameter(ag.PreviewEntity(), "Speed").value_or(0.0f) == 2.5f);
+
+    // Bone overlay of the preview: every joint; a layer mask dims the bones it leaves out.
+    CHECK(ag.DrawnBones() == 0);
+    ag.SetShowBones(true);
+    runFrames(2);
+    const std::size_t previewJoints = ag.PreviewModel()->skins.at(0).joints.size();
+    CHECK(ag.DrawnBones() == previewJoints && ag.MaskedBones() == 0);
+    ag.Graph().layers.at(0).mask = {AnimBoneMask{.bone = "b_Head_05", .includeChildren = false}};
+    ag.Commit();
+    runFrames(2);
+    CHECK(ag.DrawnBones() == previewJoints && ag.MaskedBones() == previewJoints - 1);
+    CHECK(ag.Undo());
+    ag.SetShowBones(false);
+    runFrames(2);
+    CHECK(ag.DrawnBones() == 0 && !ag.Dirty());
 
     // Live edits: a second state + a transition on a trigger; a broken clip is reported.
     AnimLayer& base = ag.Graph().layers[0];

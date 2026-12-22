@@ -85,7 +85,8 @@ mesh entity.
   "retargeted"), root-motion bone, parameters with preview values and Fire,
   layers, IK targets, problems), state machine canvas (right-click: state/transition, drag, entry, Any
   State), details (state: clip or blend space with plot and samples, notifies; transition: duration,
-  exit time, conditions), live preview (own scene + SceneRenderer + AnimationSystem, orbit camera).
+  exit time, conditions), live preview (own scene + SceneRenderer + AnimationSystem, orbit camera) with
+  a bone overlay ("Bones": bones outside the selected layer's mask dim, IK chain ends orange, name on hover).
 - Changes go live to the scene via `Provide`; one undo step per commit. Inspector "Animation
   Controller" (live layer states and parameters while playing), Add component, content type ANIM
   (+ New → Animation graph, double-click, Assign to selection), stats section.

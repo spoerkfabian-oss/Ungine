@@ -31,7 +31,8 @@ project state materially changes.
   pinning and test hygiene. See section 5, item 6.
 - **Phase 44** (owner request 2026-12-22, "1+2+3+4", on `branch`, same PR #29 as phase 43), in parts:
   44a performance on integrated GPUs (cached far cascades, quality levels, dynamic resolution; done);
-  44b editor tools; 44c content; 44d shadow Hi-Z + meshlets.
+  44b editor tools (`AssetDocument` undo for the small asset windows, moves keep unsaved terrain edits,
+  bone overlay in the anim-graph preview, DLC paks; done); 44c content; 44d shadow Hi-Z + meshlets.
 - No GitHub release published yet; the one-click release workflow replaces pushing tags by hand.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.
 

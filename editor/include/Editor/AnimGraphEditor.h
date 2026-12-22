@@ -18,6 +18,7 @@
 
 namespace Engine {
 
+struct CameraData;
 class AnimationSystem;
 class AssetManager;
 class FileDialog;
@@ -77,6 +78,11 @@ public:
     [[nodiscard]] AnimationSystem& Preview() { return *m_Preview; }
     [[nodiscard]] Entity PreviewEntity() const { return m_PreviewRoot; }
     [[nodiscard]] const Model* PreviewModel() const;
+    // Bone overlay of the preview ("Bones"): bones the selected layer's mask leaves out are dim, IK
+    // chain ends are orange, the hovered joint shows its name. DrawnBones: joints in the last frame.
+    void SetShowBones(bool show) { m_ShowBones = show; }
+    [[nodiscard]] std::size_t DrawnBones() const { return m_DrawnBones; }
+    [[nodiscard]] std::size_t MaskedBones() const { return m_MaskedBones; } // dim ones
 
 private:
     void DrawToolbar();
@@ -91,6 +97,8 @@ private:
     void DrawTransition(AnimTransition& transition);
     void DrawGraphSettings();
     void DrawPreview(float dt);
+    void DrawPreviewBones(glm::vec2 origin, glm::vec2 size);
+    [[nodiscard]] CameraData PreviewCamera(float aspect) const;
     bool PathField(const char* label, std::string& path, const std::vector<std::string>& extensions, int purpose,
                    std::size_t index = 0);
     std::vector<std::shared_ptr<const Model>> LoadedSources(); // animation sources through the preview system
@@ -140,6 +148,8 @@ private:
     Image                            m_Image;
     std::uint64_t                    m_Texture = 0;
     bool                             m_PreviewVisible = false;
+    bool                             m_ShowBones      = false;
+    std::size_t                      m_DrawnBones = 0, m_MaskedBones = 0;
 };
 
 } // namespace Engine

@@ -1,6 +1,8 @@
 #include "Editor/AnimGraphEditor.h"
+#include "ViewportProjector.h"
 #include "Editor/FileDialog.h"
 #include "Editor/ImGuiLayer.h"
+#include "Engine/Animation/AnimGraphPlayer.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Model.h"
@@ -502,6 +504,10 @@ void AnimGraphEditor::DrawToolbar()
         m_Preview->Restart(m_PreviewRoot);
     ImGui::SameLine();
     ImGui::Checkbox("Pause", &m_Paused);
+    ImGui::SameLine();
+    ImGui::Checkbox("Bones", &m_ShowBones);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Skeleton over the preview: bones outside the selected layer's mask are dim, IK ends orange");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(90.0f);
     ImGui::SliderFloat("Speed", &m_Speed, 0.0f, 3.0f, "%.2fx");
@@ -1243,7 +1249,12 @@ void AnimGraphEditor::DrawPreview(float dt)
     EnsureTarget(width, height);
     ImGui::Image(ImTextureRef(m_Texture), ImVec2(static_cast<float>(width), static_cast<float>(height)));
     m_PreviewVisible = true;
-    if (ImGui::IsItemHovered()) {
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 imageMin = ImGui::GetItemRectMin(), imageSize = ImGui::GetItemRectSize();
+    m_DrawnBones = m_MaskedBones = 0;
+    if (m_ShowBones && model && m_PreviewRoot != NullEntity)
+        DrawPreviewBones(G(imageMin), G(imageSize));
+    if (hovered) {
         const ImGuiIO& io = ImGui::GetIO();
         if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
             m_Yaw -= io.MouseDelta.x * 0.01f;
@@ -1262,6 +1273,56 @@ void AnimGraphEditor::DrawPreview(float dt)
                     info->layers[std::min(m_Layer, info->layers.size() - 1)].transition >= 0.0f ? "  (fading)" : "");
     else
         ImGui::TextDisabled("Not running (see Problems)");
+}
+
+CameraData AnimGraphEditor::PreviewCamera(float aspect) const
+{
+    FlyCamera camera;
+    camera.position = m_Target + m_Distance * glm::vec3(std::cos(m_Pitch) * std::sin(m_Yaw), std::sin(m_Pitch),
+                                                        std::cos(m_Pitch) * std::cos(m_Yaw));
+    camera.nearPlane = std::max(m_Distance * 0.01f, 0.001f);
+    camera.LookAt(m_Target);
+    return camera.GetData(aspect);
+}
+
+void AnimGraphEditor::DrawPreviewBones(glm::vec2 origin, glm::vec2 size)
+{
+    const Model&      model  = *PreviewModel();
+    const CameraData  camera = PreviewCamera(size.x / std::max(size.y, 1.0f));
+    const ViewportProjector projector{camera.projection * camera.view, V(origin), V(size)};
+    const AnimLayer*  layer = m_Layer < m_Graph.layers.size() ? &m_Graph.layers[m_Layer] : nullptr;
+    const std::vector<float> weights = layer && !layer->mask.empty() ? BoneMaskWeights(model, layer->mask) : std::vector<float>{};
+    const auto isEnd = [&](std::size_t node) {
+        return std::ranges::any_of(m_Graph.ik, [&](const AnimIk& goal) {
+            return goal.enabled && !model.nodes[node].name.empty() && goal.endBone == model.nodes[node].name;
+        });
+    };
+    constexpr float kRadius = 3.0f;
+    ImDrawList*     list    = ImGui::GetWindowDrawList();
+    list->PushClipRect(V(origin), V(origin + size), true);
+    const auto color = [&](Entity, std::size_t node) {
+        if (isEnd(node))
+            return IM_COL32(255, 160, 60, 255);
+        if (node < weights.size() && weights[node] <= 0.0f)
+            return IM_COL32(120, 130, 140, 110);
+        return IM_COL32(120, 220, 255, 230);
+    };
+    const ImVec2      mouse    = ImGui::GetIO().MousePos;
+    const DrawnJoint* nearest  = nullptr;
+    float             distance = kRadius + 4.0f;
+    const std::vector<DrawnJoint> joints = DrawSkeleton(m_Scene->GetRegistry(), m_PreviewRoot, model, projector, list, kRadius, color);
+    for (const DrawnJoint& joint : joints) {
+        m_MaskedBones += joint.node < weights.size() && weights[joint.node] <= 0.0f ? 1u : 0u;
+        if (const float d = std::hypot(mouse.x - joint.at.x, mouse.y - joint.at.y); d < distance) {
+            distance = d;
+            nearest  = &joint;
+        }
+    }
+    m_DrawnBones = joints.size();
+    if (nearest)
+        list->AddText(ImVec2(nearest->at.x + kRadius + 4.0f, nearest->at.y - kRadius - 6.0f), IM_COL32(240, 240, 240, 240),
+                      model.nodes[nearest->node].name.c_str());
+    list->PopClipRect();
 }
 
 void AnimGraphEditor::EnsureTarget(std::uint32_t width, std::uint32_t height)
@@ -1287,14 +1348,9 @@ void AnimGraphEditor::Render(const FrameContext& frame)
                           .srcStage  = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                           .dstStage  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                           .dstAccess = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT});
-    FlyCamera camera;
-    camera.position = m_Target + m_Distance * glm::vec3(std::cos(m_Pitch) * std::sin(m_Yaw), std::sin(m_Pitch),
-                                                        std::cos(m_Pitch) * std::cos(m_Yaw));
-    camera.nearPlane = std::max(m_Distance * 0.01f, 0.001f);
-    camera.LookAt(m_Target);
     const VkExtent2D extent = m_Image.Extent2D();
     m_Renderer->shadows.maxDistance = m_Distance * 4.0f;
-    m_Renderer->Render(frame, *m_Scene, camera.GetData(static_cast<float>(extent.width) / static_cast<float>(extent.height)),
+    m_Renderer->Render(frame, *m_Scene, PreviewCamera(static_cast<float>(extent.width) / static_cast<float>(extent.height)),
                        {.image = m_Image.Handle(), .view = m_Image.View(), .format = kPreviewFormat, .extent = extent});
     CmdImageBarrier(cmd, {.image     = m_Image.Handle(),
                           .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

@@ -639,10 +639,10 @@ void Editor::DrawDialogs()
             HandleTerrainDialog(static_cast<int>(purposeOf), *path);
             break;
         case DialogPurpose::AssignCueSound:
-            if (m_ShowSoundCue && m_SoundCueVariant < m_SoundCueEdit.variants.size()) {
+            if (m_ShowSoundCue && m_SoundCueVariant < m_SoundCue.state.variants.size()) {
                 std::error_code ec;
-                m_SoundCueEdit.variants[m_SoundCueVariant].sound = PathToUtf8(std::filesystem::absolute(*path, ec).lexically_normal());
-                m_SoundCueDirty = true;
+                m_SoundCue.state.variants[m_SoundCueVariant].sound = PathToUtf8(std::filesystem::absolute(*path, ec).lexically_normal());
+                m_SoundCue.Commit();
             }
             break;
         case DialogPurpose::AssignPhysicsMaterial: {
@@ -680,6 +680,10 @@ void Editor::DrawDialogs()
         case DialogPurpose::PackagePatch:
             if (m_Ctx.project)
                 StartPackaging(*path, true);
+            break;
+        case DialogPurpose::PackageDlc:
+            if (m_Ctx.project)
+                StartPackaging(*path, false, m_PackageDlc);
             break;
         case DialogPurpose::CreatePrefab: {
             std::filesystem::path file = *path;

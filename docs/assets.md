@@ -178,11 +178,19 @@ Packaging lives in `Assets/Packaging.h` (`Core/Project` only reads and writes th
   signed like the base, plus the project file and `BuildReport_Patch_<n>.txt`; nothing is written
   when nothing changed. A full `PackageProject` removes old patches. The player and shaders are not
   patched.
-- **UngineCook** (`apps/cook`, console): `UngineCook <project> <out> [--pak-only | --patch] [--key
+- **DLC:** every folder `Content/DLC/<name>/` (`ProjectDlcs`) is left out of the base game and its
+  patches; `PackageDlc(project, name, dir)` cooks it into `DLC_<name>.upak` (via a temporary file,
+  signed like the base, `BuildReport_DLC_<name>.txt`). The player installs it by putting the file next
+  to the game; a new version replaces the file. A DLC may use base files; base content that uses a DLC
+  file is reported by the cook. The cooker's side is `CookOptions::dlc`. The Blueprint node **Is DLC
+  Installed** asks for it (during development: the folder exists).
+- **UngineCook** (`apps/cook`, console): `UngineCook <project> <out> [--pak-only | --patch | --dlc <name>] [--key
   <file>]` (`PackageProject`, `CookPak`, `PackagePatch`); exit 0 success, 1 arguments/project, 2
   cooking.
 - The player mounts the content with `MountPackagedContent`: `<root>/Content.upak`, then
   `Patch_<n>.upak` in increasing n, all or nothing, each checked against `pakPublicKey` when set. The
+  DLC paks follow; one that is broken, wrongly signed or holds files outside its own folder is skipped
+  with a warning and does not stop the game. The
   editor shows the **Package report** window after *Build → Package project…* / *Package patch…*.
 
 ## Content import (editor)

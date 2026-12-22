@@ -1,4 +1,5 @@
 #include "Editor/Editor.h"
+#include "ViewportProjector.h"
 #include "Editor/AnimGraphEditor.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Editor/ParticleEditor.h"
@@ -13,6 +14,7 @@
 
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/ContentCooker.h"
+#include "Engine/Assets/Packaging.h"
 #include "Engine/Audio/AudioSystem.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Project.h"
@@ -277,12 +279,10 @@ void Editor::Update(float dt)
     if (m_ShowPackageReport)
         DrawPackageReport();
     DrawPackagingProgress();
-    if (m_ShowTypes)
-        DrawBlueprintTypes();
-    if (m_ShowPhysicsMaterial)
-        DrawPhysicsMaterial();
-    if (m_ShowSoundCue)
-        DrawSoundCue();
+    bool assetFocus = m_ShowTypes && DrawBlueprintTypes();
+    assetFocus |= m_ShowPhysicsMaterial && DrawPhysicsMaterial();
+    assetFocus |= m_ShowSoundCue && DrawSoundCue();
+    m_AssetWindowFocused = assetFocus;
     m_ParticleEditor->Draw(dt);
     m_AnimGraphEditor->Draw(dt);
     m_MaterialEditor->Draw(dt);
@@ -534,6 +534,19 @@ void Editor::DrawMenuBar()
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Patch_<n>.upak with only what changed since the game in the chosen folder was packaged");
+        if (ImGui::BeginMenu("Package DLC", !m_PackageWorker.joinable())) {
+            const std::vector<std::string> dlcs = ProjectDlcs(*m_Ctx.project);
+            for (const std::string& name : dlcs)
+                if (ImGui::MenuItem((name + "...").c_str())) {
+                    m_PackageDlc    = name;
+                    m_DialogPurpose = DialogPurpose::PackageDlc;
+                    m_FileDialog->Open("Folder for DLC_" + name + ".upak (next to the game)", FileDialog::Mode::Folder,
+                                       m_PackageOutput.empty() ? m_Ctx.project->Root().parent_path() : m_PackageOutput, {});
+                }
+            if (dlcs.empty())
+                ImGui::TextDisabled("No DLC: create a folder Content/DLC/<name>");
+            ImGui::EndMenu();
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
@@ -1111,60 +1124,6 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
 
 namespace {
 
-// World -> viewport pixels through clip space; segments are clipped against w = epsilon (in front of
-// the camera). The engine flips Y with the viewport, so NDC +Y is up.
-struct ViewportProjector {
-    glm::mat4 viewProj;
-    ImVec2    origin;
-    ImVec2    size;
-
-    [[nodiscard]] ImVec2 ToScreen(const glm::vec4& clip) const
-    {
-        const glm::vec2 ndc = glm::vec2(clip) / clip.w;
-        return {origin.x + (ndc.x * 0.5f + 0.5f) * size.x, origin.y + (0.5f - ndc.y * 0.5f) * size.y};
-    }
-    [[nodiscard]] bool Project(const glm::vec3& p, ImVec2& out) const
-    {
-        const glm::vec4 clip = viewProj * glm::vec4(p, 1.0f);
-        if (clip.w <= 1e-4f)
-            return false;
-        out = ToScreen(clip);
-        return true;
-    }
-    void Line(ImDrawList* list, const glm::vec3& a, const glm::vec3& b, ImU32 color) const
-    {
-        constexpr float kMinW = 1e-4f;
-        glm::vec4       ca    = viewProj * glm::vec4(a, 1.0f);
-        glm::vec4       cb    = viewProj * glm::vec4(b, 1.0f);
-        if (ca.w <= kMinW && cb.w <= kMinW)
-            return;
-        if (ca.w <= kMinW)
-            ca = glm::mix(ca, cb, (kMinW - ca.w) / (cb.w - ca.w));
-        else if (cb.w <= kMinW)
-            cb = glm::mix(cb, ca, (kMinW - cb.w) / (ca.w - cb.w));
-        list->AddLine(ToScreen(ca), ToScreen(cb), color, 1.5f);
-    }
-    void Triangle(ImDrawList* list, const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, ImU32 color) const
-    {
-        ImVec2 pa, pb, pc;
-        if (Project(a, pa) && Project(b, pb) && Project(c, pc))
-            list->AddTriangleFilled(pa, pb, pc, color);
-    }
-    // Circle of `radius` around `center` in the plane spanned by u and v (unit vectors).
-    void Circle(ImDrawList* list, const glm::vec3& center, const glm::vec3& u, const glm::vec3& v, float radius,
-                ImU32 color) const
-    {
-        constexpr int kSegments = 48;
-        glm::vec3     prev      = center + u * radius;
-        for (int i = 1; i <= kSegments; ++i) {
-            const float     t    = glm::two_pi<float>() * static_cast<float>(i) / kSegments;
-            const glm::vec3 next = center + (u * std::cos(t) + v * std::sin(t)) * radius;
-            Line(list, prev, next, color);
-            prev = next;
-        }
-    }
-};
-
 ImU32 LightColor(const Light& light, float alpha)
 {
     const glm::vec3 c = light.color / std::max({light.color.r, light.color.g, light.color.b, 1e-4f});
@@ -1333,37 +1292,18 @@ bool Editor::DrawBoneOverlay(float x, float y, float width, float height, bool c
         const Model* model = m_Ctx.assets.Get(registry.Get<ModelInstance>(root).model);
         if (!model)
             continue;
-        std::vector<bool> joint(model->nodes.size(), false);
-        for (const Skin& skin : model->skins)
-            for (const SkinJoint& j : skin.joints)
-                if (j.node >= 0 && static_cast<std::size_t>(j.node) < joint.size())
-                    joint[static_cast<std::size_t>(j.node)] = true;
-        registry.ViewOf<ModelNodeRef, WorldTransform>().Each([&](Entity e, ModelNodeRef& ref, WorldTransform& world) {
-            if (ref.instanceRoot != root || ref.node >= joint.size() || !joint[ref.node])
-                return;
-            const glm::vec3 position = glm::vec3(world.matrix[3]);
-            const bool      selected = IsSelected(e);
-            const ImU32     color    = selected ? IM_COL32(255, 200, 40, 255) : IM_COL32(120, 220, 255, 230);
-            // The bone: from the parent joint to this one.
-            if (const Hierarchy* h = registry.TryGet<Hierarchy>(e); h && registry.Valid(h->parent))
-                if (const ModelNodeRef* parent = registry.TryGet<ModelNodeRef>(h->parent);
-                    parent && parent->instanceRoot == root && parent->node < joint.size() && joint[parent->node])
-                    projector.Line(list, glm::vec3(registry.Get<WorldTransform>(h->parent).matrix[3]), position, color);
-            ImVec2 p;
-            if (!projector.Project(position, p))
-                return;
+        const auto color = [&](Entity e, std::size_t) { return IsSelected(e) ? IM_COL32(255, 200, 40, 255) : IM_COL32(120, 220, 255, 230); };
+        for (const DrawnJoint& joint : DrawSkeleton(registry, root, *model, projector, list, kJoint, color)) {
             ++m_DrawnBones;
-            list->AddCircleFilled(p, kJoint, color);
-            list->AddCircle(p, kJoint + 1.0f, IM_COL32(0, 0, 0, 200));
-            if (selected)
-                if (const Name* name = registry.TryGet<Name>(e))
-                    list->AddText(ImVec2(p.x + kJoint + 4.0f, p.y - kJoint - 6.0f), IM_COL32(230, 230, 230, 230), name->value.c_str());
-            const float d = std::hypot(mouse.x - p.x, mouse.y - p.y);
-            if (d < hitDistance) {
+            if (IsSelected(joint.entity))
+                if (const Name* name = registry.TryGet<Name>(joint.entity))
+                    list->AddText(ImVec2(joint.at.x + kJoint + 4.0f, joint.at.y - kJoint - 6.0f), IM_COL32(230, 230, 230, 230),
+                                  name->value.c_str());
+            if (const float d = std::hypot(mouse.x - joint.at.x, mouse.y - joint.at.y); d < hitDistance) {
                 hitDistance = d;
-                hit         = e;
+                hit         = joint.entity;
             }
-        });
+        }
     }
     if (clicked && hit != NullEntity)
         SelectFromClick(hit, ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift);
@@ -1804,7 +1744,8 @@ void Editor::HandleHotkeys()
     if (io.WantTextInput || m_Ctx.camera.IsCaptured() || ImGui::IsAnyItemActive() || m_FileDialog->IsOpen())
         return;
     // Document windows have their own undo / save (and copy / delete) keys: only Play stays global.
-    if (m_Graphs->Focused() || m_MaterialEditor->Focused() || m_ParticleEditor->Focused() || m_AnimGraphEditor->Focused()) {
+    if (m_Graphs->Focused() || m_MaterialEditor->Focused() || m_ParticleEditor->Focused() || m_AnimGraphEditor->Focused() ||
+        m_AssetWindowFocused) {
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
             if (m_PlayState == PlayState::Edit)
                 Play();

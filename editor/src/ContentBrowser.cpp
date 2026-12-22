@@ -498,6 +498,12 @@ bool Editor::SaveAll()
         ok = m_AnimGraphEditor->Save() && ok;
     if (m_MaterialEditor->Dirty())
         ok = m_MaterialEditor->Save() && ok;
+    if (m_BlueprintType.Dirty())
+        ok = SaveBlueprintType() && ok;
+    if (m_PhysicsMaterial.Dirty())
+        ok = SavePhysicsMaterialWindow() && ok;
+    if (m_SoundCue.Dirty())
+        ok = SaveSoundCueWindow() && ok;
     if (m_Ctx.project && m_ProjectDirty) {
         std::string error;
         if (m_Ctx.project->Save(&error))
@@ -513,7 +519,8 @@ bool Editor::SaveAll()
 bool Editor::ConfirmQuit()
 {
     if (m_QuitConfirmed || (!HasUnsavedChanges() && !m_Graphs->AnyDirty() && !m_ProjectDirty && !m_ParticleEditor->Dirty() &&
-                           !m_AnimGraphEditor->Dirty() && !m_MaterialEditor->Dirty()))
+                           !m_AnimGraphEditor->Dirty() && !m_MaterialEditor->Dirty() && !m_BlueprintType.Dirty() &&
+                           !m_PhysicsMaterial.Dirty() && !m_SoundCue.Dirty()))
         return true;
     m_AskQuit = true;
     return false;
@@ -557,7 +564,7 @@ bool Editor::PackageProject(const fs::path& outputDirectory)
     return m_PackageOk;
 }
 
-bool Editor::StartPackaging(const fs::path& outputDirectory, bool patch)
+bool Editor::StartPackaging(const fs::path& outputDirectory, bool patch, const std::string& dlc)
 {
     if (!m_Ctx.project)
         return false;
@@ -580,7 +587,7 @@ bool Editor::StartPackaging(const fs::path& outputDirectory, bool patch)
     }
     m_Status = "Packaging " + m_Ctx.project->settings.name + "...";
     m_PackageWorker = std::jthread([this, project = *m_Ctx.project, player = SiblingExecutable("UnginePlayer"),
-                                    outputDirectory, patch, report = m_PackagingReport.get()] {
+                                    outputDirectory, patch, dlc, report = m_PackagingReport.get()] {
         PackageOptions callbacks;
         callbacks.progress = [this](float value, const std::string& step) {
             m_PackageProgress.store(value, std::memory_order_relaxed);
@@ -596,7 +603,9 @@ bool Editor::StartPackaging(const fs::path& outputDirectory, bool patch)
                 ok = Engine::PackagePatch(project, outputDirectory, &error, report, &callbacks, &file);
                 if (ok && file.empty())
                     report->warnings.insert(report->warnings.begin(), "No changes since the last build: no patch was written");
-            } else
+            } else if (!dlc.empty())
+                ok = Engine::PackageDlc(project, dlc, outputDirectory, &error, report, &callbacks);
+            else
                 ok = Engine::PackageProject(project, player, outputDirectory, &error, report, &callbacks);
         } catch (const std::exception& e) {
             error = e.what();
@@ -702,6 +711,63 @@ void Editor::DrawPackageReport()
     ImGui::End();
 }
 
+namespace {
+
+fs::path NormalFile(const fs::path& file)
+{
+    std::error_code ec;
+    return fs::absolute(file, ec).lexically_normal();
+}
+
+// Whether a small asset window may load `file`: it holds one document at a time and keeps the edits
+// (false: already open with unsaved changes, or another file has them; `status` says so).
+template <class Document>
+bool CanOpenIn(const Document& document, const fs::path& file, std::string& status)
+{
+    if (!document.Dirty())
+        return true;
+    if (document.File() != NormalFile(file))
+        status = "Save or revert " + PathToUtf8(document.File().filename()) + " first";
+    return false;
+}
+
+// End of a small asset window: undo / redo buttons, the undo step of finished edits and the
+// shortcuts of the focused window. Returns whether it has the keyboard focus.
+template <class Document, class Save>
+bool FinishAssetWindow(Document& document, const Save& save)
+{
+    const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    if (ImGui::IsAnyItemActive())
+        return focused;
+    document.Commit();
+    const ImGuiIO& io = ImGui::GetIO();
+    if (focused && io.KeyCtrl && !io.WantTextInput) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
+            (void)(io.KeyShift ? document.Redo() : document.Undo());
+        if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
+            (void)document.Redo();
+        if (ImGui::IsKeyPressed(ImGuiKey_S, false) && document.Dirty())
+            (void)save();
+    }
+    return focused;
+}
+
+template <class Document>
+void UndoRedoButtons(Document& document)
+{
+    ImGui::BeginDisabled(!document.CanUndo());
+    if (ImGui::Button("Undo"))
+        (void)document.Undo();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!document.CanRedo());
+    if (ImGui::Button("Redo"))
+        (void)document.Redo();
+    ImGui::EndDisabled();
+}
+
+} // namespace
+
 void Editor::OpenAsset(const fs::path& file)
 {
     const std::string name = Lower(PathToUtf8(file.filename()));
@@ -718,11 +784,11 @@ void Editor::OpenAsset(const fs::path& file)
         OpenTypeFile(file);
     } else if (EndsWith(name, std::string(kPhysicsMaterialExtension))) {
         std::string error;
-        if (const auto material = LoadPhysicsMaterial(file, &error)) {
-            m_PhysicsMaterialFile  = file;
-            m_PhysicsMaterialEdit  = *material;
-            m_PhysicsMaterialDirty = false;
-            m_ShowPhysicsMaterial  = true;
+        if (!CanOpenIn(m_PhysicsMaterial, file, m_Status)) {
+            m_ShowPhysicsMaterial = true;
+        } else if (const auto material = LoadPhysicsMaterial(file, &error)) {
+            m_PhysicsMaterial.Open(NormalFile(file), *material);
+            m_ShowPhysicsMaterial = true;
         } else {
             m_Status = error;
         }
@@ -752,11 +818,11 @@ void Editor::OpenAsset(const fs::path& file)
         ImGui::SetWindowFocus("###animgrapheditor");
     } else if (IsSoundCueFile(file)) {
         std::string error;
-        if (const auto cue = LoadSoundCue(file, &error)) {
-            m_SoundCueFile  = file;
-            m_SoundCueEdit  = *cue;
-            m_SoundCueDirty = false;
-            m_ShowSoundCue  = true;
+        if (!CanOpenIn(m_SoundCue, file, m_Status)) {
+            m_ShowSoundCue = true;
+        } else if (const auto cue = LoadSoundCue(file, &error)) {
+            m_SoundCue.Open(NormalFile(file), *cue);
+            m_ShowSoundCue = true;
         } else {
             m_Status = error;
         }
@@ -1447,6 +1513,29 @@ void Editor::RelocateOpenDocuments(const fs::path& from, const fs::path& to, boo
     if (m_AnimGraphEditor->IsOpen())
         m_AnimGraphEditor->Relocate(newFile(m_AnimGraphEditor->File()).value_or(m_AnimGraphEditor->File()),
                                     rewriteFor(StoredPathDocument::AnimGraph));
+
+    // The small asset windows: paths are absolute in memory.
+    const auto movePath = [&](std::string& path) {
+        if (const auto moved = RelocateReference(path, from, to, directory))
+            path = PathToUtf8(*moved);
+    };
+    if (m_PhysicsMaterial.IsOpen())
+        m_PhysicsMaterial.Relocate(newFile(m_PhysicsMaterial.File()).value_or(m_PhysicsMaterial.File()), [](PhysicsMaterialData&) {});
+    if (m_SoundCue.IsOpen())
+        m_SoundCue.Relocate(newFile(m_SoundCue.File()).value_or(m_SoundCue.File()), [&](SoundCue& cue) {
+            for (SoundCueVariant& variant : cue.variants)
+                movePath(variant.sound);
+        });
+    if (m_BlueprintType.IsOpen()) {
+        const fs::path file = newFile(m_BlueprintType.File()).value_or(m_BlueprintType.File());
+        m_BlueprintType.Relocate(file, [&](BlueprintTypeDef& def) { std::visit([&](auto& type) { type.file = file; }, def); });
+    }
+    // Loaded terrains with their unsaved edits.
+    if (TerrainStore::Instance().Relocate([&](const std::string& path) -> std::optional<std::string> {
+            const auto moved = RelocateReference(path, from, to, directory);
+            return moved ? std::optional<std::string>(PathToUtf8(*moved)) : std::nullopt;
+        }))
+        m_TerrainCommitted.reset(); // the settings baseline holds the old paths
 }
 
 bool Editor::CloseDocumentsOf(const fs::path& target)
@@ -1462,6 +1551,17 @@ bool Editor::CloseDocumentsOf(const fs::path& target)
         dirty.push_back(PathToUtf8(m_ParticleEditor->File().filename()));
     if (m_AnimGraphEditor->IsOpen() && affected(m_AnimGraphEditor->File()) && m_AnimGraphEditor->Dirty())
         dirty.push_back(PathToUtf8(m_AnimGraphEditor->File().filename()));
+    const auto smallDocument = [&](const auto& document) {
+        if (document.Dirty() && affected(document.File()))
+            dirty.push_back(PathToUtf8(document.File().filename()));
+    };
+    smallDocument(m_BlueprintType);
+    smallDocument(m_PhysicsMaterial);
+    smallDocument(m_SoundCue);
+    m_Ctx.scene.GetRegistry().ViewOf<Terrain>().Each([&](Entity, Terrain& terrain) {
+        if (const fs::path file = PathFromUtf8(terrain.data); TerrainStore::Instance().Dirty(terrain.data) && affected(file))
+            dirty.push_back(PathToUtf8(file.filename()));
+    });
     if (!dirty.empty()) {
         m_Status = "'" + dirty.front() + "' is open with unsaved changes: save or revert it before deleting";
         return false;
@@ -1475,6 +1575,16 @@ bool Editor::CloseDocumentsOf(const fs::path& target)
         m_ParticleEditor->Close();
     if (m_AnimGraphEditor->IsOpen() && affected(m_AnimGraphEditor->File()))
         m_AnimGraphEditor->Close();
+    if (m_BlueprintType.IsOpen() && affected(m_BlueprintType.File()))
+        m_BlueprintType.Close(); // the window stays: it lists every type
+    if (m_PhysicsMaterial.IsOpen() && affected(m_PhysicsMaterial.File())) {
+        m_PhysicsMaterial.Close();
+        m_ShowPhysicsMaterial = false;
+    }
+    if (m_SoundCue.IsOpen() && affected(m_SoundCue.File())) {
+        m_SoundCue.Close();
+        m_ShowSoundCue = false;
+    }
     return true;
 }
 
@@ -2419,44 +2529,88 @@ void Editor::DrawProjectSettings()
 
 // --- Blueprint types (enums, structs, interfaces) ------------------------------------------------
 
-struct Editor::TypeEdit {
-    fs::path                                                   file;
-    std::variant<ScriptEnum, ScriptStructDef, ScriptInterface> def;
-    bool                                                       dirty = false;
-};
-
 void Editor::OpenTypeFile(const fs::path& file)
 {
+    m_ShowTypes = true;
+    if (!CanOpenIn(m_BlueprintType, file, m_Status))
+        return;
     const std::string name = Lower(PathToUtf8(file.filename()));
     try {
-        auto edit  = std::make_shared<TypeEdit>();
-        edit->file = file;
+        BlueprintTypeDef def;
         if (EndsWith(name, ".uenum"))
-            edit->def = ScriptRegistry::LoadEnumFile(file);
+            def = ScriptRegistry::LoadEnumFile(file);
         else if (EndsWith(name, ".ustruct"))
-            edit->def = ScriptRegistry::LoadStructFile(file);
+            def = ScriptRegistry::LoadStructFile(file);
         else
-            edit->def = ScriptRegistry::LoadInterfaceFile(file);
-        m_TypeEdit  = std::move(edit);
-        m_ShowTypes = true;
+            def = ScriptRegistry::LoadInterfaceFile(file);
+        m_BlueprintType.Open(NormalFile(file), std::move(def));
     } catch (const std::exception& e) {
         m_Status = std::string("Cannot open: ") + e.what();
     }
 }
 
-void Editor::DrawBlueprintTypes()
+bool Editor::SaveBlueprintType()
+{
+    const fs::path file = m_BlueprintType.File();
+    try {
+        std::visit(
+            [&](const auto& def) {
+                using T = std::decay_t<decltype(def)>;
+                if constexpr (std::is_same_v<T, ScriptEnum>)
+                    ScriptRegistry::SaveEnumFile(file, def);
+                else if constexpr (std::is_same_v<T, ScriptStructDef>)
+                    ScriptRegistry::SaveStructFile(file, def);
+                else
+                    ScriptRegistry::SaveInterfaceFile(file, def);
+            },
+            m_BlueprintType.state);
+    } catch (const std::exception& e) {
+        m_Status = std::string("Save failed: ") + e.what();
+        return false;
+    }
+    m_BlueprintType.MarkSaved();
+    const std::vector<std::string> problems = ReloadScriptRegistry();
+    m_Status = problems.empty() ? "Saved " + PathToUtf8(file.filename()) : "Saved (with problems, see Blueprint Types)";
+    return true;
+}
+
+bool Editor::SavePhysicsMaterialWindow()
+{
+    std::string error;
+    if (!SavePhysicsMaterial(m_PhysicsMaterial.File(), m_PhysicsMaterial.state, &error)) {
+        m_Status = error;
+        return false;
+    }
+    m_PhysicsMaterial.MarkSaved();
+    m_Status = "Saved " + PathToUtf8(m_PhysicsMaterial.File().filename()); // the physics reloads it
+    return true;
+}
+
+bool Editor::SaveSoundCueWindow()
+{
+    std::string error;
+    if (!SaveSoundCue(m_SoundCue.File(), m_SoundCue.state, &error)) {
+        m_Status = error;
+        return false;
+    }
+    m_SoundCue.MarkSaved();
+    m_Status = "Saved " + PathToUtf8(m_SoundCue.File().filename()); // the audio system reloads it
+    return true;
+}
+
+bool Editor::DrawBlueprintTypes()
 {
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(ImVec2(center.x - 700.0f, center.y - 60.0f), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(620.0f, 360.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Blueprint Types", &m_ShowTypes)) {
         ImGui::End();
-        return;
+        return false;
     }
     // Left: everything the registry knows (from the project's files).
     if (ImGui::BeginChild("##typelist", ImVec2(200.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
         const auto entry = [&](const char* tag, const std::string& name, const fs::path& file) {
-            const bool selected = m_TypeEdit && m_TypeEdit->file == file;
+            const bool selected = m_BlueprintType.IsOpen() && m_BlueprintType.File() == file;
             if (ImGui::Selectable(std::format("{} {}##{}", tag, name, PathToUtf8(file)).c_str(), selected) && !file.empty())
                 OpenTypeFile(file);
             if (ImGui::IsItemHovered())
@@ -2482,11 +2636,11 @@ void Editor::DrawBlueprintTypes()
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("##typeedit");
-    if (!m_TypeEdit) {
+    if (!m_BlueprintType.IsOpen()) {
         ImGui::TextDisabled("Pick a type, or create one in the Content browser (+ New).");
     } else {
-        TypeEdit& t = *m_TypeEdit;
-        ImGui::TextDisabled("%s", PathToUtf8(t.file).c_str());
+        BlueprintTypeDef& def = m_BlueprintType.state;
+        ImGui::TextDisabled("%s%s", PathToUtf8(m_BlueprintType.File()).c_str(), m_BlueprintType.Dirty() ? " *" : "");
         bool changed = false;
         // A parameter list (interface functions).
         const auto params = [&](const char* title, std::vector<ScriptParam>& list, int base) {
@@ -2514,7 +2668,7 @@ void Editor::DrawBlueprintTypes()
             }
             ImGui::PopID();
         };
-        if (auto* e = std::get_if<ScriptEnum>(&t.def)) {
+        if (auto* e = std::get_if<ScriptEnum>(&def)) {
             ImGui::Text("Enum %s", e->name.c_str());
             std::optional<std::size_t> remove;
             for (std::size_t i = 0; i < e->values.size(); ++i) {
@@ -2537,7 +2691,7 @@ void Editor::DrawBlueprintTypes()
                 changed = true;
             }
             ImGui::TextDisabled("Values are stored by index: removing one shifts the later ones.");
-        } else if (auto* st = std::get_if<ScriptStructDef>(&t.def)) {
+        } else if (auto* st = std::get_if<ScriptStructDef>(&def)) {
             ImGui::Text("Struct %s", st->name.c_str());
             std::optional<std::size_t> remove;
             for (std::size_t i = 0; i < st->fields.size(); ++i) {
@@ -2566,7 +2720,7 @@ void Editor::DrawBlueprintTypes()
                 st->fields.push_back({"Field" + std::to_string(st->fields.size() + 1), PinType::Float, 0.0f});
                 changed = true;
             }
-        } else if (auto* in = std::get_if<ScriptInterface>(&t.def)) {
+        } else if (auto* in = std::get_if<ScriptInterface>(&def)) {
             ImGui::Text("Interface %s", in->name.c_str());
             std::optional<std::size_t> remove;
             for (std::size_t i = 0; i < in->functions.size(); ++i) {
@@ -2593,91 +2747,67 @@ void Editor::DrawBlueprintTypes()
             }
             ImGui::TextDisabled("Blueprints implementing it need matching functions (Compile shows them).");
         }
-        t.dirty |= changed;
         ImGui::Separator();
-        ImGui::BeginDisabled(!t.dirty);
-        if (ImGui::Button("Save")) {
-            try {
-                std::visit(
-                    [&](const auto& def) {
-                        using T = std::decay_t<decltype(def)>;
-                        if constexpr (std::is_same_v<T, ScriptEnum>)
-                            ScriptRegistry::SaveEnumFile(t.file, def);
-                        else if constexpr (std::is_same_v<T, ScriptStructDef>)
-                            ScriptRegistry::SaveStructFile(t.file, def);
-                        else
-                            ScriptRegistry::SaveInterfaceFile(t.file, def);
-                    },
-                    t.def);
-                t.dirty = false;
-                const std::vector<std::string> problems = ReloadScriptRegistry();
-                m_Status = problems.empty() ? "Saved " + PathToUtf8(t.file.filename()) : "Saved (with problems, see Blueprint Types)";
-            } catch (const std::exception& e) {
-                m_Status = std::string("Save failed: ") + e.what();
-            }
-        }
+        ImGui::BeginDisabled(!m_BlueprintType.Dirty());
+        if (ImGui::Button("Save"))
+            (void)SaveBlueprintType();
         ImGui::SameLine();
         if (ImGui::Button("Revert"))
-            OpenTypeFile(t.file);
+            m_BlueprintType.Revert();
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        UndoRedoButtons(m_BlueprintType);
         // Problems of all definitions.
         for (const std::string& problem : ScriptRegistry::Validate())
             ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.35f, 1.0f), "%s", problem.c_str());
     }
     ImGui::EndChild();
+    const bool focused = FinishAssetWindow(m_BlueprintType, [this] { return SaveBlueprintType(); });
     ImGui::End();
+    return focused;
 }
 
-void Editor::DrawPhysicsMaterial()
+bool Editor::DrawPhysicsMaterial()
 {
     ImGui::SetNextWindowSize(ImVec2(360.0f, 200.0f), ImGuiCond_FirstUseEver);
-    const std::string title = "Physics Material" + std::string(m_PhysicsMaterialDirty ? " *" : "") + "###physicsmaterial";
+    const std::string title = "Physics Material" + std::string(m_PhysicsMaterial.Dirty() ? " *" : "") + "###physicsmaterial";
     if (!ImGui::Begin(title.c_str(), &m_ShowPhysicsMaterial)) {
         ImGui::End();
-        return;
+        return false;
     }
-    ImGui::TextDisabled("%s", PathToUtf8(m_PhysicsMaterialFile.filename()).c_str());
-    PhysicsMaterialData& m = m_PhysicsMaterialEdit;
-    bool changed = false;
-    changed |= ImGui::InputText("Surface", &m.surface);
-    changed |= ImGui::DragFloat("Friction", &m.friction, 0.005f, 0.0f, 10.0f, "%.3f");
-    changed |= ImGui::DragFloat("Restitution", &m.restitution, 0.005f, 0.0f, 1.0f, "%.3f");
-    changed |= ImGui::SliderFloat("Sound absorption", &m.absorption, 0.0f, 1.0f, "%.2f");
+    ImGui::TextDisabled("%s", PathToUtf8(m_PhysicsMaterial.File().filename()).c_str());
+    PhysicsMaterialData& m = m_PhysicsMaterial.state;
+    ImGui::InputText("Surface", &m.surface);
+    ImGui::DragFloat("Friction", &m.friction, 0.005f, 0.0f, 10.0f, "%.3f");
+    ImGui::DragFloat("Restitution", &m.restitution, 0.005f, 0.0f, 1.0f, "%.3f");
+    ImGui::SliderFloat("Sound absorption", &m.absorption, 0.0f, 1.0f, "%.2f");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Share of a sound a path through this surface loses (audio occlusion)");
-    m_PhysicsMaterialDirty = m_PhysicsMaterialDirty || changed;
     ImGui::TextDisabled("Contacts: friction sqrt(a * b), restitution max(a, b).");
-    ImGui::BeginDisabled(!m_PhysicsMaterialDirty);
-    if (ImGui::Button("Save")) {
-        std::string error;
-        if (SavePhysicsMaterial(m_PhysicsMaterialFile, m, &error)) {
-            m_PhysicsMaterialDirty = false;
-            m_Status               = "Saved " + PathToUtf8(m_PhysicsMaterialFile.filename()); // the physics reloads it
-        } else {
-            m_Status = error;
-        }
-    }
+    ImGui::BeginDisabled(!m_PhysicsMaterial.Dirty());
+    if (ImGui::Button("Save"))
+        (void)SavePhysicsMaterialWindow();
     ImGui::SameLine();
     if (ImGui::Button("Revert"))
-        if (const auto saved = LoadPhysicsMaterial(m_PhysicsMaterialFile)) {
-            m                      = *saved;
-            m_PhysicsMaterialDirty = false;
-        }
+        m_PhysicsMaterial.Revert();
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    UndoRedoButtons(m_PhysicsMaterial);
+    const bool focused = FinishAssetWindow(m_PhysicsMaterial, [this] { return SavePhysicsMaterialWindow(); });
     ImGui::End();
+    return focused;
 }
 
-void Editor::DrawSoundCue()
+bool Editor::DrawSoundCue()
 {
     ImGui::SetNextWindowSize(ImVec2(560.0f, 380.0f), ImGuiCond_FirstUseEver);
-    const std::string title = "Sound Cue" + std::string(m_SoundCueDirty ? " *" : "") + "###soundcue";
+    const std::string title = "Sound Cue" + std::string(m_SoundCue.Dirty() ? " *" : "") + "###soundcue";
     if (!ImGui::Begin(title.c_str(), &m_ShowSoundCue)) {
         ImGui::End();
-        return;
+        return false;
     }
-    ImGui::TextDisabled("%s", PathToUtf8(m_SoundCueFile.filename()).c_str());
-    SoundCue& cue     = m_SoundCueEdit;
-    bool      changed = false;
+    ImGui::TextDisabled("%s", PathToUtf8(m_SoundCue.File().filename()).c_str());
+    SoundCue& cue = m_SoundCue.state;
     constexpr ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp;
     if (ImGui::BeginTable("variants", 5, flags)) {
         ImGui::TableSetupColumn("Sound", ImGuiTableColumnFlags_WidthStretch, 3.0f);
@@ -2696,7 +2826,7 @@ void Editor::DrawSoundCue()
                 m_SoundCueVariant = i;
                 m_DialogPurpose   = DialogPurpose::AssignCueSound;
                 m_FileDialog->Open("Choose sound", FileDialog::Mode::Open,
-                                   v.sound.empty() ? m_SoundCueFile.parent_path() : PathFromUtf8(v.sound).parent_path(),
+                                   v.sound.empty() ? m_SoundCue.File().parent_path() : PathFromUtf8(v.sound).parent_path(),
                                    {".wav", ".ogg", ".mp3", ".flac"});
             }
             ImGui::SameLine();
@@ -2705,13 +2835,13 @@ void Editor::DrawSoundCue()
                 ImGui::SetTooltip("%s", v.sound.c_str());
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            changed |= ImGui::DragFloat("##w", &v.weight, 0.01f, 0.0f, 100.0f, "%.2f");
+            ImGui::DragFloat("##w", &v.weight, 0.01f, 0.0f, 100.0f, "%.2f");
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            changed |= ImGui::DragFloat("##v", &v.volume, 0.005f, 0.0f, 4.0f, "%.2f");
+            ImGui::DragFloat("##v", &v.volume, 0.005f, 0.0f, 4.0f, "%.2f");
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            changed |= ImGui::DragFloat("##p", &v.pitch, 0.005f, 0.01f, 16.0f, "%.2f");
+            ImGui::DragFloat("##p", &v.pitch, 0.005f, 0.01f, 16.0f, "%.2f");
             ImGui::TableNextColumn();
             if (ImGui::SmallButton("x"))
                 remove = i;
@@ -2720,12 +2850,10 @@ void Editor::DrawSoundCue()
         ImGui::EndTable();
         if (remove) {
             cue.variants.erase(cue.variants.begin() + static_cast<std::ptrdiff_t>(*remove));
-            changed = true;
         }
     }
     if (ImGui::Button("+ Add variant")) {
         cue.variants.push_back({});
-        changed = true;
     }
     ImGui::SameLine();
     ImGui::TextDisabled("(or drop sounds from the Content browser here)");
@@ -2734,67 +2862,56 @@ void Editor::DrawSoundCue()
             const fs::path file = PathFromUtf8(static_cast<const char*>(payload->Data));
             if (IsSoundFile(file)) {
                 cue.variants.push_back({.sound = PathToUtf8(file.lexically_normal())});
-                changed = true;
             }
         }
         ImGui::EndDragDropTarget();
     }
     ImGui::Separator();
-    changed |= ImGui::DragFloatRange2("Random volume", &cue.volumeMin, &cue.volumeMax, 0.005f, 0.0f, 4.0f, "%.2f", "%.2f",
+    ImGui::DragFloatRange2("Random volume", &cue.volumeMin, &cue.volumeMax, 0.005f, 0.0f, 4.0f, "%.2f", "%.2f",
                                       ImGuiSliderFlags_AlwaysClamp);
-    changed |= ImGui::DragFloatRange2("Random pitch", &cue.pitchMin, &cue.pitchMax, 0.005f, 0.01f, 4.0f, "%.2f", "%.2f",
+    ImGui::DragFloatRange2("Random pitch", &cue.pitchMin, &cue.pitchMax, 0.005f, 0.01f, 4.0f, "%.2f", "%.2f",
                                       ImGuiSliderFlags_AlwaysClamp);
-    changed |= ImGui::Checkbox("No repeat", &cue.noRepeat);
+    ImGui::Checkbox("No repeat", &cue.noRepeat);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("With two or more variants, never the same one twice in a row");
     int priority = cue.priority;
     if (ImGui::SliderInt("Priority", &priority, 0, 255)) {
         cue.priority = static_cast<std::uint8_t>(priority);
-        changed      = true;
     }
     int instances = static_cast<int>(cue.maxInstances);
     if (ImGui::DragInt("Max instances", &instances, 0.1f, 0, 1024, instances == 0 ? "unlimited" : "%d")) {
         cue.maxInstances = static_cast<std::uint32_t>(std::max(instances, 0));
-        changed          = true;
     }
     int mode = cue.limitMode == VoiceLimitMode::Reject ? 1 : 0;
     if (ImGui::Combo("When full", &mode, "Steal the least important\0Reject the new one\0")) {
         cue.limitMode = mode == 1 ? VoiceLimitMode::Reject : VoiceLimitMode::Steal;
-        changed       = true;
     }
-    m_SoundCueDirty = m_SoundCueDirty || changed;
     ImGui::Separator();
-    ImGui::BeginDisabled(!m_SoundCueDirty);
-    if (ImGui::Button("Save")) {
-        std::string error;
-        if (SaveSoundCue(m_SoundCueFile, cue, &error)) {
-            m_SoundCueDirty = false;
-            m_Status        = "Saved " + PathToUtf8(m_SoundCueFile.filename()); // the audio system reloads it
-        } else {
-            m_Status = error;
-        }
-    }
+    ImGui::BeginDisabled(!m_SoundCue.Dirty());
+    if (ImGui::Button("Save"))
+        (void)SaveSoundCueWindow();
     ImGui::SameLine();
     if (ImGui::Button("Revert"))
-        if (const auto saved = LoadSoundCue(m_SoundCueFile)) {
-            cue             = *saved;
-            m_SoundCueDirty = false;
-        }
+        m_SoundCue.Revert();
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    UndoRedoButtons(m_SoundCue);
     if (m_Ctx.audio) {
         ImGui::SameLine();
-        ImGui::BeginDisabled(m_SoundCueDirty);
+        ImGui::BeginDisabled(m_SoundCue.Dirty());
         if (ImGui::Button(m_Ctx.audio->Previewing() ? "Stop" : "Play")) {
             if (m_Ctx.audio->Previewing())
                 m_Ctx.audio->StopPreview();
             else
-                m_Ctx.audio->Preview(m_SoundCueFile); // a new variant each time
+                m_Ctx.audio->Preview(m_SoundCue.File()); // a new variant each time
         }
         ImGui::EndDisabled();
-        if (m_SoundCueDirty && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        if (m_SoundCue.Dirty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Save first: the preview plays the saved cue");
     }
+    const bool focused = FinishAssetWindow(m_SoundCue, [this] { return SaveSoundCueWindow(); });
     ImGui::End();
+    return focused;
 }
 
 fs::path Editor::CreatePrefabVariantOf(const fs::path& base)

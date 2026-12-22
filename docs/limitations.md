@@ -146,8 +146,8 @@ non-indexed glTF meshes (e.g. the Fox) get no LODs (every edge is an open border
 - Box selection by bounds centers (no lasso, no partial overlap); the multi-object inspector shows the
   primary's values (no mixed state); no reference prefabs/sub-scenes.
 - Import: GLB, glTF with local URIs, PNG/JPEG/KTX2, WAV/OGG/MP3/FLAC; no remote URIs. Streamed audio has
-  no waveform. Move/rename repair recognized saved formats and the open scene, not arbitrary path
-  strings or unsaved open Blueprints. Deleting asks but cannot be undone and does not check dependents.
+  no waveform. Move/rename repair recognized saved formats, open documents and the open scene, not arbitrary path
+  strings. Deleting asks and can be undone (project trash, 7 days) but does not check dependents.
 - Build & Run and packaging need UnginePlayer next to the editor. Linux desktop integration is a script
   (no .deb/.rpm).
 - Settings undo: compared per frame, committed only when no widget is active; project-settings undo
@@ -159,8 +159,9 @@ non-indexed glTF meshes (e.g. the Fox) get no LODs (every edge is an open border
   GLSL sources for materials); models are re-optimized on every cook; cooked models need identical
   `MeshOptimizeSettings` in cooker and player; reference checks only for known formats; unreferenced
   images are cooked as Color. Signing needs the private key on the build machine (no key rotation or
-  revocation; losing it means a new key and a full re-release). Patches cover `Content/` and the
-  project file, not the player or shaders; no DLC or download/update client.
+  revocation; losing it means a new key and a full re-release). DLC paks have no
+  patches (a new version replaces the file) and no version check against the base game. Patches cover `Content/` and the
+  project file, not the player or shaders; no download/update client.
 - Save versions: migration only via the Blueprint event, the version is raised by hand.
 - Options: the menu shows/remaps only an action's first key; no resolution/monitor/texture quality; axis remap changes keys only; no gamepad bindings; graphics options cap the level settings
   and apply only in the player.
@@ -212,8 +213,7 @@ per-node min/max scans, holes per cell (single-cell holes are solid in physics),
 morph motion; CPU foliage scatter (rescatter on density/seed changes), mesh foliage without LOD/
 impostors/collision, no grass interaction or translucency, global wind, thinning by the LOD camera;
 brushes without noise/erosion/stamps, undo stores the touched rectangle per stroke, removing a layer
-stores full copies; layer/foliage paths in `.uterrain` are not repaired on move; no terrain editing
-in Play.
+stores full copies; no terrain editing in Play.
 
 ## Materials
 

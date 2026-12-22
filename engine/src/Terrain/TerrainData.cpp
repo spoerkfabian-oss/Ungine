@@ -774,6 +774,49 @@ void TerrainStore::Reload(const std::string& path)
     (void)Get(path);
 }
 
+bool TerrainStore::Relocate(const std::function<std::optional<std::string>(const std::string&)>& moved)
+{
+    bool        any  = false;
+    const auto  move = [&](std::string& path) {
+        const auto target = path.empty() ? std::nullopt : moved(path);
+        if (!target || *target == path)
+            return false;
+        path = *target;
+        return true;
+    };
+    for (std::size_t i = 0; i < m_Entries.size(); ++i) {
+        std::string key     = m_Entries[i].first;
+        bool        changed = false;
+        if (move(key)) {
+            key = Key(key);
+            // A leftover under the new path (asked for while the file was missing) goes.
+            for (std::size_t other = m_Entries.size(); other-- > 0;)
+                if (other != i && m_Entries[other].first == key) {
+                    m_Entries.erase(m_Entries.begin() + static_cast<std::ptrdiff_t>(other));
+                    i -= other < i ? 1 : 0;
+                }
+            m_Entries[i].first = key;
+            changed            = true;
+        }
+        Entry& entry = m_Entries[i].second;
+        if (entry.data) {
+            for (TerrainLayer& layer : entry.data->layers)
+                for (std::string* path : {&layer.albedo, &layer.normal, &layer.orm})
+                    changed = move(*path) || changed;
+            for (auto& foliage : entry.data->foliage)
+                for (std::string* path : {&foliage.texture, &foliage.mesh})
+                    changed = move(*path) || changed;
+        }
+        if (!changed)
+            continue;
+        any             = true;
+        entry.warned    = false;
+        entry.lastCheck = -1e9; // clean terrains read the repaired file again; edited ones stay
+        Bump(entry, true, TerrainChangeAll, {0.0f, 0.0f, 1.0f, 1.0f});
+    }
+    return any;
+}
+
 void TerrainStore::Clear()
 {
     m_Entries.clear();

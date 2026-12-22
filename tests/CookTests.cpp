@@ -598,6 +598,95 @@ TEST_CASE(Pak_PatchesAgainstThePackagedGame)
     fs::remove_all(dir, ec);
 }
 
+// DLC folders: left out of the base game and its patches, one optional pak each; a DLC may use base
+// files, not the other way round; a DLC that is unsigned or reaches outside its folder is not
+// mounted and does not stop the game.
+TEST_CASE(Pak_DlcIsOptionalContent)
+{
+    const fs::path         dir = TempDir("pak_dlc");
+    std::string            error;
+    std::optional<Project> project;
+    for (const ProjectTemplate& t : ProjectTemplates())
+        if (t.id == "Blank")
+            project = Project::Create(dir / "Project", "DlcGame", t, &error);
+    CHECK(project.has_value());
+    if (!project)
+        return;
+    const PakKeyPair key     = GeneratePakKey();
+    const fs::path   keyFile = dir / "build.key";
+    std::ofstream(keyFile) << HexString(key.seed) << "\n";
+    project->settings.pakPublicKey = HexString(key.publicKey);
+    CHECK(project->Save());
+    PackageOptions options;
+    options.keyFile        = keyFile;
+    const fs::path content = project->ContentDirectory(), winter = content / "DLC" / "Winter";
+    WriteBytes(content / "Data" / "base.txt", Bytes("base"));
+    WriteBytes(content / "Sounds" / "bell.wav", Bytes("wav"));
+    WriteBytes(content / "DLC" / "readme.txt", Bytes("loose")); // not in a DLC folder: base content
+    WriteBytes(winter / "snow.txt", Bytes("snow"));
+    fs::copy_file(fs::path(ENGINE_ASSET_DIR) / "models" / "BoxTextured.glb", winter / "Sled.glb");
+    WriteBytes(winter / "jingle.wav", Bytes("wav"));
+    WriteBytes(content / "DLC" / "Summer" / "sun.txt", Bytes("sun"));
+    fs::create_directories(content / "DLC" / "Empty");
+    // References both ways: only base -> DLC is a problem.
+    CHECK(SaveSoundCue(winter / "Winter.ucue", {.variants = {{.sound = PathToUtf8(content / "Sounds" / "bell.wav")}}}));
+    CHECK(SaveSoundCue(content / "Sounds" / "Menu.ucue", {.variants = {{.sound = PathToUtf8(winter / "jingle.wav")}}}));
+    CHECK((ProjectDlcs(*project) == std::vector<std::string>{"Empty", "Summer", "Winter"}));
+
+    const fs::path fakePlayer = dir / "UnginePlayer.bin", game = dir / "Game";
+    std::ofstream(fakePlayer) << "player";
+    CookReport report;
+    const auto mentions = [&](std::string_view text) {
+        return std::ranges::any_of(report.warnings, [&](const std::string& w) { return w.find(text) != std::string::npos; });
+    };
+    CHECK(PackageProject(*project, fakePlayer, game, &error, &report, &options));
+    CHECK(mentions("Menu.ucue") && !mentions("Winter.ucue"));
+    CHECK(std::ranges::none_of(report.entries, [](const CookReport::Entry& e) {
+        return e.path.find("Winter") != std::string::npos || e.path.find("Summer") != std::string::npos;
+    }));
+    CHECK(std::ranges::any_of(report.entries, [](const CookReport::Entry& e) { return e.path == "Content/DLC/readme.txt"; }));
+
+    fs::path file;
+    CHECK(PackageDlc(*project, "Winter", game, &error, &report, &options, &file) && file == game / "DLC_Winter.upak");
+    CHECK(!mentions("bell.wav") && fs::exists(game / "BuildReport_DLC_Winter.txt") && !fs::exists(game / "Dlc.tmp.upak"));
+    CHECK(PackageDlc(*project, "Summer", dir / "Store", &error, nullptr, &options, &file)); // no game needed there
+    CHECK(!PackageDlc(*project, "Missing", game, &error, nullptr, &options) && error.find("no DLC 'Missing'") != std::string::npos);
+    CHECK(!PackageDlc(*project, "Empty", game, &error, nullptr, &options) && !fs::exists(game / "DLC_Empty.upak"));
+    CHECK(DlcPaks(game) == std::vector<fs::path>{game / "DLC_Winter.upak"});
+    fs::path patch; // a DLC change is no change of the game
+    WriteBytes(winter / "snow.txt", Bytes("more snow"));
+    CHECK(PackagePatch(*project, game, &error, nullptr, &options, &patch) && patch.empty());
+
+    std::optional<Project> shipped = Project::Load(game / project->File().filename());
+    CHECK(shipped.has_value());
+    if (!shipped)
+        return;
+    const fs::path           shippedDlc = shipped->Root() / "Content" / "DLC";
+    std::vector<std::string> problems;
+    CHECK(MountPackagedContent(*shipped, &error, &problems) && problems.empty());
+    CHECK(Vfs::Read(shippedDlc / "Winter" / "snow.txt") == Bytes("snow") && !Vfs::Exists(shippedDlc / "Summer" / "sun.txt"));
+    CHECK(LoadCookedModel(shippedDlc / "Winter" / "Sled.glb", MeshOptimizeSettings{}).has_value());
+    CHECK(Vfs::ListFiles(shippedDlc / "Winter", true).size() == 3); // the model is cooked, not raw
+    Vfs::UnmountAll();
+
+    // Bought later: the file next to the game. A foreign one and one that replaces a game file: refused.
+    fs::copy_file(dir / "Store" / "DLC_Summer.upak", game / "DLC_Summer.upak");
+    {
+        PakWriter unsignedPak(game / "DLC_Fake.upak");
+        unsignedPak.Add("Content/DLC/Fake/a.txt", Bytes("a"));
+        unsignedPak.Finish();
+        PakWriter greedy(game / "DLC_Greedy.upak");
+        greedy.Add("Content/Data/base.txt", Bytes("replaced"));
+        greedy.Finish(&key);
+    }
+    CHECK(MountPackagedContent(*shipped, &error, &problems) && problems.size() == 2);
+    CHECK(Vfs::Read(shippedDlc / "Summer" / "sun.txt") == Bytes("sun") && !Vfs::Exists(shippedDlc / "Fake" / "a.txt"));
+    CHECK(Vfs::Read(shipped->Root() / "Content" / "Data" / "base.txt") == Bytes("base"));
+    Vfs::UnmountAll();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST_CASE(Cook_ModelDataRoundTrip)
 {
     // Embedded textures (GLB), a skin with animations (the Basic template's banner) and an

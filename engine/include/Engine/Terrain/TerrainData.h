@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -153,6 +154,10 @@ public:
     [[nodiscard]] bool           Save(const std::string& path, std::string* error = nullptr);
     [[nodiscard]] bool           Dirty(const std::string& path) const; // edited since load / save
     void                         Reload(const std::string& path);     // drops edits
+    // Files moved: `moved` gives the new path of a stored one (nullopt: it stays). Loaded terrains
+    // go to their new path and their layer / foliage paths are mapped, unsaved edits included.
+    // Returns whether anything changed.
+    bool Relocate(const std::function<std::optional<std::string>(const std::string&)>& moved);
     void                         Clear();                              // tests, project switch
 
 private:

@@ -586,13 +586,16 @@ int main(int argc, char** argv)
 
     // Packaged game: the cooked content (Content.upak and its patches next to the project file) is
     // mounted at the project root; without it the loose Content/ is used (development, Build & Run).
-    if (std::string mountError; !MountPackagedContent(*project, &mountError)) {
+    std::vector<std::string> dlcProblems; // a DLC that cannot be used does not stop the game
+    if (std::string mountError; !MountPackagedContent(*project, &mountError, &dlcProblems)) {
         ENGINE_ERROR("Cannot use the game data: {}", mountError);
         return 1;
     }
+    for (const std::string& problem : dlcProblems)
+        ENGINE_WARN("{}", problem);
     if (Vfs::Mounted())
-        ENGINE_INFO("Mounted the packaged content ({} patch(es){})", PakPatches(project->Root()).size(),
-                    project->settings.pakPublicKey.empty() ? "" : ", signatures checked");
+        ENGINE_INFO("Mounted the packaged content ({} patch(es), {} DLC{})", PakPatches(project->Root()).size(),
+                    DlcPaks(project->Root()).size() - dlcProblems.size(), project->settings.pakPublicKey.empty() ? "" : ", signatures checked");
 
     // The player's options (window, graphics, mixer, keys), kept per user next to the saves.
     GameOptions options(project->settings, saved / "Settings.json");
