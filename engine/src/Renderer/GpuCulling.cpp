@@ -343,7 +343,7 @@ void GpuCulling::CullEarly(VkCommandBuffer cmd, const GpuScene& scene, std::span
     vkCmdFillBuffer(cmd, m_DrawCounts.Handle(), 0, VkDeviceSize{m_ViewCount} * m_BucketStride * 4, 0);
     vkCmdFillBuffer(cmd, m_StatsBuffer.Handle(), 0, VK_WHOLE_SIZE, 0);
     vkCmdFillBuffer(cmd, m_ClusterCounts.Handle(), 0, VkDeviceSize{m_ViewCount} * kClusterCounts * 4, 0);
-    constexpr std::array<std::uint32_t, 12> kNoItems{0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0}; // x: items of the pass
+    constexpr std::array<std::uint32_t, 12> kNoItems{0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0}; // x: items of the pass, w: reserved
     static_assert(sizeof(kNoItems) == ENGINE_CLUSTER_PASSES * kClusterArgsStride);
     vkCmdUpdateBuffer(cmd, m_ClusterArgs.Handle(), 0, sizeof(kNoItems), kNoItems.data());
     if (clearVisibility)

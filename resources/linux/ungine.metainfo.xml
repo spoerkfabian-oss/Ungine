@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.spoerkfabian_oss.Ungine</id>
+  <name>Ungine</name>
+  <summary>Create games with a visual editor</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <developer id="io.github.spoerkfabian_oss">
+    <name>Ungine</name>
+  </developer>
+  <description>
+    <p>
+      Ungine is a game engine with an integrated editor: build scenes, script them visually, add
+      physics, animation, sound and particles, play them in the editor and package them as games.
+    </p>
+  </description>
+  <icon type="stock">ungine</icon>
+  <launchable type="desktop-id">ungine-editor.desktop</launchable>
+  <url type="homepage">https://github.com/spoerkfabian-oss/Ungine</url>
+  <categories>
+    <category>Development</category>
+    <category>Game</category>
+  </categories>
+  <provides>
+    <binary>ungine</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

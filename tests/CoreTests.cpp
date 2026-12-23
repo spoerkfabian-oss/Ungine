@@ -1898,6 +1898,85 @@ double SurfaceArea(const ModelData& data, const Submesh& sm, std::uint32_t first
 }
 } // namespace
 
+// Clusters of large meshes: together exactly the level's triangles, boxes that contain them, and cones
+// that never call a cluster back-facing that shows a camera one of its triangles.
+TEST_CASE(MeshOptimizer_Clusters)
+{
+    const auto triangles = [](const ModelData& d, const SubmeshLod& lod) {
+        std::vector<std::array<std::uint32_t, 3>> out;
+        for (std::uint32_t i = 0; i < lod.indexCount; i += 3) {
+            std::array<std::uint32_t, 3> t{d.indices[lod.firstIndex + i], d.indices[lod.firstIndex + i + 1],
+                                           d.indices[lod.firstIndex + i + 2]};
+            std::ranges::rotate(t, std::ranges::min_element(t)); // the winding stays
+            out.push_back(t);
+        }
+        std::ranges::sort(out);
+        return out;
+    };
+    ModelData whole = MakeCapsule("Ball", 1.0f, 0.5f, MaterialData{}, 96, 48);
+    ModelData data  = whole;
+    (void)OptimizeMeshes(whole, {.clusters = false});
+    (void)OptimizeMeshes(data, {});
+    CHECK(whole.clusters.empty() && !data.clusters.empty());
+    const Submesh &a = whole.meshes[0].submeshes[0], &b = data.meshes[0].submeshes[0];
+    CHECK(a.lodCount == b.lodCount);
+
+    std::uint32_t clustered = 0, contained = 0, corners = 0, backFacing = 0, wrong = 0;
+    for (std::uint32_t l = 0; l < b.lodCount; ++l) {
+        const SubmeshLod& lod = b.lods[l];
+        CHECK(triangles(whole, a.lods[l]) == triangles(data, lod));
+        CHECK((lod.clusterCount > 0) == (lod.indexCount / 3 >= kMinClusterTriangles));
+        std::uint32_t next = 0;
+        for (std::uint32_t c = 0; c < lod.clusterCount; ++c) {
+            const MeshCluster& cluster = data.clusters[lod.firstCluster + c];
+            CHECK(cluster.FirstTriangle() == next && cluster.TriangleCount() <= kMaxClusterTriangles);
+            next += cluster.TriangleCount();
+            const auto position = [&](std::uint32_t corner) {
+                return data.vertices[data.indices[lod.firstIndex + cluster.FirstTriangle() * 3 + corner] +
+                                     static_cast<std::uint32_t>(b.vertexOffset)].position;
+            };
+            for (std::uint32_t i = 0; i < cluster.TriangleCount() * 3; ++i) {
+                ++corners;
+                contained += glm::all(glm::lessThanEqual(glm::abs(position(i) - cluster.center), cluster.extent + 1e-6f)) ? 1u : 0u;
+            }
+            // The test of cluster_cull.comp.
+            const auto      snorm = [&](int byte) { return static_cast<float>(static_cast<std::int8_t>(cluster.cone >> (byte * 8))) / 127.0f; };
+            const glm::vec3 axis{snorm(0), snorm(1), snorm(2)};
+            for (int view = 0; view < 64 && snorm(3) < 1.0f; ++view) {
+                const float     yaw = static_cast<float>(view) * 2.4f, y = static_cast<float>(view % 9) / 4.0f - 1.0f;
+                const glm::vec3 camera = glm::vec3(std::cos(yaw), y, std::sin(yaw)) * (1.2f + static_cast<float>(view % 5));
+                const glm::vec3 toCluster = cluster.center - camera;
+                if (glm::dot(toCluster, axis) < snorm(3) * glm::length(toCluster) + glm::length(cluster.extent))
+                    continue;
+                ++backFacing;
+                for (std::uint32_t i = 0; i < cluster.TriangleCount() * 3; i += 3) {
+                    const glm::vec3 p = position(i), n = glm::cross(position(i + 1) - p, position(i + 2) - p);
+                    wrong += glm::dot(n, camera - p) > 1e-6f ? 1u : 0u;
+                }
+            }
+        }
+        clustered += lod.clusterCount;
+        CHECK(lod.clusterCount == 0 || next * 3 == lod.indexCount);
+    }
+    std::printf("  %u clusters, %u back-facing views\n", clustered, backFacing);
+    CHECK(clustered == data.clusters.size() && contained == corners && wrong == 0);
+    CHECK(backFacing > clustered); // the cones are worth testing
+
+    // Moving bounds and small meshes: none.
+    ModelData skinned = MakeCapsule("Skinned", 1.0f, 0.0f, MaterialData{}, 96, 48);
+    skinned.skinInfluences.resize(skinned.vertices.size(), VertexSkinInfluence{.joints = {}, .weights = {1.0f, 0.0f, 0.0f, 0.0f}});
+    (void)OptimizeMeshes(skinned, {});
+    CHECK(skinned.clusters.empty() && skinned.meshes[0].submeshes[0].lods[0].clusterCount == 0);
+    ModelData box = MakeBox("Box", 1.0f, MaterialData{});
+    (void)OptimizeMeshes(box, {});
+    CHECK(box.clusters.empty());
+    // Vertices without usable bounds: drawn as a whole.
+    ModelData broken = MakeCapsule("Broken", 1.0f, 0.0f, MaterialData{}, 96, 48);
+    broken.vertices[broken.indices[0]].position.x = std::numeric_limits<float>::quiet_NaN();
+    BuildMeshClusters(broken);
+    CHECK(broken.clusters.empty() && broken.meshes[0].submeshes[0].lods[0].clusterCount == 0);
+}
+
 TEST_CASE(MeshOptimizer_LodChainAndReordering)
 {
     ModelData       data     = MakeCapsule("Ball", 1.0f, 0.0f, MaterialData{}, 96, 48);

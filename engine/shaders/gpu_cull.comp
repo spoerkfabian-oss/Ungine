@@ -42,13 +42,14 @@ bool EmitClusters(CullView view, uint viewIndex, GpuDraw draw, uint entry, uint 
     }
     const uint pass  = pc.phase == 0u ? 0u : (pc.phase == 1u ? 1u : 2u);
     const uint items = (count + ENGINE_CLUSTER_GROUP_SIZE - 1u) / ENGINE_CLUSTER_GROUP_SIZE;
-    const uint first = atomicAdd(data.clusterArgs.u[pass * 4u], items);
-    if (first + items > data.clusterInfo.x) {
-        atomicAdd(data.clusterArgs.u[pass * 4u], 0u - items);
+    // The padding of the arguments counts reservations: the group count itself is never taken back, so
+    // the items below it are always written (undoing it would leave gaps for draws reserving meanwhile).
+    if (atomicAdd(data.clusterArgs.u[pass * 4u + 3u], items) + items > data.clusterInfo.x) {
+        atomicAdd(data.clusterArgs.u[pass * 4u + 3u], 0u - items);
         atomicAdd(data.clusterCounts.u[reserved], 0u - commands);
         return false;
     }
-    const uint item = pass * data.clusterInfo.x + first;
+    const uint item = pass * data.clusterInfo.x + atomicAdd(data.clusterArgs.u[pass * 4u], items);
     const uint slot = data.clusterInfo.y + item;
     const uint base = data.submeshes.s[draw.submesh].lodFirstCluster[lod];
     data.visible.u[slot] = entry;

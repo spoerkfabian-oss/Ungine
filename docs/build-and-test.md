@@ -50,7 +50,8 @@ Sanitizer runs (debug pass, 2026-11-17; repeat after threading or lifetime chang
 ## Packages
 
 `cpack -C Release` in the build directory: Windows NSIS setup (if `makensis` is found) + ZIP, Linux
-TGZ. Names: `Ungine-<version>-windows-x64.{exe,zip}`, `Ungine-<version>-linux-x64.tar.gz`. Everything
+TGZ. Names: `Ungine-<version>-windows-x64.{exe,zip}`, `Ungine-<version>-linux-x64.tar.gz`;
+the release workflow adds `Ungine-<version>-linux-amd64.deb` (`resources/linux/make-deb.sh`). Everything
 is installed below `bin/` (the license texts next to it: `LICENSE-MIT`, `LICENSE-APACHE`, `licenses/`):
 the executables, on Windows the Microsoft C++ runtime DLLs (also copied into packaged games), `shaders/` (SPIR-V + `source/`), `templates/`, `samples/`
 (models, scripts, sounds), `resources/` and on Linux `install-desktop-integration.sh`. Details in

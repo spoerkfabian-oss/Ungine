@@ -13,4 +13,4 @@ cp "$BIN/resources/ungine-mime.xml" "$DATA/mime/packages/ungine.xml"
 command -v update-mime-database >/dev/null && update-mime-database "$DATA/mime" || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$DATA/applications" || true
 command -v xdg-mime >/dev/null && xdg-mime default ungine-editor.desktop application/x-ungine-project || true
-echo "Ungine registered: 'Ungine Editor' in the menu, .ungineproj files open in the editor."
+echo "Ungine registered: 'Ungine' in the menu, .ungineproj files open in the editor."

@@ -99,7 +99,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Cu
     ClusterItemBuffer clusterItems;    // clusterInfo.x per pass
     CommandBuffer     clusterCommands; // clusterInfo.z per view
     UintBuffer        clusterCounts;   // per view CLUSTER_COUNTS: commands per bucket, then reserved commands
-    UintBuffer        clusterArgs;     // per pass: VkDispatchIndirectCommand + padding
+    UintBuffer        clusterArgs;     // per pass: VkDispatchIndirectCommand, reserved items
     HiZBuffer         hizEarly;        // the pyramid built before this frame (early camera pass)
     uvec4 clusterInfo;           // x: items per pass, y: first visible list entry of the items, z: commands per view
     uvec4 clusterCameraFirst;    // per camera bucket: first command in the view's range

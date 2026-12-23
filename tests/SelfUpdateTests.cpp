@@ -383,4 +383,43 @@ TEST_CASE(SelfUpdate_FailedCopyIsReported)
     REQUIRE(RunProcess("/bin/sh", {PathToUtf8(dir / "apply.sh")}) == 0);
     CHECK(!ReadAll(dir / "failed.txt").empty());
 }
+
+// A copy from the .deb: recognised by its marker whatever its folder's permissions are, and replaced
+// through pkexec and apt-get (stand-ins here) after a password.
+TEST_CASE(SelfUpdate_DebianPackage)
+{
+    const fs::path dir  = Fresh("update_deb");
+    const fs::path root = dir / "opt/ungine";
+    MakeInstallation(root, "#!/bin/sh\necho \"$@\" > '" + PathToUtf8(dir / "started.txt") + "'\n", "old");
+    CHECK(DetectInstall(root) == InstallKind::LinuxArchive);
+    Write(root / "package", "deb\n");
+    CHECK(DetectInstall(root) == InstallKind::LinuxPackage);
+    CHECK(PackageSuffix(InstallKind::LinuxPackage) == "-linux-amd64.deb");
+
+    const auto run = [&](const std::string& pkexec) {
+        std::error_code ec;
+        fs::remove(dir / "failed.txt", ec);
+        fs::remove(dir / "started.txt", ec);
+        Write(dir / "tools/pkexec", "#!/bin/sh\n" + pkexec);
+        fs::permissions(dir / "tools/pkexec", fs::perms::owner_all);
+        Write(dir / "apply.sh", "PATH='" + PathToUtf8(dir / "tools") + "':$PATH\n" +
+                                    MakeUpdateScript({.kind         = InstallKind::LinuxPackage,
+                                                      .package      = dir / "it's new.deb",
+                                                      .root         = root,
+                                                      .executable   = root / "bin" / kEditor,
+                                                      .arguments    = {"a.ungineproj"},
+                                                      .failedMarker = dir / "failed.txt",
+                                                      .processId    = 0x3FFFFFFC}));
+        return RunProcess("/bin/sh", {PathToUtf8(dir / "apply.sh")}) == 0 && ReadAll(dir / "started.txt") == "a.ungineproj\n";
+    };
+    REQUIRE(run("for last; do :; done\necho \"$1 $last\" > '" + PathToUtf8(dir / "args.txt") + "'\n"));
+    CHECK(ReadAll(dir / "args.txt") == "apt-get " + PathToUtf8(dir / "it's new.deb") + "\n");
+    CHECK(!fs::exists(dir / "failed.txt"));
+    REQUIRE(run("echo Request dismissed\nexit 126\n")); // starts again either way
+    CHECK(ReadAll(dir / "failed.txt").find("no password") != std::string::npos);
+    REQUIRE(run("echo Reading lists\necho 'E: broken packages'\nexit 100\n"));
+    CHECK(ReadAll(dir / "failed.txt") == "E: broken packages\n");
+    REQUIRE(run("exit 1\n")); // says nothing
+    CHECK(!ReadAll(dir / "failed.txt").empty());
+}
 #endif
