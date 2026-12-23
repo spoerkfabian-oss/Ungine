@@ -6,7 +6,7 @@ Everything goes through `Engine/Core/Profiling.h`.
 
 ## Use
 
-1. Configure and build with profiling:
+1. Install a release (they are built with profiling since phase 45b), or build it yourself:
    `cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENGINE_TIMESAVER=ON -DGLFW_BUILD_WAYLAND=OFF && ninja -C build`
    (Release: a Debug build measures mostly its own checks).
 2. Start Timesaver and click **Live**, or run `trace-app live` for a text summary per second.
@@ -19,8 +19,11 @@ Everything goes through `Engine/Core/Profiling.h`.
 | `--profile=FILE.trace` | Record into a file instead (wins over `--profile`) |
 | `--profile-port N` | Another port than 47800 |
 
-Without `ENGINE_TIMESAVER` (the default, also the published releases) the macros compile to nothing and
-`--profile` only logs a warning.
+The installed program: `ungine --profile` (Linux `.deb`), `"C:\Program Files\Ungine\bin\UngineEditor.exe" --profile`
+(Windows). Without `--profile` nothing is recorded or opened; a zone then costs one check.
+
+Without `ENGINE_TIMESAVER` (the default when building yourself) the macros compile to nothing and `--profile`
+only logs a warning.
 
 ## What is measured
 

@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2026-12-23
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.44.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.45.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–44, the debug pass and the one-click release are merged
-  (last: PR #31, 6c03325; see [docs/history.md](docs/history.md)).
+- Phases 1–45, the debug pass and the one-click release are merged
+  (last: PR #32, 7e6b24b; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -34,7 +34,7 @@ project state materially changes.
   44b editor tools (`AssetDocument` undo for the small asset windows, moves keep unsaved terrain edits,
   bone overlay in the anim-graph preview, DLC paks; done); 44c content (retargeting maps, material functions + switches, GPU particles, custom
   materials on particles, terrain and foliage, LODs for non-indexed meshes; done); 44d shadow Hi-Z
-  (done) + meshlets (open, comes as its own PR); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done, follows the display scaling);
+  (done) + meshlets (PR #31); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done, follows the display scaling);
   44f real app with self-update like the owner's Musiton (owner request 2026-12-23; done, see
   [docs/editor.md](docs/editor.md)): first release `build-43` checked 2026-12-23 (all files, checksums, Linux
   archive starts).
@@ -46,12 +46,20 @@ project state materially changes.
   real GPU yet: ask the owner for the GPU table (Iris Xe) with "Mesh clusters" on and off.
 - **44h simpler Blueprint editor** (owner request 2026-12-23: fewer buttons, easier node search, clearer
   nodes, beginner mode): simple mode on by default, see [docs/scripting.md](docs/scripting.md).
-- **Phase 45 profiling** (owner request 2026-12-23): Timesaver client, off by default, see
-  [docs/profiling.md](docs/profiling.md). Fix the vendored header in the Timesaver repository, then copy it.
+- **Phase 45 profiling** (owner request 2026-12-23): Timesaver client, off by default in own
+  builds, on in the releases (owner decision), see [docs/profiling.md](docs/profiling.md). Fix the vendored header in the Timesaver repository, then copy it.
+- **Phase 45b moving around** (owner request 2026-12-23, "Beides" + "Alle fünf"; its own PR after phase 45, owner decision):
+  moving around in the editor and playing as a figure ([docs/editor.md](docs/editor.md)), plus an external bug
+  list (static analysis, U-xx). Verdicts: U-08 (presents at exit) and U-09 (failed swapchain) were real but
+  rare; U-01 (shared upload tickets), U-02 (handle generation overflow), U-07 (bindless limits) theoretical;
+  all five are secured. U-03 (dedicated transfer queue) stays unverified: no such hardware in CI. The list's
+  findings in the owner's other repositories belong to the sessions working there.
 - **Phase 46 terrain generator** (owner decision 2026-12-23): a window in the Ungine editor, in C++, not a
-  separate Rust program. Starts after phase 45 is merged.
+  separate Rust program. Layer list first, node graph later (owner
+  choice). Starts after phase 45b is merged. Then **phase 47 AI logic** (behavior trees, senses;
+  owner choice 2026-12-23). No coder agents; one reviewer agent per phase before its PR.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
-  with only the build number next to the program in every package. Not shipped by Ungine yet.
+  with only the build number next to the program in every package: `bin/build.txt` since phase 45b.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
   owner's two old releases (`Alpha`, `v1.0.1-alpha`) are empty prereleases, left alone.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.

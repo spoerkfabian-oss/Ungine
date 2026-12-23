@@ -27,6 +27,7 @@ add_library(Engine STATIC
     src/Core/Window.cpp
     src/Events/EventBus.cpp
     src/Game/GameSystems.cpp
+    src/Game/PlayerControl.cpp
     src/Renderer/Environment.cpp
     src/Renderer/GeometryPool.cpp
     src/Renderer/GpuCulling.cpp

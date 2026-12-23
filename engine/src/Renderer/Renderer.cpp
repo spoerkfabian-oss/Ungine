@@ -7,12 +7,21 @@
 #include <algorithm>
 #include <bit>
 #include <cassert>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <exception>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace Engine {
+
+namespace {
+constexpr auto kPresentWaitTime    = std::chrono::seconds(10); // shutdown: for the last presents
+constexpr auto kSwapchainRetryTime = std::chrono::seconds(10); // then a missing swapchain is fatal ...
+constexpr std::uint32_t kSwapchainAttempts = 200; // ... after this many tries: time minimized or asleep has none
+} // namespace
 
 Renderer::Renderer(VulkanContext& ctx, Window& window, EventBus& events, const RendererDesc& desc)
     : m_Ctx(ctx), m_Window(window), m_PresentFences(ctx.SupportsSwapchainMaintenance())
@@ -123,6 +132,10 @@ std::optional<FrameContext> Renderer::BeginFrame()
 
     if (m_ResizePending)
         RecreateSwapchain();
+    if (m_SwapchainLost) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10)); // no image to wait for: do not spin
+        return std::nullopt;
+    }
 
     // 2) Acquire. On OUT_OF_DATE the semaphore is NOT signaled and the fence is still
     //    signaled (not reset yet), so skipping the frame cannot deadlock.
@@ -459,33 +472,59 @@ void Renderer::RecreateSwapchain()
     if (extent.width == 0 || extent.height == 0)
         return; // minimized: stay pending
 
-    SwapchainDesc desc = m_Swapchain->Desc();
-    desc.vsync         = m_VSync;
-    if (m_PresentFences) {
-        // No stall: the driver retires the old swapchain; it is destroyed once its presents are
-        // done and no frame in flight can still reference its images (RetirePresents).
-        auto fresh = std::make_unique<Swapchain>(m_Ctx, extent, desc, m_Swapchain->Handle());
-        m_RetiredSwapchains.push_back({.swapchain = std::move(m_Swapchain), .id = m_SwapchainId, .retiredAt = m_FrameCounter});
-        m_Swapchain = std::move(fresh);
-        ++m_SwapchainId;
-    } else if (desc.vsync != m_Swapchain->Desc().vsync) { // other present mode: a new swapchain
-        m_Ctx.WaitIdle();
-        m_Swapchain = std::make_unique<Swapchain>(m_Ctx, extent, desc, m_Swapchain->Handle());
-        GrowRenderFinishedSemaphores();
-    } else {
-        m_Ctx.WaitIdle();
-        m_Swapchain->Recreate(extent);
-        GrowRenderFinishedSemaphores();
+    const SwapchainDesc desc{.vsync = m_VSync, .failForTesting = m_InjectSwapchainFailures > 0};
+    if (m_InjectSwapchainFailures > 0)
+        --m_InjectSwapchainFailures;
+    try {
+        if (m_SwapchainLost) { // the last attempt failed: nothing to hand over, start from scratch
+            m_Ctx.WaitIdle();
+            RetirePresents(true);
+            m_Swapchain->Rebuild(extent, desc);
+            ++m_SwapchainId;
+            GrowRenderFinishedSemaphores();
+        } else if (m_PresentFences) {
+            // No stall: the driver retires the old swapchain; it is destroyed once its presents are
+            // done and no frame in flight can still reference its images (RetirePresents).
+            auto fresh = std::make_unique<Swapchain>(m_Ctx, extent, desc, m_Swapchain->Handle());
+            m_RetiredSwapchains.push_back({.swapchain = std::move(m_Swapchain), .id = m_SwapchainId, .retiredAt = m_FrameCounter});
+            m_Swapchain = std::move(fresh);
+            ++m_SwapchainId;
+        } else {
+            m_Ctx.WaitIdle();
+            m_Swapchain->Recreate(extent, desc);
+            GrowRenderFinishedSemaphores();
+        }
+    } catch (const std::exception& e) {
+        // Seen while a display is switched or a laptop wakes up: usually works again a moment later.
+        const auto now = std::chrono::steady_clock::now();
+        if (!m_SwapchainLost) {
+            m_SwapchainLost     = true;
+            m_SwapchainLostAt   = now;
+            m_SwapchainAttempts = 1;
+            ENGINE_WARN("{}; trying again", e.what());
+        } else if (++m_SwapchainAttempts > kSwapchainAttempts && now - m_SwapchainLostAt > kSwapchainRetryTime) {
+            throw; // it does not come back
+        }
+        return; // stay pending
     }
+    if (std::exchange(m_SwapchainLost, false))
+        ENGINE_INFO("Swapchain restored");
     m_ResizePending = false;
 }
 
 void Renderer::RetirePresents(bool wait)
 {
     const VkDevice dev = m_Ctx.Device();
+    // wait: all of them together get kPresentWaitTime (a compositor may hold on to a frame).
+    const auto deadline = std::chrono::steady_clock::now() + kPresentWaitTime;
     std::erase_if(m_PendingPresents, [&](const PendingPresent& p) {
-        const VkResult status = wait ? vkWaitForFences(dev, 1, &p.fence, VK_TRUE, 1'000'000'000ull)
-                                     : vkGetFenceStatus(dev, p.fence);
+        VkResult status = VK_NOT_READY;
+        if (wait) {
+            const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - std::chrono::steady_clock::now());
+            status = vkWaitForFences(dev, 1, &p.fence, VK_TRUE, static_cast<std::uint64_t>(std::max<std::int64_t>(left.count(), 0)));
+        } else {
+            status = vkGetFenceStatus(dev, p.fence);
+        }
         if (status != VK_SUCCESS)
             return false;
         VK_CHECK(vkResetFences(dev, 1, &p.fence));
@@ -497,13 +536,12 @@ void Renderer::RetirePresents(bool wait)
         const bool presenting = std::ranges::any_of(m_PendingPresents, [&](const PendingPresent& p) { return p.swapchain == r.id; });
         return wait || (!presenting && m_FrameCounter - r.retiredAt >= kFramesInFlight);
     });
-    if (wait) // shutdown: whatever did not signal in time is dropped with the device
-        for (const PendingPresent& p : m_PendingPresents) {
-            vkDestroyFence(dev, p.fence, nullptr);
-            vkDestroySemaphore(dev, p.semaphore, nullptr);
-        }
-    if (wait)
+    if (wait && !m_PendingPresents.empty()) {
+        // The driver still uses these: they are left to the end of the device instead of being
+        // destroyed under it. (The swapchains have to go before the window surface.)
+        ENGINE_WARN("{} present(s) did not finish in time", m_PendingPresents.size());
         m_PendingPresents.clear();
+    }
 }
 
 void Renderer::GrowRenderFinishedSemaphores()

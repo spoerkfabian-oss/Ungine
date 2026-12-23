@@ -75,6 +75,15 @@ void UiSystem::PrepareLayout(const Scene& scene, glm::vec2 framebufferSize)
     }
 }
 
+bool UiSystem::HasInteractive(const Scene& scene) const
+{
+    const Registry& registry = scene.GetRegistry();
+    return std::ranges::any_of(m_Layout, [&](const UiLayoutItem& item) {
+        const UiWidget* widget = registry.Valid(item.entity) ? registry.TryGet<UiWidget>(item.entity) : nullptr;
+        return widget && Interactable(*widget);
+    });
+}
+
 void UiSystem::SyncAssets(const Scene& scene, AssetManager& assets)
 {
     if (m_Assets != &assets) {
