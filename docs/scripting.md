@@ -147,8 +147,24 @@ runtime are constructed too.
   sessions), zoom/pan/box select/snap, exec and data pins (arrays square), Bezier links, drag a link to
   empty space → context-sensitive search with auto-connect, Alt-click disconnects, inline values,
   comments with color presets, reroutes (double-click a link), minimap (M), align/distribute
-  (Shift+W/A/S/D), copy/paste/duplicate/delete, frame, execution highlight while playing.
-- Side bar: Class (parent class with drop/browse/clear, inherited variables with defaults, inherited
+  (Shift+W/A/S/D), copy/paste/duplicate/delete, frame, execution highlight while playing. Nodes: bold
+  title with an icon for events / function calls / debug nodes, header colors per area (events red,
+  pure green, physics/AI orange, audio/rendering teal, input yellow, animation magenta, other actions
+  blue), drop shadow; hovering a node shows its description.
+- Toolbar (icons with tooltips): file menu (New / Open / Save As / Find in Blueprints), Save (highlighted
+  while unsaved), compile status (green check / red error), undo, redo, show all, minimap, simple mode.
+- Simple mode (graduation cap, on by default; `SetSimpleMode`): the sidebar shows Graphs, Variables and
+  Details; Class, Macros, Custom Events, Dispatchers, Interfaces and Timelines appear once the graph
+  has one or through *+ More...*; the node search leaves out the advanced built-in categories (Classes,
+  Script, Struct, Map, Interfaces, Dispatchers, Macros, Libraries) and says how many it hides (*Show
+  all* turns the mode off). The graph's own functions, macros, dispatchers etc. are always offered.
+- Node search (`Palette`): empty query → *Recent* (last 8 added through the search) and *Common*
+  (BeginPlay, Tick, Print, Branch, Delay, For Loop, ...) first, then the categories; with a query →
+  every word must match (label or category, any order), ranked: label starts with the query, words
+  start with the query's words, words inside the label, matches through the category; Up/Down move the
+  highlight, Enter adds it; hovering shows the node's description. Simple mode and recent nodes are
+  kept in the layout file (`[Blueprint][Editor]`; unknown node types are dropped on load).
+- Side bar (order: Class, Graphs, Variables, then the advanced sections, Details): Class (parent class with drop/browse/clear, inherited variables with defaults, inherited
   functions with Override/Call), Graphs (event graph + functions with inputs/outputs/locals/pure),
   Macros, Custom Events, Dispatchers, Interfaces, Timelines (curve editor window), Variables (all types
   incl. nested containers up to 4 levels, instance editable), Details (parameters per `ParamKind`),
@@ -161,7 +177,7 @@ runtime are constructed too.
   parent; overrides and name clashes refused). The content browser repairs `parent` and Is A / Cast To
   class paths on move; *Create child blueprint* creates `<Name>_Child.ugraph`.
 - UI automation for tests: `Editor::SimulateMouse / SimulateKey / SimulateText / FocusViewport`,
-  `ScriptGraphEditor::CanvasRect / TimelineCurveRect`.
+  `ScriptGraphEditor::CanvasRect / TimelineCurveRect / Palette / RecentNodes`.
 
 ## Examples
 

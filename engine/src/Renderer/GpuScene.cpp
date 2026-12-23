@@ -694,6 +694,7 @@ std::uint32_t GpuScene::AcquireBatch(const GpuSubmesh& submesh, std::uint32_t su
         m_BatchRanges.Grow(capacity);
         m_Batches.resize(capacity);
         m_BatchRefs.resize(capacity, 0);
+        m_BatchClusters.resize(capacity, 0);
         m_BatchKeys.resize(capacity, 0);
         m_BatchSizes.resize(capacity, 0);
         first = m_BatchRanges.Allocate(lods);
@@ -722,7 +723,8 @@ std::uint32_t GpuScene::AcquireBatch(const GpuSubmesh& submesh, std::uint32_t su
                                .shadowBucket = shadowBucket,
                                .displacement = displacement,
                                .material     = static_cast<std::uint32_t>(material)};
-        m_BatchRefs[base + l] = 1;
+        m_BatchRefs[base + l]     = 1;
+        m_BatchClusters[base + l] = submesh.lodClusterCount[i];
     }
     m_BatchKeys[base]  = key;
     m_BatchSizes[base] = lods;
@@ -813,6 +815,7 @@ void GpuScene::Upload(VkCommandBuffer cmd)
         const std::uint32_t cameraCount = CameraBucketCount();
         const std::uint32_t shadowCount = ShadowBucketCount();
         m_BucketCapacity.assign(cameraCount + shadowCount, 0u);
+        m_ClusterLoad = {};
         for (std::size_t b = 0; b < m_Batches.size(); ++b) {
             if (m_BatchRefs[b] == 0)
                 continue;
@@ -820,6 +823,16 @@ void GpuScene::Upload(VkCommandBuffer cmd)
                 ++m_BucketCapacity[m_Batches[b].cameraBucket];
             if (m_Batches[b].shadowBucket < shadowCount)
                 ++m_BucketCapacity[cameraCount + m_Batches[b].shadowBucket];
+            // Custom materials draw whole meshes (EmitClusters in gpu_cull.comp).
+            if (m_BatchClusters[b] > 0 && m_Batches[b].material == 0) {
+                const std::uint64_t commands = std::uint64_t{m_BatchRefs[b]} * ((m_BatchClusters[b] + 1) / 2);
+                m_ClusterLoad.items += std::uint64_t{m_BatchRefs[b]} *
+                                       ((m_BatchClusters[b] + ENGINE_CLUSTER_GROUP_SIZE - 1) / ENGINE_CLUSTER_GROUP_SIZE);
+                if (m_Batches[b].cameraBucket < kCameraBuckets)
+                    m_ClusterLoad.cameraCommands[m_Batches[b].cameraBucket] += commands;
+                if (m_Batches[b].shadowBucket < kShadowBuckets)
+                    m_ClusterLoad.shadowCommands[m_Batches[b].shadowBucket] += commands;
+            }
         }
         m_BucketData.assign(cameraCount + shadowCount, 0u);
         for (const auto& [first, count] : {std::pair{0u, cameraCount}, std::pair{cameraCount, shadowCount}}) {

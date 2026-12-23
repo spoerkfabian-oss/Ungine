@@ -175,7 +175,7 @@ public:
     void                    Pause();
     void                    Stop();     // back to the snapshot
     // UI automation (tests): input for the next frame, in window pixels. Keys: "Enter", "Escape",
-    // "Delete", "Tab", "Ctrl" (the modifier) and the letters "A".."Z". Double clicks may be slow
+    // "Delete", "Tab", "Up", "Down", "Ctrl" (the modifier) and the letters "A".."Z". Double clicks may be slow
     // (several frames apart).
     void SimulateMouse(glm::vec2 position, int button = -1, bool down = false);
     void SimulateKey(std::string_view key, bool down);

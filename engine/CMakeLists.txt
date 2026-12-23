@@ -136,6 +136,7 @@ set_target_properties(Engine PROPERTIES FOLDER "Engine")
 set(ENGINE_SHADER_INCLUDES
     shaders/include/engine_shared.h
     shaders/include/bindless.glsl
+    shaders/include/cull_common.glsl
     shaders/include/decals.glsl
     shaders/include/depth_normal.glsl
     shaders/include/exposure.glsl
@@ -170,6 +171,7 @@ engine_add_shaders(Engine SOURCES
     shaders/exposure_average.comp
     shaders/fullscreen.vert
     shaders/gtao.comp
+    shaders/cluster_cull.comp
     shaders/gpu_cull.comp
     shaders/gtao_denoise.comp
     shaders/gtao_temporal.comp

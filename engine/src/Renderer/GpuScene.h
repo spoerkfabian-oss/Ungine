@@ -198,6 +198,13 @@ public:
     [[nodiscard]] std::uint32_t BucketCapacity(bool shadow, std::uint32_t bucket) const;
     [[nodiscard]] std::uint32_t ShadowBucketBase() const { return m_BucketCameraCount; } // in the bucket buffer
     [[nodiscard]] VkDeviceAddress BucketAddress() const { return m_BucketBuffer.Address(); }
+    // Work of one view if all its draws with clusters are emitted, every LOD counted (valid after Upload).
+    struct ClusterLoad {
+        std::uint64_t                              items = 0;       // groups of ENGINE_CLUSTER_GROUP_SIZE
+        std::array<std::uint64_t, kCameraBuckets>  cameraCommands{}; // worst case per bucket
+        std::array<std::uint64_t, kShadowBuckets>  shadowCommands{};
+    };
+    [[nodiscard]] const ClusterLoad& Clusters() const { return m_ClusterLoad; }
     [[nodiscard]] std::uint32_t MaterialParamCount() const { return static_cast<std::uint32_t>(m_ParamData.size()); }
     // GPU buffers (valid after Upload).
     [[nodiscard]] VkDeviceAddress InstanceAddress() const { return m_InstanceBuffer.Address(); }
@@ -272,6 +279,8 @@ private:
     };
     std::vector<GpuBatch>                            m_Batches;   // mirror
     std::vector<std::uint32_t>                       m_BatchRefs; // per batch: draws of its block
+    std::vector<std::uint32_t>                       m_BatchClusters; // per batch: clusters of its LOD
+    ClusterLoad                                      m_ClusterLoad;
     std::vector<std::uint64_t>                       m_BatchKeys; // per block (first batch)
     std::vector<std::uint32_t>                       m_BatchSizes; // per block: LOD count
     RangeAllocator                                   m_BatchRanges;

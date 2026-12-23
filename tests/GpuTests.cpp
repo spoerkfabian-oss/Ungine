@@ -1560,6 +1560,7 @@ TEST_CASE(Render_MeshLodSelection)
     SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
     renderer.post.autoExposure = false;
     renderer.shadows.resolution = 512;
+    renderer.culling.clusters   = false; // whole levels: triangle and draw counts per LOD (clusters: Render_MeshClusters)
 
     struct Result {
         std::uint32_t lodDraws  = 0;
@@ -2004,6 +2005,126 @@ TEST_CASE(Render_CascadeHiZ)
     (void)RenderImage(renderer, scene, camera, 4);
     CHECK(renderer.Stats().shadowHidden == 0);
     F().assets->Release(box);
+}
+
+// Large meshes culled per cluster: every frame of a moving scene looks exactly as with whole meshes
+// (mirrored, scaled and double-sided instances, an occluder that moves away), with fewer triangles.
+TEST_CASE(Render_MeshClusters)
+{
+    const auto ball = [](bool doubleSided) {
+        return F().assets->CreateModel(MakeCapsule(doubleSided ? "Shell" : "ClusterBall", 1.0f, 0.0f,
+                                                   MaterialData{.name = "Ball", .metallic = 0.0f, .roughness = 0.5f, .doubleSided = doubleSided},
+                                                   128, 64));
+    };
+    const ModelHandle single = ball(false), both = ball(true);
+    const ModelHandle box    = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(single) && Settled(both) && Settled(box); }));
+
+    Scene      scene;
+    Registry&  r   = scene.GetRegistry();
+    const auto add = [&](ModelHandle model, glm::vec3 position, glm::vec3 scale) {
+        const Entity e = scene.CreateEntity("E");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = model, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    };
+    add(box, {0.0f, -1.5f, 0.0f}, {40.0f, 1.0f, 40.0f});
+    const Entity wall = add(box, {0.0f, 1.0f, 4.0f}, {6.0f, 4.0f, 0.3f});
+    add(single, {-3.0f, 0.5f, 0.0f}, glm::vec3(1.0f));
+    add(single, {0.0f, 0.5f, -1.0f}, {-1.2f, 1.2f, 1.2f}); // mirrored
+    const Entity mover = add(single, {3.0f, 0.8f, 0.0f}, {1.8f, 0.6f, 1.1f});
+    add(single, {9.0f, 1.0f, 2.0f}, glm::vec3(3.0f)); // partly outside the view
+    add(both, {0.0f, 0.0f, 9.5f}, glm::vec3(1.5f));   // the camera is inside: its back faces fill the view behind the others
+    scene.UpdateTransforms();
+
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled        = false;
+    renderer.post.autoExposure  = false;
+    renderer.shadows.resolution = 512;
+    renderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(0.4f, -1.0f, -0.3f));
+
+    struct Run {
+        std::vector<std::vector<std::uint8_t>> images;
+        std::uint64_t                          triangles = 0;
+        std::uint32_t                          clusters = 0, drawn = 0;
+    };
+    const auto play = [&](bool clusters, bool inside) {
+        renderer.culling.clusters = clusters;
+        Run run;
+        for (int i = 0; i < 14; ++i) {
+            const float t = static_cast<float>(i);
+            scene.EditTransform(wall).position.x  = i < 8 ? 0.0f : 12.0f; // what it hid appears in the same frame
+            scene.EditTransform(mover).position.x = 3.0f - t * 0.35f;
+            scene.EditTransform(mover).rotation   = glm::angleAxis(t * 0.3f, glm::vec3(0.0f, 1.0f, 0.0f));
+            scene.UpdateTransforms();
+            const glm::vec3  eye = inside ? glm::vec3(0.1f * t, 0.3f, 9.5f) : glm::vec3(-1.0f + 0.3f * t, 1.6f, 12.0f - 0.2f * t);
+            const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f, 0.5f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                                    .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                                    .position   = eye};
+            run.images.push_back(RenderImage(renderer, scene, camera, i == 0 ? 4 : 1));
+            run.triangles += renderer.Stats().triangles;
+            run.clusters   = std::max(run.clusters, renderer.Stats().meshClusters);
+            run.drawn      = std::max(run.drawn, renderer.Stats().meshClustersDrawn);
+        }
+        return run;
+    };
+    const auto compare = [&](const Run& a, const Run& b) {
+        std::size_t differing = 0;
+        for (std::size_t i = 0; i < a.images.size(); ++i)
+            for (std::size_t p = 0; p < a.images[i].size(); ++p)
+                differing += std::abs(static_cast<int>(a.images[i][p]) - static_cast<int>(b.images[i][p])) > 2 ? 1u : 0u;
+        return differing;
+    };
+    for (int mode = 0; mode < 4; ++mode) {
+        renderer.culling.occlusion         = mode != 1;
+        renderer.culling.shadowHiZMinDraws = mode == 2 ? 1 : 1024; // two passes per cascade
+        const bool inside = mode == 3;
+        const Run  with = play(true, inside), without = play(false, inside);
+        std::printf("  mode %d: %u of %u clusters, triangles %llu / %llu, differing %zu\n", mode, with.drawn, with.clusters,
+                    static_cast<unsigned long long>(with.triangles), static_cast<unsigned long long>(without.triangles),
+                    compare(with, without));
+        CHECK(compare(with, without) == 0);
+        CHECK(with.clusters > 100 && with.drawn > 0 && with.drawn < with.clusters);
+        CHECK(without.clusters == 0 && with.triangles * 10 < without.triangles * 8);
+    }
+    for (const ModelHandle h : {single, both, box})
+        F().assets->Release(h);
+}
+
+// More clusters than the buffers of a view hold: the draws that no longer fit are drawn whole.
+TEST_CASE(Render_MeshClustersOverflow)
+{
+    const ModelHandle ball = F().assets->CreateModel(
+        MakeCapsule("ManyBalls", 0.45f, 0.0f, MaterialData{.name = "Ball", .metallic = 0.0f, .roughness = 0.5f}, 64, 32));
+    CHECK(F().Pump([&] { return Settled(ball); }));
+    Scene scene;
+    for (int z = 0; z < 56; ++z)
+        for (int x = 0; x < 56; ++x) {
+            const Entity e = scene.CreateEntity("Ball");
+            scene.GetRegistry().Emplace<MeshRenderer>(e, MeshRenderer{.model = ball, .meshIndex = 0});
+            scene.EditTransform(e).position = {static_cast<float>(x) - 27.5f, 0.0f, static_cast<float>(z) - 27.5f};
+        }
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled       = false;
+    renderer.post.autoExposure = false;
+    renderer.shadows.resolution = 256;
+    renderer.culling.forceLod  = 0;
+    const glm::vec3  eye{0.0f, 40.0f, 30.0f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(70.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    const auto with = RenderImage(renderer, scene, camera, 4);
+    const SceneRenderStats stats = renderer.Stats();
+    const Model*           model = F().assets->Get(ball);
+    const std::uint32_t    all   = (stats.gpuTested - stats.gpuFrustumCulled) * (model ? model->meshes[0].submeshes[0].lods[0].clusterCount : 0);
+    renderer.culling.clusters = false;
+    const auto without = RenderImage(renderer, scene, camera, 4);
+    std::printf("  %u of %u clusters tested\n", stats.meshClusters, all);
+    CHECK(stats.meshClusters > 0 && stats.meshClusters < all);
+    CHECK(with == without);
+    F().assets->Release(ball);
 }
 
 int main(int argc, char** argv)
@@ -2815,6 +2936,34 @@ TEST_CASE(Editor_Blueprint3MouseInput)
     editor.SimulateKey("Enter", false);
     runFrames(2);
     CHECK(prints() == before + 1);
+    CHECK(!bp.RecentNodes().empty() && bp.RecentNodes().front().first == "Debug.Print");
+    CHECK(!bp.Palette({}).empty() && bp.Palette({}).front().category == "Recent" && bp.Palette({}).front().type == "Debug.Print");
+
+    // Down arrow: Enter adds the second best match.
+    const std::vector<ScriptGraphEditor::PaletteEntry> loops = bp.Palette("loop");
+    CHECK(loops.size() >= 2);
+    if (loops.size() >= 2) {
+        const auto count = [&](const ScriptGraphEditor::PaletteEntry& e) {
+            return std::ranges::count_if(bp.Graph()->nodes, [&](const ScriptNode& n) { return n.type == e.type; });
+        };
+        CHECK(bp.Undo()); // the new Print node sits where the next right click goes
+        runFrames(1);
+        const auto first = count(loops[0]), second = count(loops[1]);
+        click({canvas.x + canvas.z * 0.92f, canvas.y + canvas.w * 0.08f}, 1);
+        runFrames(1);
+        editor.SimulateText("loop");
+        runFrames(2);
+        editor.SimulateKey("Down", true);
+        runFrames(1);
+        editor.SimulateKey("Down", false);
+        runFrames(1);
+        editor.SimulateKey("Enter", true);
+        runFrames(1);
+        editor.SimulateKey("Enter", false);
+        runFrames(2);
+        CHECK(count(loops[1]) == second + 1 && (loops[0].type == loops[1].type || count(loops[0]) == first));
+        CHECK(bp.RecentNodes().size() == 2 && bp.RecentNodes().front().first == loops[1].type);
+    }
 
     // Timeline: double click adds a key at the cursor, dragging it moves it in time.
     bp.OpenTimeline("Fade");
@@ -2850,6 +2999,118 @@ TEST_CASE(Editor_Blueprint3MouseInput)
     bp.Close(0);
     glfwSetWindowSize(F().window->Native(), 320, 240);
     runFrames(2);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+// Simple mode and the node search: advanced nodes hidden, ranking by words, settings in the layout file.
+TEST_CASE(Editor_BlueprintSimpleModeAndNodeSearch)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / ("ungine_gpu_simple_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    ScriptRegistry::Clear();
+    Scene                    scene;
+    PhysicsWorld             physics(*F().jobs, F().events, F().assets.get());
+    ScriptSystem             scripts(F().events, nullptr, &physics, F().assets.get());
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    Editor editor({.window        = *F().window,
+                   .renderer      = *F().renderer,
+                   .scene         = scene,
+                   .assets        = *F().assets,
+                   .sceneRenderer = sceneRenderer,
+                   .camera        = camera,
+                   .modelRefs     = modelRefs,
+                   .physics       = &physics,
+                   .scripts       = &scripts,
+                   .layoutFile    = {}});
+    const auto runFrames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            F().window->PollEvents();
+            F().events.Flush();
+            editor.Update(1.0f / 60.0f);
+            if (auto frame = F().renderer->BeginFrame()) {
+                editor.Render(*frame, 0.5f);
+                F().renderer->EndFrame(*frame);
+            }
+        }
+    };
+    ScriptGraphEditor& bp = editor.Blueprints();
+    CHECK(bp.SimpleMode()); // the default
+    CHECK(bp.New(dir / "Simple.ugraph") && bp.Graph());
+    if (!bp.Graph())
+        return;
+    bp.Edit("Variable", [](ScriptGraph& g) { g.variables.push_back({"Speed", PinType::Float, 2.0f}); });
+    const auto has = [](const std::vector<ScriptGraphEditor::PaletteEntry>& list, std::string_view type) {
+        return std::ranges::any_of(list, [&](const ScriptGraphEditor::PaletteEntry& e) { return e.type == type; });
+    };
+
+    // Empty query: "Common" first, beginning with BeginPlay; no advanced built-in nodes.
+    const std::vector<ScriptGraphEditor::PaletteEntry> start = bp.Palette({});
+    CHECK(!start.empty() && start.front().category == "Common" && start.front().type == "Event.BeginPlay");
+    CHECK(has(start, "Debug.Print") && has(start, "Variable.Get"));
+    CHECK(!has(start, "Struct.Make") && !has(start, "Class.CastTo") && !has(bp.Palette("cast"), "Class.CastTo"));
+    // Words in any order and position, the label's start ranks first; every word must match.
+    CHECK(!bp.Palette("print").empty() && bp.Palette("print").front().type == "Debug.Print");
+    CHECK(!bp.Palette("loop for").empty() && bp.Palette("loop for").front().type == "Flow.ForLoop");
+    const auto speed = bp.Palette("set speed");
+    CHECK(!speed.empty() && speed.front().type == "Variable.Set" && speed.front().param == "Speed");
+    CHECK(bp.Palette("print zzzz").empty());
+    CHECK(!bp.Palette("delay").empty() && !bp.Palette("delay").front().tooltip.empty());
+    // Full mode: everything.
+    bp.SetSimpleMode(false);
+    CHECK(has(bp.Palette({}), "Struct.Make") && has(bp.Palette("cast"), "Class.CastTo"));
+    CHECK(bp.Palette({}).front().category == "Common");
+
+    // The layout file keeps the mode and the recent nodes; unknown node types are dropped.
+    runFrames(2);
+    std::string ini = ImGui::SaveIniSettingsToMemory();
+    CHECK(ini.find("[Blueprint][Editor]\nSimple=0\n") != std::string::npos);
+    bp.SetSimpleMode(true);
+    ImGui::LoadIniSettingsFromMemory("[Blueprint][Editor]\nSimple=0\nRecent=Debug.Print\t\nRecent=Nope.Node\t\nRecent=Variable.Get\tSpeed\n");
+    CHECK(!bp.SimpleMode() && bp.RecentNodes().size() == 2);
+    if (bp.RecentNodes().size() == 2)
+        CHECK(bp.RecentNodes()[0].first == "Debug.Print" && bp.RecentNodes()[1].first == "Variable.Get" &&
+              bp.RecentNodes()[1].second == "Speed");
+    const auto recent = bp.Palette({});
+    CHECK(recent.size() >= 2 && recent[0].category == "Recent" && recent[1].category == "Recent" && recent[1].param == "Speed");
+    ini = ImGui::SaveIniSettingsToMemory();
+    CHECK(ini.find("Recent=Variable.Get\tSpeed\n") != std::string::npos);
+
+    // Drawn in both modes (toolbar icons, "+ More...", the node search open).
+    const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT");
+    if (shot) { // documentation: simple mode with the node search open
+        glfwSetWindowSize(F().window->Native(), 1600, 900);
+        runFrames(10);
+    }
+    for (const bool simple : {false, true}) {
+        bp.SetSimpleMode(simple);
+        bp.Focus();
+        runFrames(4);
+        const glm::vec4 canvas = bp.CanvasRect();
+        const glm::vec2 at{canvas.x + canvas.z * 0.7f, canvas.y + canvas.w * 0.15f};
+        editor.SimulateMouse(at);
+        runFrames(1);
+        editor.SimulateMouse(at, 1, true);
+        runFrames(1);
+        editor.SimulateMouse(at, 1, false);
+        runFrames(3);
+    }
+    if (shot) {
+        runFrames(30);
+        CaptureScreen(shot);
+        glfwSetWindowSize(F().window->Native(), 320, 240);
+    }
+    editor.SimulateKey("Escape", true);
+    runFrames(1);
+    editor.SimulateKey("Escape", false);
+    runFrames(1);
+    bp.Close(0);
+    runFrames(1);
+    ScriptRegistry::Clear();
     std::error_code ec;
     fs::remove_all(dir, ec);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);

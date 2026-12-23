@@ -7,9 +7,9 @@
 namespace Engine {
 
 namespace {
-constexpr std::array<std::uint32_t, 5> kStrides{sizeof(Vertex), sizeof(std::uint32_t), sizeof(GpuMaterial),
-                                                sizeof(GpuSubmesh), sizeof(glm::vec4)};
-constexpr std::array<const char*, 5>   kNames{"vertices", "indices", "materials", "submeshes", "morph deltas"};
+constexpr std::array<std::uint32_t, 6> kStrides{sizeof(Vertex), sizeof(std::uint32_t), sizeof(GpuMaterial),
+                                                sizeof(GpuSubmesh), sizeof(glm::vec4), sizeof(MeshCluster)};
+constexpr std::array<const char*, 6>   kNames{"vertices", "indices", "materials", "submeshes", "morph deltas", "clusters"};
 } // namespace
 
 std::uint32_t GeometryPool::Stride(GeometryKind kind)
@@ -20,11 +20,11 @@ std::uint32_t GeometryPool::Stride(GeometryKind kind)
 GeometryPool::GeometryPool(const VulkanContext& ctx, UploadQueue& uploader, const GeometryPoolDesc& desc)
     : m_Uploader(uploader)
 {
-    const std::array<std::uint32_t, 5> capacity{desc.maxVertices, desc.maxIndices, desc.maxMaterials, desc.maxSubmeshes,
-                                                desc.maxMorphs};
+    const std::array<std::uint32_t, 6> capacity{desc.maxVertices, desc.maxIndices, desc.maxMaterials, desc.maxSubmeshes,
+                                                desc.maxMorphs, desc.maxClusters};
     constexpr VkBufferUsageFlags       kUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    constexpr std::array<const char*, 5> kDebugNames{"GeometryVertices", "GeometryIndices", "GeometryMaterials",
-                                                     "GeometrySubmeshes", "GeometryMorphs"};
+    constexpr std::array<const char*, 6> kDebugNames{"GeometryVertices", "GeometryIndices", "GeometryMaterials",
+                                                     "GeometrySubmeshes", "GeometryMorphs", "GeometryClusters"};
     for (std::size_t i = 0; i < m_Pools.size(); ++i) {
         Slot& pool  = m_Pools[i];
         pool.stride = kStrides[i];

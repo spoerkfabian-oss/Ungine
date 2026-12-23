@@ -28,7 +28,9 @@ textures → `BuildModelMaterials` (materials and `GpuSubmesh` records; CPU copy
   influences are remapped too). **LODs:** up to 4 levels for submeshes with ≥ 256 triangles, target
   × 0.5 from LOD 0, locked borders, absolute object-space error, stop below 10 % savings. glTF
   primitives without indices get their identical vertices merged at import (`WeldVertices`), so they
-  have LODs too.
+  have LODs too. **Clusters:** levels with ≥ 1024 triangles are split into meshlets of up to 128 triangles
+  (`ModelData::clusters`; the level's triangles are put in cluster order, their set stays the same).
+  Skinned and morphed models get none.
 - glTF support: meshes, PBR metallic-roughness materials (incl. normal/occlusion/emissive, alpha
   modes, double-sided), `KHR_lights_punctual` point/spot lights, skins (joints, inverse bind
   matrices, JOINTS_0/WEIGHTS_0), morph targets and animation tracks (STEP/LINEAR/CUBICSPLINE).
@@ -130,8 +132,8 @@ pins whose default is a project-relative asset path.
 `Content/` (except dot files and `.tmp`; symlinks whose target lies outside `Content/` are skipped
 with a warning), sorted, reproducibly:
 
-- glTF/GLB → `LoadGltf` + `OptimizeMeshes` (LODs) → `SerializeModelData` (`UMDL` v2 + hash of the
-  mesh settings) as `:cooked/models/<path>`; the raw `.gltf/.glb/.bin` files are left out.
+- glTF/GLB → `LoadGltf` + `OptimizeMeshes` (LODs, clusters) → `SerializeModelData` (`UMDL` v3 + hash
+  of the mesh settings; v2 files still load and get their clusters then) as `:cooked/models/<path>`; the raw `.gltf/.glb/.bin` files are left out.
 - Textures used by models (kind from the material), UI images, decal/terrain/particle/material
   textures with their kinds, and other images (as Color, with a warning) are encoded in parallel to
   `:cooked/textures/<TextureCookKey>.ktx2` (reuses the texture cache).
