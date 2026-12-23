@@ -1024,14 +1024,44 @@ inline std::size_t RingCapacity(std::size_t wanted)
     return capacity;
 }
 
-inline bool Start(std::unique_ptr<Output> file, std::uint16_t port, const Config& config)
+/// `path` is UTF-8. Windows would read a plain `char` path in the code page of the computer.
+inline std::FILE* OpenForWriting(const char* path)
+{
+#    if defined(_WIN32)
+    const int size = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    if (size <= 0)
+        return nullptr;
+    std::wstring wide(static_cast<std::size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, &wide[0], size);
+    std::FILE* file = nullptr;
+    return _wfopen_s(&file, wide.c_str(), L"wb") == 0 ? file : nullptr;
+#    else
+    return std::fopen(path, "wb");
+#    endif
+}
+
+/// Creates or empties the file. Null if that is not possible.
+inline std::unique_ptr<Output> OpenFile(const char* path)
+{
+    std::FILE* file = OpenForWriting(path);
+    if (file == nullptr)
+        return nullptr;
+    return std::make_unique<FileOutput>(file);
+}
+
+/// Records into the file at `path`, or live to `port` if `path` is null.
+inline bool Start(const char* path, std::uint16_t port, const Config& config)
 {
     std::lock_guard<std::mutex> lock(g_control);
     if (g_running != nullptr)
         return false;
+    // Only now: opening empties the file, which may be the one of the running session.
+    const bool              live = path == nullptr;
+    std::unique_ptr<Output> file = live ? nullptr : OpenFile(path);
+    if (!live && file == nullptr)
+        return false;
     auto session      = std::make_unique<Session>();
     session->capacity = RingCapacity(config.events_per_thread);
-    const bool live   = file == nullptr;
     session->drainer  = std::make_unique<Drainer>(std::move(file), port);
     if (session->drainer->Failed())
         return false;
@@ -1080,32 +1110,9 @@ inline bool Start(std::unique_ptr<Output> file, std::uint16_t port, const Config
 
 } // namespace detail
 
-namespace detail {
-/// `path` is UTF-8. Windows would read a plain `char` path in the code page of the computer.
-inline std::FILE* OpenForWriting(const char* path)
-{
-#    if defined(_WIN32)
-    const int size = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
-    if (size <= 0)
-        return nullptr;
-    std::wstring wide(static_cast<std::size_t>(size), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, path, -1, &wide[0], size);
-    std::FILE* file = nullptr;
-    return _wfopen_s(&file, wide.c_str(), L"wb") == 0 ? file : nullptr;
-#    else
-    return std::fopen(path, "wb");
-#    endif
-}
-} // namespace detail
-
 bool start_file(const char* path, const Config& config)
 {
-    if (path == nullptr)
-        return false;
-    std::FILE* file = detail::OpenForWriting(path);
-    if (file == nullptr)
-        return false;
-    return detail::Start(std::make_unique<detail::FileOutput>(file), 0, config);
+    return path != nullptr && detail::Start(path, 0, config);
 }
 
 bool start_live(std::uint16_t port, const Config& config)
