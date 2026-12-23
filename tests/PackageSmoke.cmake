@@ -17,6 +17,10 @@ foreach(required UngineEditor${exe} UnginePlayer${exe} UngineCook${exe} template
         message(FATAL_ERROR "Package is missing bin/${required}")
     endif()
 endforeach()
+file(READ "${bin}/build.txt" build) # fails if it is missing
+if(NOT build MATCHES "^[0-9]+\n$")
+    message(FATAL_ERROR "bin/build.txt must hold only the build number, not '${build}'")
+endif()
 foreach(required LICENSE-MIT LICENSE-APACHE licenses/imgui licenses/LICENSE-Roboto.txt)
     if(NOT EXISTS "${INSTALL}/${required}")
         message(FATAL_ERROR "Package is missing ${required}")
