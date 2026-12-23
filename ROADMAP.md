@@ -44,8 +44,9 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 40 | Content: skinned-mesh LODs, morph targets, retargeting from animation sources; debug pass (sanitizers) and one-click releases | Merged (PR #27) |
 | 41 | Rendering: contact-hardening soft shadows (PCSS), TAA upscaling (render scale), temporal AO | Merged (PR #27) |
 | 42 | Hardening: findings of the 3x3 review (package A, runtime, renderer, editor), shared refactors, Windows GPU CI | Merged (PRs #27, #28) |
-| 43 | Hardening: findings of the second review (content moves, audio streaming, upload failures, frame buffers, pinned CI), sun shadows default to 2048 | On `branch` |
-| 44 | iGPU performance (cached far cascades, quality levels, dynamic resolution), editor tools, content, shadow Hi-Z + meshlets, modern editor look (Roboto, icons, toolbar), self-updating app (MIT / Apache-2.0) | In progress on `branch` (all done but meshlets) |
+| 43 | Hardening: findings of the second review (content moves, audio streaming, upload failures, frame buffers, pinned CI), sun shadows default to 2048 | Merged (PR #29) |
+| 44 | iGPU performance (cached far cascades, quality levels, dynamic resolution), editor tools, content, shadow Hi-Z, modern editor look (Roboto, icons, toolbar), self-updating app (MIT / Apache-2.0) | Merged (PR #29) |
+| 44d | Meshlets / cluster culling | In progress on `branch` |
 
 ## Candidates for future phases
 
@@ -53,8 +54,6 @@ Not scheduled; to be discussed with the owner:
 
 - Verification on real hardware (GTX 1070 Ti, queue ownership transfer path) and on Windows (installer,
   file association, process launch) — highest priority, needs the owner's machine.
-- Rendering: Hi-Z for shadow views (two-phase occlusion per cascade: early pass, Hi-Z per cascade,
-  late pass; ~90 MB at 4096² cascades, GpuCulling rework; deferred from phase 41 by the owner),
-  meshlets/cluster culling, mip streaming, a deferred path, area lights.
+- Rendering: mip streaming, a deferred path, area lights.
 - Paks: key rotation, an update client, DLC version checks.
 - Known limitations per system are listed in [docs/limitations.md](docs/limitations.md).
