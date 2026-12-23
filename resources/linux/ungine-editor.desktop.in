@@ -1,10 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=Ungine Editor
-GenericName=Game Engine Editor
+Name=Ungine
+GenericName=Game Engine
 Comment=Create and edit Ungine game projects
 Exec="@BIN@/UngineEditor" %f
 Icon=ungine
 Terminal=false
-Categories=Development;Game;
+Categories=Development;IDE;
+Keywords=game;engine;editor;3D;
 MimeType=application/x-ungine-project;
+StartupNotify=true
+StartupWMClass=Ungine

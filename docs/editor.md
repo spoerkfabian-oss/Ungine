@@ -40,14 +40,15 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   (`EditorContext::updater`, null in tests). States: Checking → Available → Downloading → Ready; the work
   runs on its thread, `Poll` takes results once per frame. Copies without a build number never go online.
 - Check: GitHub's latest release (`build-<n>`) against `EngineBuildNumber()`. `DetectInstall` picks the
-  package: Windows setup (`Uninstall.exe` present), Windows ZIP, Linux `.tar.gz` in a writable folder.
+  package: Windows setup (`Uninstall.exe` present), Windows ZIP, Linux `.deb` (marker file
+  `package` next to `bin/`), Linux `.tar.gz` in a writable folder.
   Only assets below the repository's download address with a SHA-256 digest are taken.
 - Download with the system's `curl` (https only, cancellable), SHA-256 check, unpacking with the system's
   `tar` into `<user settings>/update/build-<n>`. Paths go to these tools relative to their working folder:
   the Windows ones read arguments in the ANSI code page.
 - *Restart and update* closes the window through the normal quit dialog; then `LaunchInstall` starts a
-  script (PowerShell / sh) that waits for the process, runs the setup silently and elevated (`/S /D=`) or
-  copies the files, and starts the editor with the same project. A failure is written to
+  script (PowerShell / sh) that waits for the process, runs the setup silently and elevated (`/S /D=`), has
+  `pkexec apt-get install` replace the `.deb`, or copies the files, and starts the editor with the same project. A failure is written to
   `update/failed.txt` and shown at the next start.
 - `update/settings.json`: `checkAtStart`.
 

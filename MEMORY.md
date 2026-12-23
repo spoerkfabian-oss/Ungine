@@ -21,22 +21,28 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–41, the debug pass, the one-click release and the fixes of the 3x3 review are merged
-  (PR #27, a90a1e3; PR #28, f001be4; see [docs/history.md](docs/history.md)).
+- Phases 1–44 except meshlets, the debug pass and the one-click release are merged
+  (last: PR #29, 0b57f21; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
-- **Phase 43** (owner request 2026-12-21, on `branch`): fixes of the second team review of
+- **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
   818cdcf..6250183 (27 findings, all confirmed by two reviewers): editor content operations, runtime
   (audio streaming, uploads, `GameSystems`), renderer cleanup and shared constants, CI/release
   pinning and test hygiene. See section 5, item 6.
-- **Phase 44** (owner request 2026-12-22, "1+2+3+4", on `branch`, same PR #29 as phase 43), in parts:
+- **Phase 44** (owner request 2026-12-22, "1+2+3+4", merged with phase 43 in PR #29), in parts:
   44a performance on integrated GPUs (cached far cascades, quality levels, dynamic resolution; done);
   44b editor tools (`AssetDocument` undo for the small asset windows, moves keep unsaved terrain edits,
   bone overlay in the anim-graph preview, DLC paks; done); 44c content (retargeting maps, material functions + switches, GPU particles, custom
   materials on particles, terrain and foliage, LODs for non-indexed meshes; done); 44d shadow Hi-Z
-  (done) + meshlets (open); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done);
+  (done) + meshlets (open, comes as its own PR); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done, follows the display scaling);
   44f real app with self-update like the owner's Musiton (owner request 2026-12-23; done, see
-  [docs/editor.md](docs/editor.md)): the first release appears when PR #29 is merged, check it then.
+  [docs/editor.md](docs/editor.md)): first release `build-43` checked 2026-12-23 (all files, checksums, Linux
+  archive starts).
+- **44g Linux app** (owner request 2026-12-23; the owner now uses **Zorin OS**, no longer Windows): `.deb`
+  like Musiton's (`resources/linux/make-deb.sh`), entry "Ungine" with icon in the app menu, window class
+  `Ungine`, self-update through `pkexec apt-get`. Needs Zorin OS 18 (glibc 2.38).
+- Meshlets (44d): CPU and GPU side build, tests not written yet; the commit is on
+  `claude/friendly-mccarthy-33nhl0` ("WIP: cluster culling", local branch `meshlets-wip`). Continue after 44g.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
   owner's two old releases (`Alpha`, `v1.0.1-alpha`) are empty prereleases, left alone.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.
@@ -296,3 +302,4 @@ and targeted tests. Still open:
 | #26 | Hardening after the external audit (BUG-002…008) + phases 38 (tools) and 39 (paks) | e781101, 2026-11-09 |
 | #27 | Phases 40 + 41, debug pass, one-click release, 3x3 review fixes (package A + hardening) | a90a1e3, 2026-12-20 |
 | #28 | Remaining 3x3 review fixes and refactors, Windows GPU CI on lavapipe | f001be4, 2026-12-21 |
+| #29 | Phases 43 + 44 (second review, iGPU performance, tools, content, shadow Hi-Z, look, self-update) | 2026-12-23, 0b57f21 |

@@ -37,6 +37,11 @@ Window::Window(const WindowDesc& desc, EventBus& events)
     glfwWindowHint(GLFW_RESIZABLE, desc.resizable ? GLFW_TRUE : GLFW_FALSE);
     glfwWindowHint(GLFW_MAXIMIZED, desc.maximized ? GLFW_TRUE : GLFW_FALSE);
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, desc.scaleToDisplay ? GLFW_TRUE : GLFW_FALSE);
+    if (!desc.appId.empty()) {
+        glfwWindowHintString(GLFW_X11_CLASS_NAME, desc.appId.c_str());
+        glfwWindowHintString(GLFW_X11_INSTANCE_NAME, desc.appId.c_str());
+        glfwWindowHintString(GLFW_WAYLAND_APP_ID, desc.appId.c_str());
+    }
 
     m_WindowedW = static_cast<int>(desc.width);
     m_WindowedH = static_cast<int>(desc.height);

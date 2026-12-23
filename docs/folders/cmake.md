@@ -35,7 +35,8 @@ CPack configuration for installers (`cpack -C Release` in the build folder):
 - Windows: NSIS (when `makensis` is found) + ZIP. The setup creates Start menu and desktop shortcuts
   to UngineEditor, uses `resources/ungine.ico`, and registers `.ungineproj` → `UngineEditor.exe "%1"`
   (HKCR, removed on uninstall).
-- Linux: TGZ; `bin/install-desktop-integration.sh` does the desktop integration.
+- Linux: TGZ; `bin/install-desktop-integration.sh` does the desktop integration. The `.deb` is made from
+  the unpacked TGZ by `resources/linux/make-deb.sh` ([resources.md](resources.md)), not by CPack.
 - `CPACK_VERBATIM_VARIABLES ON` is required: the NSIS registry commands contain backslashes and
   quotes that would otherwise be mangled in `CPackConfig.cmake`.
 - The install layout itself (`bin/`, `bin/shaders`, `bin/templates`, `bin/samples`,

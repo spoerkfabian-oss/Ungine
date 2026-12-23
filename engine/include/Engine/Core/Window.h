@@ -21,6 +21,9 @@ struct WindowDesc {
     bool          fullscreen = false; // on the primary monitor at its current video mode
     bool          maximized  = false;
     bool          scaleToDisplay = false; // width / height at 100 %, multiplied by the display scaling
+    // Linux: window class; the desktop shows the icon of the menu entry with this StartupWMClass
+    // (ungine-editor.desktop). Empty: the title.
+    std::string   appId{};
 };
 
 // Single-window platform layer. Owns GLFW lifetime (one Window per process).

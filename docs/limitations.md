@@ -8,9 +8,11 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 - No macOS. Without `VK_EXT_swapchain_maintenance1` resizing and VSync changes wait for device idle.
 - Windows: CI runs the tests and smokes on a software Vulkan driver; real GPUs and audio devices
   are not covered (see verification).
+- Linux packages are built on Ubuntu 24.04 and need glibc 2.38 (Zorin OS 18, Mint 22, Debian 13, Fedora 39);
+  the window goes through X11, on Wayland desktops through XWayland.
 - Self-update: packages are not code-signed; the download is checked against the SHA-256 GitHub publishes
   for it (guards against damage, not against a taken-over GitHub account). ZIP and `.tar.gz` updates copy
-  over the old files: files a new version no longer has stay. Needs `curl` and `tar` (part of Windows 10
+  over the old files: files a new version no longer has stay (the setup and the `.deb` replace everything). Needs `curl` and `tar` (part of Windows 10
   1803 and later). Only the editor updates itself, packaged games do not.
 
 ## Core, uploads and assets
