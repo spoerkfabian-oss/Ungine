@@ -1899,6 +1899,89 @@ TEST_CASE(Render_TransparentAndShadowOcclusion)
     F().assets->Release(box);
 }
 
+// Sun cascades in two passes: casters hidden from the light behind others are skipped, the image is
+// the same as without, also in the very frame in which the occluder moves away.
+TEST_CASE(Render_CascadeHiZ)
+{
+    const ModelHandle box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    Scene     scene;
+    Registry& r   = scene.GetRegistry();
+    const auto add = [&](glm::vec3 position, glm::vec3 scale) {
+        const Entity e = scene.CreateEntity("E");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    };
+    add({0.0f, -0.5f, 0.0f}, {60.0f, 1.0f, 60.0f});
+    const Entity plate = add({0.0f, 6.0f, 0.0f}, {12.0f, 0.2f, 12.0f});
+    for (int z = 0; z < 8; ++z)
+        for (int x = 0; x < 8; ++x)
+            add({static_cast<float>(x) * 1.2f - 4.2f, 2.0f, static_cast<float>(z) * 1.2f - 4.2f}, glm::vec3(0.4f));
+    scene.UpdateTransforms();
+
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled               = false;
+    renderer.post.autoExposure         = false;
+    renderer.shadows.resolution        = 510; // not a multiple of the Hi-Z texel
+    renderer.shadows.maxDistance       = 40.0f;
+    renderer.culling.shadowHiZMinDraws = 1;
+    renderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(0.02f, -1.0f, 0.03f));
+    const glm::vec3  eye{0.0f, 4.0f, 13.0f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    const auto differing = [](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            n += std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i])) > 2 ? 1u : 0u;
+        return n;
+    };
+    // Every combination with the camera Hi-Z and cached far cascades.
+    for (int mode = 0; mode < 4; ++mode) {
+        renderer.culling.shadowOcclusion = (mode & 1) != 0;
+        renderer.shadows.cacheFar        = (mode & 2) != 0;
+        // Cached cascades follow a change within a few frames, the others in the same one.
+        const int  frames = renderer.shadows.cacheFar ? 10 : 1;
+        const auto move   = [&](float x) {
+            scene.EditTransform(plate).position.x = x;
+            scene.UpdateTransforms();
+        };
+        renderer.culling.shadowHiZ = true;
+        move(0.0f);
+        const auto          covered = RenderImage(renderer, scene, camera, 6);
+        const std::uint32_t hidden  = renderer.Stats().shadowHidden;
+        if (mode < 2) // (cached cascades are drawn now and then only)
+            CHECK(hidden >= 64);
+        move(30.0f);
+        const auto opened = RenderImage(renderer, scene, camera, frames); // the boxes' shadows appear at once
+        move(0.0f);
+        const auto again = RenderImage(renderer, scene, camera, frames);
+
+        renderer.culling.shadowHiZ = false;
+        const auto coveredReference = RenderImage(renderer, scene, camera, 6);
+        CHECK(renderer.Stats().shadowHidden == 0);
+        move(30.0f);
+        const auto openedReference = RenderImage(renderer, scene, camera, frames);
+        std::printf("  mode %d: %u hidden, differing %zu / %zu / %zu (moved: %zu)\n", mode, hidden,
+                    differing(covered, coveredReference), differing(opened, openedReference), differing(again, coveredReference),
+                    differing(covered, opened));
+        CHECK(differing(covered, coveredReference) == 0);
+        CHECK(differing(opened, openedReference) == 0);
+        CHECK(differing(again, coveredReference) == 0);
+        CHECK(differing(covered, opened) > 500);
+    }
+    // Small scenes skip the extra passes.
+    renderer.culling.shadowHiZ         = true;
+    renderer.culling.shadowHiZMinDraws = 1024;
+    scene.EditTransform(plate).position.x = 0.0f;
+    scene.UpdateTransforms();
+    (void)RenderImage(renderer, scene, camera, 4);
+    CHECK(renderer.Stats().shadowHidden == 0);
+    F().assets->Release(box);
+}
+
 int main(int argc, char** argv)
 {
     // Unbuffered: a crash keeps the log up to its last line (piped stdout is fully buffered on Windows).

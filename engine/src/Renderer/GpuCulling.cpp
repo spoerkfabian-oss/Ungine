@@ -30,7 +30,8 @@ static_assert(offsetof(GpuCullStats, tested) == ENGINE_CULL_STAT_TESTED * sizeof
                   offsetof(GpuCullStats, commands) == ENGINE_CULL_STAT_COMMANDS * sizeof(std::uint32_t) &&
                   offsetof(GpuCullStats, triangles) == ENGINE_CULL_STAT_TRIANGLES * sizeof(std::uint32_t) &&
                   offsetof(GpuCullStats, lodDraws) == ENGINE_CULL_STAT_LOD * sizeof(std::uint32_t) &&
-                  offsetof(GpuCullStats, shadowOccluded) == ENGINE_CULL_STAT_SHADOW_OCCLUDED * sizeof(std::uint32_t),
+                  offsetof(GpuCullStats, shadowOccluded) == ENGINE_CULL_STAT_SHADOW_OCCLUDED * sizeof(std::uint32_t) &&
+                  offsetof(GpuCullStats, cascadeHidden) == ENGINE_CULL_STAT_CASCADE_HIDDEN * sizeof(std::uint32_t),
               "GpuCullStats fields in STAT_* order (engine_shared.h)");
 
 struct HiZPush { // mirrors HiZPush in hiz.comp
@@ -114,7 +115,7 @@ GpuCulling::~GpuCulling()
 {
     m_Renderer.DeferRelease(std::move(m_Cull));
     m_Renderer.DeferRelease(std::move(m_HiZBuild));
-    for (Buffer* b : {&m_Visible, &m_Counters, &m_Commands, &m_DrawCounts, &m_StatsBuffer, &m_HiZ})
+    for (Buffer* b : {&m_Visible, &m_Counters, &m_Commands, &m_DrawCounts, &m_StatsBuffer, &m_HiZ, &m_CascadeHiZ, &m_CascadeVisibility})
         if (*b)
             m_Renderer.DeferRelease(std::move(*b));
     m_Renderer.DeferRelease(std::move(m_Readback));
@@ -128,7 +129,7 @@ void GpuCulling::ReadStats(std::uint32_t frameIndex)
     readback.Invalidate(0, VK_WHOLE_SIZE);
     std::uint32_t values[kStatCount];
     std::memcpy(values, readback.Mapped(), sizeof(values));
-    m_Stats = {values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7], values[8], values[9]};
+    m_Stats = {values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7], values[8], values[9], values[10]};
 }
 
 void GpuCulling::Dispatch(VkCommandBuffer cmd, std::uint32_t phase, std::uint32_t firstView, std::uint32_t viewCount,
@@ -158,8 +159,12 @@ void GpuCulling::CullEarly(VkCommandBuffer cmd, const GpuScene& scene, std::span
     const std::uint32_t listSize = scene.VisibleCapacity();
     m_Views.assign(views.begin(), views.end());
     m_LateViews = 1;
-    while (kCameraLateView + m_LateViews < m_ViewCount && (m_Views[kCameraLateView + m_LateViews].flags & kCullViewShadowOcclusion) != 0)
+    while (kCameraLateView + m_LateViews < m_ViewCount && (m_Views[kCameraLateView + m_LateViews].flags & kCullViewShadowOcclusion) != 0 &&
+           (m_Views[kCameraLateView + m_LateViews].flags & kCullViewCascadeLate) == 0)
         ++m_LateViews;
+    const auto cascadeLate = [](const GpuCullView& v) { return (v.flags & kCullViewCascadeLate) != 0; };
+    m_CascadeLateFirst     = static_cast<std::uint32_t>(std::ranges::find_if(m_Views, cascadeLate) - m_Views.begin());
+    m_CascadeLateCount     = static_cast<std::uint32_t>(std::ranges::count_if(m_Views, cascadeLate));
     // Every batch sits in one camera and at most one shadow bucket: a view needs batchCapacity
     // commands; bucket b of a view starts at the scene's bucket offset.
     const std::uint32_t cameraBuckets = scene.CameraBucketCount();
@@ -187,6 +192,12 @@ void GpuCulling::CullEarly(VkCommandBuffer cmd, const GpuScene& scene, std::span
     Ensure(m_Renderer, m_Counters, VkDeviceSize{m_ViewCount} * m_BatchCapacity * 4, 0, "CullCounters");
     Ensure(m_Renderer, m_Commands, VkDeviceSize{m_ViewCount} * m_BatchCapacity * kCommandStride, kIndirect, "CullCommands");
     Ensure(m_Renderer, m_DrawCounts, VkDeviceSize{m_ViewCount} * m_BucketStride * 4, kIndirect, "CullDrawCounts");
+
+    // One word per draw record, kept across frames (any content is valid: a stale bit only moves a
+    // caster between the early and the late pass).
+    const VkBuffer oldVisibility = m_CascadeVisibility ? m_CascadeVisibility.Handle() : VK_NULL_HANDLE;
+    Ensure(m_Renderer, m_CascadeVisibility, VkDeviceSize{m_DrawCapacity} * 4, 0, "CullCascadeVisibility");
+    const bool clearVisibility = m_CascadeVisibility.Handle() != oldVisibility;
 
     const VkDeviceAddress viewAddress = [&] {
         const TransientAllocation a = m_Renderer.AllocateTransient(m_Views.size() * sizeof(GpuCullView), 16);
@@ -217,7 +228,9 @@ void GpuCulling::CullEarly(VkCommandBuffer cmd, const GpuScene& scene, std::span
                         .shadowRegionMax = glm::vec4(lod.shadowRegionMax, 0.0f),
                         .bucketOffsets   = scene.BucketAddress(),
                         .shadowBucketBase = scene.ShadowBucketBase(),
-                        .pad             = 0};
+                        .pad             = 0,
+                        .cascadeHiz        = m_StatsBuffer.Address(), // set by CullCascadesLate
+                        .cascadeVisibility = m_CascadeVisibility.Address()};
     m_CullData = m_Renderer.PushTransient(m_Data, 16);
 
     // Earlier frames: indirect reads, vertex shader reads of the lists, culling (WAR / WAW), stats copy
@@ -228,6 +241,8 @@ void GpuCulling::CullEarly(VkCommandBuffer cmd, const GpuScene& scene, std::span
     vkCmdFillBuffer(cmd, m_Counters.Handle(), 0, VkDeviceSize{m_ViewCount} * m_BatchCapacity * 4, 0);
     vkCmdFillBuffer(cmd, m_DrawCounts.Handle(), 0, VkDeviceSize{m_ViewCount} * m_BucketStride * 4, 0);
     vkCmdFillBuffer(cmd, m_StatsBuffer.Handle(), 0, VK_WHOLE_SIZE, 0);
+    if (clearVisibility)
+        vkCmdFillBuffer(cmd, m_CascadeVisibility.Handle(), 0, VK_WHOLE_SIZE, 0);
     Barrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, kCompute, kRW);
 
     m_Renderer.GetBindless().Bind(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
@@ -237,20 +252,54 @@ void GpuCulling::CullEarly(VkCommandBuffer cmd, const GpuScene& scene, std::span
     Barrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kDrawStages | kCompute, kDrawReads | kRW);
 }
 
+namespace {
+// Level sizes from `first` (rounded up) down to 1 x 1.
+std::vector<glm::uvec2> PyramidSizes(glm::uvec2 first)
+{
+    std::vector<glm::uvec2> sizes{first};
+    while (sizes.back().x > 1 || sizes.back().y > 1)
+        sizes.push_back(glm::max((sizes.back() + 1u) / 2u, glm::uvec2(1)));
+    return sizes;
+}
+
+VkDeviceSize PyramidTexels(std::span<const glm::uvec2> sizes)
+{
+    VkDeviceSize total = 0;
+    for (const glm::uvec2& s : sizes)
+        total += VkDeviceSize{s.x} * s.y;
+    return total;
+}
+} // namespace
+
+void GpuCulling::BuildPyramid(VkCommandBuffer cmd, VkDeviceAddress dst, std::span<const glm::uvec2> sizes,
+                              std::uint32_t depthSlot, glm::uvec2 depthSize, std::uint32_t footprint)
+{
+    VkDeviceSize offset = 0;
+    for (std::size_t level = 0; level < sizes.size(); ++level) {
+        const VkDeviceSize previous = level > 0 ? offset - VkDeviceSize{sizes[level - 1].x} * sizes[level - 1].y : 0;
+        const HiZPush push{.src       = dst + previous * sizeof(float),
+                           .dst       = dst + offset * sizeof(float),
+                           .srcSize   = level == 0 ? depthSize : sizes[level - 1],
+                           .dstSize   = sizes[level],
+                           .depthSlot = depthSlot,
+                           .fromDepth = level == 0 ? footprint : 0u};
+        vkCmdPushConstants(cmd, m_Renderer.GetBindless().PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
+        vkCmdDispatch(cmd, (sizes[level].x + 7) / 8, (sizes[level].y + 7) / 8, 1);
+        Barrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+        offset += VkDeviceSize{sizes[level].x} * sizes[level].y;
+    }
+}
+
 void GpuCulling::BuildHiZ(VkCommandBuffer cmd, std::uint32_t depthSlot, VkExtent2D extent, bool keep)
 {
     const bool sameSize = m_HiZExtent.width == extent.width && m_HiZExtent.height == extent.height;
     if (keep && m_HiZLevels > 0 && sameSize)
         return;
 
-    // Level 0 = half resolution (rounded up), then down to 1 x 1.
-    std::vector<glm::uvec2> sizes{glm::uvec2((extent.width + 1) / 2, (extent.height + 1) / 2)};
-    while (sizes.back().x > 1 || sizes.back().y > 1)
-        sizes.push_back(glm::max((sizes.back() + 1u) / 2u, glm::uvec2(1)));
-    VkDeviceSize total = 0;
-    for (const glm::uvec2& s : sizes)
-        total += VkDeviceSize{s.x} * s.y;
-    Ensure(m_Renderer, m_HiZ, total * sizeof(float), 0, "HiZ");
+    // Level 0 = half resolution.
+    const std::vector<glm::uvec2> sizes = PyramidSizes({(extent.width + 1) / 2, (extent.height + 1) / 2});
+    Ensure(m_Renderer, m_HiZ, PyramidTexels(sizes) * sizeof(float), 0, "HiZ");
     m_HiZSize   = sizes.front();
     m_HiZLevels = static_cast<std::uint32_t>(sizes.size());
     m_HiZExtent = extent;
@@ -260,21 +309,38 @@ void GpuCulling::BuildHiZ(VkCommandBuffer cmd, std::uint32_t depthSlot, VkExtent
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
     m_Renderer.GetBindless().Bind(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_HiZBuild.Handle());
-    VkDeviceSize offset = 0;
-    for (std::size_t level = 0; level < sizes.size(); ++level) {
-        const VkDeviceSize previous = level > 0 ? offset - VkDeviceSize{sizes[level - 1].x} * sizes[level - 1].y : 0;
-        const HiZPush push{.src       = m_HiZ.Address() + previous * sizeof(float),
-                           .dst       = m_HiZ.Address() + offset * sizeof(float),
-                           .srcSize   = level == 0 ? glm::uvec2(extent.width, extent.height) : sizes[level - 1],
-                           .dstSize   = sizes[level],
-                           .depthSlot = depthSlot,
-                           .fromDepth = level == 0 ? 1u : 0u};
-        vkCmdPushConstants(cmd, m_Renderer.GetBindless().PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
-        vkCmdDispatch(cmd, (sizes[level].x + 7) / 8, (sizes[level].y + 7) / 8, 1);
-        Barrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-        offset += VkDeviceSize{sizes[level].x} * sizes[level].y;
-    }
+    BuildPyramid(cmd, m_HiZ.Address(), sizes, depthSlot, {extent.width, extent.height}, 1);
+}
+
+void GpuCulling::CullCascadesLate(VkCommandBuffer cmd, std::span<const std::uint32_t> depthSlots, std::uint32_t mask,
+                                  std::uint32_t resolution)
+{
+    if (m_ViewCount == 0 || m_CascadeLateCount == 0)
+        return;
+    // Level 0 = quarter resolution: a full pyramid of four 4096 cascades would take 90 MB.
+    const std::vector<glm::uvec2> sizes  = PyramidSizes(glm::uvec2((resolution + 3) / 4));
+    const VkDeviceSize            stride = PyramidTexels(sizes);
+    Ensure(m_Renderer, m_CascadeHiZ, stride * depthSlots.size() * sizeof(float), 0, "CascadeHiZ");
+
+    // Earlier culling (this frame's stats and visibility, last frame's Hi-Z reads).
+    Barrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute, kRW);
+    m_Renderer.GetBindless().Bind(cmd, VK_PIPELINE_BIND_POINT_COMPUTE);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_HiZBuild.Handle());
+    for (std::uint32_t c = 0; c < depthSlots.size(); ++c)
+        if ((mask & (1u << c)) != 0)
+            BuildPyramid(cmd, m_CascadeHiZ.Address() + stride * c * sizeof(float), sizes, depthSlots[c],
+                         glm::uvec2(resolution), 2);
+
+    m_Data.hiz            = m_HiZ ? m_HiZ.Address() : m_StatsBuffer.Address();
+    m_Data.hizInfo        = glm::uvec4(m_HiZSize, m_HiZLevels, 0u);
+    m_Data.cascadeHiz     = m_CascadeHiZ.Address();
+    m_Data.cascadeHizInfo = glm::uvec4(sizes.front(), static_cast<std::uint32_t>(sizes.size()), static_cast<std::uint32_t>(stride));
+    m_Data.cascadeSize    = glm::uvec4(resolution, resolution, 0u, 0u);
+    m_CullData            = m_Renderer.PushTransient(m_Data, 16);
+    Dispatch(cmd, 3, m_CascadeLateFirst, m_CascadeLateCount, m_DrawCapacity);
+    Barrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute, kRW);
+    Dispatch(cmd, 2, m_CascadeLateFirst, m_CascadeLateCount, m_BatchCapacity);
+    Barrier(cmd, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kDrawStages, kDrawReads);
 }
 
 void GpuCulling::CullLate(VkCommandBuffer cmd)

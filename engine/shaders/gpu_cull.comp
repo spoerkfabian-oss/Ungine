@@ -7,6 +7,8 @@
 //                       view only takes draws that were visible after last frame's late pass.
 //   phase 1 (late):     x (+ y) = draw record, camera late view only. Frustum + Hi-Z occlusion against the
 //                       early pass's depth; emits draws that became visible, updates the visibility.
+//   phase 3 (cascades): x (+ y) = draw record, sun cascade late views only. Like phase 1, but from the
+//                       light: casters against the Hi-Z of the cascade's early pass.
 //   phase 2 (commands): x (+ y) = batch, z = view. One indexed indirect command per batch with visible
 //                       draws (instanceCount = their number), appended to the view's bucket.
 // Visible draws are appended per batch: visible[listBase + batch.instanceBase + slot] = record | LOD << 30.
@@ -22,6 +24,9 @@ layout(local_size_x = ENGINE_CULL_GROUP_SIZE, local_size_y = 1, local_size_z = 1
 #define VIEW_SHADOW_OCCLUSION ENGINE_CULL_VIEW_SHADOW_OCCLUSION // sun cascade culled in the late phase: casters whose
                                   // shadow volume (box extruded along sphere.xyz by sphere.w) is behind the camera Hi-Z
 
+#define VIEW_CASCADE_EARLY ENGINE_CULL_VIEW_CASCADE_EARLY
+#define VIEW_CASCADE_LATE  ENGINE_CULL_VIEW_CASCADE_LATE
+
 #define STAT_TESTED    ENGINE_CULL_STAT_TESTED // counters: engine_shared.h
 #define STAT_FRUSTUM   ENGINE_CULL_STAT_FRUSTUM
 #define STAT_OCCLUDED  ENGINE_CULL_STAT_OCCLUDED
@@ -32,6 +37,7 @@ layout(local_size_x = ENGINE_CULL_GROUP_SIZE, local_size_y = 1, local_size_z = 1
 #define STAT_TRIANGLES ENGINE_CULL_STAT_TRIANGLES
 #define STAT_LOD       ENGINE_CULL_STAT_LOD
 #define STAT_SHADOW_OCCLUDED ENGINE_CULL_STAT_SHADOW_OCCLUDED
+#define STAT_CASCADE_HIDDEN ENGINE_CULL_STAT_CASCADE_HIDDEN
 #define STAT_COUNT     ENGINE_CULL_STAT_COUNT
 
 #define CAMERA_BUCKET_BLEND ENGINE_CAMERA_BUCKET_BLEND // alpha-blended: no indirect command (sorted CPU pass)
@@ -84,6 +90,10 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Cu
     UintBuffer bucketOffsets;   // camera buckets, then shadow buckets: first command of the bucket
     uint       shadowBucketBase; // index of shadow bucket 0 in bucketOffsets
     uint       pad;
+    HiZBuffer  cascadeHiz;        // one pyramid per cascade, cascadeHizInfo.w floats apart
+    UintBuffer cascadeVisibility; // per draw record: bit c = visible from the light after cascade c's last late pass
+    uvec4      cascadeHizInfo;    // xy: level 0 size (texels of 4 x 4 pixels), z: level count, w: stride
+    uvec4      cascadeSize;       // xy: cascade size (pixels)
 };
 
 layout(push_constant) uniform CullPush {
@@ -110,20 +120,29 @@ bool InFrustum(CullView view, vec3 center, vec3 extent)
     return true;
 }
 
-float HiZ(uvec2 texel, uint base, uvec2 size)
+// A Hi-Z pyramid: level l at HiZLevelOffset(info.xy, l) after `base`, its texels cover
+// 2^(shift + l) pixels of a `pixels` large depth target.
+struct Pyramid {
+    HiZBuffer hiz;
+    uint      base;
+    uvec3     info; // xy: level 0 size, z: level count
+    uvec2     pixels;
+    uint      shift;
+    bool      flipY; // the viewport flips Y (NDC +Y is the top row)
+};
+
+float HiZ(Pyramid p, uvec2 texel, uint base, uvec2 size)
 {
-    texel = min(texel, size - 1u);
-    return pc.data.hiz.d[base + texel.y * size.x + texel.x];
+    texel = min(texel, max(size, uvec2(1u)) - 1u);
+    return p.hiz.d[base + texel.y * size.x + texel.x];
 }
 
 // True if the box lies entirely behind the farthest depth (reverse-Z: smallest value) of the
 // Hi-Z texels covering its screen rectangle.
-bool Occluded(CullView view, mat4 model, vec3 bmin, vec3 bmax)
+bool Occluded(Pyramid pyramid, mat4 mvp, vec3 bmin, vec3 bmax)
 {
-    CullData data = pc.data;
-    if (data.hizInfo.z == 0u)
+    if (pyramid.info.z == 0u)
         return false;
-    const mat4 mvp     = view.viewProj * model;
     vec2       lo      = vec2(1.0e30);
     vec2       hi      = vec2(-1.0e30);
     float      nearest = 0.0;
@@ -141,24 +160,39 @@ bool Occluded(CullView view, mat4 model, vec3 bmin, vec3 bmax)
     lo = clamp(lo, vec2(-1.0), vec2(1.0));
     hi = clamp(hi, vec2(-1.0), vec2(1.0));
 
-    // NDC -> depth pixels; the viewport flips Y (NDC +Y is the top row).
-    const vec2  size = vec2(data.depthSize.xy);
-    const uvec2 last = data.depthSize.xy - 1u;
-    const uvec2 p0   = min(uvec2(vec2(lo.x * 0.5 + 0.5, 0.5 - hi.y * 0.5) * size), last);
-    const uvec2 p1   = min(uvec2(vec2(hi.x * 0.5 + 0.5, 0.5 - lo.y * 0.5) * size), last);
+    // NDC -> depth pixels.
+    const vec2  size = vec2(pyramid.pixels);
+    const uvec2 last = pyramid.pixels - 1u;
+    const vec2  rows = pyramid.flipY ? vec2(0.5 - hi.y * 0.5, 0.5 - lo.y * 0.5) : vec2(0.5 + lo.y * 0.5, 0.5 + hi.y * 0.5);
+    const uvec2 p0   = min(uvec2(vec2(lo.x * 0.5 + 0.5, rows.x) * size), last);
+    const uvec2 p1   = min(uvec2(vec2(hi.x * 0.5 + 0.5, rows.y) * size), last);
 
-    // Level whose texels (2^(level + 1) pixels) cover the rectangle with at most 2 x 2 texels.
+    // Level whose texels cover the rectangle with at most 2 x 2 texels.
     uint level = 0u;
-    while (level + 1u < data.hizInfo.z &&
-           (((p1.x >> (level + 1u)) - (p0.x >> (level + 1u))) > 1u || ((p1.y >> (level + 1u)) - (p0.y >> (level + 1u))) > 1u))
+    while (level + 1u < pyramid.info.z) {
+        const uvec2 span = (p1 >> (level + pyramid.shift)) - (p0 >> (level + pyramid.shift));
+        if (span.x <= 1u && span.y <= 1u)
+            break;
         ++level;
-    const uvec2 t0    = p0 >> (level + 1u);
-    const uvec2 t1    = p1 >> (level + 1u);
-    const uvec2 lsize = HiZLevelSize(data.hizInfo.xy, level);
-    const uint  base  = HiZLevelOffset(data.hizInfo.xy, level);
-    const float farthest = min(min(HiZ(t0, base, lsize), HiZ(uvec2(t1.x, t0.y), base, lsize)),
-                               min(HiZ(uvec2(t0.x, t1.y), base, lsize), HiZ(t1, base, lsize)));
+    }
+    const uvec2 t0    = p0 >> (level + pyramid.shift);
+    const uvec2 t1    = p1 >> (level + pyramid.shift);
+    const uvec2 lsize = HiZLevelSize(pyramid.info.xy, level);
+    const uint  base  = pyramid.base + HiZLevelOffset(pyramid.info.xy, level);
+    const float farthest = min(min(HiZ(pyramid, t0, base, lsize), HiZ(pyramid, uvec2(t1.x, t0.y), base, lsize)),
+                               min(HiZ(pyramid, uvec2(t0.x, t1.y), base, lsize), HiZ(pyramid, t1, base, lsize)));
     return nearest < farthest;
+}
+
+Pyramid CameraPyramid()
+{
+    return Pyramid(pc.data.hiz, 0u, pc.data.hizInfo.xyz, pc.data.depthSize.xy, 1u, true);
+}
+
+Pyramid CascadePyramid(uint cascade)
+{
+    return Pyramid(pc.data.cascadeHiz, cascade * pc.data.cascadeHizInfo.w, pc.data.cascadeHizInfo.xyz,
+                   pc.data.cascadeSize.xy, 2u, false); // shadow maps are rendered without the flip
 }
 
 void EmitOne(CullView view, GpuDraw draw, uint entry, uint lod)
@@ -222,9 +256,9 @@ void main()
     if (index < data.drawCount) {
         const GpuDraw draw = data.draws.d[index];
         const CullView view = data.views.v[viewIndex];
-        const bool shadowOcclusion = (view.flags & VIEW_SHADOW_OCCLUSION) != 0u; // late phase only
-        const bool early = pc.phase == 0u && (view.flags & (VIEW_CAMERA_LATE | VIEW_SHADOW_OCCLUSION)) == 0u;
-        const bool late  = pc.phase == 1u;
+        const bool shadow = (view.flags & VIEW_SHADOW) != 0u;
+        const bool early  = pc.phase == 0u && (view.flags & (VIEW_CAMERA_LATE | VIEW_SHADOW_OCCLUSION | VIEW_CASCADE_LATE)) == 0u;
+        const bool late   = pc.phase == 1u || pc.phase == 3u; // dispatched for their views only
         if (draw.instance != DRAW_FREE && (early || late)) {
             const GpuInstance inst = data.instances.i[draw.instance];
             const GpuSubmesh  sm   = data.submeshes.s[draw.submesh];
@@ -245,21 +279,41 @@ void main()
             const uvec2 lod   = skinned && !skinBoundsValid ? uvec2(0u)
                                                             : SelectLod(sm, center, extent, scale, data.lodCamera, data.lodInfo.x);
 
-            if (late && shadowOcclusion && skinned && !skinBoundsValid) {
-                Emit(view, draw, index, uvec2(0u));
-                atomicAdd(sStats[STAT_SHADOW], 1u);
-            } else if (late && shadowOcclusion) {
-                // Visible receivers lie on the Hi-Z surface: a shadow volume entirely behind it
-                // darkens nothing the camera sees (conservative, also for late-visible receivers).
-                // Only receivers inside the shadowed part of the view matter: clip the volume to it.
-                const vec3 bmin = max(min(center - extent, center - extent + view.sphere.xyz * view.sphere.w),
-                                      data.shadowRegionMin.xyz);
-                const vec3 bmax = min(max(center + extent, center + extent + view.sphere.xyz * view.sphere.w),
-                                      data.shadowRegionMax.xyz);
-                if (!inside) {
-                } else if (any(greaterThan(bmin, bmax)) || Occluded(data.views.v[1], mat4(1.0), bmin, bmax)) {
-                    atomicAdd(sStats[STAT_SHADOW_OCCLUDED], 1u);
-                } else {
+            if (shadow) {
+                const bool unknown = skinned && !skinBoundsValid; // no bounds yet: always drawn (early)
+                bool       visible = inside;
+                if (visible && !unknown && (view.flags & VIEW_SHADOW_OCCLUSION) != 0u) {
+                    // Visible receivers lie on the Hi-Z surface: a shadow volume entirely behind it
+                    // darkens nothing the camera sees (conservative, also for late-visible receivers).
+                    // Only receivers inside the shadowed part of the view matter: clip the volume to it.
+                    const vec3 bmin = max(min(center - extent, center - extent + view.sphere.xyz * view.sphere.w),
+                                          data.shadowRegionMin.xyz);
+                    const vec3 bmax = min(max(center + extent, center + extent + view.sphere.xyz * view.sphere.w),
+                                          data.shadowRegionMax.xyz);
+                    visible = !(any(greaterThan(bmin, bmax)) ||
+                                Occluded(CameraPyramid(), data.views.v[1].viewProj, bmin, bmax));
+                    if (!visible && (view.flags & VIEW_CASCADE_LATE) == 0u) // counted once
+                        atomicAdd(sStats[STAT_SHADOW_OCCLUDED], 1u);
+                }
+                const uint cascade    = (view.flags >> ENGINE_CULL_VIEW_CASCADE_SHIFT) & 3u;
+                const uint cascadeBit = 1u << cascade;
+                if ((view.flags & VIEW_CASCADE_EARLY) != 0u) {
+                    visible = visible && (unknown || (data.cascadeVisibility.u[index] & cascadeBit) != 0u);
+                } else if ((view.flags & VIEW_CASCADE_LATE) != 0u) {
+                    // Hidden from the light behind what the early pass drew: adds nothing to the map.
+                    if (visible && !unknown) {
+                        const bool displaced = data.batches.b[draw.batch].displacement > 0.0;
+                        if (Occluded(CascadePyramid(cascade), displaced ? view.viewProj : view.viewProj * inst.model,
+                                     displaced ? center - extent : boundsMin, displaced ? center + extent : boundsMax)) {
+                            visible = false;
+                            atomicAdd(sStats[STAT_CASCADE_HIDDEN], 1u);
+                        }
+                    }
+                    const uint before = visible ? atomicOr(data.cascadeVisibility.u[index], cascadeBit)
+                                                : atomicAnd(data.cascadeVisibility.u[index], ~cascadeBit);
+                    visible = visible && !unknown && (before & cascadeBit) == 0u; // else drawn by the early pass
+                }
+                if (visible) {
                     Emit(view, draw, index, lod);
                     atomicAdd(sStats[STAT_SHADOW], 1u);
                 }
@@ -268,8 +322,8 @@ void main()
                     data.visibility.u[index] = 0u;
                 } else if ((!skinned || skinBoundsValid) &&
                            (data.batches.b[draw.batch].displacement > 0.0
-                                ? Occluded(view, mat4(1.0), center - extent, center + extent) // world box incl. displacement
-                                : Occluded(view, inst.model, boundsMin, boundsMax))) {
+                                ? Occluded(CameraPyramid(), view.viewProj, center - extent, center + extent) // world box incl. displacement
+                                : Occluded(CameraPyramid(), view.viewProj * inst.model, boundsMin, boundsMax))) {
                     data.visibility.u[index] = 0u;
                     atomicAdd(sStats[STAT_OCCLUDED], 1u);
                 } else {
@@ -291,9 +345,6 @@ void main()
                     if (lod.x > 0u || lod.y > 0u)
                         atomicAdd(sStats[STAT_LOD], 1u);
                 }
-            } else if (inside) { // shadow view
-                Emit(view, draw, index, lod);
-                atomicAdd(sStats[STAT_SHADOW], 1u);
             }
         }
     }

@@ -38,7 +38,8 @@
 #define ENGINE_CULL_STAT_TRIANGLES       7u // camera triangles
 #define ENGINE_CULL_STAT_LOD             8u // camera: draws emitted with a LOD > 0
 #define ENGINE_CULL_STAT_SHADOW_OCCLUDED 9u // cascades: casters whose shadow nobody sees
-#define ENGINE_CULL_STAT_COUNT           10u
+#define ENGINE_CULL_STAT_CASCADE_HIDDEN  10u // cascades: casters behind other casters, seen from the light
+#define ENGINE_CULL_STAT_COUNT           11u
 
 // Culling view flags (GpuCulling.h kCullView*, gpu_cull.comp VIEW_*).
 #define ENGINE_CULL_VIEW_SHADOW           1u
@@ -47,6 +48,9 @@
 #define ENGINE_CULL_VIEW_OCCLUSION        8u
 #define ENGINE_CULL_VIEW_SPHERE           16u
 #define ENGINE_CULL_VIEW_SHADOW_OCCLUSION 32u
+#define ENGINE_CULL_VIEW_CASCADE_EARLY    64u  // sun cascade, two-phase occlusion from the light: visible last time
+#define ENGINE_CULL_VIEW_CASCADE_LATE     128u // the rest, against the Hi-Z of the early pass
+#define ENGINE_CULL_VIEW_CASCADE_SHIFT    8u   // both: cascade index
 
 // Visible list entry: draw record (22 bits) | LOD << 22 | cross-fade << 24 | fading in << 31
 // (GpuScene.h kVisible*, scene_common.glsl VISIBLE_*).

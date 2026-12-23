@@ -1974,6 +1974,10 @@ void Editor::DrawRendererSettings()
             ImGui::SetTooltip("Compute culling + indirect multi-draws (off: CPU BVH culling, one draw per submesh)");
         ImGui::BeginDisabled(!c.gpuDriven);
         CheckboxRow("Occlusion (Hi-Z)", &c.occlusion);
+        CheckboxRow("Shadow occlusion", &c.shadowHiZ);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Skip casters hidden from the sun behind other casters (scenes with %u or more draws)",
+                              c.shadowHiZMinDraws);
         CheckboxRow("Freeze culling", &c.freeze);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Keep culling with the current camera and Hi-Z; move away to see what was culled");
@@ -2290,7 +2294,7 @@ void Editor::DrawStats()
         const SceneRenderStats& stats = m_Ctx.sceneRenderer.Stats();
         ImGui::Text("Draw calls     %u%s", stats.drawCalls, stats.gpuDriven ? " (indirect multi-draws)" : "");
         ImGui::Text("Culled         %u", stats.culled);
-        ImGui::Text("Shadow draws   %u", stats.shadowDraws);
+        ImGui::Text("Shadow draws   %u (%u hidden)", stats.shadowDraws, stats.shadowOccluded + stats.shadowHidden);
         ImGui::Text("Triangles      %llu", static_cast<unsigned long long>(stats.triangles));
         ImGui::Text("Lights         %u / %u", stats.lights, stats.lightsTotal);
         ImGui::Text("Shadowed       %u (%u tiles, %u re-rendered, %u draws)", stats.shadowedLights, stats.shadowTiles,

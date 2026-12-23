@@ -1279,8 +1279,19 @@ void SceneRenderer::CullGpu(VkCommandBuffer cmd, const CameraData& camera,
             continue;
         const bool occluded = m_ShadowOcclusion && !IsCachedCascade(shadows, c, cascadeCount);
         m_CascadeGpuView[c] = static_cast<std::uint32_t>(views.size());
-        GpuCullView view = makeView(cascades[c].viewProj, false, kCullViewShadow | (occluded ? kCullViewShadowOcclusion : 0u));
+        const std::uint32_t twoPhase = m_CascadeHiZ ? kCullViewCascadeEarly | CascadeFlag(c) : 0u;
+        GpuCullView view = makeView(cascades[c].viewProj, false,
+                                    kCullViewShadow | twoPhase | (occluded ? kCullViewShadowOcclusion : 0u));
         view.sphere      = glm::vec4(glm::normalize(lighting.sky.sunDirection), 2.0f * shadows.maxDistance);
+        views.push_back(view);
+    }
+    // Their late views (casters the early ones left out), one after the other.
+    for (std::uint32_t c = 0; m_CascadeHiZ && c < cascadeCount; ++c) {
+        if ((m_CascadesToDraw & (1u << c)) == 0)
+            continue;
+        GpuCullView view = views[m_CascadeGpuView[c]];
+        view.flags       = (view.flags & ~kCullViewCascadeEarly) | kCullViewCascadeLate;
+        m_CascadeGpuLateView[c] = static_cast<std::uint32_t>(views.size());
         views.push_back(view);
     }
     for (ShadowTile& tile : m_ShadowTiles) {
@@ -1592,6 +1603,8 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
     // Cascade casters can be culled against the camera Hi-Z (GPU path with occlusion): then the
     // cascades are rendered after the prepass, which builds it.
     m_ShadowOcclusion = m_GpuFrame && culling.occlusion && culling.shadowOcclusion && !culling.freeze;
+    m_CascadeHiZ      = m_GpuFrame && culling.shadowHiZ && !culling.freeze && m_CascadesToDraw != 0 &&
+                        m_GpuScene->LiveDraws() >= std::max(culling.shadowHiZMinDraws, 1u);
     if (m_GpuFrame) {
         GpuScope scope(profiler, cmd, "GPU culling");
         CullGpu(cmd, camera, cascades, cascadeCount, extent);
@@ -1687,6 +1700,7 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
         m_Stats.gpuCommands      = gpu.commands;
         m_Stats.lodDraws         = gpu.lodDraws;
         m_Stats.shadowOccluded   = gpu.shadowOccluded;
+        m_Stats.shadowHidden     = gpu.cascadeHidden;
     }
 
     // --- Tone mapping into the swapchain image ---
@@ -2168,28 +2182,58 @@ void SceneRenderer::RenderShadows(VkCommandBuffer cmd, VkDeviceAddress frameAddr
     const VkViewport viewport{0.0f, 0.0f, static_cast<float>(resolution), static_cast<float>(resolution), 0.0f, 1.0f};
     const VkRect2D   scissor{{0, 0}, {resolution, resolution}};
 
-    for (std::uint32_t c = 0; c < kMaxCascades; ++c) {
-        if ((m_CascadesToDraw & (1u << c)) == 0)
-            continue;
-        auto depth = Attachment(m_ShadowViews[c].Handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-                                VK_ATTACHMENT_LOAD_OP_CLEAR);
-        depth.clearValue.depthStencil = {0.0f, 0}; // reverse-Z: far = 0
-        BeginRendering(cmd, {resolution, resolution}, nullptr, &depth);
-        bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
-        vkCmdSetViewport(cmd, 0, 1, &viewport);
-        vkCmdSetScissor(cmd, 0, 1, &scissor);
-        vkCmdSetDepthBias(cmd, -shadows.depthBias, 0.0f, -shadows.slopeBias); // reverse-Z: away from the light
+    // One pass per cascade; `late`: the casters the first pass left out, on top of it.
+    const auto drawCascades = [&](bool late) {
+        for (std::uint32_t c = 0; c < kMaxCascades; ++c) {
+            if ((m_CascadesToDraw & (1u << c)) == 0)
+                continue;
+            auto depth = Attachment(m_ShadowViews[c].Handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                                    late ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR);
+            depth.clearValue.depthStencil = {0.0f, 0}; // reverse-Z: far = 0
+            BeginRendering(cmd, {resolution, resolution}, nullptr, &depth);
+            bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
+            vkCmdSetViewport(cmd, 0, 1, &viewport);
+            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            vkCmdSetDepthBias(cmd, -shadows.depthBias, 0.0f, -shadows.slopeBias); // reverse-Z: away from the light
 
-        // Casters between the light and the cascade stay (clamped onto its near plane).
-        if (m_GpuFrame) {
-            DrawGpuShadow(cmd, m_CascadeGpuView[c], frameAddress, c, m_Shadow, m_ShadowMasked, MeshPass::Shadow);
-        } else {
-            DrawList list;
-            GatherDraws(Frustum::FromViewProjection(cascades[c].viewProj, false), glm::vec4(0.0f), list, Gather::Shadow);
-            DrawCpuShadow(cmd, list, frameAddress, c, m_Shadow, m_ShadowMasked, m_Stats.shadowDraws, MeshPass::Shadow);
+            // Casters between the light and the cascade stay (clamped onto its near plane).
+            if (m_GpuFrame) {
+                DrawGpuShadow(cmd, late ? m_CascadeGpuLateView[c] : m_CascadeGpuView[c], frameAddress, c, m_Shadow, m_ShadowMasked,
+                              MeshPass::Shadow);
+            } else {
+                DrawList list;
+                GatherDraws(Frustum::FromViewProjection(cascades[c].viewProj, false), glm::vec4(0.0f), list, Gather::Shadow);
+                DrawCpuShadow(cmd, list, frameAddress, c, m_Shadow, m_ShadowMasked, m_Stats.shadowDraws, MeshPass::Shadow);
+            }
+            if (!late)
+                m_Terrain->DrawShadow(cmd, frameAddress, c);
+            vkCmdEndRendering(cmd);
         }
-        m_Terrain->DrawShadow(cmd, frameAddress, c);
-        vkCmdEndRendering(cmd);
+    };
+    drawCascades(false);
+    if (m_CascadeHiZ && m_GpuCulling->Active()) {
+        const auto toHiZ = [&](bool begin) {
+            for (std::uint32_t c = 0; c < kMaxCascades; ++c)
+                if ((m_CascadesToDraw & (1u << c)) != 0)
+                    CmdImageBarrier(cmd, {.image      = m_ShadowMap.Handle(),
+                                          .oldLayout  = begin ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
+                                                              : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                          .newLayout  = begin ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                                              : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                                          .srcStage   = begin ? kDepthStages : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                          .srcAccess  = begin ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_NONE,
+                                          .dstStage   = begin ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : kDepthStages,
+                                          .dstAccess  = begin ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                                                              : VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                                                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                          .aspect     = VK_IMAGE_ASPECT_DEPTH_BIT,
+                                          .baseLayer  = c,
+                                          .layerCount = 1});
+        };
+        toHiZ(true);
+        m_GpuCulling->CullCascadesLate(cmd, m_ShadowSlots, m_CascadesToDraw, resolution);
+        toHiZ(false);
+        drawCascades(true);
     }
 
     barriers(false);

@@ -175,6 +175,11 @@ struct CullingSettings {
     // GPU + occlusion: skip sun cascade casters whose shadow volume lies behind the camera Hi-Z
     // (cascades are then rendered after the depth prepass).
     bool          shadowOcclusion = true;
+    // GPU: skip sun cascade casters hidden from the light behind other casters (two passes per cascade
+    // with a Hi-Z in between). Costs a little per cascade: only in scenes with at least shadowHiZMinDraws
+    // draws (instance x submesh).
+    bool          shadowHiZ         = true;
+    std::uint32_t shadowHiZMinDraws = 1024;
 };
 
 // The scene settings a quality level can lower (RenderQuality.h).
@@ -300,6 +305,7 @@ struct SceneRenderStats {
     std::uint32_t lodDraws        = 0; // camera draws with a LOD > 0 or cross-fading (GPU: counter, CPU: this frame)
     std::uint32_t transparentDraws = 0; // alpha-blended draws (sorted CPU pass, both paths)
     std::uint32_t shadowOccluded  = 0; // GPU: cascade casters culled against the camera Hi-Z
+    std::uint32_t shadowHidden    = 0; // GPU: cascade casters behind other casters, seen from the light
     std::uint32_t particleBatches   = 0; // emitter instances drawn (after frustum culling)
     std::uint32_t particlesDrawn    = 0; // sprites + mesh instances + ribbon points
     std::uint32_t particleDrawCalls = 0;
@@ -561,6 +567,7 @@ private:
     CascadeCache                            m_CascadeCache;
     std::uint32_t                           m_CascadesToDraw = 0;          // this frame, bit per cascade
     std::array<std::uint32_t, kMaxCascades> m_CascadeGpuView{};            // GPU path: culling view (drawn ones)
+    std::array<std::uint32_t, kMaxCascades> m_CascadeGpuLateView{};        // m_CascadeHiZ: casters the early view left out
     glm::vec3                               m_CascadeCamera{0.0f};         // last frame's camera (terrain LODs)
     RenderScaleController                   m_ScaleController;
 
@@ -570,6 +577,7 @@ private:
     std::unique_ptr<ParticleRenderer> m_Particles;
     std::unique_ptr<TerrainRenderer>  m_Terrain;
     bool                        m_ShadowOcclusion = false; // this frame: cascades culled against the Hi-Z
+    bool                        m_CascadeHiZ      = false; // this frame: cascades in two passes, Hi-Z in between
     glm::vec4                   m_LodCamera{0.0f}; // this frame's LOD selection (see SelectLod)
     std::uint32_t               m_LodForced = 0;
     DrawList                    m_TransparentDraws; // sorted back to front
