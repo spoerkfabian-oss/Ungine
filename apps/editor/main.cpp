@@ -208,7 +208,7 @@ int main(int argc, char** argv)
     try {
         if (projectFile.empty()) {
             ApplicationDesc desc;
-            desc.window        = {.title = "Ungine - Project Browser", .width = 1100, .height = 680, .scaleToDisplay = true};
+            desc.window        = {.title = "Ungine - Project Browser", .width = 1100, .height = 680, .scaleToDisplay = true, .appId = "Ungine"};
             desc.pipelineCache = UserConfigDirectory() / "pipelines.bin";
             desc.assets.textures.cacheDirectory = UserConfigDirectory() / "cache" / "textures";
             LauncherApp launcher(desc, updater);
@@ -234,7 +234,7 @@ int main(int argc, char** argv)
         fs::current_path(project->Root(), ec); // relative paths (model paths typed in the editor) start there
 
         ApplicationDesc desc;
-        desc.window        = {.title = project->settings.name + " - Ungine Editor", .width = 1600, .height = 900, .maximized = true, .scaleToDisplay = true};
+        desc.window        = {.title = project->settings.name + " - Ungine Editor", .width = 1600, .height = 900, .maximized = true, .scaleToDisplay = true, .appId = "Ungine"};
         desc.renderer      = {.vsync = true};
         desc.pipelineCache = project->SavedDirectory() / "pipelines.bin";
         desc.assets.textures.cacheDirectory = project->SavedDirectory() / "Cache" / "Textures";

@@ -78,6 +78,8 @@ void DrawUpdateWindow(SelfUpdater& updater, Window& window)
             ImGui::Text("%s is ready.", updater.Release().title.c_str());
             ImGui::TextUnformatted(updater.Kind() == InstallKind::Setup
                                        ? "Ungine closes, Windows asks for permission to install, then Ungine opens again."
+                                   : updater.Kind() == InstallKind::LinuxPackage
+                                       ? "Ungine closes, the system asks for your password, then Ungine opens again."
                                        : "Ungine closes, replaces its files and opens again.");
             ImGui::Spacing();
             if (ImGui::Button("Restart and update", button)) {

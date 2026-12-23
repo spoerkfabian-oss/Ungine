@@ -48,6 +48,7 @@ enum class InstallKind : std::uint8_t {
     Setup,        // Windows installer
     Portable,     // Windows ZIP
     LinuxArchive, // Linux .tar.gz
+    LinuxPackage, // Linux .deb (resources/linux/make-deb.sh), replaced by the package manager
 };
 // `root` is the folder that holds bin/.
 [[nodiscard]] InstallKind      DetectInstall(const std::filesystem::path& root);
@@ -56,14 +57,14 @@ enum class InstallKind : std::uint8_t {
 // What the script does after the program has exited.
 struct UpdateScript {
     InstallKind              kind = InstallKind::Unmanaged;
-    std::filesystem::path    package{};    // Setup: the installer; else the folder with the unpacked files
+    std::filesystem::path    package{};    // Setup, LinuxPackage: the installer / .deb; else the folder with the unpacked files
     std::filesystem::path    root{};       // the installation
     std::filesystem::path    executable{}; // started afterwards
     std::vector<std::string> arguments{};
     std::filesystem::path    failedMarker{}; // gets a message when the files could not be replaced
     std::uint64_t            processId = 0; // waited for first
 };
-// PowerShell (Setup, Portable; saved as UTF-8 with BOM) or sh (LinuxArchive).
+// PowerShell (Setup, Portable; saved as UTF-8 with BOM) or sh (LinuxArchive, LinuxPackage).
 [[nodiscard]] std::string MakeUpdateScript(const UpdateScript& script);
 
 // Downloads `url` into `file`; false with a message in `error`. Runs on the updater's thread and
@@ -148,7 +149,7 @@ private:
     State                      m_State = State::Idle;
     UpdateRelease              m_Release;
     std::string                m_Message;
-    std::filesystem::path      m_Package; // installer or unpacked folder
+    std::filesystem::path      m_Package; // installer, .deb or unpacked folder
     std::filesystem::path      m_Partial; // the file being downloaded
     bool                       m_Visible          = false;
     bool                       m_InstallRequested = false;

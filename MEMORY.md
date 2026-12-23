@@ -36,7 +36,13 @@ project state materially changes.
   materials on particles, terrain and foliage, LODs for non-indexed meshes; done); 44d shadow Hi-Z
   (done) + meshlets (open, comes as its own PR); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done, follows the display scaling);
   44f real app with self-update like the owner's Musiton (owner request 2026-12-23; done, see
-  [docs/editor.md](docs/editor.md)): the first release appears when PR #29 is merged, check it then.
+  [docs/editor.md](docs/editor.md)): first release `build-43` checked 2026-12-23 (all files, checksums, Linux
+  archive starts).
+- **44g Linux app** (owner request 2026-12-23; the owner now uses **Zorin OS**, no longer Windows): `.deb`
+  like Musiton's (`resources/linux/make-deb.sh`), entry "Ungine" with icon in the app menu, window class
+  `Ungine`, self-update through `pkexec apt-get`. Needs Zorin OS 18 (glibc 2.38).
+- Meshlets (44d): CPU and GPU side build, tests not written yet; the commit is on
+  `claude/friendly-mccarthy-33nhl0` ("WIP: cluster culling", local branch `meshlets-wip`). Continue after 44g.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
   owner's two old releases (`Alpha`, `v1.0.1-alpha`) are empty prereleases, left alone.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.

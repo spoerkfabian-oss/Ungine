@@ -145,12 +145,26 @@ std::string LinuxUpdateScript(const UpdateScript& s)
                       "trap '' HUP\n" // the terminal the program was started from may close
                       "i=0\n"
                       "while kill -0 " + std::to_string(s.processId) + " 2>/dev/null && [ $i -lt 600 ]; do sleep 0.2; i=$((i+1)); done\n";
-    // --remove-destination: programs that still run keep their old file.
-    out += "if ! problem=$(cp -a --remove-destination " + ShellQuoted(PathToUtf8(s.package) + "/.") + " " +
-           ShellQuoted(PathToUtf8(s.root) + "/") + " 2>&1); then\n"
-           "  printf '%s\\n' \"$problem\" | tail -n 1 > " + ShellPath(s.failedMarker) + "\n"
-           "fi\n"
-           "trap - HUP\n"
+    if (s.kind == InstallKind::LinuxPackage) {
+        // pkexec shows the desktop's password window (126: closed without one). Waits for a system update
+        // that holds the package lock; a build may have a lower version than a named release.
+        out += "problem=$(pkexec apt-get -o DPkg::Lock::Timeout=300 install -y --allow-downgrades --no-install-recommends " +
+               ShellPath(s.package) + " 2>&1)\n"
+               "case $? in\n"
+               "  0) problem= ;;\n"
+               "  126) problem='The installation was not allowed: no password was entered.' ;;\n"
+               "  *) problem=$(printf '%s\\n' \"$problem\" | tail -n 1)\n"
+               "     problem=${problem:-The package manager failed.} ;;\n"
+               "esac\n"
+               "if [ -n \"$problem\" ]; then printf '%s\\n' \"$problem\" > " + ShellPath(s.failedMarker) + "; fi\n";
+    } else {
+        // --remove-destination: programs that still run keep their old file.
+        out += "if ! problem=$(cp -a --remove-destination " + ShellQuoted(PathToUtf8(s.package) + "/.") + " " +
+               ShellQuoted(PathToUtf8(s.root) + "/") + " 2>&1); then\n"
+               "  printf '%s\\n' \"$problem\" | tail -n 1 > " + ShellPath(s.failedMarker) + "\n"
+               "fi\n";
+    }
+    out += "trap - HUP\n"
            "exec " + ShellPath(s.executable);
     for (const std::string& a : s.arguments)
         out += " " + ShellQuoted(a);
@@ -247,6 +261,8 @@ InstallKind DetectInstall(const fs::path& root)
         return InstallKind::Setup; // asks for the administrator itself
     return CanWrite(root) ? InstallKind::Portable : InstallKind::Unmanaged;
 #else
+    if (Trimmed(ReadSmallFile(root / "package")) == "deb")
+        return InstallKind::LinuxPackage;
     return CanWrite(root) && CanWrite(root / "bin") ? InstallKind::LinuxArchive : InstallKind::Unmanaged;
 #endif
 }
@@ -257,6 +273,7 @@ std::string_view PackageSuffix(InstallKind kind)
     case InstallKind::Setup: return "-windows-x64.exe";
     case InstallKind::Portable: return "-windows-x64.zip";
     case InstallKind::LinuxArchive: return "-linux-x64.tar.gz";
+    case InstallKind::LinuxPackage: return "-linux-amd64.deb";
     case InstallKind::Unmanaged: break;
     }
     return {};
@@ -264,7 +281,7 @@ std::string_view PackageSuffix(InstallKind kind)
 
 std::string MakeUpdateScript(const UpdateScript& script)
 {
-    return script.kind == InstallKind::LinuxArchive ? LinuxUpdateScript(script) : WindowsUpdateScript(script);
+    return script.kind == InstallKind::LinuxArchive || script.kind == InstallKind::LinuxPackage ? LinuxUpdateScript(script) : WindowsUpdateScript(script);
 }
 
 bool FetchWithCurl(const std::string& url, const fs::path& file, const std::function<bool()>& cancelled, std::string& error)
@@ -447,7 +464,7 @@ SelfUpdater::Result SelfUpdater::DownloadNow(const UpdateRelease& release)
     fs::rename(partial, package, ec);
     if (ec)
         return failed("Cannot save " + PathToUtf8(package) + ": " + ec.message());
-    if (m_Kind == InstallKind::Setup)
+    if (m_Kind == InstallKind::Setup || m_Kind == InstallKind::LinuxPackage)
         return {.state = State::Ready, .release = release, .package = package};
 
     const fs::path files = directory / "files";
