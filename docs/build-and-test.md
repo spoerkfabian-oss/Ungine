@@ -43,7 +43,7 @@ Sanitizer runs (debug pass, 2026-11-17; repeat after threading or lifetime chang
 |---|---|
 | `UngineEditor [project.ungineproj] [--frames N]` | Editor; without a project the project browser opens |
 | `UnginePlayer [project.ungineproj] [--frames N]` | Runs a project; without an argument the project next to the executable (packaged game, mounts `Content.upak`) |
-| `UngineCook <project> <out> [--pak-only \| --patch] [--key <file>]` | Cooks and packages a game (or a patch against the game in `<out>`); exit 0 ok, 1 arguments/project, 2 cooking |
+| `UngineCook <project> <out> [--pak-only \| --patch \| --dlc <name>] [--key <file>]` | Cooks and packages a game (or a patch against the game in `<out>`, or one DLC); exit 0 ok, 1 arguments/project, 2 cooking |
 | `Sandbox …` | Developer demo (below) |
 | `MakeSounds <dir>` | Regenerates the sample WAVs (`tools/`, not built by default) |
 
@@ -51,7 +51,8 @@ Sanitizer runs (debug pass, 2026-11-17; repeat after threading or lifetime chang
 
 `cpack -C Release` in the build directory: Windows NSIS setup (if `makensis` is found) + ZIP, Linux
 TGZ. Names: `Ungine-<version>-windows-x64.{exe,zip}`, `Ungine-<version>-linux-x64.tar.gz`. Everything
-is installed below `bin/`: the executables, `shaders/` (SPIR-V + `source/`), `templates/`, `samples/`
+is installed below `bin/` (the license texts next to it: `LICENSE-MIT`, `LICENSE-APACHE`, `licenses/`):
+the executables, on Windows the Microsoft C++ runtime DLLs (also copied into packaged games), `shaders/` (SPIR-V + `source/`), `templates/`, `samples/`
 (models, scripts, sounds), `resources/` and on Linux `install-desktop-integration.sh`. Details in
 [folders/cmake.md](folders/cmake.md).
 
@@ -95,22 +96,43 @@ frame (hold end positions for two frames). See [folders/tests.md](folders/tests.
 
 ## Continuous integration
 
-- **`.github/workflows/ci.yml`** (push, PR, manual): Linux GCC and Clang Debug with
-  `-DENGINE_WARNINGS_AS_ERRORS=ON` + `EngineTests`; the GPU suite (lavapipe, Xvfb, synchronization
-  validation, CTest without `EngineTests`) on GCC for PRs, main and manual runs; Windows VS 2022 Debug
-  with `/W4 /WX` + `EngineTests` (latest Vulkan SDK only for glslc; version from
-  `vulkan.lunarg.com/sdk/latest/windows.txt`, cached per version). FetchContent sources are cached in
-  `.deps` (build folders removed before saving).
-- **`.github/workflows/release.yml`**: one-click releases — *Run workflow* on `main` with `version`
+- **`.github/workflows/ci.yml`** (PRs, pushes to main, manual runs; other branches are tested
+  through their PR, so a push no longer runs every job twice): Linux GCC and Clang Debug plus GCC
+  Release (optimizer-only warnings, tests that rely on assertions), all with
+  `-DENGINE_WARNINGS_AS_ERRORS=ON` + `EngineTests` + the developer tools (`MakeSounds`, not part of
+  `all`); the GPU suite (lavapipe, Xvfb, synchronization validation, CTest without `EngineTests`) on
+  GCC Debug for PRs, main and manual runs; Windows VS 2022 Debug with `/W4 /WX` + `EngineTests` +
+  tools (pinned Vulkan SDK for glslc and the validation layer, cached per version), and for PRs, main
+  and manual runs the same GPU suite and smokes on Mesa's lavapipe (`pal1000/mesa-dist-win`) with the
+  loader from LunarG's Vulkan runtime installer of the same SDK version. The runner is elevated, so
+  the loader ignores `VK_DRIVER_FILES`: driver and layer are registered under
+  `HKLM\SOFTWARE\Khronos\Vulkan`. FetchContent sources are cached in `.deps` (build folders removed
+  before saving).
+- **Pinned downloads** (both workflows): actions by full commit SHA (the tag in a comment); the
+  Vulkan SDK, the Vulkan runtime and Mesa by version and SHA-256 in the Windows jobs' `env`, checked
+  before anything runs. To update, change version and hash together in `ci.yml` and `release.yml`
+  (LunarG's hashes are in the winget-pkgs manifests `KhronosGroup.VulkanSDK` / `KhronosGroup.VulkanRT`;
+  Mesa: `sha256sum` of the release asset). Values reach scripts through `env`, never through `${{ }}`
+  inside `run`.
+- **`.github/workflows/release.yml`**, automatic builds: every push to `main` builds and tests both
+  platforms and publishes the release `build-<run number>` (version `<CMakeLists>-build.<n>`, notes = title
+  of the merged PR). The number is compiled in (`-DENGINE_BUILD_NUMBER`), the self-updater compares it
+  with GitHub's "latest" release. Only the highest number is "latest" (re-runs of old runs are not), the
+  newest five builds are kept. The Windows job also runs the setup silently twice (install, update) and
+  uninstalls it.
+- The same workflow, named versions (never "latest", kept): *Run workflow* on `main` with `version`
   (empty: `CMakeLists.txt`), `publish` (default on) and `prerelease` builds and tests both platforms,
   then creates the tag `v<version>` on the tested commit and the GitHub release (packages,
   `SHA256SUMS.txt`, a download table plus generated notes; prerelease when asked or when the version
-  contains `-`). Publishing refuses other branches and versions that are tagged already. A pushed tag
-  `v<version>` publishes the same way; pushes to main, runs with `publish` off and PRs touching
-  packaging files keep workflow artifacts (14 days). Version: tag > input > `CMakeLists.txt` (+
-  `-dev.<run>` when not publishing). It only names the packages and the installer. Linux: Release build,
+  contains `-`; published with the runner's `gh` CLI, no third-party action with write access).
+  Publishing refuses other branches and versions that are tagged already. A pushed tag `v<version>`
+  publishes the same way when it points at a commit on `main`; runs with `publish` off and PRs touching
+  packaging files (workflow, the updater, `cmake/Package.cmake`, `CMakeLists.txt`, `apps/CMakeLists.txt`, package
+  smoke scripts, packaged content: `resources/`, `templates/`, `assets/`, `engine/shaders/`) keep
+  workflow artifacts (14 days). Version: tag > input > `CMakeLists.txt` (+
+  `-dev.<run>` when not publishing). Linux: Release build,
   `EngineTests`, `cpack -G TGZ`, unpack, `tests/PackageSmoke.cmake` with `RUN_PLAYER=ON` under Xvfb.
-  Windows: VS 2022 Release, glslc from the SDK, NSIS (installed via choco if missing), `EngineTests`,
+  Windows: VS 2022 Release, glslc from the pinned SDK, NSIS (installed via choco if missing), `EngineTests`,
   `cpack -G "NSIS;ZIP"` (prints the NSIS log on failure), unzip + package smoke without the player (no
   Vulkan driver on the runners).
 - Never merge a PR with red or running CI.

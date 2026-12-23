@@ -5,8 +5,8 @@
 // Clustered light assignment: one thread per cluster (16 x 9 x 24 = 27 groups of 128). Lights are
 // transformed to view space once per group into shared memory, then every thread tests the batch
 // against its cluster.
-#define GROUP_SIZE 128u
-layout(local_size_x = GROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x = ENGINE_LIGHT_CULL_GROUP_SIZE, local_size_y = 1, local_size_z = 1) in; // engine_shared.h
+#define GROUP_SIZE gl_WorkGroupSize.x
 
 // Same memory as FrameData.clusters, but writable (the fragment stage only gets a readonly view).
 layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer ClusterOutput {

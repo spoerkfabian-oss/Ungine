@@ -1,5 +1,6 @@
 #ifndef ENGINE_SCENE_COMMON_GLSL
 #define ENGINE_SCENE_COMMON_GLSL
+#include "engine_shared.h"
 // Requires: #extension GL_EXT_buffer_reference : require
 // Geometry pool and GPU scene records. Mirrors Engine::Vertex, GpuMaterial, GpuSubmesh (Model.h)
 // and GpuInstance, GpuDraw, GpuBatch (GpuScene.h).
@@ -36,9 +37,9 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Tex
     uint slot[];
 };
 
-#define MATERIAL_ALPHA_MASK   1u
-#define MATERIAL_DOUBLE_SIDED 2u
-#define MATERIAL_ALPHA_BLEND  4u
+#define MATERIAL_ALPHA_MASK   ENGINE_MATERIAL_ALPHA_MASK
+#define MATERIAL_DOUBLE_SIDED ENGINE_MATERIAL_DOUBLE_SIDED
+#define MATERIAL_ALPHA_BLEND  ENGINE_MATERIAL_ALPHA_BLEND
 
 // One submesh of a model; offsets are absolute pool indices.
 struct GpuSubmesh {
@@ -54,6 +55,16 @@ struct GpuSubmesh {
     uvec4 lodIndexCount;
     vec4  lodError;      // object-space deviation from LOD 0
     uvec4 morph;         // x: first delta, y: target count (0: none), z: first vertex of the mesh, w: vertex count
+    uvec4 lodFirstCluster; // per LOD, absolute
+    uvec4 lodClusterCount; // 0: drawn as a whole
+};
+
+// Up to 128 consecutive triangles of a submesh LOD (Engine::MeshCluster).
+struct GpuCluster {
+    vec3 center; // object-space box
+    uint triangles; // first triangle of its LOD << 7 | (count - 1)
+    vec3 extent;
+    uint cone; // snorm8: axis xyz, cutoff (127: never back-facing as a whole)
 };
 
 // One MeshRenderer entity.
@@ -78,9 +89,9 @@ struct GpuInstance {
     uint pad2;
     uint pad3;
 };
-#define INSTANCE_MIRRORED 1u
-#define INSTANCE_SKINNED  2u
-#define INSTANCE_SKIN_BOUNDS_VALID 4u
+#define INSTANCE_MIRRORED ENGINE_INSTANCE_MIRRORED
+#define INSTANCE_SKINNED  ENGINE_INSTANCE_SKINNED
+#define INSTANCE_SKIN_BOUNDS_VALID ENGINE_INSTANCE_SKIN_BOUNDS_VALID
 
 // Instance x submesh: the unit of culling. instance == ~0u: free slot.
 struct GpuDraw {
@@ -89,7 +100,7 @@ struct GpuDraw {
     uint batch;
     uint params; // custom material: parameter block (vec4 index into FrameData.materialParams)
 };
-#define DRAW_FREE 0xFFFFFFFFu
+#define DRAW_FREE ENGINE_DRAW_FREE
 
 // Draws of one submesh with the same winding: one indirect command with instanceCount = number
 // of visible draws. instanceBase: offset of its slice in a view's visible list.
@@ -104,11 +115,12 @@ struct GpuBatch {
     float displacement; // custom material: world position offset bound (culling boxes grow by it)
     uint  material;     // custom material slot + 1 (0: the model's material)
 };
-#define BUCKET_NONE 0xFFFFFFFFu
+#define BUCKET_NONE ENGINE_BUCKET_NONE
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer VertexBuffer   { Vertex      v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer MaterialBuffer { Material    m[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer SubmeshBuffer  { GpuSubmesh  s[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer MeshClusterBuffer  { GpuCluster  c[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer InstanceBuffer { GpuInstance i[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer JointMatrixBuffer { mat4 m[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer DrawBuffer     { GpuDraw     d[]; };
@@ -123,10 +135,10 @@ layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Vis
 // Visible list entries: draw record (22 bits: the culling dispatch covers at most 4M records)
 // | LOD << 22 | cross-fade amount (7 bits) << 24 | fading in << 31. The LOD picks the batch; the
 // shaders use LOD + fade for dithering (LodFadeDiscard) and the LOD debug view.
-#define VISIBLE_RECORD_MASK 0x003FFFFFu
-#define VISIBLE_LOD_SHIFT   22u
-#define VISIBLE_FADE_SHIFT  24u
-#define VISIBLE_FADE_IN     0x80000000u
+#define VISIBLE_RECORD_MASK ENGINE_VISIBLE_RECORD_MASK
+#define VISIBLE_LOD_SHIFT   ENGINE_VISIBLE_LOD_SHIFT
+#define VISIBLE_FADE_SHIFT  ENGINE_VISIBLE_FADE_SHIFT
+#define VISIBLE_FADE_IN     ENGINE_VISIBLE_FADE_IN
 
 // LOD whose object-space error, seen from the camera, stays below the pixel threshold, and the
 // cross-fade towards the next coarser level (0..127) inside the last LOD_FADE_BAND of the distance

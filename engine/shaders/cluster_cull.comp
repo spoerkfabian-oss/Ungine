@@ -1,0 +1,94 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#include "cull_common.glsl"
+
+// Cluster (meshlet) culling, dispatched indirectly after each draw culling phase of gpu_cull.comp: one
+// workgroup per work item, one invocation per cluster. Runs of visible clusters become one indexed
+// indirect command (their triangles are consecutive in the index buffer).
+//   early camera view: frustum, back-facing cone, and the Hi-Z of the last frame seen from its camera
+//   late camera view:  this frame's Hi-Z; for draws of the early pass (ENGINE_CLUSTER_RECHECK) only the
+//                      clusters the early test left out, which it repeats with the same inputs
+//   sun cascades:      frustum, late views also the cascade's Hi-Z (shadow maps draw both faces: no cone)
+layout(local_size_x = ENGINE_CLUSTER_GROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
+
+shared uint sVisible[ENGINE_CLUSTER_GROUP_SIZE]; // triangles of the cluster, 0: culled
+
+// Every triangle faces away from the camera (object space, meshopt_Bounds).
+bool BackFacing(GpuCluster c, mat4 model)
+{
+    const vec4 cone = max(vec4(ivec4(c.cone << 24, c.cone << 16, c.cone << 8, c.cone) >> 24) / 127.0, vec4(-1.0));
+    if (pc.data.clusterCamera.w == 0.0 || cone.w >= 1.0)
+        return false;
+    const vec3 camera = inverse(mat3(model)) * (pc.data.clusterCamera.xyz - model[3].xyz);
+    const vec3 view   = c.center - camera;
+    return dot(view, cone.xyz) >= cone.w * length(view) + length(c.extent);
+}
+
+void main()
+{
+    CullData data = pc.data;
+    const uint        self = gl_LocalInvocationIndex;
+    const ClusterItem item = data.clusterItems.i[pc.firstView * data.clusterInfo.x + gl_WorkGroupID.x]; // firstView: pass
+    const uint     viewIndex = item.view & ~ENGINE_CLUSTER_RECHECK;
+    const bool     recheck   = (item.view & ENGINE_CLUSTER_RECHECK) != 0u;
+    const CullView view      = data.views.v[viewIndex];
+    const bool     shadow    = (view.flags & VIEW_SHADOW) != 0u;
+    const uint     entry     = data.visible.u[item.slot];
+    const uint     lod       = (entry >> VISIBLE_LOD_SHIFT) & 3u;
+    const GpuDraw  draw      = data.draws.d[entry & VISIBLE_RECORD_MASK];
+    const GpuBatch batch     = data.batches.b[draw.batch + lod];
+
+    uint triangles = 0u;
+    if (self < item.count) {
+        const GpuInstance inst = data.instances.i[draw.instance];
+        const GpuCluster  c    = data.clusters.c[item.cluster + self];
+        const vec3 lo     = c.center - c.extent;
+        const vec3 hi     = c.center + c.extent;
+        const vec3 center = (inst.model * vec4(c.center, 1.0)).xyz;
+        const vec3 extent = mat3(abs(inst.model[0].xyz), abs(inst.model[1].xyz), abs(inst.model[2].xyz)) * c.extent;
+        const bool twoSided = !shadow && (batch.cameraBucket & 1u) != 0u;
+
+        bool visible = InFrustum(view, center, extent) && (shadow || twoSided || !BackFacing(c, inst.model));
+        if (visible) {
+            // One call for the early view and its repetition: the same inputs give the same answer.
+            bool leftOut = false;
+            if (recheck || (view.flags & (VIEW_CAMERA_EARLY | VIEW_OCCLUSION)) == (VIEW_CAMERA_EARLY | VIEW_OCCLUSION))
+                leftOut = Occluded(EarlyPyramid(), data.hizEarlyViewProj * inst.prevModel, lo, hi);
+            visible = recheck ? leftOut : !leftOut;
+            if (visible && (view.flags & VIEW_CAMERA_LATE) != 0u)
+                visible = !Occluded(CameraPyramid(), view.viewProj * inst.model, lo, hi);
+            if (visible && (view.flags & VIEW_CASCADE_LATE) != 0u)
+                visible = !Occluded(CascadePyramid((view.flags >> ENGINE_CULL_VIEW_CASCADE_SHIFT) & 3u),
+                                    view.viewProj * inst.model, lo, hi);
+        }
+        if (visible)
+            triangles = (c.triangles & 127u) + 1u;
+    }
+    sVisible[self] = triangles;
+    barrier();
+
+    if (self == 0u && !shadow) {
+        uint drawn = 0u, clusters = 0u;
+        for (uint i = 0u; i < item.count; ++i) {
+            drawn += sVisible[i];
+            clusters += sVisible[i] > 0u ? 1u : 0u;
+        }
+        if (!recheck)
+            atomicAdd(data.stats.u[STAT_CLUSTERS], item.count);
+        atomicAdd(data.stats.u[STAT_CLUSTERS_DRAWN], clusters);
+        atomicAdd(data.stats.u[STAT_TRIANGLES], drawn);
+    }
+    if (triangles == 0u || (self > 0u && sVisible[self - 1u] > 0u))
+        return; // culled, or part of the run of the cluster before
+    uint run = 0u;
+    for (uint i = self; i < item.count && sVisible[i] > 0u; ++i)
+        run += sVisible[i];
+
+    const uint bucket  = shadow ? batch.shadowBucket : batch.cameraBucket;
+    const uint first   = shadow ? data.clusterShadow[bucket] : data.clusterCameraFirst[bucket];
+    const uint command = atomicAdd(data.clusterCounts.u[viewIndex * CLUSTER_COUNTS + bucket], 1u);
+    data.clusterCommands.c[viewIndex * data.clusterInfo.z + first + command] =
+        DrawCommand(run * 3u, 1u, batch.firstIndex + (data.clusters.c[item.cluster + self].triangles >> 7) * 3u,
+                    batch.vertexOffset, item.slot);
+    atomicAdd(data.stats.u[STAT_COMMANDS], 1u);
+}

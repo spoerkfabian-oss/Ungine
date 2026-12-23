@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 
 namespace Engine {
 
@@ -278,15 +279,21 @@ std::optional<float> RaycastTerrain(const TerrainData& t, glm::vec3 origin, glm:
         return p.y - TerrainHeight(t, glm::vec2(p.x, p.z));
     };
     const float step = t.CellSize() * 0.5f;
+    if (!(step > 0.0f) || !std::isfinite(t0) || !std::isfinite(t1))
+        return std::nullopt;
     float       prev = t0, prevValue = above(t0);
     if (prevValue < 0.0f && !TerrainHole(t, glm::vec2(origin.x + dir.x * t0, origin.z + dir.z * t0)))
         return t0; // starts below the surface
-    for (float s = t0 + step;; s += step) {
-        const float cur   = std::min(s, t1);
+    // March with an integer index: `s += step` stalls once step < ulp(s) / 2 (a far origin), and
+    // a capped step count ends the loop for any input. The last step always lands on t1.
+    const double  span  = static_cast<double>(t1) - static_cast<double>(t0);
+    const auto    steps = static_cast<std::uint64_t>(std::min(std::ceil(span / step), 1.0e7));
+    for (std::uint64_t i = 1;; ++i) {
+        const float cur   = i >= steps ? t1 : std::min(static_cast<float>(t0 + static_cast<double>(i) * step), t1);
         const float value = above(cur);
         if (prevValue >= 0.0f && value < 0.0f) {
             float a = prev, b = cur; // bisection
-            for (int i = 0; i < 20; ++i) {
+            for (int iteration = 0; iteration < 20; ++iteration) {
                 const float m = 0.5f * (a + b);
                 (above(m) >= 0.0f ? a : b) = m;
             }
@@ -296,7 +303,7 @@ std::optional<float> RaycastTerrain(const TerrainData& t, glm::vec3 origin, glm:
         }
         prev      = cur;
         prevValue = value;
-        if (cur >= t1)
+        if (cur >= t1 || i >= steps)
             return std::nullopt;
     }
 }
@@ -313,6 +320,7 @@ bool SaveTerrain(const fs::path& file, const TerrainData& input, std::string* er
     j["heightScale"]     = t.heightScale;
     j["splatResolution"] = t.splatResolution;
     j["triplanarSlope"]  = t.triplanarSlope;
+    j["material"]        = StoreRelativePath(t.material, folder);
     j["holes"]           = !t.holes.empty();
     j["layers"]          = json::array();
     for (const TerrainLayer& l : t.layers)
@@ -332,6 +340,7 @@ bool SaveTerrain(const fs::path& file, const TerrainData& input, std::string* er
                                 {"texture", StoreRelativePath(f.texture, folder)},
                                 {"mesh", StoreRelativePath(f.mesh, folder)},
                                 {"meshIndex", f.meshIndex},
+                                {"material", StoreRelativePath(f.material, folder)},
                                 {"density", f.density},
                                 {"width", f.width},
                                 {"height", f.height},
@@ -419,6 +428,8 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
     Read(j, "heightScale", t.heightScale);
     Read(j, "splatResolution", t.splatResolution);
     Read(j, "triplanarSlope", t.triplanarSlope);
+    Read(j, "material", t.material);
+    t.material = ResolveStoredPath(t.material, folder);
     bool holes = false;
     Read(j, "holes", holes);
     if (t.resolution < kMinTerrainResolution || t.resolution > kMaxTerrainResolution || t.splatResolution < 16 ||
@@ -452,6 +463,7 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
             Read(f, "texture", layer.texture);
             Read(f, "mesh", layer.mesh);
             Read(f, "meshIndex", layer.meshIndex);
+            Read(f, "material", layer.material);
             Read(f, "density", layer.density);
             Read(f, "width", layer.width);
             Read(f, "height", layer.height);
@@ -467,6 +479,7 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
             Read(f, "seed", layer.seed);
             layer.texture = ResolveStoredPath(layer.texture, folder);
             layer.mesh    = ResolveStoredPath(layer.mesh, folder);
+            layer.material = ResolveStoredPath(layer.material, folder);
             t.foliage.push_back(std::move(layer));
         }
     if (t.layers.size() > kMaxTerrainLayers)
@@ -476,6 +489,14 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
 
     const std::size_t heights = static_cast<std::size_t>(t.resolution) * t.resolution;
     const std::size_t splat   = static_cast<std::size_t>(t.splatResolution) * t.splatResolution;
+    // The whole binary payload is checked against the file before anything is sized: a small,
+    // truncated file must not make the loader allocate the ~100 MB its header claims.
+    const std::uint64_t payload = std::uint64_t{heights} * 2 + std::uint64_t{splat} * kMaxTerrainLayers +
+                                  (holes ? std::uint64_t{heights} : 0) + std::uint64_t{splat} * t.foliage.size();
+    if (payload > remain) {
+        SetError(error, "'" + PathToUtf8(file) + "' is truncated");
+        return std::nullopt;
+    }
     t.heights.resize(heights);
     t.splat.resize(splat * kMaxTerrainLayers);
     bool ok = take(t.heights.data(), heights * 2) && take(t.splat.data(), t.splat.size());
@@ -493,6 +514,50 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
     }
     SanitizeTerrain(t);
     return t;
+}
+
+namespace {
+
+constexpr std::size_t kHeaderSize = 12; // magic, version, settings size
+
+// The settings' size of a terrain file's bytes (checked against the file).
+std::optional<std::uint32_t> TerrainSettingsSize(std::span<const std::byte> file)
+{
+    if (file.size() < kHeaderSize || std::memcmp(file.data(), kMagic, 4) != 0)
+        return std::nullopt;
+    std::uint32_t version = 0, size = 0;
+    std::memcpy(&version, file.data() + 4, 4);
+    std::memcpy(&size, file.data() + 8, 4);
+    if (version > kFileVersion || size > file.size() - kHeaderSize)
+        return std::nullopt;
+    return size;
+}
+
+} // namespace
+
+std::optional<std::string> TerrainFileSettings(std::span<const std::byte> file)
+{
+    const auto size = TerrainSettingsSize(file);
+    if (!size)
+        return std::nullopt;
+    return std::string(reinterpret_cast<const char*>(file.data() + kHeaderSize), *size);
+}
+
+std::optional<std::vector<std::byte>> ReplaceTerrainFileSettings(std::span<const std::byte> file, std::string_view settings)
+{
+    const auto size = TerrainSettingsSize(file);
+    if (!size || settings.size() > std::numeric_limits<std::uint32_t>::max())
+        return std::nullopt;
+    const auto             payload = file.subspan(kHeaderSize + *size);
+    std::vector<std::byte> out(kHeaderSize + settings.size() + payload.size());
+    const std::uint32_t    newSize = static_cast<std::uint32_t>(settings.size());
+    std::memcpy(out.data(), file.data(), 8); // magic and version as they were
+    std::memcpy(out.data() + 8, &newSize, 4);
+    if (!settings.empty())
+        std::memcpy(out.data() + kHeaderSize, settings.data(), settings.size());
+    if (!payload.empty())
+        std::memcpy(out.data() + kHeaderSize + settings.size(), payload.data(), payload.size());
+    return out;
 }
 
 bool ImportHeightmap(TerrainData& terrain, const fs::path& file, std::string* error)
@@ -713,6 +778,50 @@ void TerrainStore::Reload(const std::string& path)
     it->second.mtime     = {};
     it->second.lastCheck = -1e9;
     (void)Get(path);
+}
+
+bool TerrainStore::Relocate(const std::function<std::optional<std::string>(const std::string&)>& moved)
+{
+    bool        any  = false;
+    const auto  move = [&](std::string& path) {
+        const auto target = path.empty() ? std::nullopt : moved(path);
+        if (!target || *target == path)
+            return false;
+        path = *target;
+        return true;
+    };
+    for (std::size_t i = 0; i < m_Entries.size(); ++i) {
+        std::string key     = m_Entries[i].first;
+        bool        changed = false;
+        if (move(key)) {
+            key = Key(key);
+            // A leftover under the new path (asked for while the file was missing) goes.
+            for (std::size_t other = m_Entries.size(); other-- > 0;)
+                if (other != i && m_Entries[other].first == key) {
+                    m_Entries.erase(m_Entries.begin() + static_cast<std::ptrdiff_t>(other));
+                    i -= other < i ? 1 : 0;
+                }
+            m_Entries[i].first = key;
+            changed            = true;
+        }
+        Entry& entry = m_Entries[i].second;
+        if (entry.data) {
+            changed = move(entry.data->material) || changed;
+            for (TerrainLayer& layer : entry.data->layers)
+                for (std::string* path : {&layer.albedo, &layer.normal, &layer.orm})
+                    changed = move(*path) || changed;
+            for (auto& foliage : entry.data->foliage)
+                for (std::string* path : {&foliage.texture, &foliage.mesh, &foliage.material})
+                    changed = move(*path) || changed;
+        }
+        if (!changed)
+            continue;
+        any             = true;
+        entry.warned    = false;
+        entry.lastCheck = -1e9; // clean terrains read the repaired file again; edited ones stay
+        Bump(entry, true, TerrainChangeAll, {0.0f, 0.0f, 1.0f, 1.0f});
+    }
+    return any;
 }
 
 void TerrainStore::Clear()

@@ -39,10 +39,12 @@ public:
         }
         // Graphics.
         m_Fullscreen = Check(scene, m_Pages[0], "Fullscreen", 0.0f);
-        m_VSync      = Check(scene, m_Pages[0], "VSync", 54.0f);
-        m_Shadows    = Button(scene, m_Pages[0], "Shadows", {0.0f, 108.0f}, {600.0f, 152.0f});
-        m_Ao         = Check(scene, m_Pages[0], "Ambient occlusion", 162.0f);
-        m_Bloom      = Check(scene, m_Pages[0], "Bloom", 216.0f);
+        m_VSync      = Check(scene, m_Pages[0], "VSync", 48.0f);
+        m_Quality    = Button(scene, m_Pages[0], "Quality", {0.0f, 96.0f}, {600.0f, 138.0f});
+        m_DynamicRes = Button(scene, m_Pages[0], "Render resolution", {0.0f, 144.0f}, {600.0f, 186.0f});
+        m_Shadows    = Button(scene, m_Pages[0], "Shadows", {0.0f, 192.0f}, {600.0f, 234.0f});
+        m_Ao         = Check(scene, m_Pages[0], "Ambient occlusion", 240.0f);
+        m_Bloom      = Check(scene, m_Pages[0], "Bloom", 288.0f);
         // Audio: one slider per mixer bus.
         for (std::size_t i = 0; i < kAudioBusCount; ++i) {
             const float y = 60.0f * static_cast<float>(i);
@@ -100,6 +102,10 @@ public:
             u.fullscreen = event.checked;
         } else if (event.entity == m_VSync && event.type == UiEventType::CheckedChanged) {
             u.vsync = event.checked;
+        } else if (event.entity == m_Quality && event.type == UiEventType::Clicked) {
+            u.graphicsQuality = (u.graphicsQuality + 1) % 3;
+        } else if (event.entity == m_DynamicRes && event.type == UiEventType::Clicked) {
+            u.dynamicFps = u.dynamicFps == 0 ? 30 : u.dynamicFps < 60 ? 60 : u.dynamicFps < 120 ? 120 : 0;
         } else if (event.entity == m_Shadows && event.type == UiEventType::Clicked) {
             u.shadowQuality = (u.shadowQuality + 1) % 4;
         } else if (event.entity == m_Ao && event.type == UiEventType::CheckedChanged) {
@@ -224,6 +230,10 @@ private:
         r.Get<UiWidget>(m_Fullscreen).checked = u.fullscreen;
         r.Get<UiWidget>(m_VSync).checked      = u.vsync;
         static constexpr const char* kQuality[] = {"Off", "Low", "Medium", "High"};
+        static constexpr const char* kLevels[] = {"Low", "Medium", "High"};
+        r.Get<UiWidget>(m_Quality).text       = std::string("Quality: ") + kLevels[std::min<std::uint32_t>(u.graphicsQuality, 2)];
+        r.Get<UiWidget>(m_DynamicRes).text    = u.dynamicFps == 0 ? std::string("Render resolution: Fixed")
+                                                                  : std::format("Render resolution: Auto ({} FPS)", u.dynamicFps);
         r.Get<UiWidget>(m_Shadows).text       = std::string("Shadows: ") + kQuality[std::min<std::uint32_t>(u.shadowQuality, 3)];
         r.Get<UiWidget>(m_Ao).checked         = u.ambientOcclusion;
         r.Get<UiWidget>(m_Bloom).checked      = u.bloom;
@@ -266,13 +276,14 @@ private:
     static Entity Check(Scene& scene, Entity parent, const char* text, float top)
     {
         return Add(scene, std::string("Options ") + text, parent,
-                   {.type = UiWidgetType::Checkbox, .offsetMin = {0.0f, top}, .offsetMax = {600.0f, top + 44.0f},
+                   {.type = UiWidgetType::Checkbox, .offsetMin = {0.0f, top}, .offsetMax = {600.0f, top + 42.0f},
                     .color = {1.0f, 1.0f, 1.0f, 1.0f}, .text = text, .fontSize = 20.0f});
     }
 
     Entity                                 m_Panel = NullEntity;
     std::array<Entity, 3>                  m_Tabs{}, m_Pages{};
     Entity                                 m_Fullscreen = NullEntity, m_VSync = NullEntity, m_Shadows = NullEntity,
+                                           m_Quality = NullEntity, m_DynamicRes = NullEntity,
                                            m_Ao = NullEntity, m_Bloom = NullEntity;
     std::array<Entity, kAudioBusCount>     m_Volumes{};
     std::array<Entity, kRowsPerPage>       m_RowLabels{}, m_RowKeys{};

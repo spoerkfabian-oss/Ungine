@@ -1,9 +1,16 @@
 #version 460
 #extension GL_EXT_buffer_reference : require
+#extension GL_EXT_nonuniform_qualifier : require
 // Ribbons: a camera-facing strip through consecutive points of the same ribbon (6 vertices per
 // segment; segments between two ribbons collapse).
 #define PARTICLE_DATA RibbonBuffer
+#ifdef CUSTOM_MATERIAL
+#include "include/bindless.glsl"
+#endif
 #include "include/particle.glsl"
+#ifdef CUSTOM_MATERIAL
+#include "include/particle_material.glsl"
+#endif
 
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec2 outUv;
@@ -42,6 +49,12 @@ void main()
         outLocal        = vec2(0.0);
         outCurrentClip  = vec4(0.0, 0.0, 0.0, 1.0);
         outPreviousClip = vec4(0.0, 0.0, 0.0, 1.0);
+#ifdef CUSTOM_MATERIAL
+        outWorldPos      = vec3(0.0);
+        outSurfaceNormal = vec3(0.0, 1.0, 0.0);
+        outCenter        = vec3(0.0);
+        outAge           = 0.0;
+#endif
         return;
     }
     // Quad a-left, b-left, b-right / a-left, b-right, a-right.
@@ -49,12 +62,23 @@ void main()
     const bool left = corner == 0 || corner == 1 || corner == 3;
     const uint index = atB ? segment + 1 : segment;
     const RibbonPoint point = atB ? b : a;
-    const vec3 position = point.position + (left ? -Side(index) : Side(index));
+    const vec3 side     = Side(index);
+    vec3       position = point.position + (left ? -side : side);
+    const vec2 uv       = vec2(point.u, left ? 0.0 : 1.0);
+#ifdef CUSTOM_MATERIAL
+    // Across the ribbon and towards the camera.
+    const vec3 toCamera = pc.frame.cameraPosition.xyz - point.position;
+    vec3       normal   = toCamera - side * (dot(toCamera, side) / max(dot(side, side), 1.0e-12));
+    normal = dot(normal, normal) > 1.0e-12 ? normalize(normal) : vec3(0.0, 1.0, 0.0);
+    const vec3 previous = ApplyParticleMaterial(point.position, normal, uv, point.color, point.age, vec3(0.0), position);
+#else
+    const vec3 previous = position;
+#endif
     gl_Position     = pc.frame.viewProj * vec4(position, 1.0);
     outCurrentClip  = pc.frame.unjitteredViewProj * vec4(position, 1.0);
-    outPreviousClip = pc.frame.prevViewProj * vec4(position, 1.0);
+    outPreviousClip = pc.frame.prevViewProj * vec4(previous, 1.0);
     outColor        = point.color;
-    outUv           = vec2(point.u, left ? 0.0 : 1.0);
+    outUv           = uv;
     outViewDistance = -(pc.frame.view * vec4(position, 1.0)).z;
     outLocal        = vec2(0.0, left ? -1.0 : 1.0);
 }

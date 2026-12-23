@@ -1,0 +1,175 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+// GPU-simulated particle emitters (GpuParticles.h), two passes per emitter and frame:
+//   SPAWN:  new particles (from the CPU) into their slots
+//   UPDATE: every slot ages, moves (same modules as ParticleWorld's CPU path, in file order) and is
+//           written as a drawable Particle in world space. Dead slots get size 0.
+#include "engine_shared.h"
+layout(local_size_x = ENGINE_PGPU_GROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
+
+struct ParticleState { // Engine::GpuParticleState
+    vec3  position;
+    float age;
+    vec3  velocity;
+    float lifetime;
+    vec4  color;
+    vec3  size;
+    float rotation;
+    vec3  axis;
+    float rotationRate;
+    float frame;
+    float pending; // new: seconds since the spawn, < 0: simulated before
+    uint  slot;
+    float pad;
+};
+
+struct ParticleOp { // Engine::GpuParticleOp
+    uint  type;
+    float a, b, c;
+    vec4  v;
+    vec4  w;
+};
+
+struct Particle { // particle.glsl
+    vec3  position;
+    float rotation;
+    vec4  color;
+    vec3  velocity;
+    float frame;
+    vec3  size;
+    float age;
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ParticleParams { // GpuParticleParams + ops
+    mat4  toWorld;
+    mat4  toEmitter;
+    float time;
+    float elapsed;
+    float stepLength;
+    float subUvRate;
+    float frames;
+    uint  flags;
+    uint  forceCount;
+    uint  killCount;
+    vec4  color[ENGINE_PGPU_CURVE_SAMPLES];
+    float size[ENGINE_PGPU_CURVE_SAMPLES];
+    ParticleOp ops[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer StateBuffer { ParticleState p[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer SpawnBuffer { ParticleState p[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer OutputBuffer { Particle p[]; };
+
+layout(push_constant) uniform ParticleSimulatePush { // ParticleRenderer.cpp
+    ParticleParams params;
+    StateBuffer    state;
+    SpawnBuffer    spawns;
+    OutputBuffer   result;
+    uint           mode;
+    uint           count; // spawns or slots
+} pc;
+
+// CurlNoise in ParticleWorld.cpp.
+vec3 CurlNoise(vec3 p, float t)
+{
+    vec3  curl      = vec3(0.0);
+    float amplitude = 1.0, scale = 1.0;
+    for (int octave = 0; octave < 2; ++octave) {
+        const vec3  q  = p * scale;
+        const float t1 = t, t2 = t * 0.73 + 1.7, t3 = t * 1.31 + 4.1;
+        const float a = 1.0, b = 1.3, c = 1.1, d = 0.9, e = 1.2, f = 1.4;
+        const float dAxdy = a * cos(a * q.y + t1) * cos(b * q.z);
+        const float dAxdz = -b * sin(a * q.y + t1) * sin(b * q.z);
+        const float dAydz = c * cos(c * q.z + t2) * cos(d * q.x);
+        const float dAydx = -d * sin(c * q.z + t2) * sin(d * q.x);
+        const float dAzdx = e * cos(e * q.x + t3) * cos(f * q.y);
+        const float dAzdy = -f * sin(e * q.x + t3) * sin(f * q.y);
+        curl += amplitude * vec3(dAzdy - dAydz, dAxdz - dAzdx, dAydx - dAxdy);
+        amplitude *= 0.5;
+        scale *= 2.1;
+    }
+    return curl * 0.6;
+}
+
+// One integration step; 0: the particle dies. `alive` is a number and never branched on: lavapipe
+// moves reads of the parameters into such branches and follows a null pointer when no invocation of
+// a group takes them (all dead). There is little to gain from skipping dead slots, they are few.
+uint Step(inout ParticleState p, float dt, float time)
+{
+    p.age += dt;
+    uint alive = uint(p.age < p.lifetime);
+    for (uint i = 0u; i < pc.params.forceCount; ++i) {
+        const ParticleOp op = pc.params.ops[i];
+        if (op.type == ENGINE_PGPU_OP_ACCELERATE) {
+            p.velocity += op.v.xyz * dt;
+        } else if (op.type == ENGINE_PGPU_OP_DRAG) {
+            p.velocity *= exp(-op.a * dt);
+        } else if (op.type == ENGINE_PGPU_OP_CURL) {
+            const vec3 q     = (pc.params.toWorld * vec4(p.position, 1.0)).xyz * op.b;
+            const vec3 force = CurlNoise(q, time * op.c) * op.a;
+            p.velocity += inverse(mat3(pc.params.toWorld)) * force * dt;
+        } else if (op.type == ENGINE_PGPU_OP_ATTRACT) {
+            const vec3  delta   = op.v.xyz - p.position;
+            const float dist    = length(delta);
+            const float falloff = op.b > 0.0 ? max(0.0, 1.0 - dist / op.b) : 1.0;
+            alive &= uint(dist >= op.c); // kill radius, 0: none
+            p.velocity += dist > 1.0e-5 ? delta / dist * op.a * falloff * dt : vec3(0.0);
+        } else if (op.type == ENGINE_PGPU_OP_LIMIT) {
+            p.velocity *= min(1.0, op.a / max(length(p.velocity), 1.0e-20));
+        }
+    }
+    p.position += p.velocity * dt;
+    p.rotation += p.rotationRate * dt;
+    const vec3 local = (pc.params.toEmitter * vec4(p.position, 1.0)).xyz;
+    for (uint i = 0u; i < pc.params.killCount; ++i) {
+        const ParticleOp op = pc.params.ops[pc.params.forceCount + i];
+        const vec3 d      = local - op.v.xyz;
+        const bool inside = op.type == ENGINE_PGPU_OP_KILL_SPHERE ? dot(d, d) <= op.w.x * op.w.x
+                                                                  : all(lessThanEqual(abs(d), op.w.xyz));
+        alive &= uint(inside == (op.a != 0.0));
+    }
+    return alive;
+}
+
+void main()
+{
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count)
+        return;
+    if (pc.mode == ENGINE_PGPU_MODE_SPAWN) {
+        const ParticleState spawned = pc.spawns.p[i];
+        pc.state.p[spawned.slot] = spawned;
+        return;
+    }
+
+    ParticleState p = pc.state.p[i];
+    uint alive = uint(p.age < p.lifetime);
+    const float since   = pc.params.elapsed;
+    const float elapsed = p.pending >= 0.0 ? p.pending : since; // 0: spawned at the end of this frame
+    p.pending = -1.0;
+    const uint  steps = clamp(uint(ceil(elapsed / pc.params.stepLength - 0.01)), 1u, ENGINE_PGPU_MAX_STEPS);
+    const float dt    = elapsed / float(steps);
+    for (uint s = 0u; s < steps; ++s)
+        alive &= Step(p, dt, pc.params.time - elapsed + dt * float(s + 1u));
+    p.lifetime *= float(alive); // 0: dead from now on
+    pc.state.p[i] = p;
+
+    const float t        = clamp(p.age / max(p.lifetime, 1.0e-6), 0.0, 1.0);
+    const float sampleAt = t * float(ENGINE_PGPU_CURVE_SAMPLES - 1);
+    const uint  s0       = min(uint(sampleAt), uint(ENGINE_PGPU_CURVE_SAMPLES - 2));
+    const float f        = sampleAt - float(s0);
+    const float shown    = float(alive); // dead: size 0, nothing is drawn
+    float       frame    = p.frame;
+    if ((pc.params.flags & ENGINE_PGPU_FLAG_SUBUV_LIFE) != 0u)
+        frame += floor(t * pc.params.subUvRate * pc.params.frames);
+    else if ((pc.params.flags & ENGINE_PGPU_FLAG_SUBUV_FPS) != 0u)
+        frame += floor(p.age * pc.params.subUvRate);
+    Particle o;
+    o.position = (pc.params.toWorld * vec4(p.position, 1.0)).xyz;
+    o.rotation = p.rotation;
+    o.color    = p.color * mix(pc.params.color[s0], pc.params.color[s0 + 1u], f) * shown;
+    o.velocity = (pc.params.flags & ENGINE_PGPU_FLAG_AXIS) != 0u ? p.axis : mat3(pc.params.toWorld) * p.velocity;
+    o.frame    = mod(frame, pc.params.frames);
+    o.size     = p.size * mix(pc.params.size[s0], pc.params.size[s0 + 1u], f) * shown;
+    o.age      = t;
+    pc.result.p[i] = o;
+}

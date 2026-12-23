@@ -32,7 +32,9 @@ allocator is registered and released before it is.
 - **`Sync(scene)`**: `UpdateTransforms`, then O(bodies) over the physics views. Bodies are (re)created
   on component, model or world-scale changes. Scale goes into the shape (box/mesh per axis, sphere/
   capsule by the largest axis; `center`/`rotation` via RotatedTranslatedShape). Degenerate scales
-  (≈ 0, NaN, Inf) refuse the body (retry every sync, one warning per entity); negative scale is
+  (≈ 0, NaN, Inf) and non-finite poses refuse the body (retry every sync, one warning per entity;
+  characters and terrain likewise); non-finite impulses, velocities, character input and query
+  arguments are ignored; negative scale is
   ignored (`abs`). Externally moved entities: static → teleport + wake bodies in the bounds,
   dynamic → teleport + zero velocity, kinematic → `MoveKinematic` during the step (pushes dynamics).
   Mesh colliders use the model's collision triangles (unscaled MeshShape cached per model + mesh,

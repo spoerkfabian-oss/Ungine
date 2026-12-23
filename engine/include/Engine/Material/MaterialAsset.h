@@ -15,11 +15,12 @@ namespace Engine {
 // Compiled shader variants of a material (shared by every instance with the same code).
 struct MaterialShaders {
     std::array<std::vector<std::uint32_t>, static_cast<std::size_t>(MaterialShader::Count)> spirv{};
-    std::uint64_t key = 0; // code + defines + engine shader sources
+    std::uint64_t key = 0; // code + defines + engine shader sources + variants
     [[nodiscard]] const std::vector<std::uint32_t>& Get(MaterialShader shader) const
     {
         return spirv[static_cast<std::size_t>(shader)];
     }
+    [[nodiscard]] bool Has(MaterialShader shader) const { return !Get(shader).empty(); }
 };
 
 // A loaded .umat / .uminst (AssetManager::LoadMaterial): settings, shaders and the default

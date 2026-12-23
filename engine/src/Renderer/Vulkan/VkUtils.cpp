@@ -15,7 +15,7 @@ VkImageMemoryBarrier2 MakeImageBarrier(const ImageBarrier& b)
     barrier.srcQueueFamilyIndex = b.srcFamily;
     barrier.dstQueueFamilyIndex = b.dstFamily;
     barrier.image               = b.image;
-    barrier.subresourceRange    = {b.aspect, b.baseMip, b.mipCount, 0, VK_REMAINING_ARRAY_LAYERS};
+    barrier.subresourceRange    = {b.aspect, b.baseMip, b.mipCount, b.baseLayer, b.layerCount};
     return barrier;
 }
 

@@ -90,6 +90,11 @@ TEST_CASE(Terrain_DataQueriesFilesAndHeightmaps)
     const auto side = RaycastTerrain(t, {-5.0f, 3.0f, 20.0f}, {1.0f, 0.0f, 0.0f}, 100.0f);
     CHECK(side && Near(*side, 5.0f + 12.0f, 0.05f)); // height 3 at x = 12
     CHECK(!RaycastTerrain(t, {-5.0f, 3.0f, 40.0f}, {1.0f, 0.0f, 0.0f}, 100.0f));    // misses the box
+    // A far origin: the half-cell step is below half an ulp of the distance, so `s += step` used to
+    // stall forever (editor picking with a 1e5 m ray far from the terrain); now it ends.
+    const auto far = RaycastTerrain(t, {-1.0e7f, 3.0f, 20.0f}, {1.0f, 0.0f, 0.0f}, 2.0e7f);
+    CHECK(far && Near(*far, 1.0e7f + 12.0f, 2.0f));
+    CHECK(!RaycastTerrain(t, {-1.0e7f, 3.0f, 40.0f}, {1.0f, 0.0f, 0.0f}, 2.0e7f));
 
     // File round trip: layer/foliage paths relative to the file, arrays exact.
     const fs::path dir = TerrainTempDir("terrain_files");

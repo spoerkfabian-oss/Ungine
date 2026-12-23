@@ -1,4 +1,5 @@
 // Editor operations that change the scene (all undoable) and scene files.
+#include "Editor/UiTheme.h"
 #include "Editor/Editor.h"
 #include "Editor/AnimGraphEditor.h"
 #include "Engine/Animation/AnimationSystem.h"
@@ -11,6 +12,7 @@
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Project.h"
+#include "Engine/Core/SelfUpdate.h"
 #include "Engine/Core/Window.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Navigation/NavigationWorld.h"
@@ -510,6 +512,7 @@ void Editor::ReleaseModelRefs()
         if (m_Ctx.assets.State(h) != AssetState::Invalid)
             m_Ctx.assets.Release(h);
     m_Ctx.modelRefs.clear();
+    m_RelocationKeepAlive.clear();
 }
 
 void Editor::RequestSceneChange(std::function<void()> action)
@@ -578,9 +581,9 @@ bool Editor::OpenScene(const std::filesystem::path& file)
     m_ScenePath = file;
     LoadNavigation(file); // its baked navmesh (tiles of later changes are rebuilt)
     ResetSettingsBaselines(); // the scene's renderer / physics settings and camera: no undo step
-    m_Status    = "Opened " + file.filename().string();
+    m_Status    = "Opened " + PathToUtf8(file.filename());
     m_Ctx.scene.UpdateTransforms();
-    ENGINE_INFO("Opened scene '{}'", file.string());
+    ENGINE_INFO("Opened scene '{}'", PathToUtf8(file));
     return true;
 }
 
@@ -610,8 +613,8 @@ bool Editor::SaveScene(const std::filesystem::path& file)
         m_Status = "Terrain save failed (see log)";
     SaveNavigation(file); // baked next to the scene (with what the construction scripts built)
     m_History->MarkSaved();
-    m_Status = "Saved " + file.filename().string();
-    ENGINE_INFO("Saved scene '{}'", file.string());
+    m_Status = "Saved " + PathToUtf8(file.filename());
+    ENGINE_INFO("Saved scene '{}'", PathToUtf8(file));
     return true;
 }
 
@@ -638,10 +641,10 @@ void Editor::DrawDialogs()
             HandleTerrainDialog(static_cast<int>(purposeOf), *path);
             break;
         case DialogPurpose::AssignCueSound:
-            if (m_ShowSoundCue && m_SoundCueVariant < m_SoundCueEdit.variants.size()) {
+            if (m_ShowSoundCue && m_SoundCueVariant < m_SoundCue.state.variants.size()) {
                 std::error_code ec;
-                m_SoundCueEdit.variants[m_SoundCueVariant].sound = PathToUtf8(std::filesystem::absolute(*path, ec).lexically_normal());
-                m_SoundCueDirty = true;
+                m_SoundCue.state.variants[m_SoundCueVariant].sound = PathToUtf8(std::filesystem::absolute(*path, ec).lexically_normal());
+                m_SoundCue.Commit();
             }
             break;
         case DialogPurpose::AssignPhysicsMaterial: {
@@ -679,6 +682,10 @@ void Editor::DrawDialogs()
         case DialogPurpose::PackagePatch:
             if (m_Ctx.project)
                 StartPackaging(*path, true);
+            break;
+        case DialogPurpose::PackageDlc:
+            if (m_Ctx.project)
+                StartPackaging(*path, false, m_PackageDlc);
             break;
         case DialogPurpose::CreatePrefab: {
             std::filesystem::path file = *path;
@@ -752,14 +759,17 @@ void Editor::DrawDialogs()
             m_Ctx.window.RequestClose();
             ImGui::CloseCurrentPopup();
         };
-        if (ImGui::Button("Save all and quit", ImVec2(150.0f, 0.0f)) && SaveAll())
+        if (ImGui::Button("Save all and quit", Ui::Px(ImVec2(150.0f, 0.0f))) && SaveAll())
             quit();
         ImGui::SameLine();
-        if (ImGui::Button("Quit without saving", ImVec2(150.0f, 0.0f)))
+        if (ImGui::Button("Quit without saving", Ui::Px(ImVec2(150.0f, 0.0f))))
             quit();
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f)))
+        if (ImGui::Button("Cancel", Ui::Px(ImVec2(100.0f, 0.0f)))) {
+            if (m_Ctx.updater)
+                m_Ctx.updater->ClearInstallRequest(); // "Restart and update" asked to quit: they stay
             ImGui::CloseCurrentPopup();
+        }
         ImGui::EndPopup();
     }
 
@@ -767,13 +777,13 @@ void Editor::DrawDialogs()
         ImGui::OpenPopup("Unsaved changes");
     if (ImGui::BeginPopupModal("Unsaved changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("The scene has unsaved changes. Discard them?");
-        if (ImGui::Button("Discard", ImVec2(100.0f, 0.0f))) {
+        if (ImGui::Button("Discard", Ui::Px(ImVec2(100.0f, 0.0f)))) {
             if (auto action = std::exchange(m_PendingSceneChange, nullptr))
                 action();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f))) {
+        if (ImGui::Button("Cancel", Ui::Px(ImVec2(100.0f, 0.0f)))) {
             m_PendingSceneChange = nullptr;
             ImGui::CloseCurrentPopup();
         }

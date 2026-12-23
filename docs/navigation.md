@@ -99,7 +99,7 @@ Raycast, Set Agent Speed, Set Nav Obstacle Enabled. The profile is a text parame
   NavMeshBounds → the old file is deleted); New/Open reset and load the bake file.
 - **Navigation** window (overlay, tiles, auto rebuild, profile, Bake, status, test path via
   *Pick start/end* + click in the viewport, area legend, stats), viewport overlay "Nav", inspectors for
-  all five components, Hierarchy "+ Add", Project Settings "Navigation" (costs/colors apply
+  all five components, Hierarchy "Add", Project Settings "Navigation" (costs/colors apply
   immediately, other changes via "Apply (rebuilds the navmesh)"). `.unav` files are hidden in the
   content browser and move/rename/delete with their scene.
 - The player loads `NavMeshFileFor(scene)` per level, updates after scripts and resets on level

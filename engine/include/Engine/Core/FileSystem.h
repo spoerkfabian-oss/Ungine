@@ -31,6 +31,11 @@ bool WriteFileAtomic(const std::filesystem::path& file, std::string_view text, s
 // exception from it counts as a failed write.
 bool WriteFileAtomic(const std::filesystem::path& file, const std::function<void(std::ostream&)>& write,
                      std::string* error = nullptr);
+// The same for files that several threads or processes may write at once (caches): the temporary
+// is "<file>.<tag>.tmp" with a tag unique to this call (random per process + counter), so writers
+// never share a temporary; the last rename wins. Leftovers of crashed writers are not cleaned up.
+bool WriteFileAtomicShared(const std::filesystem::path& file, std::span<const std::byte> bytes,
+                           std::string* error = nullptr);
 
 // --- Paths stored in asset files -------------------------------------------------------------------
 // Asset files (scenes, prefabs, graphs, effects, ...) store the files they use relative to the folder

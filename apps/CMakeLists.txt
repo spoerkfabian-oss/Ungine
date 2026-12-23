@@ -19,7 +19,13 @@ foreach(app UngineEditor UnginePlayer Sandbox)
     engine_set_warnings(${app})
     set_target_properties(${app} PROPERTIES FOLDER "Apps" VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     if(WIN32)
-        target_sources(${app} PRIVATE "${CMAKE_SOURCE_DIR}/resources/windows/ungine.rc") # exe icon
+        if(app STREQUAL UngineEditor) # icon + name and version (Explorer, Task Manager)
+            math(EXPR version_build "${ENGINE_BUILD_NUMBER} % 65536")
+            configure_file("${CMAKE_SOURCE_DIR}/resources/windows/editor.rc.in" "${CMAKE_CURRENT_BINARY_DIR}/editor.rc" @ONLY)
+            target_sources(${app} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/editor.rc")
+        else() # a packaged game is a renamed player: no name of ours in it
+            target_sources(${app} PRIVATE "${CMAKE_SOURCE_DIR}/resources/windows/ungine.rc")
+        endif()
         if(MSVC) # no console window, still entering through main()
             target_link_options(${app} PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
         endif()
@@ -35,6 +41,27 @@ install(DIRECTORY "${CMAKE_SOURCE_DIR}/templates/" DESTINATION bin/templates)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/models" "${CMAKE_SOURCE_DIR}/assets/scripts" "${CMAKE_SOURCE_DIR}/assets/sounds"
         DESTINATION bin/samples)
 install(FILES "${CMAKE_SOURCE_DIR}/resources/ungine.png" "${CMAKE_SOURCE_DIR}/resources/ungine.ico" DESTINATION bin/resources)
+# Licenses: Ungine's two next to bin/, those of the libraries and fonts in licenses/.
+install(FILES "${CMAKE_SOURCE_DIR}/LICENSE-MIT" "${CMAKE_SOURCE_DIR}/LICENSE-APACHE" DESTINATION .)
+install(FILES "${CMAKE_SOURCE_DIR}/resources/fonts/LICENSE-Roboto.txt" "${CMAKE_SOURCE_DIR}/resources/fonts/LICENSE-MaterialIcons.txt"
+        DESTINATION licenses)
+foreach(library ${ENGINE_THIRD_PARTY})
+    string(TOLOWER "${library}" lower)
+    file(GLOB license_files LIST_DIRECTORIES false "${${lower}_SOURCE_DIR}/[Ll][Ii][Cc][Ee][Nn][CcSs][Ee]*")
+    list(FILTER license_files EXCLUDE REGEX "\\.cfg$")
+    if(NOT license_files)
+        file(GLOB license_files LIST_DIRECTORIES false "${${lower}_SOURCE_DIR}/[Cc][Oo][Pp][Yy][Ii][Nn][Gg]*")
+    endif()
+    if(NOT license_files)
+        message(FATAL_ERROR "No license file found for ${library} in '${${lower}_SOURCE_DIR}'")
+    endif()
+    install(FILES ${license_files} DESTINATION "licenses/${library}")
+endforeach()
+# The Microsoft C++ runtime next to the programs: a fresh Windows does not have it.
+if(MSVC)
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION bin)
+    include(InstallRequiredSystemLibraries)
+endif()
 if(UNIX AND NOT APPLE)
     install(FILES "${CMAKE_SOURCE_DIR}/resources/linux/ungine-editor.desktop.in"
                   "${CMAKE_SOURCE_DIR}/resources/linux/ungine-mime.xml"

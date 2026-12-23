@@ -61,6 +61,15 @@ void BeginOneTimeCommands(VkCommandBuffer cmd)
     VK_CHECK(vkBeginCommandBuffer(cmd, &begin));
 }
 
+// Failure injection (tests): true if a pending injected failure was taken.
+bool TakeInjectedFailure(std::atomic<std::uint32_t>& pending)
+{
+    std::uint32_t n = pending.load(std::memory_order_relaxed);
+    while (n > 0 && !pending.compare_exchange_weak(n, n - 1, std::memory_order_relaxed)) {
+    }
+    return n > 0;
+}
+
 void PipelineBarriers(VkCommandBuffer cmd, const std::vector<VkBufferMemoryBarrier2>& buffers,
                       const std::vector<VkImageMemoryBarrier2>& images)
 {
@@ -223,26 +232,40 @@ UploadTicket UploadQueue::Record(std::span<const std::byte> data, const PendingA
             std::memcpy(static_cast<std::byte*>(m_Ring.Mapped()) + *ringOffset, data.data(), data.size());
             m_Ring.Flush(*ringOffset, data.size());
         } else {
+            if (TakeInjectedFailure(m_InjectStagingFailures))
+                throw std::runtime_error("UploadQueue: injected staging allocation failure");
             staging = Buffer(m_Ctx, {.size = data.size(), .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                                      .memory = MemoryUsage::Upload, .debugName = "staging"});
             staging.Write(data.data(), data.size());
         }
     } catch (...) {
+        // Nothing was recorded for this upload: only it fails, the batch (and the uploads of other
+        // threads in it, whose tickets are already out) is still submitted. Its ring range stays
+        // reserved until the batch completes.
         std::scoped_lock lock{m_Mutex};
-        batch->failed = true;
-        if (--batch->pendingWrites == 0)
-            m_WritesDone.notify_all();
+        ReleaseReservationLocked(*batch, data.size());
         throw;
     }
 
     // 3) Under the lock again: record the copy (the command buffer is shared by the batch).
     std::scoped_lock lock{m_Mutex};
     if (batch->failed) {
-        if (--batch->pendingWrites == 0)
-            m_WritesDone.notify_all();
+        ReleaseReservationLocked(*batch, data.size());
         throw std::runtime_error("UploadQueue batch was poisoned by another failed upload");
     }
     try {
+        // Everything that can throw happens before the commands are recorded: a batch with half an
+        // upload in it (copies into an image its caller then destroys) cannot be submitted.
+        batch->acquires.reserve(batch->acquires.size() + 1);
+        if (!ringOffset)
+            batch->staging.reserve(batch->staging.size() + 1);
+    } catch (...) {
+        ReleaseReservationLocked(*batch, data.size());
+        throw;
+    }
+    try {
+        if (TakeInjectedFailure(m_InjectRecordFailures))
+            throw std::runtime_error("UploadQueue: injected recording failure");
         record(batch->cmd, ringOffset ? m_Ring.Handle() : staging.Handle(), ringOffset.value_or(0));
         if (!ringOffset) {
             batch->staging.push_back(std::move(staging));
@@ -253,12 +276,79 @@ UploadTicket UploadQueue::Record(std::span<const std::byte> data, const PendingA
         if (--batch->pendingWrites == 0)
             m_WritesDone.notify_all();
     } catch (...) {
+        // The command buffer may hold part of this copy: the batch is never submitted, and the
+        // tickets other uploads already got for it must never read as ready.
         batch->failed = true;
+        m_DiscardedValues.push_back(batch->value);
+        m_AnyDiscarded.store(true, std::memory_order_release);
         if (--batch->pendingWrites == 0)
             m_WritesDone.notify_all();
         throw;
     }
     return batch->value;
+}
+
+void UploadQueue::ReleaseReservationLocked(Batch& batch, VkDeviceSize bytes)
+{
+    batch.bytes -= bytes; // a used ring range is freed with the batch
+    if (--batch.pendingWrites == 0)
+        m_WritesDone.notify_all();
+}
+
+UploadTicket UploadQueue::CombineTicket(UploadTicket ticket, std::uint64_t value) noexcept
+{
+    assert(value > 0 && value <= kTicketValueMask);
+    if (ticket == 0)
+        return value;
+    const bool          saturated = (ticket >> kTicketValueBits) == kTicketMaxSpan;
+    const std::uint64_t first     = std::min(FirstValue(ticket), value);
+    const std::uint64_t last      = std::max(LastValue(ticket), value);
+    const std::uint64_t span      = saturated ? kTicketMaxSpan : std::min(last - first, kTicketMaxSpan);
+    return (span << kTicketValueBits) | last;
+}
+
+std::uint64_t UploadQueue::FirstValue(UploadTicket ticket) noexcept
+{
+    const std::uint64_t span = ticket >> kTicketValueBits;
+    const std::uint64_t last = LastValue(ticket);
+    return span == kTicketMaxSpan || span >= last ? std::min<std::uint64_t>(last, 1) : last - span;
+}
+
+bool UploadQueue::IsDiscardedLocked(std::uint64_t value) const
+{
+    return std::ranges::find(m_DiscardedValues, value) != m_DiscardedValues.end();
+}
+
+bool UploadQueue::IsFailed(UploadTicket ticket) const
+{
+    if (ticket == 0 || !m_AnyDiscarded.load(std::memory_order_acquire))
+        return false;
+    const std::uint64_t first = FirstValue(ticket), last = LastValue(ticket);
+    std::scoped_lock    lock{m_Mutex};
+    return std::ranges::any_of(m_DiscardedValues, [&](std::uint64_t v) { return v >= first && v <= last; });
+}
+
+bool UploadQueue::IsSettled(UploadTicket ticket) const
+{
+    const std::uint64_t acquired = m_AcquiredValue.load(std::memory_order_acquire);
+    std::uint64_t       last     = LastValue(ticket);
+    if (last <= acquired)
+        return true;
+    if (!m_AnyDiscarded.load(std::memory_order_acquire))
+        return false;
+    // Batches are acquired in value order: settled when the newest batch of the range that was
+    // not discarded has been acquired (or every batch of it was discarded).
+    const std::uint64_t first = FirstValue(ticket);
+    std::scoped_lock    lock{m_Mutex};
+    while (last >= first && last > acquired && IsDiscardedLocked(last))
+        --last;
+    return last < first || last <= acquired;
+}
+
+void UploadQueue::InjectFailuresForTesting(std::uint32_t stagingAllocations, std::uint32_t recordings)
+{
+    m_InjectStagingFailures.store(stagingAllocations, std::memory_order_relaxed);
+    m_InjectRecordFailures.store(recordings, std::memory_order_relaxed);
 }
 
 Buffer UploadQueue::CreateBuffer(std::span<const std::byte> data, VkBufferUsageFlags usage, UploadTicket& ticket,
@@ -273,7 +363,7 @@ Buffer UploadQueue::CreateBuffer(std::span<const std::byte> data, VkBufferUsageF
         const VkBufferCopy region{offset, 0, size};
         vkCmdCopyBuffer(cmd, src, dst, 1, &region);
     });
-    ticket = std::max(ticket, t);
+    ticket = CombineTicket(ticket, t);
     return buffer;
 }
 
@@ -285,7 +375,7 @@ void UploadQueue::WriteBuffer(VkBuffer dst, VkDeviceSize dstOffset, std::span<co
         const VkBufferCopy region{offset, dstOffset, size};
         vkCmdCopyBuffer(cmd, src, dst, 1, &region);
     });
-    ticket = std::max(ticket, t);
+    ticket = CombineTicket(ticket, t);
 }
 
 Image UploadQueue::CreateTexture2D(const TextureDesc& desc, UploadTicket& ticket)
@@ -330,7 +420,7 @@ Image UploadQueue::CreateTexture2D(const TextureDesc& desc, UploadTicket& ticket
         copy.imageExtent      = {desc.width, desc.height, 1};
         vkCmdCopyBufferToImage(cmd, src, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     });
-    ticket = std::max(ticket, t);
+    ticket = CombineTicket(ticket, t);
     return image;
 }
 
@@ -345,8 +435,13 @@ Image UploadQueue::CreateTexture(VkFormat format, std::uint32_t width, std::uint
                              .usage     = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                              .mipLevels = levels,
                              .debugName = debugName});
-    const VkImage      dst = image.Handle();
-    const UploadTicket t   = Record(data, {.image = dst, .extent = {width, height}, .mipLevels = levels, .uploadedMips = levels},
+    const VkImage                  dst = image.Handle();
+    std::vector<VkBufferImageCopy> regions(levels); // allocated before Record: its callback must not throw
+    for (std::uint32_t i = 0; i < levels; ++i) {
+        regions[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
+        regions[i].imageExtent      = {mips[i].width, mips[i].height, 1};
+    }
+    const UploadTicket t = Record(data, {.image = dst, .extent = {width, height}, .mipLevels = levels, .uploadedMips = levels},
                                     [&](VkCommandBuffer cmd, VkBuffer src, VkDeviceSize offset) {
         CmdImageBarrier(cmd, {.image     = dst,
                               .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -355,15 +450,11 @@ Image UploadQueue::CreateTexture(VkFormat format, std::uint32_t width, std::uint
                               .dstAccess = VK_ACCESS_2_TRANSFER_WRITE_BIT,
                               .baseMip   = 0,
                               .mipCount  = levels});
-        std::vector<VkBufferImageCopy> regions(levels);
-        for (std::uint32_t i = 0; i < levels; ++i) {
-            regions[i].bufferOffset     = offset + mips[i].offset;
-            regions[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
-            regions[i].imageExtent      = {mips[i].width, mips[i].height, 1};
-        }
+        for (std::uint32_t i = 0; i < levels; ++i)
+            regions[i].bufferOffset = offset + mips[i].offset;
         vkCmdCopyBufferToImage(cmd, src, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
     });
-    ticket = std::max(ticket, t);
+    ticket = CombineTicket(ticket, t);
     return image;
 }
 
@@ -384,9 +475,10 @@ void UploadQueue::SubmitBatches(bool all)
                        std::ranges::all_of(m_Closed, [](const auto& b) { return b->pendingWrites == 0; });
             });
         // Oldest first; always at least one batch so large uploads make progress. A batch whose
-        // staging memory is still being written stops the submission (order is kept).
+        // staging memory is still being written stops the submission (order is kept), and so does
+        // a failed batch that cannot be discarded yet (its ring range is older than a batch in flight).
         const auto fits = [&](const Batch& b) {
-            return b.pendingWrites == 0 && (all || sent == 0 || sent + b.bytes <= m_Desc.frameBudget);
+            return !b.failed && b.pendingWrites == 0 && (all || sent == 0 || sent + b.bytes <= m_Desc.frameBudget);
         };
         // Failed batches are never submitted. They are discarded once all workers that
         // reserved staging space in them have finished, which also releases their ring ranges.

@@ -48,7 +48,22 @@ struct SubmeshLod {
     std::uint32_t firstIndex = 0; // like Submesh::firstIndex (relative to the model's indices)
     std::uint32_t indexCount = 0;
     float         error      = 0.0f; // object-space deviation from LOD 0 (0 for LOD 0)
+    std::uint32_t firstCluster = 0;  // ModelData::clusters of this level (clusterCount 0: none)
+    std::uint32_t clusterCount = 0;
 };
+
+// Meshlet: up to 128 neighbouring triangles, consecutive in the index buffer, culled on their own by
+// cluster_cull.comp. Mirrors GpuCluster in scene_common.glsl (uploaded as it is).
+struct MeshCluster {
+    glm::vec3     center{0.0f}; // object-space box
+    std::uint32_t triangles = 0; // first triangle of its LOD << 7 | (count - 1)
+    glm::vec3     extent{0.0f}; // half size
+    std::uint32_t cone = 0;     // normal cone, snorm8: axis xyz, cutoff (127: never back-facing as a whole)
+
+    [[nodiscard]] std::uint32_t FirstTriangle() const { return triangles >> 7; }
+    [[nodiscard]] std::uint32_t TriangleCount() const { return (triangles & 127u) + 1; }
+};
+static_assert(sizeof(MeshCluster) == 32);
 
 struct Submesh {
     std::uint32_t firstIndex   = 0; // LOD 0
@@ -177,6 +192,7 @@ struct ModelData {
     glm::vec3                  boundsMax{0.0f};
     // Files read besides the source itself (external buffers): hot reload watches them too.
     std::vector<std::filesystem::path> dependencies;
+    std::vector<MeshCluster> clusters; // of all large submesh LODs (SubmeshLod::firstCluster)
     bool optimized = false; // OptimizeMeshes ran (cooked models arrive optimized)
 };
 
@@ -218,8 +234,10 @@ struct GpuSubmesh {
     // Morph targets of the mesh: x first delta (geometry pool morphs), y target count (0: none),
     // z first vertex of the mesh (geometry pool vertices), w vertex count.
     glm::uvec4    morph{0};
+    glm::uvec4    lodFirstCluster{0}; // per LOD, absolute (geometry pool clusters)
+    glm::uvec4    lodClusterCount{0}; // 0: the level is drawn as a whole
 };
-static_assert(sizeof(GpuSubmesh) == 112);
+static_assert(sizeof(GpuSubmesh) == 144);
 
 inline constexpr std::uint32_t kMaterialAlphaMask   = 1u << 0;
 inline constexpr std::uint32_t kMaterialDoubleSided = 1u << 1;
@@ -232,6 +250,7 @@ struct Model {
     PoolRange                  indices;   // Submesh::firstIndex is relative to indices.offset
     PoolRange                  materials; // Submesh::material is relative to materials.offset
     PoolRange                  submeshes; // GpuSubmesh records of all meshes (Mesh::firstGpuSubmesh)
+    PoolRange                  clusters;  // SubmeshLod::firstCluster is relative to clusters.offset
     PoolRange                  morphs;    // morph deltas of all meshes (Mesh::morphOffset); the CPU copies are dropped
     // Animation poses carry morph weights after the nodes, three per entry (Transform::position):
     // morphPoseFirst[node] is the node's first weight (~0u: its mesh has no targets). Empty: none.
@@ -289,5 +308,10 @@ std::size_t RefreshModelInstances(Scene& scene, ModelHandle handle, const Model&
 // if there is none). ModelNodeRef::instanceRoot is only a hint - entities rebuilt from JSON (prefab
 // instances, undo, duplicates) or re-parented carry a null or stale handle there.
 [[nodiscard]] Entity FindModelInstanceRoot(const Registry& registry, Entity node);
+
+// Records `entity` as node `node` of a model instance in `nodes` (grown on demand). References at or
+// past `nodeCount` (the model's node count; 0 while it is not loaded) come from damaged or edited
+// scene files and are ignored, so a stray index cannot grow the table to gigabytes.
+bool RecordModelNode(std::vector<Entity>& nodes, std::size_t nodeCount, std::uint32_t node, Entity entity);
 
 } // namespace Engine

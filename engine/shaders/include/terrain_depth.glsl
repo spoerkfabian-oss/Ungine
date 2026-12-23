@@ -3,6 +3,10 @@
 // Body of terrain_depth.frag / terrain_depth_id.frag (the latter defines TERRAIN_ENTITY_ID):
 // depth + normal prepass of the terrain.
 #include "terrain.glsl"
+#include "terrain_layers.glsl"
+#ifdef CUSTOM_MATERIAL
+#include "terrain_material.glsl"
+#endif
 
 layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec2 inLocal;
@@ -21,17 +25,17 @@ void main()
     if (TerrainHole(t, inLocal))
         discard;
     const vec3 N = TerrainNormal(t, inLocal);
+#ifdef CUSTOM_MATERIAL
+    const MaterialResult r = EvaluateTerrainMaterial(t, inWorldPos, inLocal, TerrainFrame(N), false);
+    if (MaterialMaskDiscard(r, 0u))
+        discard;
+    const float roughness = r.roughness;
+#else
     // Roughness of the splat mix (layer constants; textures only in the lighting pass).
-    const vec2 splatUv = inLocal / t.origin.w;
-    const vec4 s0 = textureLod(sampler2D(uTextures[nonuniformEXT(t.textures.y)], uSamplers[SAMPLER_LINEAR_CLAMP]), splatUv, 0.0);
-    const vec4 s1 = textureLod(sampler2D(uTextures[nonuniformEXT(t.textures.z)], uSamplers[SAMPLER_LINEAR_CLAMP]), splatUv, 0.0);
-    const float w[8] = float[](s0.x, s0.y, s0.z, s0.w, s1.x, s1.y, s1.z, s1.w);
-    float roughness = 0.0, total = 0.0;
-    for (uint i = 0u; i < t.info.x; ++i) {
-        roughness += w[i] * t.layers[i].material.x;
-        total += w[i];
-    }
-    roughness  = total > 1e-4 ? roughness / total : t.layers[0].material.x;
+    float w[8];
+    TerrainWeights(t, inLocal, w);
+    const float roughness = TerrainMixConstants(t, N, w).roughness;
+#endif
     outNormal   = vec4(normalize(mat3(pc.frame.view) * N), clamp(roughness, 0.045, 1.0));
     outVelocity = TerrainMotionVector(inCurrentClip, inPreviousClip);
 #ifdef TERRAIN_ENTITY_ID

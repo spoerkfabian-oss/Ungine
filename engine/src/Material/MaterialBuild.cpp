@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <system_error>
 
@@ -14,8 +15,9 @@ namespace fs = std::filesystem;
 namespace Engine {
 
 namespace {
-constexpr std::string_view kShaderCacheVersion = "umat-shaders-2";
+constexpr std::string_view kShaderCacheVersion = "umat-shaders-4"; // 4: files keyed without the variant set
 constexpr int              kMaxChainDepth      = 16;
+constexpr std::uint32_t    kCacheMagic         = 0x56505355u; // "USPV"
 
 std::uint64_t Hash(std::string_view text, std::uint64_t hash)
 {
@@ -29,27 +31,52 @@ fs::path CacheFile(const fs::path& directory, std::uint64_t key, MaterialShader 
     return directory / name;
 }
 
-bool ReadSpirv(const fs::path& file, std::vector<std::uint32_t>& out)
+// Cache file: magic, word count, FNV-1a 64 of the words (16 bytes), then the SPIR-V words. A file
+// cut short or overwritten halfway (crash, full disk, another writer) fails the checks.
+struct CacheHeader {
+    std::uint32_t magic = kCacheMagic;
+    std::uint32_t words = 0;
+    std::uint64_t hash  = 0;
+};
+static_assert(sizeof(CacheHeader) == 16);
+} // namespace
+
+bool ReadSpirvCacheFile(const fs::path& file, std::vector<std::uint32_t>& out)
 {
+    out.clear();
     std::ifstream in(file, std::ios::binary | std::ios::ate);
     if (!in)
         return false;
     const std::streamsize size = in.tellg();
-    if (size <= 0 || size % 4 != 0)
+    CacheHeader           header;
+    if (size < static_cast<std::streamsize>(sizeof(header) + 4))
         return false;
-    out.resize(static_cast<std::size_t>(size) / 4);
     in.seekg(0);
-    in.read(reinterpret_cast<char*>(out.data()), size);
-    return static_cast<bool>(in) && out.front() == 0x07230203u; // SPIR-V magic
+    in.read(reinterpret_cast<char*>(&header), sizeof(header));
+    if (!in || header.magic != kCacheMagic || header.words == 0 ||
+        static_cast<std::uint64_t>(size) != sizeof(header) + std::uint64_t{header.words} * 4)
+        return false;
+    out.resize(header.words);
+    in.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(out.size() * 4));
+    if (!in || out.front() != 0x07230203u /* SPIR-V magic */ || Fnv1a64(std::as_bytes(std::span(out))) != header.hash) {
+        out.clear();
+        return false;
+    }
+    return true;
 }
 
-void WriteSpirv(const fs::path& file, const std::vector<std::uint32_t>& spirv)
+bool WriteSpirvCacheFile(const fs::path& file, const std::vector<std::uint32_t>& spirv)
 {
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
-    (void)WriteFileAtomic(file, std::as_bytes(std::span(spirv))); // a cache: a failed write recompiles later
+    const CacheHeader      header{.magic = kCacheMagic, .words = static_cast<std::uint32_t>(spirv.size()),
+                                  .hash  = Fnv1a64(std::as_bytes(std::span(spirv)))};
+    std::vector<std::byte> bytes(sizeof(header) + spirv.size() * 4);
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    std::memcpy(bytes.data() + sizeof(header), spirv.data(), spirv.size() * 4);
+    // Workers (and other processes) may write the same key at once: unique temporaries.
+    return WriteFileAtomicShared(file, bytes); // a cache: a failed write recompiles later
 }
-} // namespace
 
 std::uint32_t MaterialAsset::ParameterSlot(std::string_view name) const
 {
@@ -145,7 +172,23 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
         break;
     }
 
-    const MaterialCode code = GenerateMaterialCode(*graph);
+    // The code depends on the static switches: resolve the parameters first.
+    std::vector<MaterialParameterValue> combined;
+    for (auto it = overrides.rbegin(); it != overrides.rend(); ++it)
+        combined.insert(combined.end(), it->begin(), it->end());
+    graph->parameters = ResolveMaterialParameters(*graph, combined);
+
+    // Material functions: unsaved versions first; an edit of one rebuilds the materials using it.
+    const MaterialFunctionLoader functions = [&](const std::string& path, std::string* error) -> std::shared_ptr<const MaterialGraph> {
+        const fs::path function = NormalizeMaterialPath(PathFromUtf8(path));
+        if (std::ranges::find(out.dependencies, function) == out.dependencies.end())
+            out.dependencies.push_back(function);
+        if (const auto it = input.providedGraphs.find(MaterialPathKey(function)); it != input.providedGraphs.end())
+            return std::make_shared<const MaterialGraph>(it->second);
+        auto loaded = LoadMaterialGraph(function, error);
+        return loaded ? std::make_shared<const MaterialGraph>(std::move(*loaded)) : nullptr;
+    };
+    const MaterialCode code = GenerateMaterialCode(*graph, functions);
     if (!code.Ok()) {
         out.error = "'" + PathToUtf8(file) + "':";
         for (const MaterialProblem& p : code.problems)
@@ -158,10 +201,7 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
     material->graphFile = PathToUtf8(file);
     material->settings  = graph->settings;
     material->slots     = code.slots;
-    std::vector<MaterialParameterValue> combined;
-    for (auto it = overrides.rbegin(); it != overrides.rend(); ++it)
-        combined.insert(combined.end(), it->begin(), it->end());
-    material->parameters = ResolveMaterialParameters(*graph, combined);
+    material->parameters = graph->parameters;
     for (const MaterialProblem& p : code.problems)
         if (!p.error)
             material->warnings.push_back(p);
@@ -186,16 +226,18 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
     }
 
     // Shaders: memory cache, disk cache, compile.
-    const std::vector<MaterialShader> variants = MaterialShaderVariants(graph->settings);
+    const std::vector<MaterialShader> variants = MaterialShaderVariants(graph->settings, input.uses);
     const auto                        defines  = MaterialShaderDefines(graph->settings, code);
     std::uint64_t key = Hash(kShaderCacheVersion, 0xcbf29ce484222325ull);
     key               = Hash(code.glsl, key);
     for (const auto& [name, value] : defines)
         key = Hash(name + "=" + value + ";", key);
-    for (const MaterialShader v : variants)
-        key = Hash(ToString(v), key);
     const std::uint64_t sources = ShaderSourceHash();
     key = Fnv1a64(std::as_bytes(std::span(&sources, 1)), key);
+    // Files: one per variant, shared by every set of uses. In memory: the set.
+    const std::uint64_t fileKey = key;
+    for (const MaterialShader v : variants)
+        key = Hash(ToString(v), key);
 
     if (std::shared_ptr<const MaterialShaders> shared = cache.Find(key)) {
         material->shaders        = std::move(shared);
@@ -205,10 +247,11 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
     }
     auto shaders = std::make_shared<MaterialShaders>();
     shaders->key = key;
-    bool fromDisk = !input.shaderCacheDirectory.empty();
+    const bool onDisk   = !input.shaderCacheDirectory.empty();
+    bool       fromDisk = onDisk;
     for (const MaterialShader v : variants) {
         std::vector<std::uint32_t>& spirv = shaders->spirv[static_cast<std::size_t>(v)];
-        if (fromDisk && ReadSpirv(CacheFile(input.shaderCacheDirectory, key, v), spirv))
+        if (onDisk && ReadSpirvCacheFile(CacheFile(input.shaderCacheDirectory, fileKey, v), spirv))
             continue;
         fromDisk = false;
         ShaderCompileOptions options;
@@ -221,8 +264,8 @@ MaterialBuildOutput BuildMaterial(const MaterialBuildInput& input, MaterialShade
             return out;
         }
         spirv = std::move(result.spirv);
-        if (!input.shaderCacheDirectory.empty())
-            WriteSpirv(CacheFile(input.shaderCacheDirectory, key, v), spirv);
+        if (onDisk)
+            (void)WriteSpirvCacheFile(CacheFile(input.shaderCacheDirectory, fileKey, v), spirv);
     }
     material->shaderCacheHit = fromDisk;
     cache.Store(shaders);

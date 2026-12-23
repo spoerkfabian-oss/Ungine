@@ -1,4 +1,5 @@
 #include "Editor/ImGuiLayer.h"
+#include "Editor/UiTheme.h"
 #include "Engine/Core/Window.h"
 
 #include <ImGuizmo.h>
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace Engine {
@@ -19,25 +21,20 @@ void CheckVk(VkResult result)
         ENGINE_ERROR("ImGui Vulkan backend: VkResult {}", static_cast<int>(result));
 }
 
-float SrgbToLinear(float c)
+// Display scaling of the monitor the window is on. UNGINE_UI_SCALE (e.g. 1.5) overrides it.
+float UiScale(GLFWwindow* window)
 {
-    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-}
-
-// ImGui's colors are authored for a UNORM target; ours is sRGB (the hardware encodes on
-// write). Linearize the style once so the UI looks as designed.
-void LinearizeStyle(ImGuiStyle& style)
-{
-    for (ImVec4& c : style.Colors) {
-        c.x = SrgbToLinear(c.x);
-        c.y = SrgbToLinear(c.y);
-        c.z = SrgbToLinear(c.z);
-    }
+    static const float forced = [] {
+        const char* value = std::getenv("UNGINE_UI_SCALE");
+        return value ? std::strtof(value, nullptr) : 0.0f;
+    }();
+    const float scale = forced > 0.0f ? forced : ImGui_ImplGlfw_GetContentScaleForWindow(window);
+    return std::isfinite(scale) ? std::clamp(scale, 1.0f, 4.0f) : 1.0f;
 }
 } // namespace
 
 ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, std::string iniFile)
-    : m_Renderer(renderer), m_IniFile(std::move(iniFile))
+    : m_Window(window), m_Renderer(renderer), m_IniFile(std::move(iniFile))
 {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -46,12 +43,7 @@ ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, std::string iniFile)
     io.IniFilename = m_IniFile.empty() ? nullptr : m_IniFile.c_str(); // layout
     io.ConfigWindowsMoveFromTitleBarOnly = true; // dragging in the viewport must not move the window
 
-    ImGui::StyleColorsDark();
-    ImGuiStyle& style      = ImGui::GetStyle();
-    style.WindowRounding   = 3.0f;
-    style.FrameRounding    = 2.0f;
-    style.WindowBorderSize = 1.0f;
-    LinearizeStyle(style);
+    Ui::ApplyTheme();
 
     // Chains the Window's own GLFW callbacks (engine input keeps working).
     if (!ImGui_ImplGlfw_InitForVulkan(window.Native(), true))
@@ -83,6 +75,7 @@ ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, std::string iniFile)
         ImGui_ImplGlfw_Shutdown();
         throw std::runtime_error("ImGui Vulkan backend init failed");
     }
+    Ui::SetScale(UiScale(window.Native()));
 }
 
 ImGuiLayer::~ImGuiLayer()
@@ -100,6 +93,7 @@ void ImGuiLayer::NewFrame()
     if (m_FrameOpen)
         ImGui::EndFrame(); // the previous frame was never rendered (e.g. swapchain out of date)
 
+    Ui::SetScale(UiScale(m_Window.Native())); // the window may have moved to another monitor
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();
@@ -127,7 +121,7 @@ void ImGuiLayer::Render(VkCommandBuffer cmd, VkImageView target, VkExtent2D exte
     color.imageLayout      = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     color.loadOp           = VK_ATTACHMENT_LOAD_OP_CLEAR;
     color.storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
-    color.clearValue.color = {{0.01f, 0.01f, 0.012f, 1.0f}};
+    color.clearValue.color = {{0.008f, 0.008f, 0.008f, 1.0f}};
 
     VkRenderingInfo info{};
     info.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;

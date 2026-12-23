@@ -1,4 +1,5 @@
 #include "Editor/Editor.h"
+#include "Editor/UiTheme.h"
 #include "Engine/Terrain/TerrainData.h"
 #include "Editor/AnimGraphEditor.h"
 #include "Engine/Animation/AnimationSystem.h"
@@ -12,9 +13,11 @@
 #include "Editor/ImGuiLayer.h"
 
 #include "Engine/Assets/AssetManager.h"
+#include "Engine/Assets/AssetPaths.h"
 #include "Engine/Assets/ContentCooker.h"
 #include "Engine/Assets/Texture.h"
 #include "Engine/Audio/AudioSystem.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Assets/Packaging.h"
@@ -38,9 +41,11 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <format>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <unordered_map>
 #include <variant>
@@ -75,27 +80,77 @@ fs::path UniquePath(const fs::path& dir, const std::string& stem, const std::str
     return path;
 }
 
-ImVec4 KindColor(int kind)
+ImU32 KindColor(int kind)
 {
     switch (kind) {
-    case 0: return {0.95f, 0.80f, 0.35f, 1.0f}; // folder
-    case 1: return {0.45f, 0.85f, 0.45f, 1.0f}; // scene
-    case 2: return {0.40f, 0.65f, 1.00f, 1.0f}; // blueprint
-    case 3: return {0.35f, 0.75f, 1.00f, 1.0f}; // prefab
-    case 4: return {0.95f, 0.55f, 0.30f, 1.0f}; // model
-    case 5: return {0.85f, 0.45f, 0.85f, 1.0f}; // texture
-    case 6: return {0.35f, 0.85f, 0.85f, 1.0f}; // sound
-    case 7: return {0.55f, 0.85f, 0.55f, 1.0f}; // enum / struct / interface
-    case 8: return {0.80f, 0.70f, 0.50f, 1.0f}; // physics material
-    case 9: return {0.30f, 0.95f, 0.70f, 1.0f}; // sound cue
-    case 10: return {1.00f, 0.55f, 0.25f, 1.0f}; // particle effect
-    case 11: return {0.95f, 0.45f, 0.60f, 1.0f}; // animation graph
-    case 12: return {0.55f, 0.75f, 0.35f, 1.0f}; // terrain
-    default: return {0.65f, 0.65f, 0.65f, 1.0f};
+    case 0: return Ui::Rgb(214, 168, 86); // folder
+    case 1: return Ui::Rgb(115, 217, 115); // scene
+    case 2: return Ui::Rgb(102, 166, 255); // blueprint
+    case 3: return Ui::Rgb(89, 191, 255); // prefab
+    case 4: return Ui::Rgb(242, 140, 76); // model
+    case 5: return Ui::Rgb(217, 115, 217); // texture
+    case 6: return Ui::Rgb(89, 217, 217); // sound
+    case 7: return Ui::Rgb(140, 217, 140); // enum / struct / interface
+    case 8: return Ui::Rgb(204, 178, 128); // physics material
+    case 9: return Ui::Rgb(76, 242, 178); // sound cue
+    case 10: return Ui::Rgb(255, 140, 64); // particle effect
+    case 11: return Ui::Rgb(242, 115, 153); // animation graph
+    case 12: return Ui::Rgb(140, 191, 89); // terrain
+    case 13: return Ui::Rgb(102, 217, 102); // material
+    case 14: return Ui::Rgb(64, 166, 89); // material instance
+    case 15: return Ui::Rgb(153, 153, 242); // material function
+    default: return Ui::Rgb(166, 166, 166);
     }
 }
 
-constexpr const char* kKindTags[] = {"DIR", "SCENE", "BP", "PFB", "MODEL", "TEX", "SND", "TYPE", "PHYS", "CUE", "PFX", "ANIM", "TER", "MAT", "MINST", "FILE"};
+// By ContentItem::Kind.
+constexpr const char* kKindIcons[] = {Ui::Icon::Folder, Ui::Icon::Scene, Ui::Icon::Blueprint, Ui::Icon::Prefab, Ui::Icon::Model, Ui::Icon::Texture,
+                                      Ui::Icon::Sound, Ui::Icon::Type, Ui::Icon::Physics, Ui::Icon::SoundCue, Ui::Icon::Particles,
+                                      Ui::Icon::AnimGraph, Ui::Icon::Terrain, Ui::Icon::Material, Ui::Icon::MaterialInstance,
+                                      Ui::Icon::MaterialFunction, Ui::Icon::File};
+constexpr const char* kKindNames[] = {"Folder", "Scene", "Blueprint", "Prefab", "Model", "Texture", "Sound", "Blueprint type", "Physics material",
+                                      "Sound cue", "Particle effect", "Animation graph", "Terrain", "Material", "Material instance",
+                                      "Material function", "File"};
+static_assert(std::size(kKindIcons) == std::size(kKindNames));
+
+
+// The label in at most two centered lines, cut with an ellipsis.
+void DrawTileLabel(ImDrawList* draw, ImVec2 min, float width, const std::string& label, ImU32 color)
+{
+    const float line = ImGui::GetTextLineHeight();
+    const auto  fits = [&](std::size_t first, std::size_t last) { return ImGui::CalcTextSize(label.data() + first, label.data() + last).x <= width; };
+    // Whole UTF-8 characters only.
+    const auto longest = [&](std::size_t first) {
+        std::size_t end = first;
+        for (std::size_t i = first; i < label.size();) {
+            do
+                ++i;
+            while (i < label.size() && (static_cast<unsigned char>(label[i]) & 0xC0u) == 0x80u);
+            if (!fits(first, i))
+                break;
+            end = i;
+        }
+        return std::max(end, std::min(first + 1, label.size()));
+    };
+    const auto text = [&](float y, const std::string& s) {
+        draw->AddText(ImVec2(min.x + std::max((width - ImGui::CalcTextSize(s.c_str()).x) * 0.5f, 0.0f), y), color, s.c_str());
+    };
+    const std::size_t first = longest(0);
+    text(min.y, label.substr(0, first));
+    if (first == label.size())
+        return;
+    const std::size_t second = longest(first);
+    std::string       rest   = label.substr(first, second - first);
+    if (second < label.size()) {
+        std::size_t cut = rest.size();
+        while (cut > 0 && ImGui::CalcTextSize((rest.substr(0, cut) + "...").c_str()).x > width)
+            do
+                --cut;
+            while (cut > 0 && (static_cast<unsigned char>(rest[cut]) & 0xC0u) == 0x80u);
+        rest = rest.substr(0, cut) + "...";
+    }
+    text(min.y + line, rest);
+}
 
 bool IsTypeFile(const std::string& lowerName)
 {
@@ -160,115 +215,92 @@ struct StoredReferenceFile {
     bool installed = false;
 };
 
-// The collider with its physics material paths moved (nullopt: none of them pointed there).
-std::optional<Collider> RelocatedCollider(const Collider* collider, const fs::path& from, const fs::path& to, bool directory)
+std::string GenericUtf8(const fs::path& path)
 {
-    if (!collider)
-        return std::nullopt;
-    Collider moved = *collider;
-    bool     any   = false;
-    if (const auto path = RelocateReference(moved.material, from, to, directory)) {
-        moved.material = PathToUtf8(*path);
-        any            = true;
-    }
-    for (auto& [name, file] : moved.meshMaterials)
-        if (const auto path = RelocateReference(file, from, to, directory)) {
-            file = PathToUtf8(*path);
-            any  = true;
-        }
-    return any ? std::optional<Collider>(std::move(moved)) : std::nullopt;
+    const std::u8string generic = path.generic_u8string();
+    return {generic.begin(), generic.end()};
 }
 
-// Material overrides with their material paths moved (nullopt: none pointed there).
-std::optional<MaterialOverrides> RelocatedMaterials(const MaterialOverrides* overrides, const fs::path& from, const fs::path& to,
-                                                    bool directory)
+// `path` relative to `folder` when it is `folder` (".") or lies below it, compared lexically
+// (both normalized); nullopt otherwise. The one containment check of content moves.
+std::optional<fs::path> RelativeBelow(const fs::path& path, const fs::path& folder)
 {
-    if (!overrides)
+    fs::path relative = path.lexically_normal().lexically_relative(folder.lexically_normal());
+    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
         return std::nullopt;
-    MaterialOverrides moved = *overrides;
-    bool              any   = false;
-    for (std::string& file : moved.materials)
-        if (const auto path = RelocateReference(file, from, to, directory)) {
-            file = PathToUtf8(*path);
-            any  = true;
-        }
-    return any ? std::optional<MaterialOverrides>(std::move(moved)) : std::nullopt;
+    return relative;
 }
 
-void RewriteStoredPaths(nlohmann::json& value, const fs::path& ownerDirectory,
-                        const fs::path& from, const fs::path& to, bool directory, std::size_t& count,
-                        const fs::path& oldOwnerDirectory = {}, bool pathValues = false, const fs::path& projectRoot = {})
+// `file` is `folder` or lies below it (lexically).
+bool InsideOrSame(const fs::path& file, const fs::path& folder)
 {
-    if (value.is_object()) {
-        for (auto it = value.begin(); it != value.end(); ++it) {
-            // pathValues: every string of the object is a path (a collider's meshMaterials, a decal).
-            // Material graphs: a texture node's param is its file; instances: the parent.
-            const bool textureNode = it.key() == "param" && value.value("type", std::string{}) == "Texture.Sample";
-            // Blueprint class nodes (Is A / Cast To): the class graph, relative to the project root.
-            const bool classNode = it.key() == "param" && it.value().is_string() &&
-                                   (value.value("type", std::string{}) == "Class.IsA" ||
-                                    value.value("type", std::string{}) == "Class.CastTo");
-            if (classNode) {
-                std::error_code ec;
-                const fs::path  root      = projectRoot.empty() ? fs::current_path(ec) : projectRoot;
-                fs::path        reference = PathFromUtf8(it.value().get<std::string>());
-                if (reference.is_relative())
-                    reference = root / reference;
-                if (const auto relocated = RelocateReference(PathToUtf8(reference), from, to, directory)) {
-                    const fs::path rel = fs::path(*relocated).lexically_relative(root);
-                    it.value()         = PathToUtf8(rel.empty() ? fs::path(*relocated) : rel);
-                    ++count;
-                }
-                continue;
-            }
-            if (it.value().is_string() && (pathValues || it.key() == "graph" || it.key() == "sound" || it.key() == "image" ||
-                                          it.key() == "file" || it.key() == "uri" || it.key() == "level" ||
-                                          it.key() == "material" || it.key() == "effect" || it.key() == "texture" ||
-                                          it.key() == "mesh" || it.key() == "previewModel" || it.key() == "data" ||
-                                          it.key() == "parent" || textureNode)) {
-                const std::string source = it.value().get<std::string>();
-                if (it.key() == "uri" && source.find(':') != std::string::npos)
-                    continue;
-                std::string decodedSource = source;
-                if (it.key() == "uri") {
-                    const auto decoded = DecodeUriPath(source);
-                    if (!decoded)
-                        continue;
-                    decodedSource = *decoded;
-                }
-                fs::path reference = PathFromUtf8(decodedSource);
-                const bool wasRelative = reference.is_relative();
-                if (wasRelative)
-                    reference = (oldOwnerDirectory.empty() ? ownerDirectory : oldOwnerDirectory) / reference;
-                const auto relocated = RelocateReference(PathToUtf8(reference), from, to, directory);
-                if (relocated || !oldOwnerDirectory.empty()) {
-                    std::error_code ec;
-                    const fs::path finalTarget = relocated ? *relocated : reference;
-                    const fs::path replacement = wasRelative ?
-                        finalTarget.lexically_relative(ownerDirectory) : finalTarget;
-                    if (!replacement.empty() && !replacement.is_absolute())
-                        it.value() = it.key() == "uri" ? EncodeUriPath(replacement) : PathToUtf8(replacement);
-                    else
-                        it.value() = PathToUtf8(fs::absolute(finalTarget, ec).lexically_normal());
-                    ++count;
-                }
-            } else {
-                RewriteStoredPaths(it.value(), ownerDirectory, from, to, directory, count, oldOwnerDirectory,
-                                   it.key() == "meshMaterials" || it.key() == "decal" || it.key() == "materials", // their strings are all paths
-                                   projectRoot);
-            }
+    return RelativeBelow(file, folder).has_value();
+}
+
+// Where `file` (a path after the move from -> to) was before it.
+fs::path LocationBeforeMove(const fs::path& file, const fs::path& from, const fs::path& to, bool directory)
+{
+    const fs::path normal = file.lexically_normal();
+    if (!directory)
+        return normal == to.lexically_normal() ? from.lexically_normal() : normal;
+    const auto relative = RelativeBelow(normal, to);
+    return relative ? (from / *relative).lexically_normal() : normal;
+}
+
+// The stored paths of one document (AssetPaths.h) after a move from -> to. ownerDirectory: the
+// folder the document is in now; oldOwnerDirectory: the one it was in before (the same unless it
+// moved along): its relative paths are rebased then, also those to files that stayed (D3).
+// Project-relative paths (blueprint classes, asset pins) are resolved against projectRoot.
+// Returns how many values changed.
+std::size_t RewriteDocumentPaths(StoredPathDocument type, nlohmann::json& document, const fs::path& ownerDirectory,
+                                 const fs::path& oldOwnerDirectory, const fs::path& from, const fs::path& to, bool directory,
+                                 const fs::path& projectRoot)
+{
+    std::error_code ec;
+    const fs::path  owner      = fs::absolute(ownerDirectory, ec).lexically_normal();
+    const fs::path  oldOwner   = fs::absolute(oldOwnerDirectory, ec).lexically_normal();
+    const fs::path  project    = fs::absolute(projectRoot, ec).lexically_normal();
+    const bool      ownerMoved = owner != oldOwner;
+    std::size_t     count      = 0;
+    VisitDocumentPaths(type, document, [&](nlohmann::json& value, const StoredPathInfo& info) {
+        nlohmann::json* stored = &value;
+        if (info.kind == StoredPathKind::Model) { // a model reference: its "file"
+            const auto file = value.find("file");
+            if (file == value.end() || !file->is_string() || file->get_ref<const std::string&>().empty())
+                return;
+            stored = &*file;
         }
-    } else if (value.is_array()) {
-        for (nlohmann::json& child : value) {
-            if (pathValues && child.is_string()) { // a list of paths (material overrides)
-                nlohmann::json wrapper = {{"file", child}};
-                RewriteStoredPaths(wrapper, ownerDirectory, from, to, directory, count, oldOwnerDirectory, false, projectRoot);
-                child = wrapper["file"];
-                continue;
-            }
-            RewriteStoredPaths(child, ownerDirectory, from, to, directory, count, oldOwnerDirectory, false, projectRoot);
+        const std::string source  = stored->get<std::string>();
+        std::string       decoded = source;
+        if (info.kind == StoredPathKind::Uri) {
+            const auto uri = DecodeUriPath(source);
+            if (!uri)
+                return;
+            decoded = *uri;
         }
-    }
+        const bool     projectBased = info.base == StoredPathBase::Project;
+        const bool     wasRelative  = PathFromUtf8(decoded).is_relative();
+        const fs::path reference    = PathFromUtf8(ResolveStoredPath(decoded, projectBased ? project : oldOwner));
+        const auto     relocated    = RelocateReference(PathToUtf8(reference), from, to, directory);
+        if (!relocated && !(wasRelative && ownerMoved && !projectBased))
+            return;
+        const fs::path target = relocated ? *relocated : reference;
+        std::string    replacement;
+        if (wasRelative) {
+            const fs::path relative = PathFromUtf8(StoreRelativePath(GenericUtf8(target), projectBased ? project : owner));
+            if (relative.is_relative())
+                replacement = info.kind == StoredPathKind::Uri ? EncodeUriPath(relative) : GenericUtf8(relative);
+            else
+                replacement = PathToUtf8(target); // another drive
+        } else {
+            replacement = PathToUtf8(target);
+        }
+        if (replacement == source)
+            return;
+        *stored = replacement;
+        ++count;
+    });
+    return count;
 }
 
 bool RepairStoredReferences(const fs::path& contentRoot, const fs::path& from, const fs::path& to,
@@ -287,12 +319,8 @@ bool RepairStoredReferences(const fs::path& contentRoot, const fs::path& from, c
          !ec && it != end; it.increment(ec)) {
         if (!it->is_regular_file(ec))
             continue;
-        const std::string name = Lower(PathToUtf8(it->path().filename()));
-        const bool legacyScene = EndsWith(name, ".json") && Lower(PathToUtf8(it->path().parent_path().filename())) == "scenes";
-        if (!(EndsWith(name, ".scene.json") || EndsWith(name, ".uprefab") || EndsWith(name, ".ugraph") ||
-              EndsWith(name, ".gltf") || EndsWith(name, std::string(kSoundCueExtension)) ||
-              EndsWith(name, std::string(kParticleEffectExtension)) || EndsWith(name, ".uanim") || EndsWith(name, ".umat") ||
-              EndsWith(name, ".uminst") || legacyScene))
+        const StoredPathDocument type = StoredPathDocumentOf(it->path());
+        if (type == StoredPathDocument::None)
             continue;
 
         std::ifstream input(it->path(), std::ios::binary);
@@ -300,17 +328,33 @@ bool RepairStoredReferences(const fs::path& contentRoot, const fs::path& from, c
             error = "Cannot inspect references in " + PathToUtf8(it->path());
             continue;
         }
-        nlohmann::json document;
-        try {
-            input >> document;
-        } catch (const std::exception&) {
-            error = "Skipped invalid JSON file while repairing references: " + PathToUtf8(it->path());
-            continue;
+        nlohmann::json         document;
+        std::vector<std::byte> terrainFile; // terrains: the whole binary file; only its JSON settings change
+        if (type == StoredPathDocument::Terrain) {
+            const std::string bytes(std::istreambuf_iterator<char>(input), {});
+            terrainFile.resize(bytes.size());
+            if (!bytes.empty())
+                std::memcpy(terrainFile.data(), bytes.data(), bytes.size());
+            const auto settings = TerrainFileSettings(terrainFile);
+            if (settings)
+                document = nlohmann::json::parse(*settings, nullptr, false);
+            if (!settings || document.is_discarded()) {
+                error = "Skipped invalid terrain file while repairing references: " + PathToUtf8(it->path());
+                continue;
+            }
+        } else {
+            try {
+                input >> document;
+            } catch (const std::exception&) {
+                error = "Skipped invalid JSON file while repairing references: " + PathToUtf8(it->path());
+                continue;
+            }
         }
-        std::size_t fileChanges = 0;
-        const fs::path oldOwner = !directory && it->path() == to ? from.parent_path() : fs::path{};
-        RewriteStoredPaths(document, it->path().parent_path(), from, to, directory, fileChanges, oldOwner, false,
-                           contentRoot.parent_path()); // class paths in blueprints are relative to the project
+        // Files that moved along (the file itself, or one below a moved folder) rebase their own
+        // relative paths from where they were.
+        const fs::path    oldOwner    = LocationBeforeMove(it->path(), from, to, directory).parent_path();
+        const std::size_t fileChanges = RewriteDocumentPaths(type, document, it->path().parent_path(), oldOwner, from, to, directory,
+                                                             contentRoot.parent_path()); // class paths in blueprints are relative to the project
         if (fileChanges == 0)
             continue;
 
@@ -332,7 +376,15 @@ bool RepairStoredReferences(const fs::path& contentRoot, const fs::path& from, c
             removePreparedFiles();
             return false;
         }
-        output << document.dump(2) << '\n';
+        if (type == StoredPathDocument::Terrain) {
+            const auto bytes = ReplaceTerrainFileSettings(terrainFile, document.dump()); // compact, like SaveTerrain
+            if (bytes)
+                output.write(reinterpret_cast<const char*>(bytes->data()), static_cast<std::streamsize>(bytes->size()));
+            else
+                output.setstate(std::ios::failbit);
+        } else {
+            output << document.dump(2) << '\n';
+        }
         output.close();
         if (!output) {
             error = "Cannot write reference update for " + PathToUtf8(plan.path);
@@ -392,16 +444,21 @@ std::optional<fs::path> RelocateReference(const std::string& reference, const fs
     if (reference.empty())
         return std::nullopt;
     std::error_code ec;
-    fs::path path = PathFromUtf8(reference);
-    if (path.is_relative()) {
-        path = fs::absolute(path, ec);
+    // Compared like the AssetManager stores paths (weakly_canonical): a project opened through a
+    // short 8.3 name (Windows temp folders) or a symlink still matches the loaded models' files.
+    const auto canonical = [&ec](const fs::path& p) {
+        const fs::path absolutePath = fs::absolute(p, ec);
         if (ec)
-            return std::nullopt;
-    }
-    const fs::path absolute = fs::absolute(from, ec).lexically_normal();
-    if (ec)
+            return fs::path{};
+        const fs::path resolved = fs::weakly_canonical(absolutePath, ec);
+        return (ec ? absolutePath : resolved).lexically_normal();
+    };
+    fs::path path = canonical(PathFromUtf8(reference));
+    if (path.empty())
         return std::nullopt;
-    path = path.lexically_normal();
+    const fs::path absolute = canonical(from);
+    if (absolute.empty())
+        return std::nullopt;
 #ifdef _WIN32
     const bool samePath = Lower(PathToUtf8(path)) == Lower(PathToUtf8(absolute));
 #else
@@ -413,32 +470,38 @@ std::optional<fs::path> RelocateReference(const std::string& reference, const fs
     }
     if (!directory)
         return std::nullopt;
-    const fs::path relative = path.lexically_relative(absolute);
-    if (relative.empty() || relative.is_absolute() || *relative.begin() == "..")
+    const auto relative = RelativeBelow(path, absolute);
+    if (!relative)
         return std::nullopt;
-    return (to / relative).lexically_normal();
-}
-
-// `file` is `folder` or lies below it (lexically).
-bool InsideOrSame(const fs::path& file, const fs::path& folder)
-{
-    const fs::path relative = file.lexically_normal().lexically_relative(folder.lexically_normal());
-    return !relative.empty() && !relative.is_absolute() && *relative.begin() != "..";
+    return (to / *relative).lexically_normal();
 }
 
 struct TrashMove {
     fs::path from, to; // content file, its place in Saved/Trash
 };
 
-// Rename, or copy + remove when source and target are on different volumes.
-bool MovePath(const fs::path& from, const fs::path& to, std::error_code& ec)
+} // namespace
+
+// Rename; only when source and target are on different volumes copy + remove. Any other rename
+// error leaves both untouched. A remove that fails half way puts the removed part back from the
+// complete copy (then drops the copy); ec reports the failure either way.
+bool MoveContentPath(const fs::path& from, const fs::path& to, std::error_code& ec)
 {
+    // Never onto an existing item: a rename could replace it, and the copy fallback below would
+    // merge into it and then remove it on failure.
+    if (fs::exists(to, ec) || ec) {
+        if (!ec)
+            ec = std::make_error_code(std::errc::file_exists);
+        return false;
+    }
     fs::create_directories(to.parent_path(), ec);
     if (ec)
         return false;
     fs::rename(from, to, ec);
     if (!ec)
         return true;
+    if (ec != std::errc::cross_device_link)
+        return false;
     ec.clear();
     fs::copy(from, to, fs::copy_options::recursive, ec);
     if (ec) {
@@ -447,10 +510,20 @@ bool MovePath(const fs::path& from, const fs::path& to, std::error_code& ec)
         return false;
     }
     fs::remove_all(from, ec);
-    return !ec;
+    if (!ec)
+        return true;
+    const std::error_code removeError = ec;
+    std::error_code       restoreError;
+    fs::copy(to, from, fs::copy_options::recursive | fs::copy_options::skip_existing, restoreError);
+    if (!restoreError)
+        fs::remove_all(to, restoreError);
+    if (restoreError)
+        ENGINE_ERROR("Moving '{}' failed half way ({}); the complete copy is kept at '{}'", PathToUtf8(from), removeError.message(),
+                     PathToUtf8(to));
+    ec = removeError;
+    return false;
 }
 
-} // namespace
 
 fs::path Editor::ContentRoot() const
 {
@@ -476,6 +549,12 @@ bool Editor::SaveAll()
         ok = m_AnimGraphEditor->Save() && ok;
     if (m_MaterialEditor->Dirty())
         ok = m_MaterialEditor->Save() && ok;
+    if (m_BlueprintType.Dirty())
+        ok = SaveBlueprintType() && ok;
+    if (m_PhysicsMaterial.Dirty())
+        ok = SavePhysicsMaterialWindow() && ok;
+    if (m_SoundCue.Dirty())
+        ok = SaveSoundCueWindow() && ok;
     if (m_Ctx.project && m_ProjectDirty) {
         std::string error;
         if (m_Ctx.project->Save(&error))
@@ -491,7 +570,8 @@ bool Editor::SaveAll()
 bool Editor::ConfirmQuit()
 {
     if (m_QuitConfirmed || (!HasUnsavedChanges() && !m_Graphs->AnyDirty() && !m_ProjectDirty && !m_ParticleEditor->Dirty() &&
-                           !m_AnimGraphEditor->Dirty() && !m_MaterialEditor->Dirty()))
+                           !m_AnimGraphEditor->Dirty() && !m_MaterialEditor->Dirty() && !m_BlueprintType.Dirty() &&
+                           !m_PhysicsMaterial.Dirty() && !m_SoundCue.Dirty()))
         return true;
     m_AskQuit = true;
     return false;
@@ -535,7 +615,7 @@ bool Editor::PackageProject(const fs::path& outputDirectory)
     return m_PackageOk;
 }
 
-bool Editor::StartPackaging(const fs::path& outputDirectory, bool patch)
+bool Editor::StartPackaging(const fs::path& outputDirectory, bool patch, const std::string& dlc)
 {
     if (!m_Ctx.project)
         return false;
@@ -558,7 +638,7 @@ bool Editor::StartPackaging(const fs::path& outputDirectory, bool patch)
     }
     m_Status = "Packaging " + m_Ctx.project->settings.name + "...";
     m_PackageWorker = std::jthread([this, project = *m_Ctx.project, player = SiblingExecutable("UnginePlayer"),
-                                    outputDirectory, patch, report = m_PackagingReport.get()] {
+                                    outputDirectory, patch, dlc, report = m_PackagingReport.get()] {
         PackageOptions callbacks;
         callbacks.progress = [this](float value, const std::string& step) {
             m_PackageProgress.store(value, std::memory_order_relaxed);
@@ -574,7 +654,9 @@ bool Editor::StartPackaging(const fs::path& outputDirectory, bool patch)
                 ok = Engine::PackagePatch(project, outputDirectory, &error, report, &callbacks, &file);
                 if (ok && file.empty())
                     report->warnings.insert(report->warnings.begin(), "No changes since the last build: no patch was written");
-            } else
+            } else if (!dlc.empty())
+                ok = Engine::PackageDlc(project, dlc, outputDirectory, &error, report, &callbacks);
+            else
                 ok = Engine::PackageProject(project, player, outputDirectory, &error, report, &callbacks);
         } catch (const std::exception& e) {
             error = e.what();
@@ -610,7 +692,7 @@ void Editor::DrawPackagingProgress()
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
                             ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(Ui::WindowSize(420.0f, 0.0f), ImGuiCond_Appearing);
     if (ImGui::Begin("Packaging", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking)) {
         std::string step;
         {
@@ -636,7 +718,7 @@ void Editor::DrawPackageReport()
         m_ShowPackageReport = false;
         return;
     }
-    ImGui::SetNextWindowSize(ImVec2(560.0f, 420.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(560.0f, 420.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Package report", &m_ShowPackageReport)) {
         ImGui::End();
         return;
@@ -652,19 +734,19 @@ void Editor::DrawPackageReport()
     if (r.Ok() && ImGui::Button("Show folder"))
         OpenInFileBrowser(m_PackageOutput);
     const auto list = [](const char* title, const std::vector<std::string>& lines, const ImVec4& color) {
-        if (lines.empty() || !ImGui::CollapsingHeader(std::format("{} ({})", title, lines.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+        if (lines.empty() || !Ui::Header(std::format("{} ({})", title, lines.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen))
             return;
         for (const std::string& line : lines)
             ImGui::TextColored(color, "%s", line.c_str());
     };
     list("Errors", r.errors, ImVec4(1.0f, 0.4f, 0.3f, 1.0f));
     list("Warnings", r.warnings, ImVec4(1.0f, 0.8f, 0.3f, 1.0f));
-    if (!r.entries.empty() && ImGui::CollapsingHeader(std::format("Pak entries ({})", r.entries.size()).c_str()) &&
+    if (!r.entries.empty() && Ui::Header(std::format("Pak entries ({})", r.entries.size()).c_str()) &&
         ImGui::BeginTable("##pak", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable, ImVec2(0.0f, 240.0f))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Entry");
-        ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, 60.0f);
-        ImGui::TableSetupColumn("KB", ImGuiTableColumnFlags_WidthFixed, 70.0f);
+        ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, Ui::Px(60.0f));
+        ImGui::TableSetupColumn("KB", ImGuiTableColumnFlags_WidthFixed, Ui::Px(70.0f));
         ImGui::TableHeadersRow();
         for (const CookReport::Entry& e : r.entries) {
             ImGui::TableNextRow();
@@ -679,6 +761,63 @@ void Editor::DrawPackageReport()
     }
     ImGui::End();
 }
+
+namespace {
+
+fs::path NormalFile(const fs::path& file)
+{
+    std::error_code ec;
+    return fs::absolute(file, ec).lexically_normal();
+}
+
+// Whether a small asset window may load `file`: it holds one document at a time and keeps the edits
+// (false: already open with unsaved changes, or another file has them; `status` says so).
+template <class Document>
+bool CanOpenIn(const Document& document, const fs::path& file, std::string& status)
+{
+    if (!document.Dirty())
+        return true;
+    if (document.File() != NormalFile(file))
+        status = "Save or revert " + PathToUtf8(document.File().filename()) + " first";
+    return false;
+}
+
+// End of a small asset window: undo / redo buttons, the undo step of finished edits and the
+// shortcuts of the focused window. Returns whether it has the keyboard focus.
+template <class Document, class Save>
+bool FinishAssetWindow(Document& document, const Save& save)
+{
+    const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    if (ImGui::IsAnyItemActive())
+        return focused;
+    document.Commit();
+    const ImGuiIO& io = ImGui::GetIO();
+    if (focused && io.KeyCtrl && !io.WantTextInput) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
+            (void)(io.KeyShift ? document.Redo() : document.Undo());
+        if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
+            (void)document.Redo();
+        if (ImGui::IsKeyPressed(ImGuiKey_S, false) && document.Dirty())
+            (void)save();
+    }
+    return focused;
+}
+
+template <class Document>
+void UndoRedoButtons(Document& document)
+{
+    ImGui::BeginDisabled(!document.CanUndo());
+    if (ImGui::Button("Undo"))
+        (void)document.Undo();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!document.CanRedo());
+    if (ImGui::Button("Redo"))
+        (void)document.Redo();
+    ImGui::EndDisabled();
+}
+
+} // namespace
 
 void Editor::OpenAsset(const fs::path& file)
 {
@@ -696,11 +835,11 @@ void Editor::OpenAsset(const fs::path& file)
         OpenTypeFile(file);
     } else if (EndsWith(name, std::string(kPhysicsMaterialExtension))) {
         std::string error;
-        if (const auto material = LoadPhysicsMaterial(file, &error)) {
-            m_PhysicsMaterialFile  = file;
-            m_PhysicsMaterialEdit  = *material;
-            m_PhysicsMaterialDirty = false;
-            m_ShowPhysicsMaterial  = true;
+        if (!CanOpenIn(m_PhysicsMaterial, file, m_Status)) {
+            m_ShowPhysicsMaterial = true;
+        } else if (const auto material = LoadPhysicsMaterial(file, &error)) {
+            m_PhysicsMaterial.Open(NormalFile(file), *material);
+            m_ShowPhysicsMaterial = true;
         } else {
             m_Status = error;
         }
@@ -712,7 +851,7 @@ void Editor::OpenAsset(const fs::path& file)
         else if (!m_ParticleEditor->IsOpen() || m_ParticleEditor->File() != absolute)
             m_ParticleEditor->Open(absolute);
         ImGui::SetWindowFocus("###particleeditor");
-    } else if (IsMaterialFile(file) || IsMaterialInstanceFile(file)) {
+    } else if (IsMaterialFile(file) || IsMaterialInstanceFile(file) || IsMaterialFunctionFile(file)) {
         std::error_code ec;
         const fs::path  absolute = fs::absolute(file, ec).lexically_normal();
         if (m_MaterialEditor->Dirty() && m_MaterialEditor->File() != absolute) // one material at a time: keep the edits
@@ -730,11 +869,11 @@ void Editor::OpenAsset(const fs::path& file)
         ImGui::SetWindowFocus("###animgrapheditor");
     } else if (IsSoundCueFile(file)) {
         std::string error;
-        if (const auto cue = LoadSoundCue(file, &error)) {
-            m_SoundCueFile  = file;
-            m_SoundCueEdit  = *cue;
-            m_SoundCueDirty = false;
-            m_ShowSoundCue  = true;
+        if (!CanOpenIn(m_SoundCue, file, m_Status)) {
+            m_ShowSoundCue = true;
+        } else if (const auto cue = LoadSoundCue(file, &error)) {
+            m_SoundCue.Open(NormalFile(file), *cue);
+            m_ShowSoundCue = true;
         } else {
             m_Status = error;
         }
@@ -836,6 +975,8 @@ void Editor::RefreshContent()
             item.kind = ContentItem::Kind::Material;
         else if (IsMaterialInstanceFile(path))
             item.kind = ContentItem::Kind::MaterialInstance;
+        else if (IsMaterialFunctionFile(path))
+            item.kind = ContentItem::Kind::MaterialFunction;
         m_ContentItems.push_back(std::move(item));
     }
     std::ranges::sort(m_ContentItems, [](const ContentItem& a, const ContentItem& b) {
@@ -907,8 +1048,7 @@ void Editor::ImportContentFile(const fs::path& source)
         m_Status = "Cannot resolve the import target folder: " + ec.message();
         return;
     }
-    const fs::path relative = targetDir.lexically_relative(targetRoot);
-    if (ec || relative.empty() || relative.is_absolute() || (relative != "." && *relative.begin() == "..")) {
+    if (!InsideOrSame(targetDir, targetRoot)) {
         m_Status = "Import target must be inside the project's Content folder";
         return;
     }
@@ -1056,7 +1196,7 @@ void Editor::ImportContentFile(const fs::path& source)
                 result = "Cannot open import source or temporary file: " + PathToUtf8(copy.source.filename());
                 break;
             }
-            std::array<char, 1024 * 1024> buffer{};
+            std::vector<char> buffer(1024 * 1024); // heap: a worker thread has 1 MB of stack on Windows
             while (!stop.stop_requested()) {
                 input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
                 const std::streamsize count = input.gcount();
@@ -1151,16 +1291,100 @@ void Editor::UpdateContentImport()
     }
 }
 
+std::string ContentNameProblem(std::string_view name)
+{
+    // A plain name: separators, "." / ".." and drive / stream colons would move the item elsewhere.
+    if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string_view::npos ||
+        std::ranges::any_of(name, [](unsigned char c) { return c < 0x20; }))
+        return "is not a valid name (no separators, '.' or '..')";
+    if (name.find_first_of("<>\"|?*") != std::string_view::npos)
+        return "contains a character Windows cannot store (< > \" | ? *)";
+    if (name.back() == '.' || name.back() == ' ')
+        return "ends with a dot or a space (Windows drops them)";
+    // Device names are reserved with any extension ("con.txt") and trailing spaces before it.
+    std::string_view base = name.substr(0, name.find('.'));
+    while (!base.empty() && base.back() == ' ')
+        base.remove_suffix(1);
+    const std::string upper = [&] {
+        std::string s(base);
+        std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        return s;
+    }();
+    const bool device = upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL" ||
+                        (upper.size() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) && upper[3] >= '1' &&
+                         upper[3] <= '9');
+    if (device)
+        return "is a reserved device name on Windows";
+    return {};
+}
+
+bool Editor::RenameContent(const fs::path& item, const std::string& newName)
+{
+    if (const std::string problem = ContentNameProblem(newName); !problem.empty()) {
+        m_Status = "'" + newName + "' " + problem;
+        return false;
+    }
+    return RelocateContentAsset(item, item.parent_path() / PathFromUtf8(newName));
+}
+
 bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target)
 {
+    bool sceneChanged = false;
+    if (!PerformRelocation(source, target, sceneChanged))
+        return false;
+    const std::string status = m_Status;
+    const fs::path    from = source.lexically_normal(), to = target.lexically_normal();
+    const bool        rename = from.parent_path() == to.parent_path();
+    EditCommand       command;
+    command.label       = (rename ? "Rename " : "Move ") + PathToUtf8(from.filename());
+    command.sceneChange = sceneChanged;
+    command.undo        = [this, from, to] {
+        bool changed = false;
+        if (!PerformRelocation(to, from, changed))
+            m_Status = "Cannot move " + PathToUtf8(to.filename()) + " back: " + m_Status;
+    };
+    command.redo = [this, from, to] {
+        bool changed = false;
+        if (!PerformRelocation(from, to, changed))
+            m_Status = "Cannot move " + PathToUtf8(from.filename()) + " again: " + m_Status;
+    };
+    PushCommand(std::move(command));
+    m_Status = status;
+    return true;
+}
+
+bool Editor::PerformRelocation(const fs::path& sourcePath, const fs::path& targetPath, bool& sceneChanged)
+{
+    sceneChanged = false;
     // Play-mode scene edits are dropped by Stop: the restored scene would keep the old paths.
     if (m_PlayState != PlayState::Edit) {
         m_Status = "Stop playing to move or rename content";
         return false;
     }
     std::error_code ec;
-    if (!fs::exists(source, ec) || ec || fs::exists(target, ec)) {
-        m_Status = ec ? "Cannot inspect relocation paths: " + ec.message() : "Relocation target already exists or source is missing";
+    const fs::path  root   = fs::absolute(ContentRoot(), ec).lexically_normal();
+    const fs::path  source = fs::absolute(sourcePath, ec).lexically_normal();
+    const fs::path  target = fs::absolute(targetPath, ec).lexically_normal();
+    if (!InsideOrSame(source, root) || source == root || !InsideOrSame(target, root) || target == root) {
+        m_Status = "Only content below " + PathToUtf8(root.filename()) + " can be moved, and only inside it";
+        return false;
+    }
+    if (InsideOrSame(target, source)) {
+        m_Status = "A folder cannot be moved into itself";
+        return false;
+    }
+    if (!fs::exists(source, ec) || ec) {
+        m_Status = ec ? "Cannot inspect relocation paths: " + ec.message() : "The item to move is missing";
+        return false;
+    }
+    // Case-only rename (Name.png -> name.png) on a case-insensitive file system: the target "exists"
+    // as the source itself.
+    const bool caseOnly = source.parent_path() == target.parent_path() && source.filename() != target.filename() &&
+                          Lower(PathToUtf8(source.filename())) == Lower(PathToUtf8(target.filename()));
+    std::error_code sameError;
+    const bool      targetExists = fs::exists(target, ec);
+    if (ec || (targetExists && !(caseOnly && fs::equivalent(source, target, sameError)))) {
+        m_Status = ec ? "Cannot inspect relocation paths: " + ec.message() : "'" + PathToUtf8(target.filename()) + "' already exists";
         return false;
     }
     const bool wasDirectory = fs::is_directory(source, ec);
@@ -1168,7 +1392,19 @@ bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target
         m_Status = "Cannot inspect source: " + ec.message();
         return false;
     }
-    fs::rename(source, target, ec);
+    if (targetExists) { // through a temporary name, so the file system sees two different names
+        const fs::path temporary = UniquePath(source.parent_path(), PathToUtf8(source.filename()) + ".renaming", "");
+        fs::rename(source, temporary, ec);
+        if (!ec) {
+            fs::rename(temporary, target, ec);
+            if (ec) {
+                std::error_code back;
+                fs::rename(temporary, source, back);
+            }
+        }
+    } else {
+        (void)MoveContentPath(source, target, ec); // also across volumes (a mounted folder in Content)
+    }
     if (ec) {
         m_Status = "Relocation failed: " + ec.message();
         return false;
@@ -1176,11 +1412,14 @@ bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target
 
     std::size_t storedReferences = 0;
     std::string referenceError;
-    const bool repairedStored = RepairStoredReferences(ContentRoot(), source, target, wasDirectory,
+    const bool repairedStored = RepairStoredReferences(root, source, target, wasDirectory,
                                                         storedReferences, referenceError);
     if (!repairedStored) {
         std::error_code rollbackError;
-        fs::rename(target, source, rollbackError);
+        if (targetExists) // case-only rename: both names are the same file
+            fs::rename(target, source, rollbackError);
+        else
+            (void)MoveContentPath(target, source, rollbackError);
         m_Status = rollbackError ? "Relocation completed but reference repair and rollback failed: " + referenceError
                                  : "Relocation cancelled because references could not be repaired: " + referenceError;
         return false;
@@ -1191,7 +1430,9 @@ bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target
         if (const fs::path baked = NavMeshFileFor(source); fs::exists(baked, navError))
             fs::rename(baked, NavMeshFileFor(target), navError);
     }
-    m_Status = "Moved " + PathToUtf8(source.filename()) + " to " + PathToUtf8(target.parent_path().filename());
+    m_Status = (source.parent_path() == target.parent_path() ? "Renamed " + PathToUtf8(source.filename()) + " to "
+                                                              : "Moved " + PathToUtf8(source.filename()) + " to ") +
+               PathToUtf8(source.parent_path() == target.parent_path() ? target.filename() : target.parent_path().filename());
     if (storedReferences > 0)
         m_Status += std::format("; repaired {} stored reference(s)", storedReferences);
     if (!referenceError.empty())
@@ -1213,7 +1454,10 @@ bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target
     }
     if (const auto relocated = RelocateReference(PathToUtf8(m_ScenePath), source, target, wasDirectory))
         m_ScenePath = *relocated;
+    RelocateOpenDocuments(source, target, wasDirectory);
 
+    // Entities of the open scene: every stored path (AssetPaths.h) of their components; models are
+    // loaded from the new file (the renderer picks them up through MarkChanged).
     std::unordered_map<ModelHandle, ModelHandle> relocatedModels;
     const auto relocateModel = [&](ModelHandle oldHandle) -> std::optional<ModelHandle> {
         if (const auto it = relocatedModels.find(oldHandle); it != relocatedModels.end())
@@ -1224,94 +1468,176 @@ bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target
         const auto path = RelocateReference(PathToUtf8(modelSource.file), source, target, wasDirectory);
         if (!path)
             return std::nullopt;
-        const std::size_t ownedRefs = static_cast<std::size_t>(std::ranges::count(m_Ctx.modelRefs, oldHandle));
+        // modelRefs holds one reference per entry; a handle in m_RelocationKeepAlive has one extra
+        // entry there that only keeps it alive for scene undo snapshots naming it (at most one per
+        // handle: moving back and forth must not add one per undo / redo).
+        const bool        keptAlive = std::ranges::find(m_RelocationKeepAlive, oldHandle) != m_RelocationKeepAlive.end();
+        const std::size_t entries   = static_cast<std::size_t>(std::ranges::count(m_Ctx.modelRefs, oldHandle));
+        const std::size_t ownedRefs = keptAlive && entries > 0 ? entries - 1 : entries;
         const ModelHandle newHandle = m_Ctx.assets.LoadModel(*path);
         for (std::size_t i = 1; i < std::max<std::size_t>(ownedRefs, 1); ++i)
             (void)m_Ctx.assets.LoadModel(*path);
         if (ownedRefs == 0) {
             m_Ctx.modelRefs.push_back(newHandle);
         } else {
+            std::size_t moved = 0;
             for (ModelHandle& handle : m_Ctx.modelRefs)
-                if (handle == oldHandle)
+                if (handle == oldHandle && moved < ownedRefs) {
                     handle = newHandle;
-            for (std::size_t i = 1; i < ownedRefs; ++i)
+                    ++moved;
+                }
+            for (std::size_t i = keptAlive ? 0 : 1; i < ownedRefs; ++i)
                 m_Ctx.assets.Release(oldHandle);
-            m_Ctx.modelRefs.push_back(oldHandle); // keep the old source alive for scene undo
+            if (!keptAlive) { // keep the old source alive for scene undo
+                m_Ctx.modelRefs.push_back(oldHandle);
+                m_RelocationKeepAlive.push_back(oldHandle);
+            }
         }
         relocatedModels.emplace(oldHandle, newHandle);
         return newHandle;
     };
-    std::vector<StateEdit> edits;
-    Registry& registry = m_Ctx.scene.GetRegistry();
-    registry.ViewOf<Hierarchy>().Each([&](Entity entity, Hierarchy&) {
-        if (IsStreamed(entity)) // sub-level previews: their files are rewritten instead
-            return;
-        ScriptComponent* script = registry.TryGet<ScriptComponent>(entity);
-        AudioSource* audio = registry.TryGet<AudioSource>(entity);
-        ParticleSystem* particles = registry.TryGet<ParticleSystem>(entity);
-        AnimationController* controller = registry.TryGet<AnimationController>(entity);
-        UiWidget* widget = registry.TryGet<UiWidget>(entity);
-        PrefabInstance* prefab = registry.TryGet<PrefabInstance>(entity);
-        LevelStreamingVolume* volume = registry.TryGet<LevelStreamingVolume>(entity);
-        MeshRenderer* mesh = registry.TryGet<MeshRenderer>(entity);
-        ModelInstance* instance = registry.TryGet<ModelInstance>(entity);
-        const auto meshModel = mesh ? relocateModel(mesh->model) : std::optional<ModelHandle>{};
-        const auto instanceModel = instance ? relocateModel(instance->model) : std::optional<ModelHandle>{};
-        const auto scriptPath = script ? RelocateReference(script->graph, source, target, wasDirectory)
-                                        : std::optional<fs::path>{};
-        const auto audioPath = audio ? RelocateReference(audio->sound, source, target, wasDirectory)
-                                     : std::optional<fs::path>{};
-        const auto effectPath = particles ? RelocateReference(particles->effect, source, target, wasDirectory)
-                                          : std::optional<fs::path>{};
-        const auto graphPath = controller ? RelocateReference(controller->graph, source, target, wasDirectory)
-                                          : std::optional<fs::path>{};
-        const auto imagePath = widget ? RelocateReference(widget->image, source, target, wasDirectory)
-                                      : std::optional<fs::path>{};
-        const auto prefabPath = prefab ? RelocateReference(prefab->prefab, source, target, wasDirectory)
-                                       : std::optional<fs::path>{};
-        const auto levelPath = volume ? RelocateReference(volume->level, source, target, wasDirectory)
-                                      : std::optional<fs::path>{};
-        const auto colliderMoved = RelocatedCollider(registry.TryGet<Collider>(entity), source, target, wasDirectory);
-        const auto materialsMoved = RelocatedMaterials(registry.TryGet<MaterialOverrides>(entity), source, target, wasDirectory);
-        std::optional<Decal> decalMoved;
-        if (const Decal* decal = registry.TryGet<Decal>(entity)) {
-            Decal moved = *decal;
-            bool  any   = false;
-            for (std::string* path : {&moved.albedo, &moved.normal, &moved.mask, &moved.emissive})
-                if (const auto relocated = RelocateReference(*path, source, target, wasDirectory)) {
-                    *path = PathToUtf8(*relocated);
-                    any   = true;
-                }
-            if (any)
-                decalMoved = std::move(moved);
-        }
-        if (!meshModel && !instanceModel && !scriptPath && !audioPath && !effectPath && !graphPath && !imagePath && !prefabPath && !levelPath &&
-            !colliderMoved && !decalMoved && !materialsMoved)
-            return;
-        const std::string before = SnapshotEntityState(m_Ctx.scene, entity);
-        if (meshModel) mesh->model = *meshModel;
-        if (instanceModel) instance->model = *instanceModel;
-        if (scriptPath) script->graph = PathToUtf8(*scriptPath);
-        if (audioPath) audio->sound = PathToUtf8(*audioPath);
-        if (effectPath) particles->effect = PathToUtf8(*effectPath);
-        if (graphPath) controller->graph = PathToUtf8(*graphPath);
-        if (imagePath) widget->image = PathToUtf8(*imagePath);
-        if (prefabPath) prefab->prefab = PathToUtf8(*prefabPath);
-        if (levelPath) volume->level = PathToUtf8(*levelPath);
-        if (colliderMoved) registry.Get<Collider>(entity) = *colliderMoved;
-        if (decalMoved) registry.Get<Decal>(entity) = std::move(*decalMoved);
-        if (materialsMoved) registry.Get<MaterialOverrides>(entity) = std::move(*materialsMoved);
-        m_Ctx.scene.MarkChanged(entity); // renderer proxies / GPU instances pick up the new model
-        edits.push_back({UuidOf(entity), before});
+    std::vector<Entity> entities;
+    m_Ctx.scene.GetRegistry().ViewOf<Hierarchy>().Each([&](Entity entity, Hierarchy&) {
+        if (!IsStreamed(entity)) // sub-level previews: their files are rewritten instead
+            entities.push_back(entity);
     });
-    if (!edits.empty())
-        PushStateChange("Repair references after relocation", std::move(edits));
+    for (const Entity entity : entities) {
+        const std::string before  = SnapshotEntityState(m_Ctx.scene, entity);
+        nlohmann::json    state   = nlohmann::json::parse(before);
+        bool              changed = false;
+        VisitEntityPaths(state, [&](nlohmann::json& value, const StoredPathInfo& info) {
+            if (info.kind == StoredPathKind::Model) { // memory snapshots: {"handle": [index, generation]}
+                const auto handle = value.find("handle");
+                if (handle == value.end() || !handle->is_array() || handle->size() != 2)
+                    return;
+                const ModelHandle model{(*handle)[0].get<std::uint32_t>(), (*handle)[1].get<std::uint32_t>()};
+                if (const auto moved = relocateModel(model)) {
+                    *handle = {moved->index, moved->generation};
+                    changed = true;
+                }
+            } else if (const auto moved = RelocateReference(value.get<std::string>(), source, target, wasDirectory)) {
+                value   = PathToUtf8(*moved);
+                changed = true;
+            }
+        });
+        if (!changed)
+            continue;
+        ApplyEntityState(m_Ctx.scene, entity, state.dump());
+        m_Ctx.scene.MarkChanged(entity); // renderer proxies / GPU instances pick up the new model
+        sceneChanged = true;
+    }
     if (const auto relocated = RelocateReference(PathToUtf8(m_ContentSelected), source, target, wasDirectory))
         SelectContentFile(*relocated);
-    if (m_ContentDir == source || (wasDirectory && !m_ContentDir.lexically_relative(source).empty() &&
-                                   *m_ContentDir.lexically_relative(source).begin() != ".."))
-        m_ContentDir = target / m_ContentDir.lexically_relative(source);
+    if (const auto relocated = RelocateReference(PathToUtf8(m_ContentDir), source, target, wasDirectory); relocated && wasDirectory)
+        m_ContentDir = *relocated;
     RefreshContent();
+    return true;
+}
+
+void Editor::RelocateOpenDocuments(const fs::path& from, const fs::path& to, bool directory)
+{
+    const fs::path projectRoot = ContentRoot().parent_path();
+    const auto     rewriteFor  = [&](StoredPathDocument type) -> DocumentRewrite {
+        return [type, from, to, directory, projectRoot](const std::string& text, const fs::path& oldFolder,
+                                                       const fs::path& newFolder) -> std::optional<std::string> {
+            nlohmann::json document = nlohmann::json::parse(text, nullptr, false);
+            if (document.is_discarded())
+                return std::nullopt;
+            // A document that moved is read again from its new folder even when no stored value
+            // changes (it moved together with its files): its in-memory paths are resolved against
+            // the folder it was read from, and Save would write them from there.
+            std::error_code ec;
+            const bool      moved   = fs::absolute(oldFolder, ec).lexically_normal() != fs::absolute(newFolder, ec).lexically_normal();
+            const auto      changed = RewriteDocumentPaths(type, document, newFolder, oldFolder, from, to, directory, projectRoot);
+            if (changed == 0 && !moved)
+                return std::nullopt;
+            return document.dump(2);
+        };
+    };
+    const auto newFile = [&](const fs::path& file) { return RelocateReference(PathToUtf8(file), from, to, directory); };
+    m_Graphs->Relocate(newFile, rewriteFor(StoredPathDocument::Blueprint));
+    if (m_MaterialEditor->IsOpen())
+        m_MaterialEditor->Relocate(newFile(m_MaterialEditor->File()).value_or(m_MaterialEditor->File()),
+                                   rewriteFor(m_MaterialEditor->IsInstance() ? StoredPathDocument::MaterialInstance
+                                                                             : StoredPathDocument::Material));
+    if (m_ParticleEditor->IsOpen())
+        m_ParticleEditor->Relocate(newFile(m_ParticleEditor->File()).value_or(m_ParticleEditor->File()),
+                                   rewriteFor(StoredPathDocument::ParticleEffect));
+    if (m_AnimGraphEditor->IsOpen())
+        m_AnimGraphEditor->Relocate(newFile(m_AnimGraphEditor->File()).value_or(m_AnimGraphEditor->File()),
+                                    rewriteFor(StoredPathDocument::AnimGraph));
+
+    // The small asset windows: paths are absolute in memory.
+    const auto movePath = [&](std::string& path) {
+        if (const auto moved = RelocateReference(path, from, to, directory))
+            path = PathToUtf8(*moved);
+    };
+    if (m_PhysicsMaterial.IsOpen())
+        m_PhysicsMaterial.Relocate(newFile(m_PhysicsMaterial.File()).value_or(m_PhysicsMaterial.File()), [](PhysicsMaterialData&) {});
+    if (m_SoundCue.IsOpen())
+        m_SoundCue.Relocate(newFile(m_SoundCue.File()).value_or(m_SoundCue.File()), [&](SoundCue& cue) {
+            for (SoundCueVariant& variant : cue.variants)
+                movePath(variant.sound);
+        });
+    if (m_BlueprintType.IsOpen()) {
+        const fs::path file = newFile(m_BlueprintType.File()).value_or(m_BlueprintType.File());
+        m_BlueprintType.Relocate(file, [&](BlueprintTypeDef& def) { std::visit([&](auto& type) { type.file = file; }, def); });
+    }
+    // Loaded terrains with their unsaved edits.
+    if (TerrainStore::Instance().Relocate([&](const std::string& path) -> std::optional<std::string> {
+            const auto moved = RelocateReference(path, from, to, directory);
+            return moved ? std::optional<std::string>(PathToUtf8(*moved)) : std::nullopt;
+        }))
+        m_TerrainCommitted.reset(); // the settings baseline holds the old paths
+}
+
+bool Editor::CloseDocumentsOf(const fs::path& target)
+{
+    const auto affected = [&](const fs::path& file) { return InsideOrSame(file, target); };
+    std::vector<std::string> dirty;
+    for (std::size_t i = 0; i < m_Graphs->Count(); ++i)
+        if (affected(m_Graphs->DocumentPath(i)) && m_Graphs->DocumentDirty(i))
+            dirty.push_back(PathToUtf8(m_Graphs->DocumentPath(i).filename()));
+    if (m_MaterialEditor->IsOpen() && affected(m_MaterialEditor->File()) && m_MaterialEditor->Dirty())
+        dirty.push_back(PathToUtf8(m_MaterialEditor->File().filename()));
+    if (m_ParticleEditor->IsOpen() && affected(m_ParticleEditor->File()) && m_ParticleEditor->Dirty())
+        dirty.push_back(PathToUtf8(m_ParticleEditor->File().filename()));
+    if (m_AnimGraphEditor->IsOpen() && affected(m_AnimGraphEditor->File()) && m_AnimGraphEditor->Dirty())
+        dirty.push_back(PathToUtf8(m_AnimGraphEditor->File().filename()));
+    const auto smallDocument = [&](const auto& document) {
+        if (document.Dirty() && affected(document.File()))
+            dirty.push_back(PathToUtf8(document.File().filename()));
+    };
+    smallDocument(m_BlueprintType);
+    smallDocument(m_PhysicsMaterial);
+    smallDocument(m_SoundCue);
+    m_Ctx.scene.GetRegistry().ViewOf<Terrain>().Each([&](Entity, Terrain& terrain) {
+        if (const fs::path file = PathFromUtf8(terrain.data); TerrainStore::Instance().Dirty(terrain.data) && affected(file))
+            dirty.push_back(PathToUtf8(file.filename()));
+    });
+    if (!dirty.empty()) {
+        m_Status = "'" + dirty.front() + "' is open with unsaved changes: save or revert it before deleting";
+        return false;
+    }
+    for (std::size_t i = m_Graphs->Count(); i-- > 0;)
+        if (affected(m_Graphs->DocumentPath(i)))
+            m_Graphs->Close(i);
+    if (m_MaterialEditor->IsOpen() && affected(m_MaterialEditor->File()))
+        m_MaterialEditor->Close();
+    if (m_ParticleEditor->IsOpen() && affected(m_ParticleEditor->File()))
+        m_ParticleEditor->Close();
+    if (m_AnimGraphEditor->IsOpen() && affected(m_AnimGraphEditor->File()))
+        m_AnimGraphEditor->Close();
+    if (m_BlueprintType.IsOpen() && affected(m_BlueprintType.File()))
+        m_BlueprintType.Close(); // the window stays: it lists every type
+    if (m_PhysicsMaterial.IsOpen() && affected(m_PhysicsMaterial.File())) {
+        m_PhysicsMaterial.Close();
+        m_ShowPhysicsMaterial = false;
+    }
+    if (m_SoundCue.IsOpen() && affected(m_SoundCue.File())) {
+        m_SoundCue.Close();
+        m_ShowSoundCue = false;
+    }
     return true;
 }
 
@@ -1328,6 +1654,8 @@ bool Editor::DeleteContent(const fs::path& target)
         return false;
     }
     const std::string name = PathToUtf8(target.filename());
+    if (!CloseDocumentsOf(target)) // an open document would write the file back (or lose its edits)
+        return false;
 
     // What goes (a scene takes its baked navmesh along) and, with a project, where it goes.
     std::vector<TrashMove> moves{{target.lexically_normal(), {}}};
@@ -1342,7 +1670,7 @@ bool Editor::DeleteContent(const fs::path& target)
     }
     std::string failure;
     for (std::size_t i = 0; i < moves.size(); ++i) {
-        const bool ok = m_Ctx.project ? MovePath(moves[i].from, moves[i].to, ec) : (fs::remove_all(moves[i].from, ec), !ec);
+        const bool ok = m_Ctx.project ? MoveContentPath(moves[i].from, moves[i].to, ec) : (fs::remove_all(moves[i].from, ec), !ec);
         if (!ok) {
             failure = "Delete failed: " + ec.message();
             if (i == 0) {
@@ -1379,7 +1707,7 @@ bool Editor::DeleteContent(const fs::path& target)
     command.undo        = [this, moves, name, oldStart, clearedStart, oldScene, clearedScene] {
                      std::error_code e;
                      for (auto it = moves.rbegin(); it != moves.rend(); ++it)
-                         if (fs::exists(it->from, e) || !MovePath(it->to, it->from, e)) {
+                         if (fs::exists(it->from, e) || !MoveContentPath(it->to, it->from, e)) {
                              m_Status = "Cannot restore " + PathToUtf8(it->from.filename()) +
                                         (e ? ": " + e.message() : std::string(": a file with that name exists"));
                              RefreshContent();
@@ -1394,10 +1722,14 @@ bool Editor::DeleteContent(const fs::path& target)
                      m_Status = "Restored " + name;
                      RefreshContent();
                  };
-    command.redo = [this, moves, name, forget] {
+    command.redo = [this, target, moves, name, forget] {
+                     if (!CloseDocumentsOf(target)) { // reopened since the undo: Save would recreate the file
+                         m_Status = "Cannot delete " + name + " again: " + m_Status;
+                         return;
+                     }
                      std::error_code e;
                      for (const TrashMove& m : moves)
-                         if (fs::exists(m.to, e) || !MovePath(m.from, m.to, e)) {
+                         if (fs::exists(m.to, e) || !MoveContentPath(m.from, m.to, e)) {
                              m_Status = "Cannot delete " + PathToUtf8(m.from.filename()) + " again" +
                                         (e ? ": " + e.message() : std::string());
                              RefreshContent();
@@ -1437,7 +1769,7 @@ void Editor::DrawContentBrowser()
 
     // Toolbar: up, breadcrumb, new, filter.
     ImGui::BeginDisabled(m_ContentDir == root);
-    if (ImGui::Button("Up")) {
+    if (Ui::IconButton(Ui::Icon::Up, "up", "Parent folder")) {
         ReleaseContentPreview();
         m_ContentSelected.clear();
         m_ContentDir = m_ContentDir.parent_path();
@@ -1445,11 +1777,11 @@ void Editor::DrawContentBrowser()
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("+ New"))
+    if (ImGui::Button(UNGINE_ICON_TEXT(Ui::Icon::Add, "Add").c_str()))
         ImGui::OpenPopup("content new");
     ImGui::SameLine();
     ImGui::BeginDisabled(m_ImportWorker.joinable() || m_DialogPurpose != DialogPurpose::None || m_FileDialog->IsOpen());
-    if (ImGui::Button("Import file...")) {
+    if (ImGui::Button(UNGINE_ICON_TEXT(Ui::Icon::Import, "Import").c_str())) {
         m_ImportTargetDir = m_ContentDir;
         m_DialogPurpose = DialogPurpose::ImportContent;
         m_FileDialog->Open("Import into Content", FileDialog::Mode::Open, fs::current_path(),
@@ -1466,7 +1798,7 @@ void Editor::DrawContentBrowser()
     ImGui::SameLine();
     ImGui::TextDisabled("Preview kind");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(Ui::Px(90.0f));
     if (ImGui::BeginCombo("##imageImportKind", ToString(m_TextureImportKind))) {
         constexpr std::array kinds{TextureKind::Color, TextureKind::Linear, TextureKind::Normal};
         for (TextureKind kind : kinds) {
@@ -1561,6 +1893,16 @@ void Editor::DrawContentBrowser()
                 m_Status = error;
             }
         }
+        if (ImGui::MenuItem("Material function")) {
+            const fs::path file = UniquePath(m_ContentDir, "NewMaterialFunction", ".umatfn");
+            std::string    error;
+            if (SaveMaterialGraph(file, MakeDefaultMaterialFunction(), &error)) {
+                RefreshContent();
+                OpenAsset(file);
+            } else {
+                m_Status = error;
+            }
+        }
         if (ImGui::MenuItem("Material instance")) { // of the selected material, if any
             const fs::path       file = UniquePath(m_ContentDir, "NewMaterialInstance", ".uminst");
             MaterialInstanceFile instance;
@@ -1609,26 +1951,51 @@ void Editor::DrawContentBrowser()
         ImGui::EndPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Refresh"))
+    if (Ui::IconButton(Ui::Icon::Refresh, "refresh", "Refresh"))
         RefreshContent();
     ImGui::SameLine();
-    if (ImGui::Button("Show in folder"))
+    if (Ui::IconButton(Ui::Icon::FolderOpen, "show", "Show in folder"))
         (void)OpenInFileBrowser(m_ContentDir);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(160.0f);
-    ImGui::InputTextWithHint("##filter", "Filter", &m_ContentFilter);
+    ImGui::SetNextItemWidth(Ui::Px(180.0f));
+    ImGui::InputTextWithHint("##filter", UNGINE_ICON_TEXT(Ui::Icon::Search, "Search").c_str(), &m_ContentFilter);
     ImGui::SameLine();
     const fs::path relative = m_ContentDir.lexically_relative(root.parent_path());
-    ImGui::TextDisabled("%s", PathToUtf8(relative.empty() ? m_ContentDir : relative).c_str());
-
     // Items.
     const std::string filter = Lower(m_ContentFilter);
     std::optional<fs::path> enter;
-    if (ImGui::BeginChild("items", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders)) {
+    if (relative.empty() || *relative.begin() == "..") {
+        ImGui::TextDisabled("%s", PathToUtf8(m_ContentDir).c_str());
+    } else { // breadcrumb: every parent is a button
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+        fs::path at = root.parent_path();
+        int      i  = 0;
+        for (const fs::path& part : relative) {
+            at /= part;
+            if (i++ > 0) {
+                ImGui::SameLine(0.0f, 0.0f);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextDisabled("%s", Ui::Icon::ChevronRight);
+                ImGui::SameLine(0.0f, 0.0f);
+            }
+            ImGui::PushID(i);
+            if (ImGui::Button(PathToUtf8(part).c_str()) && at != m_ContentDir)
+                enter = at;
+            ImGui::PopID();
+        }
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+    }
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Rgb(28, 28, 28));
+    const bool itemsVisible = ImGui::BeginChild("items", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
+    ImGui::PopStyleColor();
+    if (itemsVisible) {
+        const float kTileWidth = Ui::Px(96.0f), kTileCard = Ui::Px(74.0f), kTileHeight = Ui::Px(112.0f);
         const float width   = ImGui::GetContentRegionAvail().x;
-        const float cell    = 150.0f;
-        const int   columns = std::max(1, static_cast<int>(width / cell));
-        if (ImGui::BeginTable("grid", columns)) {
+        const float cell    = kTileWidth + 2.0f * ImGui::GetStyle().CellPadding.x;
+        const int   columns = std::clamp(static_cast<int>(width / cell), 1, 64);
+        if (ImGui::BeginTable("grid", columns, ImGuiTableFlags_SizingFixedSame | ImGuiTableFlags_NoHostExtendX)) {
             for (const ContentItem& item : m_ContentItems) {
                 if (!filter.empty() && Lower(item.label).find(filter) == std::string::npos)
                     continue;
@@ -1636,11 +2003,25 @@ void Editor::DrawContentBrowser()
                 ImGui::PushID(item.label.c_str());
                 const int  kind     = static_cast<int>(item.kind);
                 const bool selected = m_ContentSelected == item.path;
-                ImGui::PushStyleColor(ImGuiCol_Text, KindColor(kind));
-                ImGui::TextUnformatted(kKindTags[kind]);
-                ImGui::PopStyleColor();
-                ImGui::SameLine();
-                if (ImGui::Selectable(item.label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick)) {
+                const ImVec2 tile    = ImGui::GetCursorScreenPos();
+                const bool   clicked = ImGui::Selectable("##tile", selected, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(kTileWidth, kTileHeight));
+                { // the card: the type's icon over a stripe in its color (folders without a card)
+                    ImDrawList*  draw     = ImGui::GetWindowDrawList();
+                    const bool   folder   = item.kind == ContentItem::Kind::Folder;
+                    const ImU32  color    = KindColor(kind);
+                    const float  iconSize = folder ? 60.0f : 38.0f; // PushFont adds the UI scale
+                    const ImVec2 lo(tile.x + 5.0f, tile.y + 4.0f), hi(tile.x + kTileWidth - 5.0f, tile.y + 4.0f + kTileCard - 6.0f);
+                    if (!folder) {
+                        draw->AddRectFilled(lo, hi, Ui::Rgb(46, 46, 46), 5.0f);
+                        draw->AddRectFilled(ImVec2(lo.x, hi.y - 3.0f), hi, color, 5.0f, ImDrawFlags_RoundCornersBottom);
+                    }
+                    ImGui::PushFont(nullptr, iconSize);
+                    const ImVec2 glyph = ImGui::CalcTextSize(kKindIcons[kind]);
+                    draw->AddText(ImVec2((lo.x + hi.x - glyph.x) * 0.5f, (lo.y + hi.y - glyph.y) * 0.5f - Ui::Px(iconSize * 0.1f)), color, kKindIcons[kind]);
+                    ImGui::PopFont();
+                    DrawTileLabel(draw, ImVec2(tile.x + 3.0f, tile.y + kTileCard + 2.0f), kTileWidth - 6.0f, item.label, ImGui::GetColorU32(ImGuiCol_Text));
+                }
+                if (clicked) {
                     SelectContentFile(item.path);
                     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                         if (item.kind == ContentItem::Kind::Folder)
@@ -1652,14 +2033,14 @@ void Editor::DrawContentBrowser()
                 if (ImGui::IsItemHovered()) {
                     const std::string base = item.kind == ContentItem::Kind::Prefab ? PrefabBase(item.path) : std::string();
                     if (base.empty())
-                        ImGui::SetTooltip("%s", PathToUtf8(item.path).c_str());
+                        ImGui::SetTooltip("%s\n%s", kKindNames[kind], PathToUtf8(item.path).c_str());
                     else
                         ImGui::SetTooltip("%s\nVariant of %s", PathToUtf8(item.path).c_str(), PathToUtf8(PathFromUtf8(base).filename()).c_str());
                 }
                 if (item.kind != ContentItem::Kind::Folder && ImGui::BeginDragDropSource()) {
                     const std::string payload = PathToUtf8(item.path);
                     ImGui::SetDragDropPayload(kContentPayload, payload.c_str(), payload.size() + 1);
-                    ImGui::Text("%s %s", kKindTags[kind], item.label.c_str());
+                    ImGui::Text("%s  %s", kKindIcons[kind], item.label.c_str());
                     ImGui::EndDragDropSource();
                 }
                 if (ImGui::BeginPopupContextItem("item")) {
@@ -1734,7 +2115,7 @@ void Editor::DrawContentBrowser()
             ImGui::EndTable();
         }
         if (m_ContentItems.empty())
-            ImGui::TextDisabled("Empty folder. Use + New, or put models / textures here.");
+            ImGui::TextDisabled("Empty folder. Use Add, or put models / textures here.");
         if (m_ContentSelected.empty() || !fs::exists(m_ContentSelected, ec)) {
             if (!m_ContentSelected.empty())
                 ReleaseContentPreview();
@@ -1748,7 +2129,7 @@ void Editor::DrawContentBrowser()
                     const ImVec2 avail = ImGui::GetContentRegionAvail();
                     const ImVec2 size(std::min(avail.x, 320.0f), 180.0f);
                     ImDrawList* draw = ImGui::GetWindowDrawList();
-                    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(25, 29, 36, 255), 4.0f);
+                    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), Ui::Rgb(25, 29, 36, 255), 4.0f);
                     const glm::vec3 extent = glm::max(model->boundsMax - model->boundsMin, glm::vec3(0.001f));
                     constexpr float yawCos = 0.819152f, yawSin = 0.573576f;
                     const float projectedWidth = extent.x * yawCos + extent.z * yawSin;
@@ -1771,7 +2152,7 @@ void Editor::DrawContentBrowser()
                                                     screenCenter.y - projectedY * scale);
                         }
                         if (valid)
-                            draw->AddPolyline(points, 3, IM_COL32(115, 190, 245, 180), 1.0f, ImDrawFlags_Closed);
+                            draw->AddPolyline(points, 3, Ui::Rgb(115, 190, 245, 180), 1.0f, ImDrawFlags_Closed);
                     }
                     ImGui::Dummy(size);
                     ImGui::Text("%zu mesh(es), %zu material(s)", model->meshes.size(), model->previewMaterials.size());
@@ -1798,7 +2179,7 @@ void Editor::DrawContentBrowser()
                     const ImVec2 avail = ImGui::GetContentRegionAvail();
                     const ImVec2 size(std::min(avail.x, 320.0f), 72.0f);
                     ImDrawList* draw = ImGui::GetWindowDrawList();
-                    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(25, 29, 36, 255), 4.0f);
+                    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), Ui::Rgb(25, 29, 36, 255), 4.0f);
                     const std::size_t buckets = std::max<std::size_t>(1, static_cast<std::size_t>(size.x / 3.0f));
                     if (!m_ContentPreviewWaveformReady) {
                         m_ContentPreviewWaveform.assign(buckets, 0.0f);
@@ -1822,10 +2203,10 @@ void Editor::DrawContentBrowser()
                             const float halfHeight = std::clamp(m_ContentPreviewWaveform[bucket], 0.025f, 1.0f) * (size.y * 0.43f);
                             const float x = origin.x + (static_cast<float>(bucket) + 0.5f) * size.x / static_cast<float>(buckets);
                             draw->AddLine(ImVec2(x, origin.y + size.y * 0.5f - halfHeight),
-                                          ImVec2(x, origin.y + size.y * 0.5f + halfHeight), IM_COL32(95, 205, 165, 255), 2.0f);
+                                          ImVec2(x, origin.y + size.y * 0.5f + halfHeight), Ui::Rgb(95, 205, 165, 255), 2.0f);
                         }
                     } else {
-                        draw->AddText(ImVec2(origin.x + 10.0f, origin.y + 27.0f), IM_COL32(175, 185, 200, 255),
+                        draw->AddText(ImVec2(origin.x + Ui::Px(10.0f), origin.y + Ui::Px(27.0f)), Ui::Rgb(175, 185, 200, 255),
                                       sound->Streamed() ? "Streamed audio" : "No waveform data");
                     }
                     ImGui::Dummy(size);
@@ -1884,143 +2265,12 @@ void Editor::DrawContentBrowser()
     if (!m_RenameTarget.empty())
         ImGui::OpenPopup("Rename");
     if (ImGui::BeginPopupModal("Rename", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::SetNextItemWidth(300.0f);
+        ImGui::SetNextItemWidth(Ui::Px(300.0f));
         if (ImGui::IsWindowAppearing())
             ImGui::SetKeyboardFocusHere();
         const bool enterPressed = ImGui::InputText("##name", &m_RenameText, ImGuiInputTextFlags_EnterReturnsTrue);
         if ((ImGui::Button("Rename") || enterPressed) && !m_RenameText.empty()) {
-            const fs::path previous = m_RenameTarget;
-            const fs::path target = m_RenameTarget.parent_path() / PathFromUtf8(m_RenameText);
-            const bool wasDirectory = fs::is_directory(previous, ec);
-            if (fs::exists(target, ec)) {
-                m_Status = "'" + m_RenameText + "' already exists";
-            } else {
-                fs::rename(m_RenameTarget, target, ec);
-                m_Status = ec ? "Rename failed: " + ec.message() : "Renamed to " + m_RenameText;
-                if (!ec) {
-                    std::size_t storedReferences = 0;
-                    std::string referenceError;
-                    const bool repairedStored = RepairStoredReferences(ContentRoot(), previous, target, wasDirectory,
-                                                                        storedReferences, referenceError);
-                    if (!repairedStored) {
-                        ec.clear();
-                        fs::rename(target, previous, ec);
-                        m_Status = ec ? "Rename completed but references could not be repaired or rolled back: " + referenceError
-                                      : "Rename cancelled because references could not be repaired: " + referenceError;
-                    } else {
-                        if (storedReferences > 0)
-                            m_Status += std::format("; repaired {} stored reference(s)", storedReferences);
-                        if (!referenceError.empty())
-                            m_Status += "; reference scan note: " + referenceError;
-                        if (m_Ctx.project) {
-                            const fs::path start = m_Ctx.project->StartScene();
-                            if (const auto relocated = RelocateReference(PathToUtf8(start), previous, target, wasDirectory)) {
-                                m_Ctx.project->settings.startScene = m_Ctx.project->Relative(*relocated);
-                                m_ProjectDirty = !m_Ctx.project->Save();
-                            }
-                            if (!m_Ctx.project->settings.loadingScreen.empty())
-                                if (const auto relocated = RelocateReference(
-                                        PathToUtf8(m_Ctx.project->Root() / PathFromUtf8(m_Ctx.project->settings.loadingScreen)),
-                                        previous, target, wasDirectory)) {
-                                    m_Ctx.project->settings.loadingScreen = m_Ctx.project->Relative(*relocated);
-                                    m_ProjectDirty = !m_Ctx.project->Save();
-                                }
-                        }
-                        if (const auto relocated = RelocateReference(PathToUtf8(m_ScenePath), previous, target, wasDirectory))
-                            m_ScenePath = *relocated;
-
-                        std::unordered_map<ModelHandle, ModelHandle> relocatedModels;
-                        const auto relocateModel = [&](ModelHandle oldHandle) -> std::optional<ModelHandle> {
-                            if (const auto it = relocatedModels.find(oldHandle); it != relocatedModels.end())
-                                return it->second;
-                            const ModelSource source = m_Ctx.assets.Source(oldHandle);
-                            if (source.file.empty())
-                                return std::nullopt;
-                            const auto path = RelocateReference(PathToUtf8(source.file), previous, target, wasDirectory);
-                            if (!path)
-                                return std::nullopt;
-                            const std::size_t ownedRefs = static_cast<std::size_t>(
-                                std::ranges::count(m_Ctx.modelRefs, oldHandle));
-                            const ModelHandle newHandle = m_Ctx.assets.LoadModel(*path);
-                            for (std::size_t i = 1; i < std::max<std::size_t>(ownedRefs, 1); ++i)
-                                (void)m_Ctx.assets.LoadModel(*path);
-                            if (ownedRefs == 0) {
-                                m_Ctx.modelRefs.push_back(newHandle);
-                            } else {
-                                for (ModelHandle& handle : m_Ctx.modelRefs)
-                                    if (handle == oldHandle)
-                                        handle = newHandle;
-                                for (std::size_t i = 1; i < ownedRefs; ++i)
-                                    m_Ctx.assets.Release(oldHandle);
-                                m_Ctx.modelRefs.push_back(oldHandle); // keep the old source alive for scene undo
-                            }
-                            relocatedModels.emplace(oldHandle, newHandle);
-                            return newHandle;
-                        };
-                        std::vector<StateEdit> edits;
-                        Registry& registry = m_Ctx.scene.GetRegistry();
-                        registry.ViewOf<Hierarchy>().Each([&](Entity entity, Hierarchy&) {
-                        if (IsStreamed(entity)) // sub-level previews: their files are rewritten instead
-                            return;
-                        ScriptComponent* script = registry.TryGet<ScriptComponent>(entity);
-                        AudioSource* audio = registry.TryGet<AudioSource>(entity);
-                        UiWidget* widget = registry.TryGet<UiWidget>(entity);
-                        PrefabInstance* prefab = registry.TryGet<PrefabInstance>(entity);
-                        LevelStreamingVolume* volume = registry.TryGet<LevelStreamingVolume>(entity);
-                        MeshRenderer* mesh = registry.TryGet<MeshRenderer>(entity);
-                        ModelInstance* instance = registry.TryGet<ModelInstance>(entity);
-                        const auto meshModel = mesh ? relocateModel(mesh->model) : std::optional<ModelHandle>{};
-                        const auto instanceModel = instance ? relocateModel(instance->model) : std::optional<ModelHandle>{};
-                        const auto scriptPath = script ? RelocateReference(script->graph, previous, target, wasDirectory)
-                                                        : std::optional<fs::path>{};
-                        const auto audioPath = audio ? RelocateReference(audio->sound, previous, target, wasDirectory)
-                                                     : std::optional<fs::path>{};
-                        const auto imagePath = widget ? RelocateReference(widget->image, previous, target, wasDirectory)
-                                                      : std::optional<fs::path>{};
-                        const auto prefabPath = prefab ? RelocateReference(prefab->prefab, previous, target, wasDirectory)
-                                                       : std::optional<fs::path>{};
-                        const bool moveScript = scriptPath.has_value();
-                        const bool moveAudio = audioPath.has_value();
-                        const bool moveImage = imagePath.has_value();
-                        const bool movePrefab = prefabPath.has_value();
-                        const auto levelPath = volume ? RelocateReference(volume->level, previous, target, wasDirectory)
-                                                      : std::optional<fs::path>{};
-                        const auto colliderMoved = RelocatedCollider(registry.TryGet<Collider>(entity), previous, target, wasDirectory);
-                        const auto materialsMoved =
-                            RelocatedMaterials(registry.TryGet<MaterialOverrides>(entity), previous, target, wasDirectory);
-                        if (!moveScript && !moveAudio && !moveImage && !movePrefab && !levelPath && !meshModel && !instanceModel &&
-                            !colliderMoved && !materialsMoved)
-                            return;
-                        const std::string before = SnapshotEntityState(m_Ctx.scene, entity);
-                        if (moveScript)
-                            script->graph = PathToUtf8(*scriptPath);
-                        if (moveAudio)
-                            audio->sound = PathToUtf8(*audioPath);
-                        if (moveImage)
-                            widget->image = PathToUtf8(*imagePath);
-                        if (movePrefab)
-                            prefab->prefab = PathToUtf8(*prefabPath);
-                        if (levelPath)
-                            volume->level = PathToUtf8(*levelPath);
-                        if (colliderMoved)
-                            registry.Get<Collider>(entity) = *colliderMoved;
-                        if (materialsMoved) {
-                            registry.Get<MaterialOverrides>(entity) = *materialsMoved;
-                            m_Ctx.scene.MarkChanged(entity);
-                        }
-                        if (meshModel)
-                            mesh->model = *meshModel;
-                        if (instanceModel)
-                            instance->model = *instanceModel;
-                        edits.push_back({UuidOf(entity), before});
-                        });
-                        if (!edits.empty())
-                            PushStateChange("Repair references after rename", std::move(edits));
-                        if (const auto relocated = RelocateReference(PathToUtf8(m_ContentSelected), previous, target, wasDirectory))
-                            SelectContentFile(*relocated);
-                    }
-                }
-            }
+            (void)RenameContent(m_RenameTarget, m_RenameText); // refusals explain themselves in the status line
             m_RenameTarget.clear();
             RefreshContent();
             ImGui::CloseCurrentPopup();
@@ -2061,7 +2311,7 @@ void Editor::DrawProjectSettings()
         m_ShowProjectSettings = false;
         return;
     }
-    ImGui::SetNextWindowSize(ImVec2(460.0f, 300.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(460.0f, 300.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Project Settings", &m_ShowProjectSettings)) {
         ImGui::End();
         return;
@@ -2120,11 +2370,11 @@ void Editor::DrawProjectSettings()
     ImGui::Checkbox("VSync", &s.vsync);
     ImGui::TextDisabled("Audio mixer: Renderer panel > Audio (stored here too).");
     // Input actions / axes for blueprints (key names as in Is Key Down, plus MouseLeft / Right / Middle).
-    if (ImGui::CollapsingHeader("Input")) {
+    if (Ui::Header("Input")) {
         InputMap& input = s.input;
         const auto keyCombo = [&](const char* id, std::string& key) {
             bool changed = false;
-            ImGui::SetNextItemWidth(110.0f);
+            ImGui::SetNextItemWidth(Ui::Px(110.0f));
             if (ImGui::BeginCombo(id, key.c_str())) {
                 std::vector<std::string> names(KeyNames().begin(), KeyNames().end());
                 names.insert(names.end(), {"MouseLeft", "MouseRight", "MouseMiddle"});
@@ -2143,7 +2393,7 @@ void Editor::DrawProjectSettings()
         for (std::size_t i = 0; i < input.actions.size(); ++i) {
             InputActionBinding& a = input.actions[i];
             ImGui::PushID(static_cast<int>(i));
-            ImGui::SetNextItemWidth(120.0f);
+            ImGui::SetNextItemWidth(Ui::Px(120.0f));
             changed |= ImGui::InputText("##action", &a.name);
             std::optional<std::size_t> removeKey;
             for (std::size_t k = 0; k < a.keys.size(); ++k) {
@@ -2181,7 +2431,7 @@ void Editor::DrawProjectSettings()
         for (std::size_t i = 0; i < input.axes.size(); ++i) {
             InputAxisBinding& a = input.axes[i];
             ImGui::PushID(static_cast<int>(i) + 1000);
-            ImGui::SetNextItemWidth(120.0f);
+            ImGui::SetNextItemWidth(Ui::Px(120.0f));
             changed |= ImGui::InputText("##axis", &a.name);
             ImGui::SameLine();
             if (ImGui::SmallButton("+ key")) {
@@ -2197,7 +2447,7 @@ void Editor::DrawProjectSettings()
                 ImGui::Indent();
                 changed |= keyCombo("##key", a.keys[k].key);
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(70.0f);
+                ImGui::SetNextItemWidth(Ui::Px(70.0f));
                 changed |= ImGui::DragFloat("Scale", &a.keys[k].scale, 0.05f, -10.0f, 10.0f, "%.2f");
                 ImGui::SameLine();
                 if (ImGui::SmallButton("x"))
@@ -2223,7 +2473,7 @@ void Editor::DrawProjectSettings()
         m_ProjectDirty |= changed;
     }
     // Navigation: voxel / tile settings, agent profiles (one navmesh each), area types.
-    if (ImGui::CollapsingHeader("Navigation")) {
+    if (Ui::Header("Navigation")) {
         NavSettings& nav     = s.navigation;
         bool         changed = false;
         ImGui::PushID("navigation");
@@ -2249,19 +2499,19 @@ void Editor::DrawProjectSettings()
         for (std::size_t i = 0; i < nav.profiles.size(); ++i) {
             NavAgentProfile& p = nav.profiles[i];
             ImGui::PushID(static_cast<int>(i));
-            ImGui::SetNextItemWidth(110.0f);
+            ImGui::SetNextItemWidth(Ui::Px(110.0f));
             changed |= ImGui::InputText("##name", &p.name);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(200.0f);
+            ImGui::SetNextItemWidth(Ui::Px(200.0f));
             float shape[2] = {p.radius, p.height};
             if (ImGui::DragFloat2("radius / height", shape, 0.01f, 0.05f, 50.0f, "%.2f")) {
                 p.radius = shape[0], p.height = shape[1];
                 changed  = true;
             }
-            ImGui::SetNextItemWidth(110.0f);
-            ImGui::Dummy(ImVec2(110.0f, 0.0f));
+            ImGui::SetNextItemWidth(Ui::Px(110.0f));
+            ImGui::Dummy(Ui::Px(ImVec2(110.0f, 0.0f)));
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(200.0f);
+            ImGui::SetNextItemWidth(Ui::Px(200.0f));
             float climb[2] = {p.maxClimb, p.maxSlope};
             if (ImGui::DragFloat2("step / slope", climb, 0.01f, 0.0f, 89.0f, "%.2f")) {
                 p.maxClimb = climb[0], p.maxSlope = climb[1];
@@ -2286,12 +2536,12 @@ void Editor::DrawProjectSettings()
             ImGui::PushID(static_cast<int>(1000 + i));
             ImGui::ColorEdit3("##color", &a.color.x, ImGuiColorEditFlags_NoInputs);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(130.0f);
+            ImGui::SetNextItemWidth(Ui::Px(130.0f));
             ImGui::BeginDisabled(i == 0); // "Default" stays
             changed |= ImGui::InputText("##name", &a.name);
             ImGui::EndDisabled();
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SetNextItemWidth(Ui::Px(90.0f));
             changed |= ImGui::DragFloat("cost", &a.cost, 0.05f, 1.0f, 10000.0f, "%.2f");
             if (i > 0) {
                 ImGui::SameLine();
@@ -2327,7 +2577,7 @@ void Editor::DrawProjectSettings()
         }
         ImGui::PopID();
     }
-    if (ImGui::CollapsingHeader("Pak signing")) {
+    if (Ui::Header("Pak signing")) {
         ImGui::PushID("signing");
         if (const std::optional<PakPublicKey> key = ParsePakKeyHex(s.pakPublicKey)) {
             std::error_code ec;
@@ -2381,44 +2631,88 @@ void Editor::DrawProjectSettings()
 
 // --- Blueprint types (enums, structs, interfaces) ------------------------------------------------
 
-struct Editor::TypeEdit {
-    fs::path                                                   file;
-    std::variant<ScriptEnum, ScriptStructDef, ScriptInterface> def;
-    bool                                                       dirty = false;
-};
-
 void Editor::OpenTypeFile(const fs::path& file)
 {
+    m_ShowTypes = true;
+    if (!CanOpenIn(m_BlueprintType, file, m_Status))
+        return;
     const std::string name = Lower(PathToUtf8(file.filename()));
     try {
-        auto edit  = std::make_shared<TypeEdit>();
-        edit->file = file;
+        BlueprintTypeDef def;
         if (EndsWith(name, ".uenum"))
-            edit->def = ScriptRegistry::LoadEnumFile(file);
+            def = ScriptRegistry::LoadEnumFile(file);
         else if (EndsWith(name, ".ustruct"))
-            edit->def = ScriptRegistry::LoadStructFile(file);
+            def = ScriptRegistry::LoadStructFile(file);
         else
-            edit->def = ScriptRegistry::LoadInterfaceFile(file);
-        m_TypeEdit  = std::move(edit);
-        m_ShowTypes = true;
+            def = ScriptRegistry::LoadInterfaceFile(file);
+        m_BlueprintType.Open(NormalFile(file), std::move(def));
     } catch (const std::exception& e) {
         m_Status = std::string("Cannot open: ") + e.what();
     }
 }
 
-void Editor::DrawBlueprintTypes()
+bool Editor::SaveBlueprintType()
+{
+    const fs::path file = m_BlueprintType.File();
+    try {
+        std::visit(
+            [&](const auto& def) {
+                using T = std::decay_t<decltype(def)>;
+                if constexpr (std::is_same_v<T, ScriptEnum>)
+                    ScriptRegistry::SaveEnumFile(file, def);
+                else if constexpr (std::is_same_v<T, ScriptStructDef>)
+                    ScriptRegistry::SaveStructFile(file, def);
+                else
+                    ScriptRegistry::SaveInterfaceFile(file, def);
+            },
+            m_BlueprintType.state);
+    } catch (const std::exception& e) {
+        m_Status = std::string("Save failed: ") + e.what();
+        return false;
+    }
+    m_BlueprintType.MarkSaved();
+    const std::vector<std::string> problems = ReloadScriptRegistry();
+    m_Status = problems.empty() ? "Saved " + PathToUtf8(file.filename()) : "Saved (with problems, see Blueprint Types)";
+    return true;
+}
+
+bool Editor::SavePhysicsMaterialWindow()
+{
+    std::string error;
+    if (!SavePhysicsMaterial(m_PhysicsMaterial.File(), m_PhysicsMaterial.state, &error)) {
+        m_Status = error;
+        return false;
+    }
+    m_PhysicsMaterial.MarkSaved();
+    m_Status = "Saved " + PathToUtf8(m_PhysicsMaterial.File().filename()); // the physics reloads it
+    return true;
+}
+
+bool Editor::SaveSoundCueWindow()
+{
+    std::string error;
+    if (!SaveSoundCue(m_SoundCue.File(), m_SoundCue.state, &error)) {
+        m_Status = error;
+        return false;
+    }
+    m_SoundCue.MarkSaved();
+    m_Status = "Saved " + PathToUtf8(m_SoundCue.File().filename()); // the audio system reloads it
+    return true;
+}
+
+bool Editor::DrawBlueprintTypes()
 {
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(ImVec2(center.x - 700.0f, center.y - 60.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(620.0f, 360.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(620.0f, 360.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Blueprint Types", &m_ShowTypes)) {
         ImGui::End();
-        return;
+        return false;
     }
     // Left: everything the registry knows (from the project's files).
-    if (ImGui::BeginChild("##typelist", ImVec2(200.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
+    if (ImGui::BeginChild("##typelist", Ui::Px(ImVec2(200.0f, 0.0f)), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
         const auto entry = [&](const char* tag, const std::string& name, const fs::path& file) {
-            const bool selected = m_TypeEdit && m_TypeEdit->file == file;
+            const bool selected = m_BlueprintType.IsOpen() && m_BlueprintType.File() == file;
             if (ImGui::Selectable(std::format("{} {}##{}", tag, name, PathToUtf8(file)).c_str(), selected) && !file.empty())
                 OpenTypeFile(file);
             if (ImGui::IsItemHovered())
@@ -2444,11 +2738,11 @@ void Editor::DrawBlueprintTypes()
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("##typeedit");
-    if (!m_TypeEdit) {
+    if (!m_BlueprintType.IsOpen()) {
         ImGui::TextDisabled("Pick a type, or create one in the Content browser (+ New).");
     } else {
-        TypeEdit& t = *m_TypeEdit;
-        ImGui::TextDisabled("%s", PathToUtf8(t.file).c_str());
+        BlueprintTypeDef& def = m_BlueprintType.state;
+        ImGui::TextDisabled("%s%s", PathToUtf8(m_BlueprintType.File()).c_str(), m_BlueprintType.Dirty() ? " *" : "");
         bool changed = false;
         // A parameter list (interface functions).
         const auto params = [&](const char* title, std::vector<ScriptParam>& list, int base) {
@@ -2456,7 +2750,7 @@ void Editor::DrawBlueprintTypes()
             std::optional<std::size_t> remove;
             for (std::size_t i = 0; i < list.size(); ++i) {
                 ImGui::PushID(base + static_cast<int>(i));
-                ImGui::SetNextItemWidth(110.0f);
+                ImGui::SetNextItemWidth(Ui::Px(110.0f));
                 changed |= ImGui::InputText("##p", &list[i].name);
                 ImGui::SameLine();
                 changed |= ScriptGraphEditor::EditType("##t", list[i].type, 110.0f);
@@ -2476,14 +2770,14 @@ void Editor::DrawBlueprintTypes()
             }
             ImGui::PopID();
         };
-        if (auto* e = std::get_if<ScriptEnum>(&t.def)) {
+        if (auto* e = std::get_if<ScriptEnum>(&def)) {
             ImGui::Text("Enum %s", e->name.c_str());
             std::optional<std::size_t> remove;
             for (std::size_t i = 0; i < e->values.size(); ++i) {
                 ImGui::PushID(static_cast<int>(i));
                 ImGui::Text("%2zu", i);
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(180.0f);
+                ImGui::SetNextItemWidth(Ui::Px(180.0f));
                 changed |= ImGui::InputText("##v", &e->values[i]);
                 ImGui::SameLine();
                 if (ImGui::SmallButton("x"))
@@ -2499,13 +2793,13 @@ void Editor::DrawBlueprintTypes()
                 changed = true;
             }
             ImGui::TextDisabled("Values are stored by index: removing one shifts the later ones.");
-        } else if (auto* st = std::get_if<ScriptStructDef>(&t.def)) {
+        } else if (auto* st = std::get_if<ScriptStructDef>(&def)) {
             ImGui::Text("Struct %s", st->name.c_str());
             std::optional<std::size_t> remove;
             for (std::size_t i = 0; i < st->fields.size(); ++i) {
                 ScriptStructField& f = st->fields[i];
                 ImGui::PushID(static_cast<int>(i));
-                ImGui::SetNextItemWidth(120.0f);
+                ImGui::SetNextItemWidth(Ui::Px(120.0f));
                 changed |= ImGui::InputText("##f", &f.name);
                 ImGui::SameLine();
                 if (ScriptGraphEditor::EditType("##t", f.type, 110.0f)) {
@@ -2528,13 +2822,13 @@ void Editor::DrawBlueprintTypes()
                 st->fields.push_back({"Field" + std::to_string(st->fields.size() + 1), PinType::Float, 0.0f});
                 changed = true;
             }
-        } else if (auto* in = std::get_if<ScriptInterface>(&t.def)) {
+        } else if (auto* in = std::get_if<ScriptInterface>(&def)) {
             ImGui::Text("Interface %s", in->name.c_str());
             std::optional<std::size_t> remove;
             for (std::size_t i = 0; i < in->functions.size(); ++i) {
                 ScriptInterfaceFunction& f = in->functions[i];
                 ImGui::PushID(static_cast<int>(i) * 10000);
-                ImGui::SetNextItemWidth(160.0f);
+                ImGui::SetNextItemWidth(Ui::Px(160.0f));
                 changed |= ImGui::InputText("##fn", &f.name);
                 ImGui::SameLine();
                 if (ImGui::SmallButton("x"))
@@ -2555,98 +2849,74 @@ void Editor::DrawBlueprintTypes()
             }
             ImGui::TextDisabled("Blueprints implementing it need matching functions (Compile shows them).");
         }
-        t.dirty |= changed;
         ImGui::Separator();
-        ImGui::BeginDisabled(!t.dirty);
-        if (ImGui::Button("Save")) {
-            try {
-                std::visit(
-                    [&](const auto& def) {
-                        using T = std::decay_t<decltype(def)>;
-                        if constexpr (std::is_same_v<T, ScriptEnum>)
-                            ScriptRegistry::SaveEnumFile(t.file, def);
-                        else if constexpr (std::is_same_v<T, ScriptStructDef>)
-                            ScriptRegistry::SaveStructFile(t.file, def);
-                        else
-                            ScriptRegistry::SaveInterfaceFile(t.file, def);
-                    },
-                    t.def);
-                t.dirty = false;
-                const std::vector<std::string> problems = ReloadScriptRegistry();
-                m_Status = problems.empty() ? "Saved " + PathToUtf8(t.file.filename()) : "Saved (with problems, see Blueprint Types)";
-            } catch (const std::exception& e) {
-                m_Status = std::string("Save failed: ") + e.what();
-            }
-        }
+        ImGui::BeginDisabled(!m_BlueprintType.Dirty());
+        if (ImGui::Button("Save"))
+            (void)SaveBlueprintType();
         ImGui::SameLine();
         if (ImGui::Button("Revert"))
-            OpenTypeFile(t.file);
+            m_BlueprintType.Revert();
         ImGui::EndDisabled();
+        ImGui::SameLine();
+        UndoRedoButtons(m_BlueprintType);
         // Problems of all definitions.
         for (const std::string& problem : ScriptRegistry::Validate())
             ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.35f, 1.0f), "%s", problem.c_str());
     }
     ImGui::EndChild();
+    const bool focused = FinishAssetWindow(m_BlueprintType, [this] { return SaveBlueprintType(); });
     ImGui::End();
+    return focused;
 }
 
-void Editor::DrawPhysicsMaterial()
+bool Editor::DrawPhysicsMaterial()
 {
-    ImGui::SetNextWindowSize(ImVec2(360.0f, 200.0f), ImGuiCond_FirstUseEver);
-    const std::string title = "Physics Material" + std::string(m_PhysicsMaterialDirty ? " *" : "") + "###physicsmaterial";
+    ImGui::SetNextWindowSize(Ui::WindowSize(360.0f, 200.0f), ImGuiCond_FirstUseEver);
+    const std::string title = "Physics Material" + std::string(m_PhysicsMaterial.Dirty() ? " *" : "") + "###physicsmaterial";
     if (!ImGui::Begin(title.c_str(), &m_ShowPhysicsMaterial)) {
         ImGui::End();
-        return;
+        return false;
     }
-    ImGui::TextDisabled("%s", PathToUtf8(m_PhysicsMaterialFile.filename()).c_str());
-    PhysicsMaterialData& m = m_PhysicsMaterialEdit;
-    bool changed = false;
-    changed |= ImGui::InputText("Surface", &m.surface);
-    changed |= ImGui::DragFloat("Friction", &m.friction, 0.005f, 0.0f, 10.0f, "%.3f");
-    changed |= ImGui::DragFloat("Restitution", &m.restitution, 0.005f, 0.0f, 1.0f, "%.3f");
-    changed |= ImGui::SliderFloat("Sound absorption", &m.absorption, 0.0f, 1.0f, "%.2f");
+    ImGui::TextDisabled("%s", PathToUtf8(m_PhysicsMaterial.File().filename()).c_str());
+    PhysicsMaterialData& m = m_PhysicsMaterial.state;
+    ImGui::InputText("Surface", &m.surface);
+    ImGui::DragFloat("Friction", &m.friction, 0.005f, 0.0f, 10.0f, "%.3f");
+    ImGui::DragFloat("Restitution", &m.restitution, 0.005f, 0.0f, 1.0f, "%.3f");
+    ImGui::SliderFloat("Sound absorption", &m.absorption, 0.0f, 1.0f, "%.2f");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Share of a sound a path through this surface loses (audio occlusion)");
-    m_PhysicsMaterialDirty = m_PhysicsMaterialDirty || changed;
     ImGui::TextDisabled("Contacts: friction sqrt(a * b), restitution max(a, b).");
-    ImGui::BeginDisabled(!m_PhysicsMaterialDirty);
-    if (ImGui::Button("Save")) {
-        std::string error;
-        if (SavePhysicsMaterial(m_PhysicsMaterialFile, m, &error)) {
-            m_PhysicsMaterialDirty = false;
-            m_Status               = "Saved " + PathToUtf8(m_PhysicsMaterialFile.filename()); // the physics reloads it
-        } else {
-            m_Status = error;
-        }
-    }
+    ImGui::BeginDisabled(!m_PhysicsMaterial.Dirty());
+    if (ImGui::Button("Save"))
+        (void)SavePhysicsMaterialWindow();
     ImGui::SameLine();
     if (ImGui::Button("Revert"))
-        if (const auto saved = LoadPhysicsMaterial(m_PhysicsMaterialFile)) {
-            m                      = *saved;
-            m_PhysicsMaterialDirty = false;
-        }
+        m_PhysicsMaterial.Revert();
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    UndoRedoButtons(m_PhysicsMaterial);
+    const bool focused = FinishAssetWindow(m_PhysicsMaterial, [this] { return SavePhysicsMaterialWindow(); });
     ImGui::End();
+    return focused;
 }
 
-void Editor::DrawSoundCue()
+bool Editor::DrawSoundCue()
 {
-    ImGui::SetNextWindowSize(ImVec2(560.0f, 380.0f), ImGuiCond_FirstUseEver);
-    const std::string title = "Sound Cue" + std::string(m_SoundCueDirty ? " *" : "") + "###soundcue";
+    ImGui::SetNextWindowSize(Ui::WindowSize(560.0f, 380.0f), ImGuiCond_FirstUseEver);
+    const std::string title = "Sound Cue" + std::string(m_SoundCue.Dirty() ? " *" : "") + "###soundcue";
     if (!ImGui::Begin(title.c_str(), &m_ShowSoundCue)) {
         ImGui::End();
-        return;
+        return false;
     }
-    ImGui::TextDisabled("%s", PathToUtf8(m_SoundCueFile.filename()).c_str());
-    SoundCue& cue     = m_SoundCueEdit;
-    bool      changed = false;
+    ImGui::TextDisabled("%s", PathToUtf8(m_SoundCue.File().filename()).c_str());
+    SoundCue& cue = m_SoundCue.state;
     constexpr ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp;
     if (ImGui::BeginTable("variants", 5, flags)) {
         ImGui::TableSetupColumn("Sound", ImGuiTableColumnFlags_WidthStretch, 3.0f);
         ImGui::TableSetupColumn("Weight");
         ImGui::TableSetupColumn("Volume");
         ImGui::TableSetupColumn("Pitch");
-        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 24.0f);
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, Ui::Px(24.0f));
         ImGui::TableHeadersRow();
         std::optional<std::size_t> remove;
         for (std::size_t i = 0; i < cue.variants.size(); ++i) {
@@ -2658,7 +2928,7 @@ void Editor::DrawSoundCue()
                 m_SoundCueVariant = i;
                 m_DialogPurpose   = DialogPurpose::AssignCueSound;
                 m_FileDialog->Open("Choose sound", FileDialog::Mode::Open,
-                                   v.sound.empty() ? m_SoundCueFile.parent_path() : PathFromUtf8(v.sound).parent_path(),
+                                   v.sound.empty() ? m_SoundCue.File().parent_path() : PathFromUtf8(v.sound).parent_path(),
                                    {".wav", ".ogg", ".mp3", ".flac"});
             }
             ImGui::SameLine();
@@ -2667,13 +2937,13 @@ void Editor::DrawSoundCue()
                 ImGui::SetTooltip("%s", v.sound.c_str());
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            changed |= ImGui::DragFloat("##w", &v.weight, 0.01f, 0.0f, 100.0f, "%.2f");
+            ImGui::DragFloat("##w", &v.weight, 0.01f, 0.0f, 100.0f, "%.2f");
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            changed |= ImGui::DragFloat("##v", &v.volume, 0.005f, 0.0f, 4.0f, "%.2f");
+            ImGui::DragFloat("##v", &v.volume, 0.005f, 0.0f, 4.0f, "%.2f");
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-FLT_MIN);
-            changed |= ImGui::DragFloat("##p", &v.pitch, 0.005f, 0.01f, 16.0f, "%.2f");
+            ImGui::DragFloat("##p", &v.pitch, 0.005f, 0.01f, 16.0f, "%.2f");
             ImGui::TableNextColumn();
             if (ImGui::SmallButton("x"))
                 remove = i;
@@ -2682,12 +2952,10 @@ void Editor::DrawSoundCue()
         ImGui::EndTable();
         if (remove) {
             cue.variants.erase(cue.variants.begin() + static_cast<std::ptrdiff_t>(*remove));
-            changed = true;
         }
     }
     if (ImGui::Button("+ Add variant")) {
         cue.variants.push_back({});
-        changed = true;
     }
     ImGui::SameLine();
     ImGui::TextDisabled("(or drop sounds from the Content browser here)");
@@ -2696,67 +2964,56 @@ void Editor::DrawSoundCue()
             const fs::path file = PathFromUtf8(static_cast<const char*>(payload->Data));
             if (IsSoundFile(file)) {
                 cue.variants.push_back({.sound = PathToUtf8(file.lexically_normal())});
-                changed = true;
             }
         }
         ImGui::EndDragDropTarget();
     }
     ImGui::Separator();
-    changed |= ImGui::DragFloatRange2("Random volume", &cue.volumeMin, &cue.volumeMax, 0.005f, 0.0f, 4.0f, "%.2f", "%.2f",
+    ImGui::DragFloatRange2("Random volume", &cue.volumeMin, &cue.volumeMax, 0.005f, 0.0f, 4.0f, "%.2f", "%.2f",
                                       ImGuiSliderFlags_AlwaysClamp);
-    changed |= ImGui::DragFloatRange2("Random pitch", &cue.pitchMin, &cue.pitchMax, 0.005f, 0.01f, 4.0f, "%.2f", "%.2f",
+    ImGui::DragFloatRange2("Random pitch", &cue.pitchMin, &cue.pitchMax, 0.005f, 0.01f, 4.0f, "%.2f", "%.2f",
                                       ImGuiSliderFlags_AlwaysClamp);
-    changed |= ImGui::Checkbox("No repeat", &cue.noRepeat);
+    ImGui::Checkbox("No repeat", &cue.noRepeat);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("With two or more variants, never the same one twice in a row");
     int priority = cue.priority;
     if (ImGui::SliderInt("Priority", &priority, 0, 255)) {
         cue.priority = static_cast<std::uint8_t>(priority);
-        changed      = true;
     }
     int instances = static_cast<int>(cue.maxInstances);
     if (ImGui::DragInt("Max instances", &instances, 0.1f, 0, 1024, instances == 0 ? "unlimited" : "%d")) {
         cue.maxInstances = static_cast<std::uint32_t>(std::max(instances, 0));
-        changed          = true;
     }
     int mode = cue.limitMode == VoiceLimitMode::Reject ? 1 : 0;
     if (ImGui::Combo("When full", &mode, "Steal the least important\0Reject the new one\0")) {
         cue.limitMode = mode == 1 ? VoiceLimitMode::Reject : VoiceLimitMode::Steal;
-        changed       = true;
     }
-    m_SoundCueDirty = m_SoundCueDirty || changed;
     ImGui::Separator();
-    ImGui::BeginDisabled(!m_SoundCueDirty);
-    if (ImGui::Button("Save")) {
-        std::string error;
-        if (SaveSoundCue(m_SoundCueFile, cue, &error)) {
-            m_SoundCueDirty = false;
-            m_Status        = "Saved " + PathToUtf8(m_SoundCueFile.filename()); // the audio system reloads it
-        } else {
-            m_Status = error;
-        }
-    }
+    ImGui::BeginDisabled(!m_SoundCue.Dirty());
+    if (ImGui::Button("Save"))
+        (void)SaveSoundCueWindow();
     ImGui::SameLine();
     if (ImGui::Button("Revert"))
-        if (const auto saved = LoadSoundCue(m_SoundCueFile)) {
-            cue             = *saved;
-            m_SoundCueDirty = false;
-        }
+        m_SoundCue.Revert();
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    UndoRedoButtons(m_SoundCue);
     if (m_Ctx.audio) {
         ImGui::SameLine();
-        ImGui::BeginDisabled(m_SoundCueDirty);
+        ImGui::BeginDisabled(m_SoundCue.Dirty());
         if (ImGui::Button(m_Ctx.audio->Previewing() ? "Stop" : "Play")) {
             if (m_Ctx.audio->Previewing())
                 m_Ctx.audio->StopPreview();
             else
-                m_Ctx.audio->Preview(m_SoundCueFile); // a new variant each time
+                m_Ctx.audio->Preview(m_SoundCue.File()); // a new variant each time
         }
         ImGui::EndDisabled();
-        if (m_SoundCueDirty && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        if (m_SoundCue.Dirty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Save first: the preview plays the saved cue");
     }
+    const bool focused = FinishAssetWindow(m_SoundCue, [this] { return SaveSoundCueWindow(); });
     ImGui::End();
+    return focused;
 }
 
 fs::path Editor::CreatePrefabVariantOf(const fs::path& base)

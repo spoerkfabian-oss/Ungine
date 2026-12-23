@@ -9,6 +9,7 @@
 #include "Editor/ParticleEditor.h"
 #include "Editor/AnimGraphEditor.h"
 #include "Editor/MaterialEditor.h"
+#include "Editor/UiTheme.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Animation.h"
@@ -19,6 +20,8 @@
 #include "Engine/Audio/SoundCue.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
+#include "Engine/Core/FileSystem.h"
+#include "Engine/Game/GameSystems.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Core/Window.h"
@@ -32,6 +35,7 @@
 #include "Engine/Renderer/TextOverlay.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Decals.h"
+#include "Engine/Scene/Frustum.h"
 #include "Engine/Scene/LevelStreaming.h"
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
@@ -124,10 +128,20 @@ const fs::path  kSpheres  = fs::path(ENGINE_ASSET_DIR) / "models" / "MetalRoughS
 
 Fixture& F() { return *g_Fixture; }
 
-bool Settled(ModelHandle h)
+template <class Handle>
+bool Settled(Handle h)
 {
     const AssetState s = F().assets->State(h);
     return s != AssetState::Loading && s != AssetState::Uploading;
+}
+
+// Documentation screenshots (UNGINE_TEST_SCREENSHOT) of the whole X screen via ImageMagick. The
+// result is checked: glibc's fortified system() is warn_unused_result, which a (void) cast does not
+// silence in GCC Release builds.
+void CaptureScreen(const char* file)
+{
+    if (std::system((std::string("import -window root ") + file).c_str()) != 0)
+        std::printf("  screenshot to '%s' failed (ImageMagick 'import' missing?)\n", file);
 }
 
 } // namespace
@@ -653,6 +667,29 @@ TEST_CASE(SceneFile_SaveLoadRoundTrip)
         F().assets->Release(handle);
     for (ModelHandle handle : {boxTex, plane, generated})
         F().assets->Release(handle);
+}
+
+// The UI scale (display scaling) applies once, however often it changes, and back to 100 % exactly.
+TEST_CASE(Editor_UiScale)
+{
+    ImGuiContext* previous = ImGui::GetCurrentContext();
+    ImGuiContext* context  = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    Ui::ApplyTheme();
+    const ImGuiStyle normal = ImGui::GetStyle();
+    CHECK(Ui::Px(10.0f) == 10.0f && normal.FontScaleDpi == 1.0f);
+    for (const float scale : {1.5f, 2.0f, 1.5f, 1.5f}) {
+        Ui::SetScale(scale);
+        const ImGuiStyle& s = ImGui::GetStyle();
+        CHECK(s.FontScaleDpi == scale && s.FontSizeBase == normal.FontSizeBase);
+        CHECK(s.WindowPadding.x == normal.WindowPadding.x * scale && s.ScrollbarSize == normal.ScrollbarSize * scale);
+        CHECK(s.Colors[ImGuiCol_WindowBg].x == normal.Colors[ImGuiCol_WindowBg].x);
+        CHECK(Ui::Px(10.0f) == 10.0f * scale && Ui::Px(ImVec2(0.0f, -4.0f)).y == -4.0f * scale);
+    }
+    Ui::SetScale(1.0f);
+    CHECK(ImGui::GetStyle().WindowPadding.x == normal.WindowPadding.x && ImGui::GetStyle().FramePadding.y == normal.FramePadding.y);
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
 }
 
 TEST_CASE(Editor_FramesSelectionAndToggle)
@@ -1389,7 +1426,7 @@ TEST_CASE(Asset_FailedModelPlaceholderAndRetry)
 TEST_CASE(Render_SkinnedMeshLods)
 {
     // Skinned meshes pick LODs from their pose bounds like static ones (GPU and CPU culling agree).
-    // A capsule skinned to one joint (indexed, so it simplifies; the Fox is not indexed).
+    // A capsule skinned to one joint (enough triangles for several LODs).
     ModelData data = MakeCapsule("SkinnedBall", 1.0f, 0.0f, MaterialData{.name = "Ball", .metallic = 0.0f, .roughness = 0.5f}, 128, 64);
     ModelNode bone;
     bone.name = "Bone";
@@ -1648,6 +1685,165 @@ TEST_CASE(Upload_RingBudgetAndLargeUploads)
     F().context->WaitIdle();
 }
 
+TEST_CASE(Upload_InjectedFailuresKeepTicketsHonest)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    // Own queue: a small ring so a 2 MB upload needs a dedicated staging buffer, a budget that
+    // keeps every upload of this test in one batch.
+    UploadQueue                  q(*F().context, UploadQueueDesc{.stagingRingSize = 1ull << 20, .frameBudget = 64ull << 20});
+    const std::vector<std::byte> small(4096, std::byte{7}), big(2ull << 20, std::byte{9});
+    const VkBufferUsageFlags     usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    const auto                   fails = [&](std::span<const std::byte> data) {
+        try {
+            UploadTicket t = 0;
+            Buffer       buffer = q.CreateBuffer(data, usage, t);
+        } catch (const std::exception&) {
+            return true;
+        }
+        return false;
+    };
+
+    // A failed staging allocation records nothing: the batch with the other uploads still runs.
+    UploadTicket tA = 0, tB = 0;
+    Buffer       a = q.CreateBuffer(small, usage, tA);
+    q.InjectFailuresForTesting(1, 0);
+    CHECK(fails(big));
+    Buffer b = q.CreateBuffer(small, usage, tB);
+    CHECK(tA != 0 && tA == tB);
+    q.Flush();
+    CHECK(q.IsReady(tA) && q.IsReady(tB));
+
+    // A failed recording discards its batch: tickets already handed out for it never become ready,
+    // although later batches complete.
+    UploadTicket tC = 0, tD = 0;
+    Buffer       c = q.CreateBuffer(small, usage, tC);
+    q.InjectFailuresForTesting(0, 1);
+    CHECK(fails(small));
+    Buffer d = q.CreateBuffer(small, usage, tD);
+    CHECK(tD > tC);
+    q.Flush();
+    CHECK(q.IsReady(tD) && !q.IsReady(tC));
+    CHECK(q.IsFailed(tC) && q.IsSettled(tC) && !q.IsFailed(tD) && q.IsSettled(tD) && !q.IsFailed(tA));
+
+    // A ticket that covers a discarded batch and a later good one fails as a whole (it was max()-
+    // combined before and read as ready, although its first upload never ran).
+    UploadTicket tX = 0;
+    Buffer       x1 = q.CreateBuffer(small, usage, tX);
+    const UploadTicket first = tX;
+    q.InjectFailuresForTesting(0, 1);
+    CHECK(fails(small)); // discards the batch of x1
+    Buffer x2 = q.CreateBuffer(small, usage, tX);
+    CHECK(UploadQueue::LastValue(tX) > first && UploadQueue::FirstValue(tX) == first);
+    q.Flush();
+    CHECK(!q.IsReady(tX) && q.IsFailed(tX) && q.IsSettled(tX) && q.IsFailed(first));
+    UploadTicket later = 0;
+    Buffer       x3    = q.CreateBuffer(small, usage, later);
+    q.Flush();
+    CHECK(q.IsReady(later) && !q.IsFailed(later));
+
+    // A failed batch that cannot be discarded yet (a batch is in flight) is not submitted either.
+    UploadTicket tE = 0, tF = 0;
+    Buffer       e = q.CreateBuffer(small, usage, tE);
+    q.Submit(); // tE in flight
+    Buffer f = q.CreateBuffer(small, usage, tF); // ring memory in the new batch
+    q.InjectFailuresForTesting(0, 1);
+    CHECK(fails(small));
+    q.Submit();
+    CHECK(q.Stats().submittedLastFrame == 0);
+    q.Flush();
+    CHECK(q.IsReady(tE) && !q.IsReady(tF));
+    F().context->WaitIdle();
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+// A frame that needs more than kTransientBufferSize continues in extra buffers (it used to throw in
+// the middle of recording); the slot's buffer grows to exactly what the frame needed (the alignment
+// used to be overcounted: 4 x 4 MB wanted 32 MB) and shrinks again after a while of low use.
+TEST_CASE(Renderer_TransientOverflowAndMidFrameTextureEntries)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    Renderer&           renderer     = *F().renderer;
+    // Capacity of each slot at its BeginFrame, after `frames` frames (callback per frame).
+    const auto run = [&](int frames, const std::function<void(const FrameContext&)>& fn) {
+        std::array<VkDeviceSize, kFramesInFlight> capacity{};
+        for (int i = 0; i < frames; ++i)
+            if (auto frame = renderer.BeginFrame()) {
+                capacity[frame->frameIndex] = renderer.TransientCapacity();
+                if (fn)
+                    fn(*frame);
+                renderer.EndFrame(*frame);
+            }
+        return capacity;
+    };
+    const int shrinkFrames = static_cast<int>(kFramesInFlight * (TransientSizing::kShrinkAfterFrames + 2));
+    for (const VkDeviceSize c : run(shrinkFrames, {})) // earlier tests may have grown the slots
+        CHECK(c == kTransientBufferSize);
+
+    std::uint32_t grownSlot  = kFramesInFlight;
+    bool         overflowed = false;
+    (void)run(1, [&](const FrameContext& frame) {
+        std::vector<VkDeviceAddress> addresses;
+        try {
+            for (int chunk = 0; chunk < 4; ++chunk) {
+                const TransientAllocation a = renderer.AllocateTransient(4ull << 20, 256);
+                std::memset(a.cpu, chunk, 4ull << 20);
+                addresses.push_back(a.gpu);
+            }
+            overflowed = true;
+        } catch (const std::exception& e) {
+            std::printf("    %s\n", e.what());
+        }
+        CHECK(overflowed && addresses.size() == 4 && addresses[0] != 0 && addresses[2] != addresses[3]);
+        grownSlot = frame.frameIndex;
+    });
+    CHECK(overflowed && grownSlot < kFramesInFlight);
+    const auto grown = run(static_cast<int>(kFramesInFlight), {});
+    CHECK(grownSlot < kFramesInFlight && grown[grownSlot] == (16ull << 20));
+    const auto shrunk = run(shrinkFrames, {});
+    CHECK(grownSlot < kFramesInFlight && shrunk[grownSlot] == kTransientBufferSize);
+
+    // More entries allocated during one frame than its copy of the texture table has room for (the
+    // shader used to read past the copy): the copy grows, every entry is in it.
+    if (auto frame = renderer.BeginFrame()) {
+        const VkDeviceAddress before = renderer.TextureTableAddress();
+        const std::uint32_t   slot   = renderer.DefaultTextureIndex(DefaultTexture::FlatNormal);
+        const std::uint32_t   limit  = 2 * renderer.TextureEntryCount() + kTextureTableMidFrameRoom + 64;
+        std::vector<std::uint32_t> entries;
+        while (renderer.TextureTableAddress() == before && entries.size() < limit)
+            entries.push_back(renderer.AllocateTextureEntry(slot));
+        CHECK(renderer.TextureTableAddress() != before && entries.size() > kTextureTableMidFrameRoom);
+        for (int i = 0; i < 64; ++i)
+            entries.push_back(renderer.AllocateTextureEntry(slot));
+        bool all = true;
+        for (const std::uint32_t entry : entries)
+            all = all && renderer.FrameTextureEntry(entry) == slot;
+        CHECK(all);
+        for (const std::uint32_t entry : entries)
+            renderer.FreeTextureEntry(entry);
+        renderer.EndFrame(*frame);
+    }
+    (void)run(static_cast<int>(kFramesInFlight), {});
+
+    // A texture loaded while a frame is recorded: this frame's copy of the table has its entry.
+    const fs::path dir = fs::temp_directory_path() / std::format("ungine_midframe_{}", std::random_device{}());
+    fs::create_directories(dir);
+    WriteFile(dir / "late.png", SolidPng(0, 0, 255));
+    TextureHandle late{};
+    if (auto frame = renderer.BeginFrame()) {
+        // Normal kind: its placeholder is FlatNormal, not slot 0, so stale zeroes do not pass.
+        late = F().assets->LoadTexture(dir / "late.png", TextureKind::Normal);
+        const std::uint32_t entry = F().assets->TableEntry(late);
+        CHECK(entry >= static_cast<std::uint32_t>(DefaultTexture::Count) && renderer.TextureEntry(entry) != 0 &&
+              renderer.FrameTextureEntry(entry) == renderer.TextureEntry(entry));
+        renderer.EndFrame(*frame);
+    }
+    CHECK(F().Pump([&] { return F().assets->State(late) != AssetState::Loading; }));
+    F().assets->Release(late);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Renderer_ResizeWithoutDeviceWait)
 {
     // With swapchain maintenance the old swapchain is retired (no device wait) and destroyed
@@ -1691,6 +1887,7 @@ TEST_CASE(Render_TransparentAndShadowOcclusion)
 
     renderer.shadows.resolution      = 512;
     renderer.shadows.maxDistance     = 20.0f;
+    renderer.shadows.cacheFar        = false; // the caster is in a far cascade; cached ones skip the Hi-Z
     renderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(0.01f, -1.0f, 0.02f));
     const glm::vec3  eye{0.0f, 1.0f, 8.0f};
     const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
@@ -1726,8 +1923,94 @@ TEST_CASE(Render_TransparentAndShadowOcclusion)
     F().assets->Release(box);
 }
 
+// Sun cascades in two passes: casters hidden from the light behind others are skipped, the image is
+// the same as without, also in the very frame in which the occluder moves away.
+TEST_CASE(Render_CascadeHiZ)
+{
+    const ModelHandle box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    Scene     scene;
+    Registry& r   = scene.GetRegistry();
+    const auto add = [&](glm::vec3 position, glm::vec3 scale) {
+        const Entity e = scene.CreateEntity("E");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    };
+    add({0.0f, -0.5f, 0.0f}, {60.0f, 1.0f, 60.0f});
+    const Entity plate = add({0.0f, 6.0f, 0.0f}, {12.0f, 0.2f, 12.0f});
+    for (int z = 0; z < 8; ++z)
+        for (int x = 0; x < 8; ++x)
+            add({static_cast<float>(x) * 1.2f - 4.2f, 2.0f, static_cast<float>(z) * 1.2f - 4.2f}, glm::vec3(0.4f));
+    scene.UpdateTransforms();
+
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled               = false;
+    renderer.post.autoExposure         = false;
+    renderer.shadows.resolution        = 510; // not a multiple of the Hi-Z texel
+    renderer.shadows.maxDistance       = 40.0f;
+    renderer.culling.shadowHiZMinDraws = 1;
+    renderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(0.02f, -1.0f, 0.03f));
+    const glm::vec3  eye{0.0f, 4.0f, 13.0f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    const auto differing = [](const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            n += std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i])) > 2 ? 1u : 0u;
+        return n;
+    };
+    // Every combination with the camera Hi-Z and cached far cascades.
+    for (int mode = 0; mode < 4; ++mode) {
+        renderer.culling.shadowOcclusion = (mode & 1) != 0;
+        renderer.shadows.cacheFar        = (mode & 2) != 0;
+        // Cached cascades follow a change within a few frames, the others in the same one.
+        const int  frames = renderer.shadows.cacheFar ? 10 : 1;
+        const auto move   = [&](float x) {
+            scene.EditTransform(plate).position.x = x;
+            scene.UpdateTransforms();
+        };
+        renderer.culling.shadowHiZ = true;
+        move(0.0f);
+        const auto          covered = RenderImage(renderer, scene, camera, 6);
+        const std::uint32_t hidden  = renderer.Stats().shadowHidden;
+        if (mode < 2) // (cached cascades are drawn now and then only)
+            CHECK(hidden >= 64);
+        move(30.0f);
+        const auto opened = RenderImage(renderer, scene, camera, frames); // the boxes' shadows appear at once
+        move(0.0f);
+        const auto again = RenderImage(renderer, scene, camera, frames);
+
+        renderer.culling.shadowHiZ = false;
+        const auto coveredReference = RenderImage(renderer, scene, camera, 6);
+        CHECK(renderer.Stats().shadowHidden == 0);
+        move(30.0f);
+        const auto openedReference = RenderImage(renderer, scene, camera, frames);
+        std::printf("  mode %d: %u hidden, differing %zu / %zu / %zu (moved: %zu)\n", mode, hidden,
+                    differing(covered, coveredReference), differing(opened, openedReference), differing(again, coveredReference),
+                    differing(covered, opened));
+        CHECK(differing(covered, coveredReference) == 0);
+        CHECK(differing(opened, openedReference) == 0);
+        CHECK(differing(again, coveredReference) == 0);
+        CHECK(differing(covered, opened) > 500);
+    }
+    // Small scenes skip the extra passes.
+    renderer.culling.shadowHiZ         = true;
+    renderer.culling.shadowHiZMinDraws = 1024;
+    scene.EditTransform(plate).position.x = 0.0f;
+    scene.UpdateTransforms();
+    (void)RenderImage(renderer, scene, camera, 4);
+    CHECK(renderer.Stats().shadowHidden == 0);
+    F().assets->Release(box);
+}
+
 int main(int argc, char** argv)
 {
+    // Unbuffered: a crash keeps the log up to its last line (piped stdout is fully buffered on Windows).
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    Test::InstallCrashReport();
     int result = 1;
     try {
         Fixture fixture;
@@ -2391,7 +2674,7 @@ TEST_CASE(Editor_Blueprint3ToolsAndConstruction)
     if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT")) { // documentation: the windows as they look
         bp.Focus();
         runFrames(40);
-        (void)std::system((std::string("import -window root ") + shot).c_str());
+        CaptureScreen(shot);
     }
     CHECK(!bp.Search("Print", false).empty() && bp.Search("Count", true).size() >= 1 && bp.Search("AddOne", true).size() == 3); // Macro node + its Inputs / Outputs
     bp.OpenScope({});
@@ -2655,6 +2938,32 @@ TEST_CASE(Render_SkinnedAnimationInstancesAndPrefabs)
     // Reverting overrides rebuilds the members in place.
     RevertPrefabOverrides(scene, F().assets.get(), root, {}, models);
     checkSkinned(root, "reverted prefab instance");
+
+    // A node reference past the model (damaged scene file) is ignored instead of growing the node
+    // table to the index (used to request ~32 GB per frame).
+    const Entity stray = scene.CreateEntity("Stray", root);
+    scene.GetRegistry().Emplace<ModelNodeRef>(stray, ModelNodeRef{.node = 0xFFFFFFF0u});
+    checkSkinned(root, "with a stray node reference");
+
+    // Cached shadows follow the pose although no mesh entity moves (they used to freeze).
+    const Entity lamp = scene.CreateEntity("Lamp");
+    scene.GetRegistry().Emplace<Light>(lamp, Light{.type = LightType::Point, .intensity = 50.0f, .range = 10.0f});
+    scene.EditTransform(lamp).position = {0.5f, 1.0f, 2.0f};
+    (void)pose(root, 0.0f);
+    (void)RenderImage(renderer, scene, camera, 1);
+    CHECK(renderer.Stats().shadowTiles == 6 && renderer.Stats().shadowTilesRendered == 0);
+    Animator& animator   = scene.GetRegistry().Get<Animator>(root);
+    animator.timeSeconds = 1.0f;
+    UpdateAnimations(scene, *F().assets, 0.0f);
+    scene.UpdateTransforms();
+    (void)RenderImage(renderer, scene, camera, 1);
+    CHECK(renderer.Stats().shadowTilesRendered == 6);
+    int farDrawn = static_cast<int>(renderer.Stats().cascadesDrawn) - 2;
+    for (int i = 0; i < 4; ++i) { // sun cascades: the cached ones within 4 frames
+        (void)RenderImage(renderer, scene, camera, 1);
+        farDrawn += static_cast<int>(renderer.Stats().cascadesDrawn) - 2;
+    }
+    CHECK(farDrawn >= 1 && renderer.Stats().shadowTilesRendered == 0);
 
     scene.Clear();
     for (ModelHandle h : models)
@@ -2947,9 +3256,18 @@ TEST_CASE(Editor_ContentImportAndReferenceRepair)
     // Content browser: background import (unique names, glTF with its external files, target
     // outside Content refused), then moves that repair stored and open-scene references.
     const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
-    const fs::path      root = fs::temp_directory_path() / std::format("ungine_import_{}", std::random_device{}());
+    const fs::path      real = fs::temp_directory_path() / std::format("ungine_import_{}", std::random_device{}());
     std::error_code     ec;
-    fs::create_directories(root / "source", ec);
+    fs::create_directories(real / "source", ec);
+    // The project is opened through a symlink (on the Windows runner the temp folder comes with an
+    // 8.3 short name): the AssetManager keeps canonical paths, moves must still match them.
+    fs::path root = real;
+#ifndef _WIN32
+    const fs::path link = real.string() + "_link";
+    fs::create_directory_symlink(real, link, ec);
+    if (!ec)
+        root = link;
+#endif
     const auto templates = ProjectTemplates();
     const auto blank     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Blank"; });
     CHECK(blank != templates.end());
@@ -3084,6 +3402,59 @@ TEST_CASE(Editor_ContentImportAndReferenceRepair)
                 CHECK(F().assets->State(t) == AssetState::Ready); // the dependency was found
         F().assets->Release(quad);
 
+        // A folder move: relative paths from inside the moved folder to files outside it follow
+        // (the scene one folder deeper needs one more "../").
+        fs::create_directories(content / "Levels", ec);
+        CHECK(editor.MoveContent(content / "Scenes", content / "Levels" / "Scenes"));
+        CHECK(fileText(content / "Levels" / "Scenes" / "Main.scene.json").find("../../Models/Moved/Box.glb") != std::string::npos);
+
+        // Rename takes plain names only and goes through the full move (play guard, references).
+        CHECK(!editor.RenameContent(moved, "../Box.glb") && fs::exists(moved));
+        CHECK(!editor.RenameContent(moved, "Sub/Box.glb") && fs::exists(moved));
+        CHECK(!editor.RenameContent(moved, "..") && fs::exists(moved));
+        CHECK(editor.RenameContent(moved, "Crate.glb") && fs::exists(content / "Models" / "Moved" / "Crate.glb"));
+        CHECK(fileText(content / "Prefabs" / "Box.uprefab").find("Moved/Crate.glb") != std::string::npos);
+        CHECK(editor.RenameContent(content / "Models" / "Moved" / "Crate.glb", "Box.glb") && fs::exists(moved));
+
+        // Documents open in the asset editors follow a rename (with their edits); one with unsaved
+        // edits blocks a delete (saving it later would recreate the file).
+        {
+            fs::create_directories(content / "Effects", ec);
+            const fs::path effect = content / "Effects" / "Fire.uparticle";
+            ParticleEffect fire;
+            fire.emitters.push_back(MakeDefaultParticleEmitter("Flame"));
+            CHECK(SaveParticleEffect(effect, fire));
+            editor.Particles().Open(effect);
+            CHECK(editor.RenameContent(effect, "Smoke.uparticle"));
+            CHECK(editor.Particles().IsOpen() && editor.Particles().File().filename() == "Smoke.uparticle");
+            CHECK(editor.DeleteContent(content / "Effects" / "Smoke.uparticle") && !editor.Particles().IsOpen());
+
+            const fs::path graph = content / "Scripts" / "Door.ugraph";
+            CHECK(editor.Blueprints().New(graph));
+            CHECK(editor.RenameContent(graph, "Gate.ugraph")); // clean or not, the tab follows
+            CHECK(editor.Blueprints().Path() && editor.Blueprints().Path()->filename() == "Gate.ugraph");
+            editor.Blueprints().Edit("Add node", [](ScriptGraph& g) { g.AddNode("Debug.Print", {}); });
+            CHECK(editor.Blueprints().Dirty());
+            const fs::path gate = content / "Scripts" / "Gate.ugraph";
+            CHECK(!editor.DeleteContent(gate) && fs::exists(gate) && editor.Status().find("unsaved changes") != std::string::npos);
+            CHECK(editor.Blueprints().Save() && editor.DeleteContent(gate) && editor.Blueprints().Count() == 0);
+        }
+
+        // Sound paths typed into Blueprint pins (project-root relative, like the player resolves
+        // them) follow a rename of the sound.
+        {
+            fs::create_directories(content / "Audio", ec);
+            WriteFile(content / "Audio" / "Beep.wav", std::vector<std::byte>(64));
+            ScriptGraph         sfx;
+            const std::uint32_t play = sfx.AddNode("Audio.PlaySound", {});
+            sfx.FindNode(play)->defaults["Sound"] = std::string("Content/Audio/Beep.wav");
+            const fs::path sfxFile = content / "Scripts" / "Sfx.ugraph";
+            SaveScriptGraph(sfxFile, sfx);
+            CHECK(editor.RenameContent(content / "Audio" / "Beep.wav", "Boop.wav"));
+            CHECK(fileText(sfxFile).find("Content/Audio/Boop.wav") != std::string::npos &&
+                  fileText(sfxFile).find("Beep.wav") == std::string::npos);
+        }
+
         // Moves are refused while playing (Stop would restore the old paths).
         editor.Play();
         runFrames(2);
@@ -3096,8 +3467,704 @@ TEST_CASE(Editor_ContentImportAndReferenceRepair)
     for (ModelHandle h : modelRefs)
         F().assets->Release(h);
     F().context->WaitIdle();
+    if (root != real)
+        fs::remove(root, ec); // the symlink
+    fs::remove_all(real, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_ContentRelocationRepairsEverything)
+{
+    // Rename / move through the content browser: blueprint pin defaults holding asset paths, outward
+    // references of files inside a moved folder (another depth), open documents (their file follows,
+    // unsaved edits stay unsaved, Save writes the new place), entities (particle systems), name
+    // checks, case-only renames, one undo step that moves the file back and reverts the repairs, and
+    // deletes that close clean documents but refuse dirty ones.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      root = fs::temp_directory_path() / std::format("ungine_relocate_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(root, ec);
+    const auto templates = ProjectTemplates();
+    const auto blank     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Blank"; });
+    CHECK(blank != templates.end());
+    if (blank == templates.end())
+        return;
+    std::optional<Project> project = Project::Create(root / "Game", "RelocateGame", *blank);
+    CHECK(project.has_value());
+    if (!project)
+        return;
+    const fs::path content = fs::absolute(project->ContentDirectory()).lexically_normal();
+    const auto     text    = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    for (const char* folder : {"Textures", "Sounds", "Scripts", "Effects", "Materials", "Pack"})
+        fs::create_directories(content / folder, ec);
+    const fs::path wood = content / "Textures" / "wood.png";
+    WriteFile(wood, SolidPng(120, 80, 40));
+    fs::copy_file(fs::path(ENGINE_ASSET_DIR) / "sounds" / "chime.wav", content / "Sounds" / "impact.wav", ec);
+    // A blueprint playing a sound by its project-relative path (like the Physics template's ImpactSound).
+    const fs::path impact = content / "Scripts" / "Impact.ugraph";
+    {
+        ScriptGraph         graph;
+        const std::uint32_t play = graph.AddNode("Audio.PlaySoundAt", {0.0f, 0.0f}, "world");
+        graph.FindNode(play)->defaults["Sound"] = std::string("Content/Sounds/impact.wav");
+        SaveScriptGraph(impact, graph);
+    }
+    const fs::path spark = content / "Effects" / "Spark.uparticle";
+    {
+        ParticleEffect effect                = MakeDefaultParticleEffect();
+        effect.emitters.front().render.texture = PathToUtf8(wood);
+        CHECK(SaveParticleEffect(spark, effect));
+    }
+    const fs::path paint = content / "Materials" / "Paint.umat";
+    {
+        MaterialGraph graph = MakeDefaultMaterialGraph();
+        graph.parameters.push_back({.name = "Grain", .type = MaterialParameterType::Texture, .texture = PathToUtf8(wood)});
+        CHECK(SaveMaterialGraph(paint, graph));
+    }
+    WriteFile(content / "Pack" / "quad.gltf", QuadGltf(0.5f, "../Textures/wood.png")); // outward reference
+
+    Scene                    scene;
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    {
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .project       = &*project,
+                       .layoutFile    = {}});
+        const Entity fx = scene.CreateEntity("FX");
+        ParticleSystem system;
+        system.effect = PathToUtf8(spark);
+        scene.GetRegistry().Emplace<ParticleSystem>(fx, system);
+        const std::uint64_t fxUuid = scene.GetRegistry().Get<Uuid>(fx).value;
+        const auto          fxEffect = [&] { return scene.GetRegistry().Get<ParticleSystem>(scene.FindByUuid(fxUuid)).effect; };
+
+        // Names: separators, "..", "." and targets outside Content/ are refused; nothing changes.
+        const fs::path sound = content / "Sounds" / "impact.wav";
+        for (const char* bad : {"../impact.wav", "sub/impact.wav", "..", ".", "a\\b.wav", "c:x.wav"})
+            CHECK(!editor.RenameContent(sound, bad) && fs::exists(sound));
+        CHECK(!editor.MoveContent(sound, root / "impact.wav") && fs::exists(sound) && !fs::exists(root / "impact.wav"));
+        CHECK(!editor.MoveContent(content / "Pack", content / "Pack" / "Inner"));
+        CHECK(!editor.CanUndo());
+
+        // A blueprint pin default holding a project-relative sound path follows a rename.
+        CHECK(editor.RenameContent(sound, "hit.wav"));
+        CHECK(editor.UndoLabel() == "Rename impact.wav");
+        CHECK(LoadScriptGraph(impact).nodes.front().defaults.at("Sound") == ScriptValue(std::string("Content/Sounds/hit.wav")));
+        // Undo moves the file back and reverts the repair; Redo does both again.
+        CHECK(editor.Undo());
+        CHECK(fs::exists(sound) && !fs::exists(content / "Sounds" / "hit.wav"));
+        CHECK(LoadScriptGraph(impact).nodes.front().defaults.at("Sound") == ScriptValue(std::string("Content/Sounds/impact.wav")));
+        CHECK(editor.Redo());
+        CHECK(!fs::exists(sound) && fs::exists(content / "Sounds" / "hit.wav"));
+        CHECK(LoadScriptGraph(impact).nodes.front().defaults.at("Sound") == ScriptValue(std::string("Content/Sounds/hit.wav")));
+
+        // A rename reaches entities (particle systems were skipped by the old rename path) and undoes.
+        CHECK(editor.RenameContent(spark, "Sparks.uparticle"));
+        CHECK(PathFromUtf8(fxEffect()) == content / "Effects" / "Sparks.uparticle");
+        CHECK(editor.Undo() && PathFromUtf8(fxEffect()) == spark && fs::exists(spark));
+        CHECK(editor.Redo() && PathFromUtf8(fxEffect()) == content / "Effects" / "Sparks.uparticle");
+        const fs::path sparks = content / "Effects" / "Sparks.uparticle";
+
+        // A case-only rename (a temporary name on case-insensitive file systems).
+        CHECK(editor.RenameContent(wood, "Wood.png"));
+        const fs::path woodUpper = content / "Textures" / "Wood.png";
+        CHECK(fs::exists(woodUpper));
+        CHECK(text(sparks).find("../Textures/Wood.png") != std::string::npos);
+        CHECK(text(content / "Pack" / "quad.gltf").find("../Textures/Wood.png") != std::string::npos);
+
+        // A folder moved to another depth: outward references inside it are rebased.
+        fs::create_directories(content / "Deep" / "Er", ec);
+        CHECK(editor.MoveContent(content / "Pack", content / "Deep" / "Er" / "Pack"));
+        CHECK(editor.UndoLabel() == "Move Pack");
+        const fs::path movedGltf = content / "Deep" / "Er" / "Pack" / "quad.gltf";
+        CHECK(text(movedGltf).find("\"../../../Textures/Wood.png\"") != std::string::npos);
+        const ModelHandle quad = F().assets->LoadModel(movedGltf);
+        CHECK(F().Pump([&] { return Settled(quad); }) && F().assets->State(quad) == AssetState::Ready);
+        if (const Model* model = F().assets->Get(quad); model && !model->textures.empty())
+            CHECK(F().Pump([&] { return Settled(model->textures.front()); }) &&
+                  F().assets->State(model->textures.front()) == AssetState::Ready); // the texture is found
+        F().assets->Release(quad);
+        CHECK(editor.Undo() && fs::exists(content / "Pack" / "quad.gltf"));
+        CHECK(text(content / "Pack" / "quad.gltf").find("\"../Textures/Wood.png\"") != std::string::npos);
+        CHECK(editor.Redo() && fs::exists(movedGltf));
+
+        // Open documents: a dirty particle effect whose folder moves keeps its edits and saves there.
+        ParticleEditor& particles = editor.Particles();
+        particles.Open(sparks);
+        particles.Effect().warmup = 1.5f;
+        particles.Commit();
+        CHECK(particles.Dirty());
+        fs::create_directories(content / "Fx", ec);
+        CHECK(editor.MoveContent(content / "Effects", content / "Fx" / "Effects"));
+        const fs::path movedSparks = content / "Fx" / "Effects" / "Sparks.uparticle";
+        CHECK(particles.File() == movedSparks && particles.Dirty());
+        CHECK(PathFromUtf8(particles.Effect().emitters.front().render.texture) == woodUpper);
+        CHECK(particles.Save() && !fs::exists(sparks) && LoadParticleEffect(movedSparks).value().warmup == 1.5f);
+        CHECK(text(movedSparks).find("../../Textures/Wood.png") != std::string::npos);
+        CHECK(PathFromUtf8(fxEffect()) == movedSparks);
+
+        // A dirty material using a texture that is renamed: the edit stays, the reference follows.
+        MaterialEditor& material = editor.MaterialWindow();
+        material.Open(paint);
+        material.Graph().FindParameter("BaseColor")->value = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f);
+        material.Commit();
+        CHECK(editor.RenameContent(woodUpper, "Oak.png"));
+        const fs::path oak = content / "Textures" / "Oak.png";
+        CHECK(material.Dirty() && PathFromUtf8(material.Graph().FindParameter("Grain")->texture) == oak);
+        CHECK(material.Save());
+        CHECK(PathFromUtf8(LoadMaterialGraph(paint).value().FindParameter("Grain")->texture) == oak);
+        CHECK(LoadMaterialGraph(paint).value().FindParameter("BaseColor")->value == glm::vec4(0.0f, 0.0f, 1.0f, 1.0f));
+        CHECK(editor.Undo() && PathFromUtf8(material.Graph().FindParameter("Grain")->texture) == woodUpper);
+        CHECK(editor.Redo());
+
+        // A dirty blueprint: a renamed sound reaches its pin default in memory, Save keeps it.
+        ScriptGraphEditor& blueprints = editor.Blueprints();
+        CHECK(blueprints.Open(impact));
+        blueprints.Edit("Add", [](ScriptGraph& g) { (void)g.AddNode("Debug.Print", {300.0f, 0.0f}); });
+        CHECK(blueprints.Dirty());
+        CHECK(editor.RenameContent(content / "Sounds" / "hit.wav", "boom.wav"));
+        CHECK(blueprints.Dirty() && blueprints.Graph()->nodes.front().defaults.at("Sound") ==
+                                        ScriptValue(std::string("Content/Sounds/boom.wav")));
+
+        // Delete: a dirty open document refuses, a clean one is closed.
+        CHECK(!editor.DeleteContent(content / "Scripts") && fs::exists(impact) && blueprints.Count() == 1);
+        CHECK(blueprints.Save());
+        CHECK(LoadScriptGraph(impact).nodes.size() == 2);
+        CHECK(editor.DeleteContent(content / "Scripts") && !fs::exists(impact) && blueprints.Count() == 0);
+        CHECK(editor.Undo() && fs::exists(impact));
+        material.Close();
+        particles.Close();
+    }
+    for (ModelHandle h : modelRefs)
+        F().assets->Release(h);
+    F().context->WaitIdle();
     fs::remove_all(root, ec);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_ContentMovesKeepDocumentsModelsAndNames)
+{
+    // Content browser regressions: an open document moved together with the files it uses is read
+    // again from its new folder (its stored values do not change); moving a model back and forth
+    // keeps one keep-alive reference per old model instead of one per undo / redo; redoing a delete
+    // closes a document reopened after the undo; names Windows cannot store are refused; terrain
+    // files (binary, JSON settings inside) have their layer paths repaired.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      root = fs::temp_directory_path() / std::format("ungine_moves_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(root, ec);
+    const auto templates = ProjectTemplates();
+    const auto blank     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Blank"; });
+    CHECK(blank != templates.end());
+    if (blank == templates.end())
+        return;
+    std::optional<Project> project = Project::Create(root / "Game", "MovesGame", *blank);
+    CHECK(project.has_value());
+    if (!project)
+        return;
+    const fs::path content = fs::absolute(project->ContentDirectory()).lexically_normal();
+    for (const char* folder : {"Effects", "Models", "Textures", "Terrains", "Moved"})
+        fs::create_directories(content / folder, ec);
+    WriteFile(content / "Effects" / "fire.png", SolidPng(250, 120, 20));
+    const fs::path fire = content / "Effects" / "Fire.uparticle";
+    {
+        ParticleEffect effect                  = MakeDefaultParticleEffect();
+        effect.emitters.front().render.texture = PathToUtf8(content / "Effects" / "fire.png");
+        CHECK(SaveParticleEffect(fire, effect));
+    }
+    const fs::path paint = content / "Effects" / "Paint.umat";
+    {
+        MaterialGraph graph = MakeDefaultMaterialGraph();
+        graph.parameters.push_back(
+            {.name = "Grain", .type = MaterialParameterType::Texture, .texture = PathToUtf8(content / "Effects" / "fire.png")});
+        CHECK(SaveMaterialGraph(paint, graph));
+    }
+    fs::copy_file(fs::path(ENGINE_ASSET_DIR) / "models" / "BoxTextured.glb", content / "Models" / "Box.glb", ec);
+    WriteFile(content / "Textures" / "grass.png", SolidPng(40, 160, 40));
+    const fs::path land = content / "Terrains" / "Land.uterrain";
+    TerrainData    terrain = MakeFlatTerrain(17, 16.0f);
+    for (std::size_t i = 0; i < terrain.heights.size(); ++i)
+        terrain.heights[i] = static_cast<std::uint16_t>(i * 131);
+    terrain.layers.front().albedo = PathToUtf8(content / "Textures" / "grass.png");
+    CHECK(SaveTerrain(land, terrain));
+    const auto text = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+
+    Scene                    scene;
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    {
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .project       = &*project,
+                       .layoutFile    = {}});
+
+        // Open documents moved together with their texture: the paths follow the folder.
+        ParticleEditor& particles = editor.Particles();
+        MaterialEditor& material  = editor.MaterialWindow();
+        particles.Open(fire);
+        material.Open(paint);
+        CHECK(editor.MoveContent(content / "Effects", content / "Moved" / "Effects"));
+        const fs::path movedTexture = content / "Moved" / "Effects" / "fire.png";
+        CHECK(particles.File() == content / "Moved" / "Effects" / "Fire.uparticle");
+        CHECK(PathFromUtf8(particles.Effect().emitters.front().render.texture) == movedTexture);
+        CHECK(PathFromUtf8(material.Graph().FindParameter("Grain")->texture) == movedTexture);
+        particles.Effect().warmup = 2.0f;
+        particles.Commit();
+        CHECK(particles.Save());
+        CHECK(material.Save());
+        CHECK(PathFromUtf8(LoadParticleEffect(particles.File()).value().emitters.front().render.texture) == movedTexture);
+        CHECK(PathFromUtf8(LoadMaterialGraph(material.File()).value().FindParameter("Grain")->texture) == movedTexture);
+        CHECK(text(particles.File()).find("\"fire.png\"") != std::string::npos);
+        CHECK(editor.Undo() && particles.File() == fire);
+        CHECK(PathFromUtf8(particles.Effect().emitters.front().render.texture) == content / "Effects" / "fire.png");
+        material.Close();
+        particles.Close();
+
+        // A placed model renamed, then undone / redone: modelRefs stops growing after the first round.
+        const ModelHandle box = F().assets->LoadModel(content / "Models" / "Box.glb");
+        modelRefs.push_back(box);
+        const Entity crate = scene.CreateEntity("Crate");
+        scene.GetRegistry().Emplace<MeshRenderer>(crate, MeshRenderer{.model = box, .meshIndex = 0});
+        const auto crateFile = [&] {
+            return F().assets->Source(scene.GetRegistry().Get<MeshRenderer>(crate).model).file.filename();
+        };
+        CHECK(editor.RenameContent(content / "Models" / "Box.glb", "Crate.glb") && crateFile() == "Crate.glb");
+        CHECK(editor.Undo() && crateFile() == "Box.glb");
+        const std::size_t refs = modelRefs.size();
+        for (int i = 0; i < 4; ++i) {
+            CHECK(editor.Redo() && crateFile() == "Crate.glb");
+            CHECK(editor.Undo() && crateFile() == "Box.glb");
+            CHECK(modelRefs.size() == refs);
+        }
+        for (const ModelHandle handle : modelRefs)
+            CHECK(F().assets->State(handle) != AssetState::Invalid);
+
+        // Redo of a delete closes a document opened again after the undo (Save would recreate it).
+        const fs::path smoke = content / "Effects" / "Smoke.uparticle";
+        CHECK(SaveParticleEffect(smoke, MakeDefaultParticleEffect()));
+        CHECK(editor.DeleteContent(smoke) && !fs::exists(smoke));
+        CHECK(editor.Undo() && fs::exists(smoke));
+        particles.Open(smoke);
+        CHECK(particles.IsOpen());
+        CHECK(editor.Redo());
+        CHECK(!particles.IsOpen() && !fs::exists(smoke));
+        CHECK(editor.Undo() && fs::exists(smoke)); // the restore still works
+        particles.Open(smoke);
+        particles.Effect().warmup = 3.0f;
+        particles.Commit();
+        CHECK(editor.Redo()); // refused: the edits stay, the file stays
+        CHECK(particles.IsOpen() && fs::exists(smoke) && editor.Status().find("unsaved changes") != std::string::npos);
+        particles.Close();
+
+        // Names every platform can store.
+        for (const char* bad : {"con", "CON.txt", "nul.wav", "Aux .png", "com1", "LPT9.ugraph", "name.", "name ", "a<b", "a|b",
+                                "what?", "star*", "quote\"", ""})
+            CHECK(!ContentNameProblem(bad).empty());
+        for (const char* good : {"console.txt", "com10.wav", "COM0", "lpt", "a.b.c", " lead", "nulls.png", "Con-1.txt"})
+            CHECK(ContentNameProblem(good).empty());
+        const fs::path grass = content / "Textures" / "grass.png";
+        for (const char* bad : {"con.png", "grass.png.", "LPT1"})
+            CHECK(!editor.RenameContent(grass, bad) && fs::exists(grass));
+
+        // Terrain layer textures follow a rename and a move of the terrain; the payload stays.
+        CHECK(editor.RenameContent(grass, "turf.png"));
+        const auto loaded = LoadTerrain(land);
+        CHECK(loaded && PathFromUtf8(loaded->layers.front().albedo) == content / "Textures" / "turf.png");
+        CHECK(loaded && loaded->heights == terrain.heights);
+        fs::create_directories(content / "Deep", ec);
+        CHECK(editor.MoveContent(content / "Terrains", content / "Deep" / "Terrains"));
+        const fs::path deepLand = content / "Deep" / "Terrains" / "Land.uterrain";
+        const auto     settings = TerrainFileSettings(Vfs::Read(deepLand).value_or(std::vector<std::byte>{}));
+        CHECK(settings && settings->find("\"../../Textures/turf.png\"") != std::string::npos);
+        CHECK(editor.Undo() && editor.Undo());
+        const auto restored = LoadTerrain(land);
+        CHECK(restored && PathFromUtf8(restored->layers.front().albedo) == grass && restored->heights == terrain.heights);
+
+        // A terrain with unsaved edits follows a move of its folder and of its texture: the edits
+        // stay unsaved and go to the new file; a delete is refused while they exist.
+        TerrainStore& store  = TerrainStore::Instance();
+        const Entity  ground = editor.PlaceTerrain(land, glm::vec3(0.0f));
+        const auto    stored = [&] { return scene.GetRegistry().Get<Terrain>(ground).data; };
+        CHECK(ground != NullEntity && store.Get(stored()) != nullptr);
+        if (const auto live = store.Get(stored())) {
+            live->heights.front() = 4321;
+            store.MarkDirty(stored(), TerrainChangeHeights);
+        }
+        CHECK(!editor.DeleteContent(land) && fs::exists(land) && editor.Status().find("unsaved changes") != std::string::npos);
+        CHECK(editor.MoveContent(content / "Terrains", content / "Deep" / "Terrains") && editor.RenameContent(grass, "turf.png"));
+        CHECK(PathFromUtf8(stored()) == deepLand && store.Dirty(stored()));
+        CHECK(store.Get(stored()) && store.Get(stored())->heights.front() == 4321);
+        CHECK(store.Get(stored()) && PathFromUtf8(store.Get(stored())->layers.front().albedo) == content / "Textures" / "turf.png");
+        CHECK(LoadTerrain(deepLand).value().heights.front() == 0); // still unsaved
+        CHECK(store.Save(stored()));
+        CHECK(LoadTerrain(deepLand).value().heights.front() == 4321);
+        CHECK(PathFromUtf8(LoadTerrain(deepLand).value().layers.front().albedo) == content / "Textures" / "turf.png");
+        CHECK(editor.Undo() && editor.Undo() && PathFromUtf8(stored()) == land);
+        CHECK(LoadTerrain(land).value().heights.front() == 4321);
+        CHECK(store.Get(stored()) && PathFromUtf8(store.Get(stored())->layers.front().albedo) == grass);
+        editor.NewScene();
+    }
+    for (ModelHandle h : modelRefs)
+        F().assets->Release(h);
+    F().context->WaitIdle();
+    fs::remove_all(root, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_MoveContentPathKeepsDataOnErrors)
+{
+    // Trash moves: a rename that fails for another reason than a different volume (here: the target
+    // is a non-empty folder) leaves both sides alone instead of copying into the target and deleting
+    // the source.
+    const fs::path  dir = fs::temp_directory_path() / std::format("ungine_movepath_{}", std::random_device{}());
+    std::error_code ec;
+    fs::create_directories(dir / "from", ec);
+    fs::create_directories(dir / "to", ec);
+    WriteFile(dir / "from" / "a.txt", std::string_view("a"));
+    WriteFile(dir / "to" / "b.txt", std::string_view("b"));
+    CHECK(!MoveContentPath(dir / "from", dir / "to", ec) && ec);
+    CHECK(fs::exists(dir / "from" / "a.txt") && !fs::exists(dir / "to" / "a.txt") && fs::exists(dir / "to" / "b.txt"));
+    // An existing empty folder is no target either (a POSIX rename would silently replace it).
+    fs::create_directories(dir / "empty", ec);
+    CHECK(!MoveContentPath(dir / "from", dir / "empty", ec) && ec && fs::exists(dir / "from" / "a.txt") &&
+          fs::is_empty(dir / "empty"));
+    // A plain move works (and creates the parent folders).
+    CHECK(MoveContentPath(dir / "from", dir / "x" / "y" / "from", ec) && fs::exists(dir / "x" / "y" / "from" / "a.txt"));
+    // Across volumes (when the temp folder and /dev/shm differ): copy + remove.
+    const fs::path shm = "/dev/shm";
+    if (fs::is_directory(shm, ec)) {
+        const fs::path other = shm / std::format("ungine_movepath_{}", std::random_device{}());
+        CHECK(MoveContentPath(dir / "x" / "y" / "from", other, ec));
+        CHECK(fs::exists(other / "a.txt") && !fs::exists(dir / "x" / "y" / "from"));
+        fs::remove_all(other, ec);
+    }
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Editor_AssetWindowsUndoAndFollowMoves)
+{
+    // The small asset windows (sound cue, physics material, Blueprint types): deleting a variant,
+    // value or field is undoable; unsaved edits survive moves and are never dropped by opening
+    // another file; a delete is refused while they exist and closes the window afterwards.
+    const fs::path  root = fs::temp_directory_path() / std::format("ungine_assetwindows_{}", std::random_device{}());
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    const auto templates = ProjectTemplates();
+    const auto blank     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Blank"; });
+    CHECK(blank != templates.end());
+    if (blank == templates.end())
+        return;
+    std::optional<Project> project = Project::Create(root / "Game", "WindowsGame", *blank);
+    CHECK(project.has_value());
+    if (!project)
+        return;
+    const fs::path content = fs::absolute(project->ContentDirectory()).lexically_normal();
+    for (const char* folder : {"Audio", "Types", "Moved"})
+        fs::create_directories(content / folder, ec);
+    const fs::path blip = content / "Audio" / "Blip.ucue", other = content / "Audio" / "Other.ucue";
+    WriteWav(content / "Audio" / "low.wav", MakeTone(300.0f, 0.1f, 22050, 0.5f));
+    WriteWav(content / "Audio" / "high.wav", MakeTone(900.0f, 0.1f, 22050, 0.5f));
+    SoundCue cue;
+    cue.variants = {{.sound = PathToUtf8(content / "Audio" / "low.wav")}, {.sound = PathToUtf8(content / "Audio" / "high.wav")}};
+    CHECK(SaveSoundCue(blip, cue) && SaveSoundCue(other, cue));
+    const fs::path felt = content / "Audio" / "Felt.uphysmat", color = content / "Types" / "Color.uenum",
+                   item = content / "Types" / "Item.ustruct";
+    CHECK(SavePhysicsMaterial(felt, {.surface = "Felt"}));
+    ScriptRegistry::SaveEnumFile(color, {.name = "Color", .values = {"Red", "Green", "Blue"}, .file = {}});
+    ScriptRegistry::SaveStructFile(item, {.name = "Item", .fields = {{"Count", PinType::Int, 3}, {"Price", PinType::Float, 2.5f}}, .file = {}});
+
+    Scene                    scene;
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    {
+        Editor     editor({.window        = *F().window,
+                           .renderer      = *F().renderer,
+                           .scene         = scene,
+                           .assets        = *F().assets,
+                           .sceneRenderer = sceneRenderer,
+                           .camera        = camera,
+                           .modelRefs     = modelRefs,
+                           .project       = &*project,
+                           .layoutFile    = {}});
+        const auto runFrames = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                F().window->PollEvents();
+                F().events.Flush();
+                F().assets->Update();
+                editor.Update(1.0f / 60.0f);
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame, 0.5f);
+                    F().renderer->EndFrame(*frame);
+                }
+            }
+        };
+        auto& sound = editor.SoundCueWindow();
+        editor.OpenAsset(blip);
+        CHECK(sound.IsOpen() && !sound.Dirty() && !sound.CanUndo());
+        sound.state.variants.erase(sound.state.variants.begin()); // the window's "x"
+        runFrames(2);                                             // it commits the step itself
+        CHECK(sound.Dirty() && sound.CanUndo());
+        CHECK(sound.Undo() && sound.state == cue && !sound.Dirty());
+        CHECK(sound.Redo() && sound.state.variants.size() == 1);
+        editor.OpenAsset(other); // keeps the edits
+        CHECK(sound.File() == blip && sound.state.variants.size() == 1 && editor.Status().starts_with("Save or revert Blip.ucue"));
+        CHECK(!editor.DeleteContent(blip) && fs::exists(blip));
+
+        // The folder moves: file, variants and every undo state follow; nothing is saved by it.
+        const fs::path moved = content / "Moved" / "Audio";
+        CHECK(editor.MoveContent(content / "Audio", moved));
+        CHECK(sound.File() == moved / "Blip.ucue" && sound.Dirty());
+        CHECK(PathFromUtf8(sound.state.variants.front().sound) == moved / "high.wav");
+        CHECK(sound.Undo() && PathFromUtf8(sound.state.variants.front().sound) == moved / "low.wav" && !sound.Dirty());
+        CHECK(sound.Redo() && editor.SaveAll() && !sound.Dirty());
+        CHECK(LoadSoundCue(moved / "Blip.ucue").value().variants.size() == 1 && !fs::exists(blip));
+        CHECK(editor.DeleteContent(moved / "Blip.ucue") && !sound.IsOpen());
+        runFrames(2);
+        CHECK(editor.SaveAll() && !fs::exists(moved / "Blip.ucue")); // nothing writes it back
+
+        auto& material = editor.PhysicsMaterialWindow();
+        editor.OpenAsset(moved / "Felt.uphysmat");
+        material.state.friction = 0.9f;
+        runFrames(2);
+        material.Revert();
+        CHECK(!material.Dirty() && material.Undo() && material.state.friction == 0.9f);
+        CHECK(editor.SaveAll() && LoadPhysicsMaterial(moved / "Felt.uphysmat").value().friction == 0.9f);
+
+        auto& type = editor.BlueprintTypeWindow();
+        editor.OpenAsset(color);
+        std::get<ScriptEnum>(type.state).values.erase(std::get<ScriptEnum>(type.state).values.begin());
+        runFrames(2);
+        CHECK(type.Dirty() && type.Undo() && !type.Dirty() && std::get<ScriptEnum>(type.state).values.size() == 3);
+        editor.OpenAsset(item);
+        std::get<ScriptStructDef>(type.state).fields.pop_back();
+        runFrames(2);
+        CHECK(type.Dirty() && editor.RenameContent(item, "Loot.ustruct") && type.File() == content / "Types" / "Loot.ustruct");
+        CHECK(type.Undo() && !type.Dirty());
+        const auto& fields = std::get<ScriptStructDef>(type.state).fields;
+        CHECK(fields.size() == 2 && ValuesEqual(fields.back().value, ScriptValue(2.5f)));
+    }
+    F().context->WaitIdle();
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE(Editor_DocumentWindowsOwnTheirShortcuts)
+{
+    // Ctrl+Z in a focused material window undoes the material edit only: the scene's undo step
+    // (here: the material assignment) stays.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / std::format("ungine_gpu_shortcuts_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    const fs::path file = dir / "Paint.umat";
+    CHECK(SaveMaterialGraph(file, MakeDefaultMaterialGraph()));
+    int width = 0, height = 0;
+    glfwGetWindowSize(F().window->Native(), &width, &height);
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+
+    Scene                    scene;
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    {
+        Editor     editor({.window        = *F().window,
+                           .renderer      = *F().renderer,
+                           .scene         = scene,
+                           .assets        = *F().assets,
+                           .sceneRenderer = sceneRenderer,
+                           .camera        = camera,
+                           .modelRefs     = modelRefs,
+                           .layoutFile    = {}});
+        const auto runFrames = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                F().window->PollEvents();
+                F().events.Flush();
+                F().assets->Update();
+                editor.Update(1.0f / 60.0f);
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame, 0.5f);
+                    F().renderer->EndFrame(*frame);
+                }
+            }
+        };
+        const ModelHandle box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+        modelRefs.push_back(box);
+        CHECK(F().Pump([&] { return Settled(box); }));
+        const Entity e = scene.CreateEntity("Box");
+        scene.GetRegistry().Emplace<MeshRenderer>(e, MeshRenderer{.model = box});
+        runFrames(2);
+        CHECK(editor.AssignMaterial(e, file)); // the scene's undo step
+        MaterialEditor& material = editor.MaterialWindow();
+        material.Open(file);
+        runFrames(6);
+        const glm::vec4 canvas = material.CanvasRect();
+        CHECK(canvas.z > 100.0f && canvas.w > 100.0f);
+        const glm::vec2 inside(canvas.x + canvas.z * 0.85f, canvas.y + canvas.w * 0.15f);
+        for (int i = 0; i < 2; ++i) { // under Xvfb the pointer reaches ImGui a frame later
+            editor.SimulateMouse(inside);
+            runFrames(1);
+        }
+        editor.SimulateMouse(inside, 0, true);
+        runFrames(1);
+        editor.SimulateMouse(inside, 0, false);
+        runFrames(2);
+        CHECK(material.Focused());
+        material.Graph().FindParameter("BaseColor")->value = glm::vec4(1.0f, 0.0f, 0.0f, 1.0f);
+        material.Commit();
+        CHECK(material.Dirty());
+        editor.SimulateKey("Ctrl", true);
+        editor.SimulateKey("Z", true);
+        runFrames(1);
+        editor.SimulateKey("Z", false);
+        editor.SimulateKey("Ctrl", false);
+        runFrames(2);
+        CHECK(!material.Dirty());                                  // the window's own undo
+        CHECK(scene.GetRegistry().Has<MaterialOverrides>(e));      // the scene's step is untouched
+        CHECK(editor.CanUndo());
+        material.Close();
+        runFrames(2);
+    }
+    glfwSetWindowSize(F().window->Native(), width, height);
+    for (ModelHandle h : modelRefs)
+        F().assets->Release(h);
+    F().context->WaitIdle();
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(GameSystems_WiringAndTeardown)
+{
+    // One owner builds physics, audio, scripts, streaming, particles, navigation and animation,
+    // hands the particles to the scene renderer and takes everything back in reverse order. The
+    // scene keeps every system busy when the systems go (still playing): a looping audio source,
+    // the Fox with an animation graph, a particle effect, a script waiting in a Delay and a
+    // navigation agent driving a character controller (navigation stops it in the physics when
+    // it goes, so physics must outlive it).
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir          = fs::temp_directory_path() / std::format("ungine_gamesystems_{}", std::random_device{}());
+    fs::create_directories(dir);
+    WriteWav(dir / "hum.wav", MakeTone(220.0f, 0.5f, 22050, 0.3f));
+    const auto soundsBefore = F().assets->Sounds().size(), texturesBefore = F().assets->Textures().size();
+    const ModelHandle fox = F().assets->LoadModel(fs::path(ENGINE_ASSET_DIR) / "models" / "Fox.glb");
+    CHECK(F().Pump([&] { return Settled(fox); }));
+    const Model* foxModel = F().assets->Get(fox);
+    CHECK(foxModel != nullptr);
+    if (!foxModel) {
+        F().assets->Release(fox);
+        return;
+    }
+
+    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+    AudioEngine   engine(AudioEngineDesc{.device = false});
+    Scene         scene;
+    Registry&     r = scene.GetRegistry();
+    const Entity  ground = scene.CreateEntity("Ground");
+    scene.EditTransform(ground).position = {0.0f, -0.5f, 0.0f};
+    r.Emplace<Collider>(ground, Collider{.shape = ColliderShape::Box, .halfExtents = {10.0f, 0.5f, 10.0f}});
+    r.Emplace<RigidBody>(ground, RigidBody{.type = BodyType::Static});
+    r.Emplace<NavMeshBounds>(scene.CreateEntity("Bounds"), NavMeshBounds{.halfExtents = {12.0f, 4.0f, 12.0f}});
+    const Entity walker = scene.CreateEntity("Walker");
+    scene.EditTransform(walker).position = {-5.0f, 0.0f, 0.0f};
+    r.Emplace<CharacterController>(walker, CharacterController{.radius = 0.3f, .height = 1.8f});
+    r.Emplace<NavAgent>(walker);
+    const Entity speaker = scene.CreateEntity("Speaker");
+    r.Emplace<AudioSource>(speaker, AudioSource{.sound = PathToUtf8(dir / "hum.wav"), .loop = true, .spatial = false});
+    const Entity foxRoot = InstantiateModel(scene, fox, *foxModel);
+    scene.EditTransform(foxRoot).scale = glm::vec3(0.01f);
+    r.Emplace<AnimationController>(
+        foxRoot, AnimationController{.graph = PathToUtf8(TemplateDirectory() / "Physics" / "Content" / "Animations" / "Fox.uanim")});
+    const Entity sparks = scene.CreateEntity("Sparks");
+    r.Emplace<ParticleSystem>(
+        sparks, ParticleSystem{.effect = PathToUtf8(TemplateDirectory() / "Physics" / "Content" / "Effects" / "SparkFountain.uparticle")});
+    ScriptGraph         waiter;
+    const std::uint32_t begin = waiter.AddNode("Event.BeginPlay", {0.0f, 0.0f});
+    const std::uint32_t delay = waiter.AddNode("Flow.Delay", {200.0f, 0.0f});
+    CHECK(waiter.Connect(begin, "Out", delay, "In").empty());
+    waiter.FindNode(delay)->defaults["Duration"] = 100.0f;
+    r.Emplace<ScriptComponent>(scene.CreateEntity("Waiter"), ScriptComponent{"waiter.ugraph"});
+    scene.UpdateTransforms();
+    {
+        GameSystems systems({.jobs = *F().jobs, .events = F().events, .assets = *F().assets, .audio = engine,
+                             .sceneRenderer = &sceneRenderer});
+        CHECK(sceneRenderer.particles == &systems.Particles());
+        systems.Scripts().Provide("waiter.ugraph", waiter);
+        systems.Physics().Sync(scene);
+        systems.Navigation().Build(scene);
+        systems.Audio().Begin(scene);
+        systems.Scripts().Begin(scene);
+        const auto busy = [&] {
+            return systems.Audio().Stats().playing == 1 && systems.Animation().Stats().instances == 1 &&
+                   systems.Particles().Stats().instances == 1 && systems.Navigation().Stats().agents == 1 &&
+                   systems.Scripts().Stats().waiting == 1 && engine.Stats().voices == 1;
+        };
+        bool moving = false;
+        CHECK(F().Pump([&] {
+            constexpr float dt = 1.0f / 60.0f;
+            systems.Scripts().Update(scene, dt);
+            systems.Animation().Update(scene, dt);
+            systems.Particles().Update(scene, dt);
+            systems.Navigation().Update(scene, dt);
+            systems.Streamer().Update(scene, glm::vec3(0.0f));
+            systems.Physics().Step(scene, dt);
+            systems.Audio().Update(scene, dt);
+            engine.Update();
+            if (!moving && systems.Navigation().Stats().tiles > 0) {
+                systems.Navigation().MoveTo(walker, {5.0f, 0.0f, 0.0f});
+                moving = true;
+            }
+            return moving && busy();
+        }, 600));
+        CHECK(busy());
+    } // still playing: every system stops what it runs on its way out
+    CHECK(sceneRenderer.particles == nullptr);
+    engine.Update();
+    CHECK(engine.Stats().voices == 0);
+    F().Pump([] { return false; }, 3); // releases take effect in the asset manager's update
+    CHECK(F().assets->Sounds().size() == soundsBefore && F().assets->Textures().size() <= texturesBefore + foxModel->textures.size());
+    scene.Clear();
+    F().assets->Release(fox);
+    F().context->WaitIdle();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+// A system constructor that throws part-way: what was built is torn down in reverse order and
+// the scene renderer never points to particles that are gone.
+TEST_CASE(GameSystems_ConstructorFailureLeavesNothingDangling)
+{
+    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+    AudioEngine   engine(AudioEngineDesc{.device = false});
+    for (std::uint32_t failAfter = 1; failAfter <= 7; ++failAfter) {
+        bool threw = false;
+        try {
+            GameSystems systems({.jobs = *F().jobs, .events = F().events, .assets = *F().assets, .audio = engine,
+                                 .sceneRenderer = &sceneRenderer, .failAfterForTesting = failAfter});
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        CHECK(threw && sceneRenderer.particles == nullptr);
+    }
+    GameSystems systems({.jobs = *F().jobs, .events = F().events, .assets = *F().assets, .audio = engine,
+                         .sceneRenderer = &sceneRenderer});
+    CHECK(sceneRenderer.particles == &systems.Particles());
 }
 
 TEST_CASE(Asset_LifecycleStress)
@@ -3321,6 +4388,9 @@ TEST_CASE(Editor_LevelStreamingPreviewAndPlay)
     camera.position = glm::vec3(0.0f, 1.0f, 3.0f); // inside the volume
     std::vector<ModelHandle> modelRefs;
     LevelStreamer            streamer(*F().jobs, F().assets.get(), &F().events);
+    // Wired like GameSystems does (the editor leaves that to the owner).
+    streamer.SetUnloadHook([&](Scene& s, std::span<const Entity> roots) { scripts.EndPlayFor(s, roots); });
+    scripts.SetLevelStreamer(&streamer);
     {
         Editor     editor({.window        = *F().window,
                            .renderer      = *F().renderer,
@@ -3403,6 +4473,8 @@ TEST_CASE(Editor_LevelStreamingPreviewAndPlay)
         CHECK(!streamer.IsLoaded(level) && FindNamed(scene, "SubBox") == NullEntity && FindNamed(scene, "Volume") != NullEntity);
         CHECK(scene.GetRegistry().AliveCount() == entities);
     }
+    scripts.SetLevelStreamer(nullptr);
+    streamer.SetUnloadHook({});
     scene.Clear();
     for (ModelHandle h : modelRefs)
         F().assets->Release(h);
@@ -3848,8 +4920,172 @@ TEST_CASE(Render_ParticlesSpritesRibbonsMeshes)
                                                                                       static_cast<std::streamsize>(png.size()));
     }
     renderer.particles = nullptr;
+
+    // Assets the world loaded for its emitters are released once no emitter used them for a while
+    // (they used to stay until the world was destroyed: every texture/mesh any effect ever showed).
+    const std::uint32_t held = F().assets->RefCount(box);
+    CHECK(held >= 2); // the test's + the world's
+    scene.DestroyEntity(fx);
+    for (int i = 0; i < 320; ++i)
+        world.Update(scene, 1.0f / 60.0f);
+    CHECK(world.Stats().instances == 0 && F().assets->RefCount(box) == held - 1);
+
     F().context->WaitIdle();
     F().assets->Release(wall);
+    F().assets->Release(box);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+namespace {
+double MeanDifference(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b) // per channel, 0..255
+{
+    double sum = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        sum += std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i]));
+    return sum / static_cast<double>(a.size());
+}
+} // namespace
+
+TEST_CASE(Render_GpuParticles)
+{
+    // Emitters simulated on the GPU look like the same emitters on the CPU: same spawns (CPU, same
+    // random numbers), forces, curves, kill volumes, sorting, sprite and mesh drawing.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const ModelHandle   box = F().assets->LoadModel(kBox);
+    CHECK(F().Pump([&] { return Settled(box); }));
+
+    ParticleEffect  effect;
+    ParticleEmitter fountain; // sorted alpha: red near, green far overlap
+    fountain.name         = "Fountain";
+    fountain.maxParticles = 3000;
+    fountain.render.softness = 0.0f;
+    AddModule(fountain, SpawnRateModule{.rate = 700.0f});
+    AddModule(fountain, ShapeModule{.shape = ParticleShape::Sphere, .radius = 0.3f, .offset = {-0.9f, -0.6f, 0.0f}});
+    AddModule(fountain, VelocityModule{.direction = {0.0f, 1.0f, 0.0f}, .spread = 20.0f, .speed = {1.5f, 2.5f}});
+    AddModule(fountain, LifetimeModule{.seconds = {0.5f, 1.2f}});
+    AddModule(fountain, SizeModule{.size = {0.15f, 0.3f}});
+    AddModule(fountain, ColorModule{.colorA = {1.0f, 0.1f, 0.1f, 0.9f}, .colorB = {0.1f, 1.0f, 0.1f, 0.9f}});
+    AddModule(fountain, GravityModule{.acceleration = {0.0f, -3.0f, 0.0f}});
+    AddModule(fountain, DragModule{.coefficient = 0.8f});
+    AddModule(fountain, CurlNoiseModule{.strength = 3.0f, .frequency = 1.5f});
+    AddModule(fountain, SizeOverLifeModule{});
+    AddModule(fountain, ColorOverLifeModule{});
+    effect.emitters.push_back(fountain);
+    ParticleEmitter glow; // unsorted additive in the entity's space, with attractor and kill volume
+    glow.name         = "Glow";
+    glow.localSpace   = true;
+    glow.render.blend = ParticleBlend::Additive;
+    glow.render.facing = ParticleFacing::Velocity;
+    AddModule(glow, SpawnRateModule{.rate = 200.0f});
+    AddModule(glow, ShapeModule{.shape = ParticleShape::Circle, .radius = 0.6f, .offset = {0.9f, 0.0f, 0.0f}});
+    AddModule(glow, LifetimeModule{.seconds = {1.0f, 1.0f}});
+    AddModule(glow, SizeModule{.size = {0.1f, 0.1f}});
+    AddModule(glow, ColorModule{.colorA = {0.2f, 0.3f, 1.0f, 1.0f}, .colorB = {0.2f, 0.3f, 1.0f, 1.0f}, .intensity = 0.4f});
+    AddModule(glow, AttractorModule{.position = {0.9f, 0.8f, 0.0f}, .strength = 4.0f, .killRadius = 0.1f});
+    AddModule(glow, SpeedLimitModule{.maxSpeed = 1.5f});
+    AddModule(glow, KillVolumeModule{.center = {0.9f, -1.0f, 0.0f}, .halfExtents = {0.2f, 5.0f, 5.0f}});
+    effect.emitters.push_back(glow);
+    ParticleEmitter meshes;
+    meshes.name = "Meshes";
+    meshes.render.type  = ParticleRenderType::Mesh;
+    meshes.render.mesh  = PathToUtf8(kBox);
+    meshes.render.shade = false;
+    AddModule(meshes, SpawnBurstModule{.time = 0.0f, .count = 5});
+    AddModule(meshes, ShapeModule{.shape = ParticleShape::Box, .halfExtents = {0.8f, 0.0f, 0.0f}, .offset = {0.0f, -1.1f, 0.0f}});
+    AddModule(meshes, LifetimeModule{.seconds = {100.0f, 100.0f}});
+    AddModule(meshes, RotationModule{.angle = {0.0f, 90.0f}, .rate = {60.0f, 60.0f}});
+    AddModule(meshes, SizeModule{.size = {0.25f, 0.25f}});
+    AddModule(meshes, ColorModule{.colorA = {0.1f, 0.2f, 3.0f, 1.0f}, .colorB = {0.1f, 0.2f, 3.0f, 1.0f}});
+    effect.emitters.push_back(meshes);
+    CHECK(ValidateParticleEffect(effect).empty());
+
+    const CameraData camera = FrontCamera(3.0f);
+    const auto       render = [&](const ParticleEffect& fx, int updatesPerFrame, const std::vector<std::uint8_t>* reference) {
+        Scene         scene;
+        ParticleWorld world(F().jobs.get(), F().assets.get());
+        world.Provide("gpu.uparticle", std::make_shared<const ParticleEffect>(fx));
+        const Entity e = scene.CreateEntity("Effect");
+        scene.EditTransform(e).position.y = -0.1f;
+        scene.GetRegistry().Emplace<ParticleSystem>(e, ParticleSystem{.effect = "gpu.uparticle", .seed = 5});
+        scene.UpdateTransforms();
+        SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+        renderer.post.autoExposure = false;
+        renderer.post.bloom        = false;
+        renderer.shadows.resolution = 512;
+        renderer.particles = &world;
+        for (int i = 0; i < 90; ++i) {
+            world.Update(scene, 1.0f / 60.0f);
+            if (i % updatesPerFrame == 0)
+                (void)RenderImage(renderer, scene, camera, 1);
+        }
+        CHECK(F().Pump([&] { return world.RenderData().batches.size() == 3 && F().assets->Get(world.RenderData().batches[2].mesh) != nullptr; }, 2000));
+        auto image = RenderImage(renderer, scene, camera, 3); // the world stands still: drawn, not simulated again
+        CHECK(renderer.Stats().particleBatches == 3 && renderer.Stats().particlesDrawn > 500);
+        CHECK((renderer.Stats().gpuParticles > 500) == fx.emitters[0].gpu);
+        if (reference) { // a second view of the same world draws the same particles
+            SceneRenderer second(*F().renderer, *F().context, *F().assets);
+            second.post.autoExposure = false;
+            second.post.bloom        = false;
+            second.shadows.resolution = 512;
+            second.particles = &world;
+            second.taa.enabled = renderer.taa.enabled = false; // no history of how the particles moved
+            const double views = MeanDifference(RenderImage(second, scene, camera, 3), RenderImage(renderer, scene, camera, 3));
+            std::printf("GPU particles: mean difference between two views %.3f\n", views);
+            CHECK(views < 0.05 && second.Stats().gpuParticles == renderer.Stats().gpuParticles);
+        }
+        F().context->WaitIdle();
+        return image;
+    };
+    const auto cpu = render(effect, 1, nullptr);
+    ParticleEffect onGpu = effect;
+    for (ParticleEmitter& e : onGpu.emitters)
+        e.gpu = true;
+    const auto gpu      = render(onGpu, 1, &cpu);
+    const auto skipping = render(onGpu, 7, nullptr); // drawn every 7th update: catches up
+    const double same = MeanDifference(cpu, gpu), late = MeanDifference(cpu, skipping);
+    std::printf("GPU particles: mean difference to the CPU %.3f, drawn every 7th update %.3f\n", same, late);
+    CHECK(same < 0.1 && late < 1.5);
+    if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT"))
+        for (const auto& [name, image] : {std::pair{".cpu.png", &cpu}, std::pair{".gpu.png", &gpu}, std::pair{".late.png", &skipping}}) {
+            const auto png = EncodePng(*image, 160, 120);
+            std::ofstream(std::string(shot) + name, std::ios::binary).write(reinterpret_cast<const char*>(png.data()),
+                                                                                static_cast<std::streamsize>(png.size()));
+        }
+
+    // Many particles: buffers that grow while they are in use, and released in flight.
+    {
+        ParticleEffect  crowd;
+        ParticleEmitter many;
+        many.name         = "Many";
+        many.gpu          = true;
+        many.maxParticles = 20000;
+        AddModule(many, SpawnBurstModule{.time = 0.0f, .count = 300});
+        AddModule(many, SpawnRateModule{.rate = 60000.0f});
+        AddModule(many, ShapeModule{.shape = ParticleShape::Box, .halfExtents = {1.0f, 1.0f, 1.0f}});
+        AddModule(many, LifetimeModule{.seconds = {100.0f, 100.0f}});
+        AddModule(many, SizeModule{.size = {0.02f, 0.02f}});
+        crowd.emitters.push_back(many);
+        Scene         scene;
+        ParticleWorld world(F().jobs.get(), F().assets.get());
+        world.Provide("crowd.uparticle", std::make_shared<const ParticleEffect>(crowd));
+        const Entity e = scene.CreateEntity("Effect");
+        scene.GetRegistry().Emplace<ParticleSystem>(e, ParticleSystem{.effect = "crowd.uparticle", .seed = 5});
+        scene.UpdateTransforms();
+        SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+        renderer.shadows.resolution = 512;
+        renderer.particles = &world;
+        for (int i = 0; i < 30; ++i) {
+            world.Update(scene, 1.0f / 60.0f);
+            if (i % 5 == 0)
+                (void)RenderImage(renderer, scene, camera, 1);
+        }
+        (void)RenderImage(renderer, scene, camera, 1);
+        CHECK(renderer.Stats().gpuParticles == 20000);
+        world.Reset(); // releases the buffers while frames are in flight
+        (void)RenderImage(renderer, scene, camera, 2);
+        CHECK(renderer.Stats().gpuParticles == 0);
+        F().context->WaitIdle();
+    }
     F().assets->Release(box);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
@@ -3938,7 +5174,7 @@ TEST_CASE(Editor_ParticleEditorAndPreview)
     CHECK(saved && saved->emitters.size() == 1 && saved->emitters[0].modules.size() == 9);
     if (screenshot) {
         runFrames(40);
-        (void)std::system((std::string("import -window root ") + std::getenv("UNGINE_TEST_SCREENSHOT")).c_str());
+        CaptureScreen(std::getenv("UNGINE_TEST_SCREENSHOT"));
     }
 
     // Play / Stop: effects restart (one-shots from scripts would go).
@@ -4051,6 +5287,19 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
             most = std::max(most, 1.0f - std::abs(glm::dot(a[i], b[i])));
         return most;
     };
+    // This check failed once on CI and never again: say which bones differ.
+    const auto atRest = [&](const std::vector<glm::quat>& rest) {
+        const std::vector<glm::quat> now = pose();
+        bool                         ok  = now.size() == rest.size();
+        if (!ok)
+            std::fprintf(stderr, "  %zu bones instead of %zu\n", now.size(), rest.size());
+        for (std::size_t i = 0; i < rest.size() && i < now.size(); ++i)
+            if (const float difference = 1.0f - std::abs(glm::dot(rest[i], now[i])); !(difference < 1e-5f)) {
+                std::fprintf(stderr, "  bone %zu '%s' is off by %g\n", i, r.Get<Name>(bones[i]).value.c_str(), static_cast<double>(difference));
+                ok = false;
+            }
+        return ok;
+    };
 
     // Assigned to a bone: lands on the model root; undoable.
     CHECK(!editor.AssignAnimGraph(scene.CreateEntity("Loose"), file));
@@ -4113,6 +5362,21 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
     CHECK(ag.Preview().CurrentState(ag.PreviewEntity()) == "Locomotion");
     CHECK(ag.Preview().Parameter(ag.PreviewEntity(), "Speed").value_or(0.0f) == 2.5f);
 
+    // Bone overlay of the preview: every joint; a layer mask dims the bones it leaves out.
+    CHECK(ag.DrawnBones() == 0);
+    ag.SetShowBones(true);
+    runFrames(2);
+    const std::size_t previewJoints = ag.PreviewModel()->skins.at(0).joints.size();
+    CHECK(ag.DrawnBones() == previewJoints && ag.MaskedBones() == 0);
+    ag.Graph().layers.at(0).mask = {AnimBoneMask{.bone = "b_Head_05", .includeChildren = false}};
+    ag.Commit();
+    runFrames(2);
+    CHECK(ag.DrawnBones() == previewJoints && ag.MaskedBones() == previewJoints - 1);
+    CHECK(ag.Undo());
+    ag.SetShowBones(false);
+    runFrames(2);
+    CHECK(ag.DrawnBones() == 0 && !ag.Dirty());
+
     // Live edits: a second state + a transition on a trigger; a broken clip is reported.
     AnimLayer& base = ag.Graph().layers[0];
     base.states.push_back(AnimState{.name = "Look", .clip = "Survey", .loop = false, .position = {260.0f, 60.0f}});
@@ -4131,7 +5395,7 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
     CHECK(ag.Redo() && ag.Undo());
     if (screenshot) {
         runFrames(40);
-        (void)std::system((std::string("import -window root ") + std::getenv("UNGINE_TEST_SCREENSHOT")).c_str());
+        CaptureScreen(std::getenv("UNGINE_TEST_SCREENSHOT"));
     }
 
     // Play: the unsaved graph runs on the scene's Fox; notifies fire, the trigger switches states.
@@ -4140,6 +5404,7 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
         steps += e.name == "Step" ? 1 : 0;
         return false;
     });
+    CHECK(atRest(rest)); // nothing above moved a bone of the scene
     editor.Play();
     CHECK(animation.SetFloat(root, "Speed", 2.5f));
     runFrames(90);
@@ -4176,7 +5441,7 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
         if (ref.instanceRoot == restored)
             bones.push_back(e);
     });
-    CHECK(poseDifference(rest, pose()) < 1e-5f);
+    CHECK(atRest(rest));
 
     // Save writes the edited graph.
     CHECK(ag.Save() && !ag.Dirty());
@@ -4282,7 +5547,7 @@ TEST_CASE(Editor_NavigationBakeOverlayAndPlay)
     runFrames(5); // window, overlay (navmesh, link, obstacle, path), inspector of the agent
     if (screenshot) {
         runFrames(30);
-        (void)std::system((std::string("import -window root ") + std::getenv("UNGINE_TEST_SCREENSHOT")).c_str());
+        CaptureScreen(std::getenv("UNGINE_TEST_SCREENSHOT"));
     }
 
     // Save: the navmesh goes next to the scene; New forgets it; Open loads it without rebuilding.
@@ -5001,6 +6266,180 @@ TEST_CASE(Render_TerrainFoliage)
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
 
+TEST_CASE(Render_TerrainAndFoliageMaterials)
+{
+    // Custom materials on terrain and foliage: the graph reads the painted layers (their mix and one
+    // layer's weight), a masked terrain material cuts holes, blades take a material (their color
+    // multiplies it); a missing material leaves the built-in look.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / std::format("ungine_gpu_terrainmat_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    MaterialGraph swapped; // base color = the layers' mix with red and blue swapped
+    {
+        const std::uint32_t out    = swapped.AddNode(kMaterialOutputNode, {600.0f, 0.0f});
+        const std::uint32_t layers = swapped.AddNode("Terrain.Layers", {0.0f, 0.0f});
+        const std::uint32_t weight = swapped.AddNode("Terrain.LayerWeight", {0.0f, 200.0f});
+        const std::uint32_t blue   = swapped.AddNode("Constant3", {0.0f, 300.0f});
+        const std::uint32_t mix    = swapped.AddNode("Math.Lerp", {300.0f, 0.0f});
+        swapped.FindNode(weight)->value = glm::vec4(0.0f);
+        swapped.FindNode(blue)->value   = glm::vec4(0.02f, 0.02f, 0.9f, 0.0f);
+        CHECK(swapped.Connect(layers, "BaseColor", mix, "A") && swapped.Connect(blue, "Value", mix, "B") &&
+              swapped.Connect(weight, "Weight", mix, "Alpha") && swapped.Connect(mix, "Result", out, "BaseColor") &&
+              swapped.Connect(layers, "Roughness", out, "Roughness") && swapped.Connect(layers, "Normal", out, "Normal"));
+    }
+    CHECK(SaveMaterialGraph(dir / "Layers.umat", swapped));
+    MaterialGraph masked; // visible only where layer 1 is painted
+    masked.settings.blendMode = MaterialBlendMode::Masked;
+    {
+        const std::uint32_t out    = masked.AddNode(kMaterialOutputNode, {300.0f, 0.0f});
+        const std::uint32_t weight = masked.AddNode("Terrain.LayerWeight", {0.0f, 0.0f});
+        masked.FindNode(weight)->value = glm::vec4(1.0f);
+        CHECK(masked.Connect(weight, "Weight", out, "OpacityMask"));
+    }
+    CHECK(SaveMaterialGraph(dir / "Masked.umat", masked));
+    MaterialGraph blades; // white: the layer's color shows
+    {
+        const std::uint32_t out   = blades.AddNode(kMaterialOutputNode, {300.0f, 0.0f});
+        const std::uint32_t white = blades.AddNode("Constant3", {0.0f, 0.0f});
+        blades.FindNode(white)->value = glm::vec4(1.0f, 0.05f, 1.0f, 0.0f);
+        CHECK(blades.Connect(white, "Value", out, "BaseColor"));
+    }
+    CHECK(SaveMaterialGraph(dir / "Blades.umat", blades));
+
+    const std::string path = PathToUtf8(dir / "Materials.uterrain");
+    auto data = std::make_shared<TerrainData>(MakeFlatTerrain(65, 32.0f, 10.0f, 0.0f));
+    data->layers = {TerrainLayer{.name = "Red", .tint = {0.8f, 0.05f, 0.05f}, .roughness = 0.9f},
+                    TerrainLayer{.name = "Green", .tint = {0.05f, 0.7f, 0.05f}, .roughness = 0.9f}};
+    const std::uint32_t n = data->splatResolution;
+    FoliageLayer grass;
+    grass.name         = "Grass";
+    grass.density      = 60.0f;
+    grass.width        = 0.2f;
+    grass.height       = 0.5f;
+    grass.baseColor    = glm::vec3(0.9f, 0.9f, 0.05f); // with the material: red
+    grass.tipColor     = glm::vec3(0.9f, 0.9f, 0.05f);
+    grass.wind         = 0.0f;
+    grass.viewDistance = 80.0f;
+    grass.castShadows  = true;
+    grass.material     = PathToUtf8(dir / "Blades.umat");
+    grass.densityMap.assign(static_cast<std::size_t>(n) * n, 0);
+    for (std::uint32_t y = 0; y < n; ++y)
+        for (std::uint32_t x = 0; x < n; ++x) {
+            const std::size_t i = static_cast<std::size_t>(y) * n + x;
+            data->splat[i * kMaxTerrainLayers]     = x < n / 2 ? 255 : 0;
+            data->splat[i * kMaxTerrainLayers + 1] = x < n / 2 ? 0 : 255;
+            grass.densityMap[i]                    = x >= n / 2 && y < n / 2 ? 255 : 0; // right back quarter
+        }
+    data->foliage  = {grass};
+    data->material = PathToUtf8(dir / "Layers.umat");
+    TerrainStore::Instance().Provide(path, data);
+
+    Scene        scene;
+    const Entity ground = scene.CreateEntity("Terrain");
+    scene.GetRegistry().Emplace<Terrain>(ground, Terrain{.data = path});
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.post.autoExposure = false;
+    renderer.post.bloom        = false;
+    renderer.taa.enabled       = false;
+    renderer.ssr.enabled       = false;
+    const glm::vec3  eye{0.0f, 26.0f, 14.0f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    const auto area = [&](const std::vector<std::uint8_t>& image, glm::vec3 p) { // 5x5 average
+        const glm::vec4  clip = camera.projection * camera.view * glm::vec4(p, 1.0f);
+        const glm::vec2  ndc  = glm::vec2(clip) / clip.w;
+        const glm::ivec2 c(static_cast<int>((ndc.x * 0.5f + 0.5f) * 160.0f), static_cast<int>((0.5f - ndc.y * 0.5f) * 120.0f));
+        glm::ivec3       sum(0);
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx) {
+                const glm::ivec2  q = glm::clamp(c + glm::ivec2(dx, dy), glm::ivec2(0), glm::ivec2(159, 119));
+                const std::size_t i = (static_cast<std::size_t>(q.y) * 160 + static_cast<std::size_t>(q.x)) * 4;
+                sum += glm::ivec3(image[i], image[i + 1], image[i + 2]);
+            }
+        return sum / 25;
+    };
+    const glm::vec3 left{-8.0f, 0.0f, 6.0f}, right{8.0f, 0.0f, 6.0f}, back{8.0f, 0.2f, -6.0f};
+    AssetManager&   assets = *F().assets;
+    const auto      ready  = [&](const std::string& file, MaterialUses use, MaterialShader shader) {
+        const MaterialHandle h    = assets.LoadMaterial(PathFromUtf8(file), use);
+        const MaterialAsset* m    = assets.Get(h);
+        const bool           done = m && m->shaders && m->shaders->Has(shader);
+        assets.Release(h);
+        return done;
+    };
+    std::uint32_t shadowInstances = 0; // the most in a frame: unchanged cascades are not drawn again
+    const auto    settle          = [&](const std::string& file, MaterialUses use, MaterialShader shader) {
+        bool done = false;
+        for (int i = 0; i < 6000 && !done; ++i) {
+            assets.Update();
+            (void)RenderImage(renderer, scene, camera, 1);
+            shadowInstances = std::max(shadowInstances, renderer.Stats().foliageShadowInstances);
+            done            = ready(file, use, shader);
+            if (!done)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(done);
+    };
+    const auto print = [](const char* what, glm::ivec3 a, glm::ivec3 b, glm::ivec3 c) {
+        std::printf("    %s: left %d %d %d, right %d %d %d, grass %d %d %d\n", what, a.r, a.g, a.b, b.r, b.g, b.b, c.r, c.g, c.b);
+    };
+    settle(data->material, kMaterialOnTerrain, MaterialShader::TerrainLit);
+    settle(grass.material, kMaterialOnFoliage, MaterialShader::FoliageLit);
+    std::vector<std::uint8_t> image = RenderImage(renderer, scene, camera, 3);
+    if (const char* out = std::getenv("UNGINE_TEST_DUMP")) {
+        const std::vector<std::byte> png = EncodePng(image, 160, 120);
+        std::ofstream(fs::path(out) / "terrain_materials.png", std::ios::binary)
+            .write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    }
+    glm::ivec3 l = area(image, left), r = area(image, right), g = area(image, back);
+    print("custom", l, r, g);
+    CHECK(l.b > l.r + 40 && l.b > l.g + 40); // layer 0's weight: blue instead of red
+    CHECK(r.g > r.r + 40 && r.g > r.b + 40); // the layers' own mix
+    CHECK(g.r > g.g + 40 && g.r > g.b + 40); // yellow blades x magenta
+    CHECK(shadowInstances > 0u);
+
+    // Masked: the left half (no layer 1) is gone, also from the depth prepass (picking, sky behind).
+    data->material = PathToUtf8(dir / "Masked.umat");
+    settle(data->material, kMaterialOnTerrain, MaterialShader::TerrainLit);
+    image = RenderImage(renderer, scene, camera, 3);
+    const glm::ivec3 cut = area(image, left), kept = area(image, right);
+    print("masked", cut, kept, area(image, back));
+    CHECK(glm::length(glm::vec3(cut - kept)) > 30.0f);
+    const auto pick = [&](std::uint32_t quarter) {
+        renderer.overlay.picking = true;
+        std::optional<Entity> picked;
+        bool                  requested = false;
+        for (int i = 0; i < 8 && !picked; ++i)
+            if (auto frame = F().renderer->BeginFrame()) {
+                if (!requested) {
+                    renderer.RequestPick(frame->extent.width * quarter / 4, frame->extent.height * 3 / 5);
+                    requested = true;
+                }
+                renderer.Render(*frame, scene, camera);
+                F().renderer->EndFrame(*frame);
+                picked = renderer.TakePickResult();
+            }
+        renderer.overlay.picking = false;
+        return picked;
+    };
+    CHECK(pick(1) == std::optional<Entity>(NullEntity));
+    CHECK(pick(3) == std::optional<Entity>(ground));
+
+    // A missing file: the built-in look.
+    data->material            = PathToUtf8(dir / "Missing.umat");
+    data->foliage[0].material = data->material;
+    image = RenderImage(renderer, scene, camera, 4);
+    l = area(image, left), r = area(image, right), g = area(image, back);
+    print("missing", l, r, g);
+    CHECK(l.r > l.b + 40 && r.g > r.r + 40 && g.r > g.b + 20 && g.g > g.b + 20);
+    TerrainStore::Instance().Clear();
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Editor_TerrainToolsAndUndo)
 {
     // Terrain creation (file in Content/Terrains + entity), brush strokes (raise, paint, holes,
@@ -5189,6 +6628,224 @@ MaterialGraph UnlitColorMaterial(glm::vec4 color, MaterialSettings settings = {}
 }
 } // namespace
 
+TEST_CASE(Render_MaterialFunctionsAndSwitches)
+{
+    // A material whose color comes from a function; editing the function (unsaved) rebuilds the
+    // material; an instance flips a static switch and gets shaders of its own.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / std::format("ungine_gpu_matfn_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    const fs::path function = dir / "Paint.umatfn";
+    MaterialGraph  paint;
+    (void)paint.AddNode(kMaterialOutputNode, {400.0f, 0.0f});
+    const std::uint32_t color  = paint.AddNode("Constant3", {0.0f, 0.0f});
+    const std::uint32_t result = paint.AddNode(kMaterialFunctionOutputNode, {200.0f, 0.0f}, "Color");
+    paint.FindNode(color)->value = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    CHECK(paint.Connect(color, "Value", result, "Value"));
+    CHECK(SaveMaterialGraph(function, paint));
+
+    MaterialGraph graph;
+    graph.settings.shadingModel = MaterialShadingModel::Unlit;
+    graph.parameters.push_back({.name = "Blue", .type = MaterialParameterType::Switch});
+    const std::uint32_t out  = graph.AddNode(kMaterialOutputNode, {600.0f, 0.0f});
+    const std::uint32_t call = graph.AddNode(kMaterialFunctionCallNode, {0.0f, 0.0f}, PathToUtf8(function));
+    const std::uint32_t blue = graph.AddNode("Constant3", {0.0f, 200.0f});
+    const std::uint32_t pick = graph.AddNode("Param.Switch", {300.0f, 0.0f}, "Blue");
+    graph.FindNode(blue)->value = glm::vec4(0.0f, 0.0f, 1.0f, 0.0f);
+    CHECK(graph.Connect(call, "Color", pick, "False") && graph.Connect(blue, "Value", pick, "True") &&
+          graph.Connect(pick, "Result", out, "Emissive"));
+    CHECK(SaveMaterialGraph(dir / "Wall.umat", graph));
+    MaterialInstanceFile instance;
+    instance.parent = PathToUtf8(dir / "Wall.umat");
+    instance.overrides.push_back({"Blue", MaterialParameterType::Switch, glm::vec4(1.0f, 0.0f, 0.0f, 0.0f), {}});
+    CHECK(SaveMaterialInstance(dir / "Blue.uminst", instance));
+
+    AssetManager&        assets = *F().assets;
+    const MaterialHandle wall   = assets.LoadMaterial(dir / "Wall.umat");
+    const MaterialHandle other  = assets.LoadMaterial(dir / "Blue.uminst");
+    CHECK(F().Pump([&] { return Settled(wall) && Settled(other); }));
+    CHECK(assets.State(wall) == AssetState::Ready && assets.State(other) == AssetState::Ready);
+
+    const ModelHandle box = assets.CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    Scene     scene;
+    Registry& r = scene.GetRegistry();
+    for (const auto& [x, material] : {std::pair{-1.0f, dir / "Wall.umat"}, std::pair{1.0f, dir / "Blue.uminst"}}) {
+        const Entity e = scene.CreateEntity("Box");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        scene.EditTransform(e).position = {x, 0.0f, 0.0f};
+        r.Emplace<MaterialOverrides>(e, MaterialOverrides{.materials = {PathToUtf8(material)}});
+    }
+    scene.UpdateTransforms();
+    const CameraData camera = FrontCamera(4.0f);
+    SceneRenderer    renderer(*F().renderer, *F().context, assets);
+    renderer.taa.enabled       = false;
+    renderer.post.autoExposure = false;
+    renderer.post.bloom        = false;
+    renderer.post.exposure     = 1.0f;
+    renderer.post.tonemapper   = Tonemapper::None;
+    const auto dominant = [&](const std::vector<std::uint8_t>& image, bool left) { // 0 red, 1 green, 2 blue
+        const std::uint8_t* p = &image[(60 * 160 + (left ? 54 : 106)) * 4];
+        return p[0] > p[1] + 60 && p[0] > p[2] + 60 ? 0 : p[1] > p[0] + 60 && p[1] > p[2] + 60 ? 1 : p[2] > p[0] + 60 && p[2] > p[1] + 60 ? 2 : -1;
+    };
+    auto image = RenderImage(renderer, scene, camera, 3);
+    CHECK(dominant(image, true) == 0 && dominant(image, false) == 2);
+
+    const std::uint32_t revision = assets.Revision(wall);
+    paint.FindNode(color)->value = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+    assets.ProvideMaterial(function, paint);
+    CHECK(F().Pump([&] { return assets.Revision(wall) != revision && Settled(wall) && Settled(other); }));
+    image = RenderImage(renderer, scene, camera, 3);
+    CHECK(dominant(image, true) == 1 && dominant(image, false) == 2);
+    assets.ProvideMaterial(function, std::nullopt);
+    assets.Release(wall);
+    assets.Release(other);
+    assets.Release(box);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+    fs::remove_all(dir, ec);
+}
+
+TEST_CASE(Render_ParticleMaterials)
+{
+    // Custom materials on sprites (CPU and GPU emitters), ribbons and mesh particles: the particle
+    // color multiplies the material's, the age reaches the graph, lit materials are shaded; one
+    // material on several particle types and on a mesh; a broken one leaves the built-in look.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / std::format("ungine_gpu_particlemat_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    MaterialGraph white; // unlit, emissive from a parameter
+    white.settings.shadingModel = MaterialShadingModel::Unlit;
+    white.settings.blendMode    = MaterialBlendMode::Translucent;
+    white.parameters.push_back({.name = "Glow", .type = MaterialParameterType::Vector, .value = glm::vec4(1.0f)});
+    {
+        const std::uint32_t out  = white.AddNode(kMaterialOutputNode, {300.0f, 0.0f});
+        const std::uint32_t glow = white.AddNode("Param.Vector", {0.0f, 0.0f}, "Glow");
+        CHECK(white.Connect(glow, "RGB", out, "Emissive"));
+    }
+    CHECK(SaveMaterialGraph(dir / "White.umat", white));
+    MaterialGraph aging; // blue at birth, green at the end; ignores the particle color
+    aging.settings = white.settings;
+    {
+        const std::uint32_t out   = aging.AddNode(kMaterialOutputNode, {600.0f, 0.0f});
+        const std::uint32_t blue  = aging.AddNode("Constant3", {0.0f, 0.0f});
+        const std::uint32_t green = aging.AddNode("Constant3", {0.0f, 100.0f});
+        const std::uint32_t age   = aging.AddNode("Particle.Age", {0.0f, 200.0f});
+        const std::uint32_t mix   = aging.AddNode("Math.Lerp", {300.0f, 0.0f});
+        const std::uint32_t color = aging.AddNode("Particle.Color", {0.0f, 300.0f});
+        aging.FindNode(blue)->value  = glm::vec4(0.0f, 0.0f, 1.0f, 0.0f);
+        aging.FindNode(green)->value = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+        CHECK(aging.Connect(blue, "Value", mix, "A") && aging.Connect(green, "Value", mix, "B") && aging.Connect(age, "Age", mix, "Alpha") &&
+              aging.Connect(mix, "Result", out, "Emissive") && aging.Connect(color, "A", out, "Opacity"));
+    }
+    CHECK(SaveMaterialGraph(dir / "Aging.umat", aging));
+    MaterialGraph lit;
+    {
+        const std::uint32_t out  = lit.AddNode(kMaterialOutputNode, {300.0f, 0.0f});
+        const std::uint32_t blue = lit.AddNode("Constant3", {0.0f, 0.0f});
+        lit.FindNode(blue)->value = glm::vec4(0.02f, 0.02f, 1.0f, 0.0f);
+        CHECK(lit.Connect(blue, "Value", out, "BaseColor"));
+    }
+    CHECK(SaveMaterialGraph(dir / "Lit.umat", lit));
+
+    const auto emitter = [&](const char* material, ParticleRenderType type, glm::vec3 position, glm::vec4 color, std::uint32_t count = 1) {
+        ParticleEmitter e;
+        e.name            = std::format("E{}{}", position.x, position.y);
+        e.render.type     = type;
+        e.render.material = PathToUtf8(dir / material);
+        e.render.softness = 0.0f;
+        if (type == ParticleRenderType::Mesh)
+            e.render.mesh = PathToUtf8(kBox);
+        AddModule(e, SpawnBurstModule{.time = 0.0f, .count = count});
+        AddModule(e, ShapeModule{.shape = ParticleShape::Box, .halfExtents = {count > 1 ? 0.6f : 0.0f, 0.0f, 0.0f}, .offset = position});
+        AddModule(e, VelocityModule{.speed = {0.0f, 0.0f}});
+        AddModule(e, LifetimeModule{.seconds = {2.0f, 2.0f}});
+        AddModule(e, SizeModule{.size = {0.8f, 0.8f}});
+        AddModule(e, ColorModule{.colorA = color, .colorB = color});
+        return e;
+    };
+    ParticleEffect effect;
+    effect.emitters.push_back(emitter("White.umat", ParticleRenderType::Sprite, {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 1.0f}));
+    effect.emitters.push_back(emitter("White.umat", ParticleRenderType::Mesh, {0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 1.0f}));
+    effect.emitters.push_back(emitter("Aging.umat", ParticleRenderType::Sprite, {1.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 1.0f}));
+    effect.emitters.back().gpu = true;
+    effect.emitters.push_back(emitter("White.umat", ParticleRenderType::Ribbon, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 1.0f}, 24));
+    effect.emitters.push_back(emitter("Lit.umat", ParticleRenderType::Sprite, {0.0f, 1.1f, 0.0f}, {1.0f, 1.0f, 1.0f, 1.0f}));
+    effect.emitters.push_back(emitter("Missing.umat", ParticleRenderType::Sprite, {-1.0f, 1.1f, 0.0f}, {0.0f, 1.0f, 0.0f, 1.0f}));
+
+    Scene         scene;
+    ParticleWorld world(F().jobs.get(), F().assets.get());
+    world.Provide("materials.uparticle", std::make_shared<const ParticleEffect>(effect));
+    const Entity e = scene.CreateEntity("Effect");
+    scene.GetRegistry().Emplace<ParticleSystem>(e, ParticleSystem{.effect = "materials.uparticle", .seed = 3});
+    scene.UpdateTransforms();
+    const CameraData camera = FrontCamera(4.0f);
+    SceneRenderer    renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled       = false;
+    renderer.post.autoExposure = false;
+    renderer.post.bloom        = false;
+    renderer.post.exposure     = 1.0f;
+    renderer.post.tonemapper   = Tonemapper::None;
+    renderer.shadows.resolution = 512;
+    renderer.particles         = &world;
+    const auto dominant = [](const std::vector<std::uint8_t>& image, int x, int y) { // 0 red, 1 green, 2 blue
+        const std::uint8_t* p = &image[static_cast<std::size_t>(y * 160 + x) * 4];
+        return p[0] > p[1] + 40 && p[0] > p[2] + 40 ? 0 : p[1] > p[0] + 40 && p[1] > p[2] + 40 ? 1 : p[2] > p[0] + 40 && p[2] > p[1] + 40 ? 2 : -1;
+    };
+    AssetManager& assets = *F().assets;
+    const auto    settled = [&] {
+        const auto& batches = world.RenderData().batches;
+        return batches.size() == 6 && std::ranges::all_of(batches, [&](const ParticleBatch& b) {
+            const MaterialAsset* m = assets.Get(b.material);
+            const MaterialShader need = b.render.type == ParticleRenderType::Mesh     ? MaterialShader::ParticleMesh
+                                        : b.render.type == ParticleRenderType::Ribbon ? MaterialShader::ParticleRibbon
+                                                                                      : MaterialShader::ParticleSprite;
+            return (assets.State(b.material) == AssetState::Failed || (m && m->shaders->Has(need))) && (!b.mesh || Settled(b.mesh));
+        });
+    };
+    world.Update(scene, 1.0f / 60.0f);
+    (void)RenderImage(renderer, scene, camera, 1); // nothing is ready yet: no crash
+    CHECK(F().Pump(settled));
+    auto image = RenderImage(renderer, scene, camera, 2);
+    if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT")) {
+        const auto png = EncodePng(image, 160, 120);
+        std::ofstream(std::string(shot) + ".particlematerials.png", std::ios::binary).write(reinterpret_cast<const char*>(png.data()),
+                                                                                             static_cast<std::streamsize>(png.size()));
+    }
+    CHECK(dominant(image, 54, 60) == 1 && dominant(image, 46, 52) == 1); // the material fills the quad
+    CHECK(dominant(image, 80, 60) == 0);
+    CHECK(dominant(image, 106, 60) == 2);                                // born just now
+    CHECK(dominant(image, 80, 86) == 2);
+    CHECK(dominant(image, 80, 31) == 2);
+    CHECK(dominant(image, 54, 31) == 1 && dominant(image, 46, 23) != 1); // built-in round sprite
+    CHECK(renderer.Stats().particleBatches == 6);
+
+    // Later in their life; the same material on a mesh as well (its shaders are added).
+    for (int i = 0; i < 100; ++i)
+        world.Update(scene, 1.0f / 60.0f);
+    const ModelHandle box = assets.CreatePrimitive({.shape = PrimitiveShape::Box, .size = 0.8f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    const Entity mesh = scene.CreateEntity("Box");
+    scene.GetRegistry().Emplace<MeshRenderer>(mesh, MeshRenderer{.model = box, .meshIndex = 0});
+    scene.GetRegistry().Emplace<MaterialOverrides>(mesh, MaterialOverrides{.materials = {PathToUtf8(dir / "White.umat")}});
+    scene.EditTransform(mesh).position = {1.0f, 1.1f, 0.0f};
+    scene.UpdateTransforms();
+    (void)RenderImage(renderer, scene, camera, 1); // requests the material for meshes
+    const MaterialHandle material = world.RenderData().batches.front().material;
+    CHECK(F().Pump([&] { return assets.Get(material) && assets.Get(material)->shaders->Has(MaterialShader::Vertex); }));
+    image = RenderImage(renderer, scene, camera, 3);
+    CHECK(dominant(image, 106, 60) == 1);
+    CHECK(dominant(image, 54, 60) == 1 && dominant(image, 80, 60) == 0);
+    const std::uint8_t* lightBox = &image[static_cast<std::size_t>(31 * 160 + 106) * 4];
+    CHECK(lightBox[0] > 200 && lightBox[1] > 200 && lightBox[2] > 200);
+
+    F().context->WaitIdle();
+    assets.Release(box);
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Render_CustomMaterials)
 {
     // Boxes with node-graph materials (MaterialOverrides): an unlit red graph, a green instance of
@@ -5323,6 +6980,31 @@ TEST_CASE(Render_CustomMaterials)
     std::printf("    GPU vs CPU path: %d differing channels\n", differing);
     CHECK(differing < 40);
 
+    // Looking up past the lifted box: its undisplaced bounds lie entirely below the view, only the
+    // displaced part is visible. Both paths must widen the bounds by Max Displacement (the CPU
+    // path's BVH and per-submesh tests used to cull it).
+    {
+        const glm::vec3  up{1.5f, 1.2f, 3.0f};
+        const float      pitch = glm::radians(17.0f);
+        const CameraData above{.view = glm::lookAt(up, up + glm::vec3(0.0f, std::sin(pitch), -std::cos(pitch)),
+                                                   glm::vec3(0.0f, 1.0f, 0.0f)),
+                               .projection = PerspectiveReverseZ(glm::radians(30.0f), 160.0f / 120.0f, 0.05f),
+                               .position   = up};
+        const Frustum view = Frustum::FromViewProjection(above.projection * above.view);
+        CHECK(!view.Intersects(Aabb{{1.0f, 0.0f, -0.5f}, {2.0f, 1.0f, 0.5f}}) &&
+              view.Intersects(Aabb{{1.0f, 0.6f, -0.5f}, {2.0f, 1.6f, 0.5f}}));
+        const glm::vec4  clip = above.projection * above.view * glm::vec4(1.5f, 1.5f, 0.5f, 1.0f);
+        const glm::vec2  ndc  = glm::vec2(clip) / clip.w;
+        const glm::ivec2 at{static_cast<int>((ndc.x * 0.5f + 0.5f) * 160.0f), static_cast<int>((0.5f - ndc.y * 0.5f) * 120.0f)};
+        for (const bool gpu : {true, false}) {
+            renderer.culling.gpuDriven = gpu;
+            const glm::ivec3 px = pixel(RenderImage(renderer, scene, above, 2), at);
+            std::printf("    displaced only (%s path): %d %d %d\n", gpu ? "GPU" : "CPU", px.r, px.g, px.b);
+            CHECK(px.r > 200 && px.g > 200 && px.b < 30);
+        }
+        renderer.culling.gpuDriven = true;
+    }
+
     // Picking through the material's own prepass.
     renderer.overlay.picking = true;
     std::optional<Entity> picked;
@@ -5395,6 +7077,50 @@ TEST_CASE(Render_CustomMaterials)
     (void)half;
     F().assets->Release(plane);
     F().assets->Release(box);
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+// LOD choice of a displaced material: both paths measure the distance to the grown bounds (the CPU
+// path used the undisplaced ones and picked a coarser level than the GPU path).
+TEST_CASE(Render_DisplacedLodSelection)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / std::format("ungine_gpu_displaced_lod_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    CHECK(SaveMaterialGraph(dir / "Wide.umat", UnlitColorMaterial({1.0f, 1.0f, 1.0f, 1.0f}, {.maxDisplacement = 395.0f})));
+    const ModelHandle h = F().assets->CreateModel(
+        MakeCapsule("LodBall", 1.0f, 0.0f, MaterialData{.name = "Ball", .metallic = 0.0f, .roughness = 0.5f}, 128, 64));
+    CHECK(F().Pump([&] { return Settled(h); }));
+    const Model* model = F().assets->Get(h);
+    CHECK(model != nullptr && model->meshes[0].submeshes[0].lodCount > 1);
+    if (!model)
+        return;
+    const std::uint64_t full = model->meshes[0].submeshes[0].indexCount / 3;
+
+    Scene        scene;
+    const Entity e = scene.CreateEntity("Ball");
+    scene.GetRegistry().Emplace<MeshRenderer>(e, MeshRenderer{.model = h, .meshIndex = 0});
+    scene.GetRegistry().Emplace<MaterialOverrides>(e, MaterialOverrides{.materials = {PathToUtf8(dir / "Wide.umat")}});
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.post.autoExposure = false;
+    for (int i = 0; i < 400; ++i) { // the material compiles in the background
+        (void)RenderImage(renderer, scene, FrontCamera(400.0f), 1);
+        F().assets->Update();
+        const std::vector<MaterialInfo> infos = F().assets->Materials();
+        if (!infos.empty() && infos[0].state != AssetState::Loading && i > 3)
+            break;
+    }
+    for (const bool gpu : {true, false}) { // 400 m away, but the grown bounds reach the camera: LOD 0
+        renderer.culling.gpuDriven = gpu;
+        (void)RenderImage(renderer, scene, FrontCamera(400.0f), gpu ? 5 : 1);
+        std::printf("    %s path: %llu triangles (full %llu)\n", gpu ? "GPU" : "CPU",
+                    static_cast<unsigned long long>(renderer.Stats().triangles), static_cast<unsigned long long>(full));
+        CHECK(renderer.Stats().triangles == full && renderer.Stats().lodDraws == 0);
+    }
+    F().assets->Release(h);
     fs::remove_all(dir, ec);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
@@ -5534,7 +7260,7 @@ TEST_CASE(Editor_MaterialEditorAndAssignment)
     runFrames(4); // inspector: material slots + parameters
     if (screenshot) {
         runFrames(30);
-        (void)std::system((std::string("import -window root ") + std::getenv("UNGINE_TEST_SCREENSHOT")).c_str());
+        CaptureScreen(std::getenv("UNGINE_TEST_SCREENSHOT"));
     }
 
     // An instance in the same window: an override reaches its asset.
@@ -5566,6 +7292,37 @@ TEST_CASE(Editor_MaterialEditorAndAssignment)
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(text.find("Materials/Paint_Inst.uminst") != std::string::npos);
     CHECK(text.find(PathToUtf8(dir)) == std::string::npos);
+
+    // A material function in the same window, then a material calling it: the call shows the pins
+    // of the function, a preview follows.
+    const fs::path functionFile = dir / "Materials" / "Tint.umatfn";
+    CHECK(SaveMaterialGraph(functionFile, MakeDefaultMaterialFunction()));
+    editor.OpenAsset(functionFile);
+    CHECK(me.IsOpen() && me.IsFunction() && !me.IsInstance() && me.File().filename() == "Tint.umatfn");
+    const auto errors = [&] { return std::ranges::count_if(me.Problems(), &MaterialProblem::error); };
+    const auto compiled = [&](const fs::path& path) {
+        for (int i = 0; i < 200 && !materialOf(path); ++i)
+            runFrames(1);
+        return materialOf(path) != nullptr;
+    };
+    CHECK(errors() == 0 && compiled(functionFile));
+    const std::uint32_t extra = me.Graph().AddNode("Function.InputScalar", {0.0f, 160.0f}, "Strength");
+    me.Selection() = {extra};
+    me.Commit();
+    CHECK(errors() == 1); // the name is taken
+    runFrames(2);
+    CHECK(me.Undo() && errors() == 0 && !me.Dirty());
+    editor.OpenAsset(file);
+    CHECK(!me.IsFunction() && !me.IsInstance());
+    const std::uint32_t call = me.Graph().AddNode(kMaterialFunctionCallNode, {80.0f, 260.0f}, PathToUtf8(functionFile));
+    CHECK(me.Graph().Connect(call, "Result", me.Graph().OutputNode()->id, "BaseColor"));
+    me.Selection() = {call};
+    me.Commit();
+    CHECK(errors() == 0);
+    runFrames(screenshot ? 60 : 4);
+    if (screenshot)
+        CaptureScreen((std::string(std::getenv("UNGINE_TEST_SCREENSHOT")) + ".function.png").c_str());
+    CHECK(me.Undo());
     me.Close();
     runFrames(2);
     fs::remove_all(dir, ec);
@@ -6025,6 +7782,103 @@ TEST_CASE(Render_SoftShadowsContactHardening)
     SceneRenderer copy(*F().renderer, *F().context, *F().assets);
     ApplyRendererSettingsText(copy, RendererSettingsText(renderer));
     CHECK(copy.shadows.sunAngle == 4.0f && copy.shadows.maxSoftness == 32.0f && copy.localShadows.maxSoftness == 32.0f);
+    F().assets->Release(box);
+}
+
+// Cached far cascades look like freshly drawn ones, stay correct when a caster moves or goes, and
+// the user's quality level never changes the scene's settings.
+TEST_CASE(Render_CachedCascades)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const ModelHandle   box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    Scene      scene;
+    Registry&  r   = scene.GetRegistry();
+    const auto add = [&](glm::vec3 position, glm::vec3 scale) {
+        const Entity e = scene.CreateEntity("E");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    };
+    add({0.0f, -0.5f, -20.0f}, {80.0f, 1.0f, 80.0f});
+    for (int i = 0; i < 6; ++i)
+        add({-6.0f + 2.4f * static_cast<float>(i), 1.5f, -6.0f - 5.0f * static_cast<float>(i)}, {0.8f, 3.0f, 0.8f});
+    const Entity mover = add({4.0f, 2.0f, -28.0f}, {3.0f, 4.0f, 3.0f});
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled               = false;
+    renderer.post.autoExposure         = false;
+    renderer.ao.enabled                = false;
+    renderer.ssr.enabled               = false;
+    renderer.shadows.maxDistance       = 60.0f;
+    renderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(0.6f, -0.7f, -0.3f));
+    const auto cameraAt = [](const glm::vec3& eye) {
+        return CameraData{.view       = glm::lookAt(eye, eye + glm::vec3(0.0f, -0.35f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                          .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                          .position   = eye};
+    };
+    for (const bool gpuDriven : {true, false}) {
+        renderer.culling.gpuDriven = gpuDriven;
+        const CameraData home = cameraAt({0.0f, 6.0f, 4.0f}), step = cameraAt({0.4f, 6.0f, 3.7f});
+        renderer.shadows.cacheFar = true;
+        (void)RenderImage(renderer, scene, home, 4);
+        CHECK(renderer.Stats().cascadesDrawn == 2);
+        // Casters hidden from `home` but not from `step` are in the kept maps too.
+        const auto cached = RenderImage(renderer, scene, step, 1);
+        CHECK(renderer.Stats().cascadesDrawn == 2);
+        renderer.shadows.cacheFar = false;
+        const auto fresh = RenderImage(renderer, scene, step, 2);
+        CHECK(renderer.Stats().cascadesDrawn == 4);
+        renderer.shadows.enabled = false;
+        const auto none = RenderImage(renderer, scene, step, 2);
+        renderer.shadows.enabled = true;
+        std::printf("    %s: cached differs from fresh in %zu pixels (shadows cover %zu)\n", gpuDriven ? "GPU" : "CPU",
+                    DifferentPixels(cached, fresh), DifferentPixels(none, fresh));
+        CHECK(DifferentPixels(none, fresh) > 150);
+        CHECK(DifferentPixels(cached, fresh) < DifferentPixels(none, fresh) / 6); // shadow edges, 12 % larger texels
+
+        // The far box moves: after 4 frames the kept maps show it at its new place.
+        renderer.shadows.cacheFar = true;
+        (void)RenderImage(renderer, scene, step, 4);
+        scene.EditTransform(mover).position.x = -5.0f;
+        scene.UpdateTransforms();
+        const auto moved = RenderImage(renderer, scene, step, 5);
+        renderer.shadows.cacheFar = false;
+        const auto movedFresh = RenderImage(renderer, scene, step, 2);
+        CHECK(DifferentPixels(moved, fresh) > 150);
+        CHECK(DifferentPixels(moved, movedFresh) < DifferentPixels(none, fresh) / 6);
+        scene.EditTransform(mover).position.x = 4.0f;
+        scene.UpdateTransforms();
+    }
+
+    // Quality level: drawn with less, stored as before.
+    renderer.shadows.cacheFar = true;
+    renderer.taa.enabled      = true;
+    renderer.ao.enabled       = true;
+    const std::string settings = RendererSettingsText(renderer);
+    renderer.quality           = GraphicsQuality::Low;
+    (void)RenderImage(renderer, scene, cameraAt({0.0f, 6.0f, 4.0f}), 2);
+    CHECK(renderer.Stats().renderWidth == 120); // 75 %
+    CHECK(RendererSettingsText(renderer) == settings);
+    SceneFeatures features;
+    features.shadows.resolution = 512;
+    features.taa.renderScale    = 0.6f;
+    LimitQuality(features, GraphicsQuality::Low); // never raises
+    CHECK(features.shadows.resolution == 512 && features.taa.renderScale == 0.6f && !features.ssr.enabled);
+
+    // Dynamic resolution: an impossible frame rate ends at the lowest scale; the output keeps its
+    // size and the TAA history survives the new scene targets.
+    renderer.quality = GraphicsQuality::High;
+    if (F().renderer->Profiler().Supported()) {
+        renderer.dynamicResolution = {.enabled = true, .targetFps = 100000.0f};
+        (void)RenderImage(renderer, scene, cameraAt({0.0f, 6.0f, 4.0f}), 60);
+        CHECK(renderer.Stats().renderWidth == 80 && renderer.Stats().renderHeight == 60);
+        renderer.dynamicResolution.enabled = false;
+        (void)RenderImage(renderer, scene, cameraAt({0.0f, 6.0f, 4.0f}), 1);
+        CHECK(renderer.Stats().renderWidth == 160);
+    }
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
     F().assets->Release(box);
 }
 

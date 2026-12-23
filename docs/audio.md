@@ -21,11 +21,24 @@ Audio uses miniaudio 0.11.22 (only `AudioEngine.cpp`, `Sound.cpp` and `SoundFile
   level (`BusLevel`), ducking, continuous processing (runs without input). The engine starts only
   after the graph is built.
 - **Voices:** data source (`ma_audio_buffer_ref` on shared PCM kept alive by `shared_ptr`, or a
-  `ma_decoder` for streaming with a synchronous start-offset seek) → `ma_sound` (pitch, loop, 3D
+  `SoundStream` for streaming) → `ma_sound` (pitch, loop, 3D
   attenuation model, min/max distance, rolloff, Doppler, position/velocity) → `VoiceNode` (volume
   ramps for fades and `SetVolume(fade)`, occlusion = one-pole low-pass 20 kHz → 800 Hz plus up to
   −12 dB, 30 ms smoothing) → bus. `Stop(fade)`; `IsPlaying` is false right after Stop; `Update()`
   reaps finished voices.
+- **Streaming** (`src/Audio/SoundStream.h`): `Play` only checks that the file still exists (a vanished
+  file returns 0) and creates the stream with the format the sound was loaded with
+  (`SoundStream::OpenDeferred`); the `SoundStreamer` thread opens the decoder (pak entries, also
+  compressed ones, are read there), seeks to the start offset, decodes a 0.25 s prefill and keeps a
+  1 s single-producer/single-consumer ring buffer per stream filled. Until the prefill is there the
+  voice is silent without starting (cursor unchanged, no underrun); a file that no longer decodes
+  with that format ends the voice with a warning. The loop state is known before the prefill, and
+  looping switched on after a stream reached its end continues at the start (clips shorter than the
+  prefill loop). The audio thread only copies frames out (no file access, locks or allocation); an
+  underrun is silence, loops wrap in the producer, seeks drop the stale frames. The streaming thread
+  sleeps on an atomic wait: it is woken by new streams, seeks, looping, `WaitSaturated`, shutdown and
+  lock-free by the audio thread when a buffer runs half empty — no polling, no wake-ups without
+  streams. Offline `Render` waits until the streams are buffered per 0.25 s block.
 - Gains are atomics with 10 ms ramps (miniaudio's smoothed `ma_sound` volume is not thread-safe);
   the listener's world-up is fixed to +Y (`ma_engine_listener_set_world_up` is not synchronized).
 - **Priority and limits:** `VoiceDesc::priority / group / groupLimit / groupLimitMode`. `Admit` checks

@@ -5,6 +5,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -36,14 +39,16 @@ struct MaterialSettings {
     bool operator==(const MaterialSettings&) const = default;
 };
 
-enum class MaterialParameterType : std::uint8_t { Scalar, Vector, Texture };
+// Switch: on when value.x != 0. Static: the graph is compiled for its value, the branch not taken
+// costs nothing; instances may change it (own shaders), blueprints and entities cannot.
+enum class MaterialParameterType : std::uint8_t { Scalar, Vector, Texture, Switch };
 [[nodiscard]] const char* ToString(MaterialParameterType type);
 
 // Named value an instance can override (and blueprints at runtime: scalars / vectors).
 struct MaterialParameter {
     std::string           name = "Param";
     MaterialParameterType type = MaterialParameterType::Scalar;
-    glm::vec4             value{0.0f};     // scalar: x; vector: rgba
+    glm::vec4             value{0.0f};     // scalar, switch: x; vector: rgba
     std::string           texture{};       // texture: file (absolute in memory, relative in files)
     TextureKind           textureKind = TextureKind::Color;
     std::string           group{};         // editor grouping
@@ -141,6 +146,8 @@ enum class MaterialNodeParam : std::uint8_t {
     Parameter,  // param = parameter name (type from the node)
     Mask,       // param = components ("rgb", "xz", ...)
     Texture,    // param = texture file, textureKind
+    Function,   // param = material function file (.umatfn)
+    Name,       // param = name of a function's pin
 };
 
 enum class MaterialNodeValue : std::uint8_t { None, Float, Float2, Float3, Color };
@@ -161,6 +168,39 @@ struct MaterialNodeDesc {
 [[nodiscard]] const std::vector<MaterialNodeDesc>& MaterialNodeTypes();
 [[nodiscard]] const MaterialNodeDesc*              FindMaterialNodeType(std::string_view type);
 inline constexpr const char*                       kMaterialOutputNode = "Material.Output";
+
+struct MaterialProblem {
+    std::uint32_t node = 0; // 0: the graph
+    std::string   message;
+    bool          error = true;
+};
+
+// --- Material functions (.umatfn) ---
+//
+// A graph used as a node of other graphs (Function.Call, param = file). Its Function.Input* nodes
+// (param = pin name; the Default input stands in when the caller gives nothing) and Function.Output
+// nodes are the pins of the call. The file format is that of a material; its Material.Output only
+// feeds the preview of the function itself. Functions may call functions; parameters belong to
+// materials: a function takes inputs.
+inline constexpr const char* kMaterialFunctionCallNode   = "Function.Call";
+inline constexpr const char* kMaterialFunctionOutputNode = "Function.Output";
+inline constexpr const char* kMaterialFunctionResultNode = "Function.Result"; // expanded graphs only
+inline constexpr const char* kMaterialFunctionDefaultPin = "Default";
+[[nodiscard]] bool          IsMaterialFunctionInput(std::string_view type);
+[[nodiscard]] MaterialGraph MakeDefaultMaterialFunction();
+// The function behind a path; null (and an error) when it cannot be loaded. An empty loader reads
+// the file.
+using MaterialFunctionLoader = std::function<std::shared_ptr<const MaterialGraph>(const std::string& path, std::string* error)>;
+// Title and pins of a call of `function` (null: not loaded, no pins), ordered from top to bottom.
+[[nodiscard]] MaterialNodeDesc MaterialFunctionDesc(const std::string& path, const MaterialGraph* function);
+struct MaterialNodeOrigin {
+    std::uint32_t node = 0;    // the call in the outer graph
+    std::string   function{}; // file name
+};
+// `graph` with every call replaced by the nodes of its function; `origins`: the copied nodes.
+[[nodiscard]] MaterialGraph ExpandMaterialFunctions(const MaterialGraph& graph, const MaterialFunctionLoader& load,
+                                                    std::vector<MaterialProblem>& problems,
+                                                    std::map<std::uint32_t, MaterialNodeOrigin>& origins);
 
 // --- Files ---
 
@@ -186,18 +226,13 @@ bool SaveMaterialInstance(const std::filesystem::path& file, const MaterialInsta
 
 [[nodiscard]] bool IsMaterialFile(const std::filesystem::path& path);         // .umat
 [[nodiscard]] bool IsMaterialInstanceFile(const std::filesystem::path& path); // .uminst
+[[nodiscard]] bool IsMaterialFunctionFile(const std::filesystem::path& path); // .umatfn
 
 // Parameters of `graph` with the overrides applied in order (unknown names / other types skipped).
 [[nodiscard]] std::vector<MaterialParameter> ResolveMaterialParameters(const MaterialGraph& graph,
                                                                        const std::vector<MaterialParameterValue>& overrides);
 
 // --- Code generation ---
-
-struct MaterialProblem {
-    std::uint32_t node = 0; // 0: the graph
-    std::string   message;
-    bool          error = true;
-};
 
 // One vec4 of the parameter block (index = slot): a named parameter, a Texture.Sample node's
 // texture (texture table entry in x) or the alpha cutoff.
@@ -222,7 +257,8 @@ struct MaterialCode {
     [[nodiscard]] bool Ok() const;
 };
 
-[[nodiscard]] MaterialCode GenerateMaterialCode(const MaterialGraph& graph);
+// Functions are expanded (`functions`: how they load), switches are taken at the graph's values.
+[[nodiscard]] MaterialCode GenerateMaterialCode(const MaterialGraph& graph, const MaterialFunctionLoader& functions = {});
 
 // Shader variants of a material, compiled from the engine's templates with CUSTOM_MATERIAL.
 enum class MaterialShader : std::uint8_t {
@@ -233,11 +269,33 @@ enum class MaterialShader : std::uint8_t {
     Blend,          // mesh_blend.frag (translucent / additive)
     ShadowVertex,   // shadow.vert
     ShadowMask,     // shadow_mask.frag (masked)
+    ParticleSprite, // particle.vert
+    ParticleRibbon, // particle_ribbon.vert
+    ParticleMesh,   // particle_mesh.vert
+    ParticlePixel,  // particle_material.frag (every particle type)
+    TerrainPrepass,        // terrain_depth.frag
+    TerrainPrepassPicking, // terrain_depth_id.frag
+    TerrainLit,            // terrain.frag
+    FoliagePrepass,        // foliage_depth.frag
+    FoliagePrepassPicking, // foliage_depth_id.frag
+    FoliageLit,            // foliage.frag
+    FoliageShadow,         // foliage_shadow.frag
     Count
 };
 [[nodiscard]] const char* ToString(MaterialShader shader);
-// Variants the material needs (by blend mode / shadows).
-[[nodiscard]] std::vector<MaterialShader> MaterialShaderVariants(const MaterialSettings& settings);
+
+// What a material is drawn on (bits): only the shaders of these uses are compiled. Whoever loads a
+// material names its uses; more can be added later (AssetManager::LoadMaterial).
+using MaterialUses = std::uint32_t;
+inline constexpr MaterialUses kMaterialOnMeshes          = 1u << 0;
+inline constexpr MaterialUses kMaterialOnSprites         = 1u << 1;
+inline constexpr MaterialUses kMaterialOnRibbons         = 1u << 2;
+inline constexpr MaterialUses kMaterialOnMeshParticles   = 1u << 3;
+inline constexpr MaterialUses kMaterialOnTerrain         = 1u << 4;
+inline constexpr MaterialUses kMaterialOnFoliage         = 1u << 5;
+
+// Variants the material needs (by blend mode / shadows / uses).
+[[nodiscard]] std::vector<MaterialShader> MaterialShaderVariants(const MaterialSettings& settings, MaterialUses uses = kMaterialOnMeshes);
 // Template source file and stage of a variant.
 [[nodiscard]] const char* MaterialShaderTemplate(MaterialShader shader);
 [[nodiscard]] bool        MaterialShaderIsVertex(MaterialShader shader);

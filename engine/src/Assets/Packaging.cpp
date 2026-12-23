@@ -207,6 +207,17 @@ bool PackageProject(const Project& project, const fs::path& playerExecutable, co
     fs::copy_file(playerExecutable, game, fs::copy_options::overwrite_existing, ec);
     if (ec)
         return fail("copying the player");
+    // The Microsoft C++ runtime an installed Ungine has next to the player.
+    for (const fs::directory_entry& e : fs::directory_iterator(playerExecutable.parent_path(), ec)) {
+        std::string name = PathToUtf8(e.path().filename());
+        std::ranges::transform(name, name.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
+        if (name.ends_with(".dll") && (name.starts_with("msvcp") || name.starts_with("vcruntime") || name.starts_with("concrt")))
+            fs::copy_file(e.path(), outputDirectory / e.path().filename(), fs::copy_options::overwrite_existing, ec);
+        if (ec)
+            break;
+    }
+    if (ec)
+        return fail("copying the C++ runtime");
     step(0.01f, "Copying the shaders");
     if (Cancelled(packaging))
         return cancel();
@@ -416,6 +427,131 @@ bool PackagePatch(const Project& project, const fs::path& outputDirectory, std::
     return true;
 }
 
+// --- DLC ---------------------------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::string_view kDlcPrefix = "DLC_", kPakExtension = ".upak";
+
+// <name> of "DLC_<name>.upak", empty for other names.
+std::string DlcName(const fs::path& file)
+{
+    const std::string name = PathToUtf8(file.filename());
+    if (!name.starts_with(kDlcPrefix) || !name.ends_with(kPakExtension) || name.size() <= kDlcPrefix.size() + kPakExtension.size())
+        return {};
+    const std::string dlc = name.substr(kDlcPrefix.size(), name.size() - kDlcPrefix.size() - kPakExtension.size());
+    return IsValidProjectName(dlc) ? dlc : std::string();
+}
+
+bool StartsWithNoCase(std::string_view text, std::string_view prefix)
+{
+    const auto lower = [](char ch) { return std::tolower(static_cast<unsigned char>(ch)); };
+    return text.size() >= prefix.size() &&
+           std::equal(prefix.begin(), prefix.end(), text.begin(), [&](char a, char b) { return lower(a) == lower(b); });
+}
+
+// A DLC adds its own folder; it must not replace or delete files of the game.
+bool OnlyOwnContent(const PakFile& pak, const std::string& dlc)
+{
+    const std::string folder = std::format("Content/{}/{}/", kDlcFolder, dlc);
+    const std::string cooked(kCookedPrefix);
+    return std::ranges::all_of(pak.Entries(), [&](const PakEntryInfo& e) {
+        // Cooked textures are named by the hash of their source image.
+        return !e.Deleted() && (StartsWithNoCase(e.path, folder) || StartsWithNoCase(e.path, cooked + "models/" + folder) ||
+                                e.path.starts_with(cooked + "textures/"));
+    });
+}
+
+} // namespace
+
+std::vector<std::string> ProjectDlcs(const Project& project)
+{
+    std::vector<std::string> names;
+    std::error_code          ec;
+    for (fs::directory_iterator it(project.ContentDirectory() / fs::path(kDlcFolder), ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e;
+        if (std::string name = PathToUtf8(it->path().filename()); it->is_directory(e) && IsValidProjectName(name))
+            names.push_back(std::move(name));
+    }
+    std::ranges::sort(names);
+    return names;
+}
+
+std::vector<fs::path> DlcPaks(const fs::path& directory)
+{
+    std::vector<fs::path> files;
+    std::error_code       ec;
+    for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e;
+        if (!DlcName(it->path()).empty() && it->is_regular_file(e))
+            files.push_back(it->path());
+    }
+    std::ranges::sort(files);
+    return files;
+}
+
+bool PackageDlc(const Project& project, const std::string& name, const fs::path& outputDirectory, std::string* error,
+                CookReport* reportOut, const PackageOptions* packaging, fs::path* dlcFile)
+{
+    if (dlcFile)
+        dlcFile->clear();
+    if (const std::vector<std::string> dlcs = ProjectDlcs(project); std::ranges::find(dlcs, name) == dlcs.end()) {
+        SetError(error, std::format("the project has no DLC '{}' (folder Content/{}/{})", name, kDlcFolder, name));
+        return false;
+    }
+    std::optional<PakKeyPair> signingKey;
+    if (!project.settings.pakPublicKey.empty() && !(signingKey = SigningKey(project, packaging, error)))
+        return false;
+    if (!CheckOutputDirectory(project, outputDirectory, error))
+        return false;
+    std::error_code ec;
+    fs::create_directories(outputDirectory, ec);
+    if (ec) {
+        SetError(error, "cannot create '" + PathToUtf8(outputDirectory) + "': " + ec.message());
+        return false;
+    }
+
+    // Cooked beside the target: an earlier version of the DLC stays until the new one is complete.
+    const fs::path file      = outputDirectory / PathFromUtf8(std::format("{}{}{}", kDlcPrefix, name, kPakExtension));
+    const fs::path temporary = outputDirectory / "Dlc.tmp.upak";
+    CookOptions    options;
+    options.textures.cacheDirectory = project.SavedDirectory() / "Cache" / "Textures";
+    options.dlc                     = name;
+    options.signingKey              = signingKey;
+    if (packaging) {
+        options.progress  = packaging->progress;
+        options.cancelled = packaging->cancelled;
+    }
+    const CookReport report = CookProjectContent(project, temporary, options);
+    if (reportOut)
+        *reportOut = report;
+    const auto fail = [&](std::string message) {
+        std::error_code ignored;
+        fs::remove(temporary, ignored);
+        SetError(error, std::move(message));
+        return false;
+    };
+    if (std::ranges::find(report.errors, std::string(kCookCancelled)) != report.errors.end())
+        return fail("packaging was cancelled");
+    if (!report.Ok())
+        return fail(std::format("cooking failed with {} error(s), first: {}", report.errors.size(), report.errors.front()));
+    if (report.entries.empty())
+        return fail(std::format("the DLC '{}' has no content", name));
+    fs::rename(temporary, file, ec);
+    if (ec)
+        return fail("cannot write '" + PathToUtf8(file) + "': " + ec.message());
+    if (dlcFile)
+        *dlcFile = file;
+    if (std::string reportError;
+        !WriteFileAtomic(outputDirectory / PathFromUtf8(std::format("BuildReport_DLC_{}.txt", name)), report.Text(), &reportError)) {
+        SetError(error, "the DLC was written, but not its build report: " + reportError);
+        return false;
+    }
+    ENGINE_INFO("Packaged DLC '{}': {} with {} entries, {:.2f} MB", name, PathToUtf8(file.filename()), report.entries.size(),
+                report.pakBytes / 1048576.0);
+    return true;
+}
+
 // --- Pak signing / packaged content ------------------------------------------------------------------
 
 fs::path PakKeyFile(const PakPublicKey& publicKey)
@@ -524,7 +660,7 @@ std::optional<PakKeyPair> LoadPakSigningKey(const ProjectSettings& settings, con
     return key;
 }
 
-bool MountPackagedContent(const Project& project, std::string* error)
+bool MountPackagedContent(const Project& project, std::string* error, std::vector<std::string>* dlcProblems)
 {
     std::error_code ec;
     const fs::path  base = project.Root() / "Content.upak";
@@ -541,6 +677,25 @@ bool MountPackagedContent(const Project& project, std::string* error)
     } catch (const std::exception& e) {
         SetError(error, e.what());
         return false;
+    }
+    for (const fs::path& file : DlcPaks(project.Root())) { // optional: a bad one does not stop the game
+        std::string problem;
+        try {
+            std::shared_ptr<const PakFile> pak = PakFile::Open(file, required ? &*required : nullptr);
+            if (OnlyOwnContent(*pak, DlcName(file)))
+                paks.push_back(std::move(pak));
+            else
+                problem = std::format("holds files outside Content/{}/{}/", kDlcFolder, DlcName(file));
+        } catch (const std::exception& e) {
+            problem = e.what();
+        }
+        if (problem.empty())
+            continue;
+        problem = std::format("DLC '{}' was not loaded: {}", PathToUtf8(file.filename()), problem);
+        if (dlcProblems)
+            dlcProblems->push_back(std::move(problem));
+        else
+            ENGINE_WARN("{}", problem);
     }
     for (std::shared_ptr<const PakFile>& pak : paks)
         Vfs::Mount(std::move(pak), project.Root());

@@ -9,20 +9,31 @@ buffers such as particle data are overwritten).
 
 ## Frame order
 
-1. Environment/IBL update (compute, only when the sky settings change)
-2. Depth/normal prepass, early phase (normals + roughness, velocity, entity IDs) → Hi-Z
-3. GPU culling late phase → prepass late phase
-4. Shadows: cascades (after the prepass, casters culled against the camera Hi-Z), local shadow atlas
-5. GTAO
-6. Light and decal clustering (`light_cull.comp`)
-7. SSR, volumetric fog
-8. Lighting pass: opaque (depth `EQUAL`), terrain, foliage, sky, sorted transparents, particles
-9. TAA resolve
-10. Bloom and auto exposure (on the resolved image)
-11. Tonemap (+ sharpening, debug views, selection outline), text overlay
+This list is the authoritative order of `SceneRenderer::Render`.
 
-`ResetHistory()` (camera cut) resets TAA, reflections and fog history; the editor and player call it
-on Play/Stop/New/Open and level changes.
+1. Environment/IBL update (compute, only when the sky settings change)
+2. GPU scene upload: changed instances, draw records, batches, palettes (`scatter.comp`); particle
+   and terrain preparation (instance data, terrain texture updates, foliage)
+3. GPU culling, early phase (GPU path): every draw against the camera's early view, the cascades
+   and the local shadow views; indirect commands per bucket
+4. Cascaded shadow maps **here** when they are not culled against the camera Hi-Z (CPU path,
+   occlusion or `shadowOcclusion` off, `freeze`)
+5. Local shadow atlas: only tiles whose light or casters changed (the atlas is cached)
+6. Depth/normal prepass, early phase (normals + roughness, velocity, entity IDs) → Hi-Z → GPU
+   culling late phase → prepass late phase
+7. Cascaded shadow maps **here** with shadow occlusion (GPU path + occlusion): casters whose shadow
+   volume lies behind the camera Hi-Z are skipped
+8. GTAO (+ temporal accumulation, denoise)
+9. Light and decal clustering (`light_cull.comp`)
+10. SSR, volumetric fog
+11. Lighting pass: opaque (depth `EQUAL`), terrain, foliage, sky, sorted transparents, particles
+12. TAA resolve
+13. Bloom and auto exposure (on the resolved image)
+14. Tonemap (+ sharpening, debug views, selection outline), text overlay
+
+`ResetHistory()` (camera cut) resets every temporal state: TAA, temporal AO, fog and reflection
+history and last frame's HDR image (SSR without TAA). The editor and player call it on
+Play/Stop/New/Open and level changes.
 
 ## Shading
 
@@ -43,12 +54,28 @@ on Play/Stop/New/Open and level changes.
 
 ### Cascaded shadow maps
 
-`ShadowSettings` (default 4 × 4096², max distance 60, λ 0.8, constant/slope bias, normal offset in
+`ShadowSettings` (default 4 × 2048² = 64 MB; 4096² costs four times the fill and memory whatever the window size; resolution clamped to 16..4096 by `ShadowMapResolution`, max distance 60, λ 0.8, constant/slope bias, normal offset in
 texels, PCF radius, 10 % blend band, debug tint). `ComputeCascades`: practical split, bounding sphere
 per slice (rotation invariant, quantized radius), texel snapping in light space, Reverse-Z ortho.
 D32 array map, layer views as attachments. Pass: no culling, depth clamp (pancaking), negative depth
 bias, alpha-mask pipeline. Sampling: cascade by view depth, 16 Poisson taps × 2×2 hardware PCF, IGN
 rotation, cross-fade to the next cascade, geometric normal for the offset.
+
+**Cached far cascades** (`ShadowSettings::cacheFar`, default on; `CascadeCache`): the far half of the
+cascades (2 and 3 of 4) covers 12.5 % more than its slice and keeps its layer across frames. It is
+drawn again at once when the slice leaves the map, the settings change or the map is recreated; every
+2nd / 4th frame while a caster in it changes (`SpatialIndex::ChangedRegions`, `GpuScene::PoseRegions`
+for skinned and morphed meshes), the sun moves, terrain LODs follow the camera, foliage casts shadows
+or a material displaces vertices; and every 32 frames otherwise. Shading uses the matrices the map was
+drawn with. Cached cascades are not culled against the camera Hi-Z (they outlive that camera).
+`Stats().cascadesDrawn`.
+
+**Cascade occlusion** (`CullingSettings::shadowHiZ`, default on, GPU path): casters hidden from the sun
+behind others are skipped, with the two passes of the camera: what was visible in this cascade last time
+is drawn first, its depth becomes a Hi-Z per cascade (from 1/4 of the map's size), the rest is tested
+against it and drawn in a second pass. The image does not change (tested). Used when a frame has at least
+`shadowHiZMinDraws` (1024) shadow draws, below that the extra passes cost more than they save.
+`Stats().shadowHidden`.
 
 ### Local light shadows
 
@@ -112,8 +139,8 @@ texels. glTF lights have no source size (cooked model lights keep 0).
 
 ## GPU-driven rendering
 
-- **GeometryPool** (`Renderer::Geometry()`): four fixed buffers (vertices 4 M, indices 16 M,
-  materials 64 k, submeshes 256 k; concurrent sharing), best-fit `RangeAllocator` per pool. A full pool
+- **GeometryPool** (`Renderer::Geometry()`): five fixed buffers (vertices 4 M, indices 16 M,
+  materials 64 k, submeshes 256 k, morph deltas 4 M; concurrent sharing), best-fit `RangeAllocator` per pool. A full pool
   is a load error. Models own `PoolRange`s that are freed with `DeferCall`.
 - **GpuScene** (private, per SceneRenderer): persistent instances (one `GpuInstance` per
   `MeshRenderer`), draw records (instance × submesh), batches (submesh + winding + material slot →
@@ -121,8 +148,10 @@ texels. glTF lights have no source size (cooked model lights keep 0).
   changed entries via `scatter.comp`; buffers grow by reallocation + full re-upload.
 - **GpuCulling** (private): views per frame = camera early, camera late, cascades, local shadow tiles
   to re-render. `gpu_cull.comp` phase 0 (frustum, Arvo world AABB), phase 1 (camera late: frustum +
-  Hi-Z, writes visibility), phase 2 (one `VkDrawIndexedIndirectCommand` per batch × view with atomic
-  counters per bucket). Drawing uses `vkCmdDrawIndexedIndirectCount` per bucket.
+  Hi-Z, writes visibility; also the casters outside the camera's view), phase 3 (cascades late: against
+  the cascade's Hi-Z), phase 2 (one `VkDrawIndexedIndirectCommand` per batch × view with atomic
+  counters per bucket). Drawing uses `vkCmdDrawIndexedIndirectCount` per bucket. Records and batches
+  are dispatched over x and y (`DispatchGrid`: x ≤ 65535 groups), the view in z.
 - **Two-phase occlusion:** prepass early (records visible last frame) → Hi-Z (`hiz.comp`, min
   reduction, level 0 = half resolution) → late culling → prepass late. A box is occluded when its
   nearest depth is behind the Hi-Z minimum at the level where it covers ≤ 2×2 texels.
@@ -130,7 +159,19 @@ texels. glTF lights have no source size (cooked model lights keep 0).
   mirrored` per custom material; shadow 0/1 (alpha-masked or not), `2 + slot` per custom material,
   `kBucketNone` = casts no shadow. Bucket offsets are prefix sums uploaded for the culling shader.
 - **CPU path** (fallback/reference): BVH query → draw records → transient visible list →
-  `vkCmdDrawIndexed`. Same shaders and data; image equality with the GPU path is tested.
+  `vkCmdDrawIndexed`. Same shaders and data; image equality with the GPU path is tested. Both paths
+  grow the bounds of draws whose material has a world position offset by its `maxDisplacement`; on
+  the CPU path the BVH (undisplaced bounds) is queried with `Frustum::Expanded` by the largest
+  displacement × √3, displaced meshes are then tested per submesh with grown boxes and the others
+  against the real frustum.
+- **Shared constants:** `engine/shaders/include/engine_shared.h` holds every constant both sides use
+  (cluster grid, light-cull / cull / scatter group sizes, cull counter indices, view flags,
+  visible-entry bits, instance/material flags, buckets, cascades, fog tile size, default sampler
+  indices, particle flags and facing modes) as plain `#define`s, included by the C++ headers and the
+  GLSL includes (also for runtime material and hot-reload compilation). GLSL keeps its short names
+  (`SAMPLER_*`, `PARTICLE_*`, `FACING_*`, `STAT_*`, `VISIBLE_*`, …) only as aliases of the
+  `ENGINE_*` values; C++ enums and structs that mirror them (`DefaultSampler`, `ParticleFacing`,
+  `GpuCullStats` field order) and mirrored structs (exact size) are checked by `static_assert`s.
 - `CullingSettings`: gpuDriven (default on), occlusion, freeze (debug), Hi-Z debug level, LODs.
   Debug views `HiZ`, `Culling` (late draws tinted orange).
 
@@ -174,6 +215,18 @@ distance in output pixels; the 3×3 variance box comes from the texels under the
 over the jitter) and the sky reprojection removes the jitter (output pixels are unjittered). The tone
 mapping pass reads IDs and debug textures at `gl_FragCoord × inputScale`; picking scales the request.
 
+**User performance settings** (`RenderQuality.h`; on the `SceneRenderer`, never stored in scenes):
+
+- `quality` (`GraphicsQuality` Low / Medium / High): `LimitQuality` lowers a copy of the scene's
+  settings for the frame and never raises one. Low: 1024² cascades without PCSS, 2 shadowed lights, no
+  AO, SSR or volumetric fog, 75 % render scale, LOD error 2 px. Medium: 2048² cascades, 4 shadowed
+  lights, 32 SSR steps, LOD error 1.5 px. High: the scene's settings.
+- `dynamicResolution` (target FPS, lowest scale; needs TAA and GPU timestamps):
+  `RenderScaleController` averages 12 GPU frame times and moves the scale in steps of 5 %: down when
+  the average exceeds 92 % of the budget, up when the next step is predicted to fit, no way up for 600
+  frames after a step up that did not. Changing the scale recreates the scene-sized targets only; the
+  TAA history and bloom stay.
+
 ## Decals
 
 `Decal` component (half extents, albedo/normal/mask/emissive textures, color, emissive,
@@ -181,7 +234,8 @@ roughness/metallic + material opacity, normal strength, angle fade, edge fade, s
 lifetime/fade-out/age). CPU frustum culling, sorted by sort order then UUID, up to 1024 visible;
 `light_cull.comp` fills per-cluster decal lists (32 per cluster, order preserved); `decals.glsl`
 applies them in `ShadeSurface` before lighting (opaque only). Textures come from the AssetManager
-texture table and are released after 300 unused frames. `UpdateDecals(scene, dt)` ages and destroys
+texture table and are released after 300 unused frames through `AssetLeaseCache` (like terrain
+layers, foliage meshes and particle assets). `UpdateDecals(scene, dt)` ages and destroys
 decals (player, editor Play, sandbox).
 
 ## Screen-space reflections

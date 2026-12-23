@@ -1,10 +1,20 @@
-# Build and test on every push and pull request. The GPU tests (lavapipe software Vulkan with the
-# Khronos validation + synchronization validation layers, under Xvfb) run for pull requests, on
-# main and on manual runs - they take ~30 minutes.
+# Build and test pull requests, pushes to main and manual runs. The GPU tests (lavapipe software
+# Vulkan with the Khronos validation + synchronization validation layers; under Xvfb on Linux, with
+# Mesa's Windows build on Windows) run for pull requests, on main and on manual runs - they take ~30
+# minutes. Pushes to other branches do not run CI: a branch with a pull request is tested through it
+# (a push used to start both a push and a pull_request run of every job), other branches can be
+# tested with "Run workflow". A Release build of the CPU tests (gcc) catches optimizer-only warnings
+# and tests that depend on assertions.
+#
+# Third-party downloads are pinned: actions by commit SHA (tag in the comment), the Vulkan SDK, the
+# Vulkan runtime and Mesa by version and SHA-256 (see the Windows job's env). To update one, change
+# the version and its hash together; LunarG's hashes are listed in the winget-pkgs manifests
+# KhronosGroup.VulkanSDK / KhronosGroup.VulkanRT, Mesa's hash is the sha256sum of the release asset.
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -22,26 +32,37 @@ permissions:
 
 jobs:
   linux:
-    name: Linux ${{ matrix.compiler }}
+    name: Linux ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - compiler: gcc
+          - name: gcc
+            compiler: gcc
             cc: gcc
             cxx: g++
+            build_type: Debug
             gpu: true
-          - compiler: clang
+          - name: clang
+            compiler: clang
             cc: clang
             cxx: clang++
+            build_type: Debug
+            gpu: false
+          - name: gcc Release
+            compiler: gcc
+            cc: gcc
+            cxx: g++
+            build_type: Release
             gpu: false
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
+      BUILD_TYPE: ${{ matrix.build_type }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Install packages
         run: |
@@ -51,19 +72,23 @@ jobs:
             mesa-vulkan-drivers vulkan-validationlayers xvfb
 
       - name: Cache dependencies
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .deps
           key: deps-linux-${{ matrix.compiler }}-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: Configure
         run: >
-          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGLFW_BUILD_WAYLAND=OFF
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DGLFW_BUILD_WAYLAND=OFF
           -DENGINE_GPU_TESTS=ON -DENGINE_WARNINGS_AS_ERRORS=ON
           -DFETCHCONTENT_BASE_DIR="$GITHUB_WORKSPACE/.deps"
 
       - name: Build
         run: cmake --build build --parallel
+
+      # Developer tools are EXCLUDE_FROM_ALL: built here so they keep compiling.
+      - name: Build tools (MakeSounds)
+        run: cmake --build build --parallel --target MakeSounds
 
       - name: CPU tests
         run: ctest --test-dir build -R "^EngineTests$" --output-on-failure
@@ -82,47 +107,44 @@ jobs:
   windows:
     name: Windows MSVC
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 150
+    env:
+      # Pinned downloads, verified before use: update version and SHA-256 together.
+      VULKAN_SDK_VERSION: 1.4.370.0
+      VULKAN_SDK_SHA256: 05B984F7279C82B5E4CEE9DB326ADE1F759230FA07A37F5F1F486F158F3A4102 # vulkansdk-windows-X64-<v>.exe
+      VULKAN_RT_SHA256: 4F4951FBE5079805157D17A9138F1DCBC82EB4DAC6C362E646E98282A7E02856 # VulkanRT-X64-<v>-Installer.exe
+      MESA_VERSION: 26.3.2
+      MESA_SHA256: C84F03AB5732298821E9D72C9D459F5301A1F1A98CE9A195F0E5FABFC8056D08 # mesa3d-<v>-release-msvc.7z
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      # Only glslc is needed (volk loads Vulkan at run time). LunarG renamed its installers, so
-      # the current version is looked up and both file name schemes are tried.
-      - name: Resolve Vulkan SDK version
-        id: vulkan
-        shell: pwsh
-        run: |
-          $version = (Invoke-RestMethod -Uri https://vulkan.lunarg.com/sdk/latest/windows.txt).Trim()
-          if (-not $version) { throw 'Could not resolve the latest Vulkan SDK version' }
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Vulkan SDK $version"
-
+      # Only glslc is needed to build (volk loads Vulkan at run time); the GPU tests also use the
+      # SDK's Khronos validation layer.
       - name: Cache Vulkan SDK
         id: vulkan-cache
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: C:\VulkanSDK
-          key: vulkan-sdk-${{ steps.vulkan.outputs.version }}
+          key: vulkan-sdk-${{ env.VULKAN_SDK_VERSION }}
 
       - name: Install Vulkan SDK (glslc)
         if: steps.vulkan-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $ProgressPreference = 'SilentlyContinue'
-          $v = '${{ steps.vulkan.outputs.version }}'
-          $urls = @("https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe",
-                    "https://sdk.lunarg.com/sdk/download/$v/windows/VulkanSDK-$v-Installer.exe")
-          $downloaded = $false
-          foreach ($url in $urls) {
-            try { Invoke-WebRequest -Uri $url -OutFile vulkan-sdk.exe; $downloaded = $true; Write-Host "Downloaded $url"; break }
-            catch { Write-Host "Not available: $url" }
+          $v = $env:VULKAN_SDK_VERSION
+          $url = "https://sdk.lunarg.com/sdk/download/$v/windows/vulkansdk-windows-X64-$v.exe"
+          try {
+            Invoke-WebRequest -Uri $url -OutFile vulkan-sdk.exe
+            $hash = (Get-FileHash -Algorithm SHA256 vulkan-sdk.exe).Hash
+            if ($hash -ne $env:VULKAN_SDK_SHA256) { throw "Vulkan SDK $v installer: SHA-256 $hash is not the pinned one" }
+            $p = Start-Process -FilePath .\vulkan-sdk.exe -Wait -PassThru -NoNewWindow -ArgumentList `
+              '--root', 'C:\VulkanSDK', '--accept-licenses', '--default-answer', '--confirm-command', 'install'
+            if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer failed ($($p.ExitCode))" }
+            if (-not (Test-Path C:\VulkanSDK\Bin\glslc.exe)) { throw 'glslc.exe missing after the install' }
+          } finally {
+            Remove-Item vulkan-sdk.exe -ErrorAction SilentlyContinue
           }
-          if (-not $downloaded) { throw "Vulkan SDK $v installer not found" }
-          $p = Start-Process -FilePath .\vulkan-sdk.exe -Wait -PassThru -NoNewWindow -ArgumentList `
-            '--root', 'C:\VulkanSDK', '--accept-licenses', '--default-answer', '--confirm-command', 'install'
-          if ($p.ExitCode -ne 0) { throw "Vulkan SDK installer failed ($($p.ExitCode))" }
-          if (-not (Test-Path C:\VulkanSDK\Bin\glslc.exe)) { throw 'glslc.exe missing after the install' }
-          Remove-Item vulkan-sdk.exe
 
       - name: Vulkan SDK environment
         shell: pwsh
@@ -131,7 +153,7 @@ jobs:
           "C:\VulkanSDK\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Cache dependencies
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .deps
           key: deps-windows-${{ hashFiles('cmake/Dependencies.cmake') }}
@@ -140,13 +162,72 @@ jobs:
         shell: pwsh
         run: | # forward slashes: the path ends up in generated CMake code
           $deps = ($env:GITHUB_WORKSPACE -replace '\\', '/') + '/.deps'
-          cmake -B build -G "Visual Studio 17 2022" -A x64 -DENGINE_GPU_TESTS=OFF -DENGINE_WARNINGS_AS_ERRORS=ON "-DFETCHCONTENT_BASE_DIR=$deps"
+          cmake -B build -G "Visual Studio 17 2022" -A x64 -DENGINE_GPU_TESTS=ON -DENGINE_WARNINGS_AS_ERRORS=ON "-DFETCHCONTENT_BASE_DIR=$deps"
 
       - name: Build
         run: cmake --build build --config Debug --parallel
 
+      - name: Build tools (MakeSounds)
+        run: cmake --build build --config Debug --parallel --target MakeSounds
+
       - name: CPU tests
         run: ctest --test-dir build -C Debug -R "^EngineTests$" --output-on-failure
+
+      # Software Vulkan for the GPU tests: Mesa's lavapipe from the mesa-dist-win builds, with the
+      # LunarG Vulkan runtime (loader) and the SDK's Khronos validation layer. Same gating as the
+      # Linux GPU tests.
+      - name: Install Mesa lavapipe and the Vulkan runtime
+        if: >-
+          github.event_name == 'pull_request' || github.ref == 'refs/heads/main' ||
+          (github.event_name == 'workflow_dispatch' && inputs.gpu)
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          function Get-Pinned([string] $Url, [string] $OutFile, [string] $Sha256) {
+            Invoke-WebRequest -Uri $Url -OutFile $OutFile
+            $hash = (Get-FileHash -Algorithm SHA256 $OutFile).Hash
+            if ($hash -ne $Sha256) { throw "${Url}: SHA-256 $hash is not the pinned one" }
+          }
+          $m = $env:MESA_VERSION
+          try {
+            Get-Pinned "https://github.com/pal1000/mesa-dist-win/releases/download/$m/mesa3d-$m-release-msvc.7z" mesa.7z $env:MESA_SHA256
+            7z x -y -omesa mesa.7z | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Could not unpack Mesa $m" }
+          } finally {
+            Remove-Item mesa.7z -ErrorAction SilentlyContinue
+          }
+          $icd = Get-ChildItem mesa\x64 -Filter 'lvp_icd*.json' | Select-Object -First 1
+          if (-not $icd) { throw 'lavapipe ICD manifest missing' }
+          Write-Host "Mesa $m lavapipe: $($icd.FullName)"
+          # The runner runs elevated, and an elevated loader ignores VK_DRIVER_FILES / VK_ADD_LAYER_PATH:
+          # driver and validation layer are registered like an installer does.
+          $drivers = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          $layers  = 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers'
+          New-Item -Path $drivers -Force | Out-Null
+          New-Item -Path $layers -Force | Out-Null
+          New-ItemProperty -Path $drivers -Name $icd.FullName -PropertyType DWord -Value 0 -Force | Out-Null
+          New-ItemProperty -Path $layers -Name 'C:\VulkanSDK\Bin\VkLayer_khronos_validation.json' -PropertyType DWord -Value 0 -Force | Out-Null
+          # The runner has no Vulkan loader and the SDK installer does not install one: LunarG's
+          # runtime installer of the same SDK version puts vulkan-1.dll into System32.
+          if (-not (Test-Path C:\Windows\System32\vulkan-1.dll)) {
+            $v = $env:VULKAN_SDK_VERSION
+            try {
+              Get-Pinned "https://sdk.lunarg.com/sdk/download/$v/windows/VulkanRT-X64-$v-Installer.exe" vulkan-rt.exe $env:VULKAN_RT_SHA256
+              $p = Start-Process -FilePath .\vulkan-rt.exe -Wait -PassThru -NoNewWindow -ArgumentList '/S'
+              if ($p.ExitCode -ne 0) { throw "Vulkan runtime installer failed ($($p.ExitCode))" }
+            } finally {
+              Remove-Item vulkan-rt.exe -ErrorAction SilentlyContinue
+            }
+            if (-not (Test-Path C:\Windows\System32\vulkan-1.dll)) { throw 'vulkan-1.dll missing after the runtime install' }
+          }
+
+      - name: GPU tests (lavapipe + validation)
+        if: >-
+          github.event_name == 'pull_request' || github.ref == 'refs/heads/main' ||
+          (github.event_name == 'workflow_dispatch' && inputs.gpu)
+        env:
+          VK_LAYER_ENABLES: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+        run: ctest --test-dir build -C Debug -E "^EngineTests$" -j2 --output-on-failure --timeout 3000
 
       - name: Trim dependency cache
         shell: pwsh

@@ -1,9 +1,12 @@
 #include "Editor/ProjectLauncher.h"
 #include "Editor/FileDialog.h"
 #include "Editor/ImGuiLayer.h"
+#include "Editor/UiTheme.h"
+#include "Editor/UpdateWindow.h"
 
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/SelfUpdate.h"
 #include "Engine/Core/Window.h"
 
 #include <imgui.h>
@@ -44,8 +47,9 @@ std::string FormatTime(std::int64_t seconds)
 }
 } // namespace
 
-ProjectLauncher::ProjectLauncher(Window& window, Renderer& renderer)
+ProjectLauncher::ProjectLauncher(Window& window, Renderer& renderer, SelfUpdater* updater)
     : m_Window(window),
+      m_Updater(updater),
       m_ImGui(std::make_unique<ImGuiLayer>(window, renderer, std::string())), // no layout file
       m_Dialog(std::make_unique<FileDialog>()),
       m_Recent(LoadRecentProjects()),
@@ -100,11 +104,12 @@ void ProjectLauncher::Update()
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
 
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.6f);
+    ImGui::PushFont(Ui::BoldFont(), ImGui::GetStyle().FontSizeBase * 1.7f);
     ImGui::TextUnformatted("Ungine");
     ImGui::PopFont();
     ImGui::SameLine();
-    ImGui::TextDisabled("  Project Browser");
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImGui::GetFontSize() * 0.55f); // on the title's baseline
+    ImGui::TextDisabled("  Project Browser    %s", std::string(EngineVersion()).c_str());
     ImGui::Separator();
 
     const float column = ImGui::GetContentRegionAvail().x * 0.5f - 8.0f;
@@ -118,7 +123,7 @@ void ProjectLauncher::Update()
             const RecentProject& r = m_Recent[i];
             ImGui::PushID(static_cast<int>(i));
             const std::string label = r.name + "##project";
-            if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0.0f, 36.0f)) &&
+            if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick, Ui::Px(ImVec2(0.0f, 44.0f))) &&
                 ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
                 Choose(r.file);
             if (ImGui::BeginPopupContextItem("recent item")) {
@@ -132,7 +137,7 @@ void ProjectLauncher::Update()
             }
             // Second line: path and date, drawn over the selectable.
             const ImVec2 min = ImGui::GetItemRectMin();
-            ImGui::GetWindowDrawList()->AddText(ImVec2(min.x + 4.0f, min.y + 18.0f), ImGui::GetColorU32(ImGuiCol_TextDisabled),
+            ImGui::GetWindowDrawList()->AddText(ImVec2(min.x + Ui::Px(3.0f), min.y + Ui::Px(22.0f)), ImGui::GetColorU32(ImGuiCol_TextDisabled),
                                                 (PathToUtf8(r.file) + "   " + FormatTime(r.lastOpened)).c_str());
             ImGui::PopID();
         }
@@ -152,12 +157,12 @@ void ProjectLauncher::Update()
         for (std::size_t i = 0; i < m_Templates.size(); ++i) {
             const ProjectTemplate& t = m_Templates[i];
             ImGui::PushID(static_cast<int>(i));
-            if (ImGui::Selectable(("##template" + t.id).c_str(), m_Template == i, 0, ImVec2(0.0f, 40.0f)))
+            if (ImGui::Selectable(("##template" + t.id).c_str(), m_Template == i, 0, Ui::Px(ImVec2(0.0f, 46.0f))))
                 m_Template = i;
             const ImVec2 min = ImGui::GetItemRectMin();
             ImDrawList*  list = ImGui::GetWindowDrawList();
-            list->AddText(ImVec2(min.x + 6.0f, min.y + 3.0f), ImGui::GetColorU32(ImGuiCol_Text), t.name.c_str());
-            list->AddText(ImVec2(min.x + 6.0f, min.y + 21.0f), ImGui::GetColorU32(ImGuiCol_TextDisabled), t.description.c_str());
+            list->AddText(ImVec2(min.x + Ui::Px(6.0f), min.y + Ui::Px(4.0f)), ImGui::GetColorU32(ImGuiCol_Text), t.name.c_str());
+            list->AddText(ImVec2(min.x + Ui::Px(6.0f), min.y + Ui::Px(25.0f)), ImGui::GetColorU32(m_Template == i ? ImGuiCol_Text : ImGuiCol_TextDisabled), t.description.c_str());
             ImGui::PopID();
         }
         ImGui::Spacing();
@@ -178,24 +183,36 @@ void ProjectLauncher::Update()
         else
             ImGui::TextDisabled("Creates %s", PathToUtf8(PathFromUtf8(m_Location) / PathFromUtf8(m_Name)).c_str());
         ImGui::BeginDisabled(!validName || m_Templates.empty());
-        if (ImGui::Button("Create project", ImVec2(160.0f, 32.0f)))
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive)); // the main action
+        const bool create = ImGui::Button("Create project", Ui::Px(ImVec2(160.0f, 32.0f)));
+        ImGui::PopStyleColor();
+        if (create)
             (void)CreateProject(m_Name, PathFromUtf8(m_Location), m_Template);
         ImGui::EndDisabled();
     }
     ImGui::EndChild();
 
-    if (ImGui::Button("Open project...", ImVec2(160.0f, 0.0f))) {
+    if (ImGui::Button("Open project...", Ui::Px(ImVec2(160.0f, 0.0f)))) {
         m_DialogPurpose = DialogPurpose::Open;
         m_Dialog->Open("Open project", FileDialog::Mode::Open, PathFromUtf8(m_Location), {std::string(Project::kExtension)});
     }
     ImGui::SameLine();
-    if (ImGui::Button("Quit", ImVec2(100.0f, 0.0f)))
+    if (ImGui::Button("Quit", Ui::Px(ImVec2(100.0f, 0.0f))))
         m_Window.RequestClose();
+    if (m_Updater) {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(m_Updater->GetState() == SelfUpdater::State::Checking);
+        if (ImGui::Button("Check for updates", Ui::Px(ImVec2(160.0f, 0.0f))))
+            Ui::CheckForUpdates(*m_Updater);
+        ImGui::EndDisabled();
+    }
     if (!m_Error.empty()) {
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", m_Error.c_str());
     }
     ImGui::End();
+    if (m_Updater)
+        Ui::DrawUpdateWindow(*m_Updater, m_Window);
 
     if (const std::optional<fs::path> path = m_Dialog->Draw()) {
         if (m_DialogPurpose == DialogPurpose::Open)

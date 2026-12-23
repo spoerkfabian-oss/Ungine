@@ -3,6 +3,9 @@
 #include <meshoptimizer.h>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
+#include <span>
 #include <stdexcept>
 
 namespace Engine {
@@ -40,7 +43,73 @@ std::vector<bool> ExclusiveVertexRanges(const ModelData& data, const std::vector
     }
     return exclusive;
 }
+
+std::uint32_t PackCone(const meshopt_Bounds& b)
+{
+    const auto byte = [](signed char v) { return static_cast<std::uint32_t>(static_cast<std::uint8_t>(v)); };
+    return byte(b.cone_axis_s8[0]) | byte(b.cone_axis_s8[1]) << 8 | byte(b.cone_axis_s8[2]) << 16 |
+           byte(b.cone_cutoff_s8) << 24;
+}
+
+// Clusters of one level; its indices are rewritten in cluster order.
+void ClusterLevel(std::vector<MeshCluster>& out, std::span<std::uint32_t> indices, const Vertex* vertices)
+{
+    constexpr std::size_t kMaxVertices = 128;
+    constexpr float       kConeWeight  = 0.25f; // some preference for clusters that face one way
+    const std::size_t     vertexCount  = std::size_t{std::ranges::max(indices)} + 1;
+    for (const std::uint32_t i : indices) {
+        const glm::vec3& p = vertices[i].position;
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+            return; // no usable bounds
+    }
+    std::vector<meshopt_Meshlet> meshlets(meshopt_buildMeshletsBound(indices.size(), kMaxVertices, kMaxClusterTriangles));
+    std::vector<unsigned int>    meshletVertices(meshlets.size() * kMaxVertices);
+    std::vector<unsigned char>   meshletTriangles(meshlets.size() * kMaxClusterTriangles * 3);
+    meshlets.resize(meshopt_buildMeshlets(meshlets.data(), meshletVertices.data(), meshletTriangles.data(), indices.data(),
+                                          indices.size(), &vertices[0].position.x, vertexCount, sizeof(Vertex),
+                                          kMaxVertices, kMaxClusterTriangles, kConeWeight));
+    std::size_t written = 0;
+    for (const meshopt_Meshlet& m : meshlets) {
+        const std::span<std::uint32_t> target = indices.subspan(written, std::size_t{m.triangle_count} * 3);
+        glm::vec3 lo(std::numeric_limits<float>::max()), hi(std::numeric_limits<float>::lowest());
+        for (std::size_t i = 0; i < target.size(); ++i) {
+            target[i]          = meshletVertices[m.vertex_offset + meshletTriangles[m.triangle_offset + i]];
+            const glm::vec3& p = vertices[target[i]].position;
+            lo                 = glm::min(lo, p);
+            hi                 = glm::max(hi, p);
+        }
+        const meshopt_Bounds bounds = meshopt_computeClusterBounds(target.data(), target.size(), &vertices[0].position.x,
+                                                                   vertexCount, sizeof(Vertex));
+        const glm::vec3 center = lo * 0.5f + hi * 0.5f;
+        out.push_back({.center    = center,
+                       .triangles = static_cast<std::uint32_t>(written / 3) << 7 | (m.triangle_count - 1),
+                       .extent    = glm::max(hi - center, center - lo),
+                       .cone      = PackCone(bounds)});
+        written += target.size();
+    }
+}
 } // namespace
+
+void BuildMeshClusters(ModelData& data)
+{
+    data.clusters.clear();
+    for (Mesh& mesh : data.meshes)
+        for (Submesh& sm : mesh.submeshes) {
+            for (SubmeshLod& lod : sm.lods)
+                lod.firstCluster = lod.clusterCount = 0;
+            if (!data.skinInfluences.empty() || mesh.morph.TargetCount() > 0)
+                continue;
+            for (std::uint32_t l = 0; l < std::min(sm.lodCount, kMaxLods); ++l) {
+                SubmeshLod& lod = sm.lods[l];
+                if (lod.indexCount % 3 != 0 || lod.indexCount / 3 < kMinClusterTriangles)
+                    continue;
+                lod.firstCluster = static_cast<std::uint32_t>(data.clusters.size());
+                ClusterLevel(data.clusters, std::span(data.indices).subspan(lod.firstIndex, lod.indexCount),
+                             data.vertices.data() + sm.vertexOffset);
+                lod.clusterCount = static_cast<std::uint32_t>(data.clusters.size()) - lod.firstCluster;
+            }
+        }
+}
 
 MeshOptimizeStats OptimizeMeshes(ModelData& data, const MeshOptimizeSettings& settings)
 {
@@ -150,6 +219,8 @@ MeshOptimizeStats OptimizeMeshes(ModelData& data, const MeshOptimizeSettings& se
             }
         }
     }
+    if (settings.optimize && settings.clusters)
+        BuildMeshClusters(data);
     return stats;
 }
 

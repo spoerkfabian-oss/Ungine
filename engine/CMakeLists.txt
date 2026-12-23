@@ -1,6 +1,7 @@
 add_library(Engine STATIC
     src/Assets/Animation.cpp
     src/Assets/AssetManager.cpp
+    src/Assets/AssetPaths.cpp
     src/Assets/ContentCooker.cpp
     src/Assets/Packaging.cpp
     src/Audio/AudioEngine.cpp
@@ -19,9 +20,12 @@ add_library(Engine STATIC
     src/Core/Input.cpp
     src/Core/Platform.cpp
     src/Core/Project.cpp
+    src/Core/SelfUpdate.cpp
+    src/Core/Sha256.cpp
     src/Core/ThreadPool.cpp
     src/Core/Window.cpp
     src/Events/EventBus.cpp
+    src/Game/GameSystems.cpp
     src/Renderer/Environment.cpp
     src/Renderer/GeometryPool.cpp
     src/Renderer/GpuCulling.cpp
@@ -31,6 +35,7 @@ add_library(Engine STATIC
     src/Renderer/TerrainRenderer.cpp
     src/Renderer/RangeAllocator.cpp
     src/Renderer/Renderer.cpp
+    src/Renderer/RenderQuality.cpp
     src/Renderer/SceneRenderer.cpp
     src/Renderer/TextOverlay.cpp
     src/Renderer/ShaderCompiler.cpp
@@ -61,8 +66,10 @@ add_library(Engine STATIC
     src/UI/UiSystem.cpp
     src/Material/MaterialGraph.cpp
     src/Material/MaterialCodegen.cpp
+    src/Material/MaterialFunction.cpp
     src/Material/MaterialBuild.cpp
     src/Particles/ParticleEffect.cpp
+    src/Particles/GpuParticles.cpp
     src/Particles/ParticleWorld.cpp
     src/Navigation/NavigationWorld.cpp
     src/Navigation/NavJson.cpp
@@ -84,7 +91,8 @@ add_library(Engine STATIC
     src/Script/ScriptSystem.cpp
     src/ThirdParty/ThirdPartyImpl.cpp)
 
-target_include_directories(Engine PUBLIC include PRIVATE src)
+# shaders/include: engine_shared.h, the constants shared by C++ and GLSL.
+target_include_directories(Engine PUBLIC include shaders/include PRIVATE src)
 
 target_link_libraries(Engine
     PUBLIC  Vulkan::Headers volk vk-bootstrap::vk-bootstrap
@@ -114,13 +122,21 @@ target_compile_definitions(Engine PRIVATE
     ENGINE_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/engine/shaders"
     ENGINE_SHADER_OPTIMIZE=$<IF:$<CONFIG:Debug>,0,1>)
 
+# Version and build number of this copy (SelfUpdate.h); only this file changes with them.
+set_property(SOURCE src/Core/SelfUpdate.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "ENGINE_BUILD_NUMBER=${ENGINE_BUILD_NUMBER}"
+    "ENGINE_VERSION_STRING=\"${ENGINE_PACKAGE_VERSION}\""
+    "ENGINE_UPDATE_REPOSITORY=\"${ENGINE_UPDATE_REPOSITORY}\"")
+
 engine_set_warnings(Engine)
 engine_copy_shader_sources(Engine)
 set_target_properties(Engine PROPERTIES FOLDER "Engine")
 
 # Shared GLSL includes (bindless.glsl, ...) show up in the IDE
 set(ENGINE_SHADER_INCLUDES
+    shaders/include/engine_shared.h
     shaders/include/bindless.glsl
+    shaders/include/cull_common.glsl
     shaders/include/decals.glsl
     shaders/include/depth_normal.glsl
     shaders/include/exposure.glsl
@@ -130,6 +146,7 @@ set(ENGINE_SHADER_INCLUDES
     shaders/include/mesh_common.glsl
     shaders/include/mesh_shading.glsl
     shaders/include/particle.glsl
+    shaders/include/particle_material.glsl
     shaders/include/pbr.glsl
     shaders/include/scene_common.glsl
     shaders/include/shadow.glsl
@@ -139,6 +156,9 @@ set(ENGINE_SHADER_INCLUDES
     shaders/include/shading.glsl
     shaders/include/terrain.glsl
     shaders/include/terrain_depth.glsl
+    shaders/include/terrain_layers.glsl
+    shaders/include/terrain_material.glsl
+    shaders/include/foliage_material.glsl
     shaders/include/surface.glsl)
 target_sources(Engine PRIVATE ${ENGINE_SHADER_INCLUDES})
 set_source_files_properties(${ENGINE_SHADER_INCLUDES} PROPERTIES HEADER_FILE_ONLY TRUE)
@@ -151,6 +171,7 @@ engine_add_shaders(Engine SOURCES
     shaders/exposure_average.comp
     shaders/fullscreen.vert
     shaders/gtao.comp
+    shaders/cluster_cull.comp
     shaders/gpu_cull.comp
     shaders/gtao_denoise.comp
     shaders/gtao_temporal.comp
@@ -169,6 +190,8 @@ engine_add_shaders(Engine SOURCES
     shaders/particle_mesh.frag
     shaders/particle_mesh.vert
     shaders/particle_ribbon.vert
+    shaders/particle_simulate.comp
+    shaders/particle_sort.comp
     shaders/scatter.comp
     shaders/taa.comp
     shaders/ssr_hiz.comp

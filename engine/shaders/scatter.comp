@@ -3,7 +3,8 @@
 
 // dst[indices[i]] = src[i] for elements of strideWords 32-bit words (GPU scene updates).
 // indices == 0: contiguous, element i goes to i. 2D dispatch for large uploads.
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#include "engine_shared.h"
+layout(local_size_x = ENGINE_SCATTER_GROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
 
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words { uint u[]; };
 layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Out { uint u[]; };

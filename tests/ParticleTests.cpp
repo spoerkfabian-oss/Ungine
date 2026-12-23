@@ -154,6 +154,9 @@ TEST_CASE(Particle_CurvesFilesAndValidation)
         CHECK(parsed->emitters[1].name != "A");
     }
     CHECK(!ParseParticleEffect("{ nope", dir).has_value());
+    // The first suffix candidate is taken already: the suffix counts on (used to loop forever).
+    const auto taken = ParseParticleEffect(R"({"emitters": [{"name": "X 3"}, {"name": "X"}, {"name": "X"}, {"name": "X"}]})", dir);
+    CHECK(taken && taken->emitters.size() == 4 && taken->emitters[2].name == "X 2" && taken->emitters[3].name == "X 4");
 
     // Validation: missing target, never spawns, mesh without mesh, cycle.
     ParticleEffect bad;
@@ -636,4 +639,113 @@ TEST_CASE(Particle_BlueprintNodes)
     bare.Begin(scene);
     CHECK(bare.Stats().errors >= 1);
     bare.End(scene);
+}
+
+TEST_CASE(Particles_GpuFeedSlotsAndBounds)
+{
+    // The CPU side of a GPU emitter: slots are reused lowest first, only living particles are
+    // handed to the renderer, unseen time adds up, and the bounds cover everything alive.
+    GpuParticleFeed  feed(4);
+    GpuParticleState p;
+    const auto spawn = [&](float lifetime, float x) {
+        p.lifetime = lifetime;
+        p.position = {x, 0.0f, 0.0f};
+        feed.Spawn(p, 0.5f, 1.0f);
+    };
+    spawn(1.0f, 0.0f);
+    spawn(0.25f, 10.0f);
+    spawn(2.0f, 1.0f);
+    spawn(0.25f, 2.0f);
+    CHECK(feed.Full() && feed.SlotCount() == 4);
+    feed.Publish();
+    GpuParticleFeed::Work work;
+    CHECK(feed.Take(work) && work.spawns.size() == 4 && work.range == 4 && work.spawns[0].pending == 0.0f);
+    CHECK(!feed.Take(work)); // a second view of the same update
+
+    CHECK(feed.Advance(0.5f) == 2 && feed.Alive() == 2 && feed.SlotCount() == 3);
+    spawn(1.0f, 3.0f); // slot 1, not a new one
+    CHECK(feed.Advance(0.25f) == 0);
+    feed.Publish();
+    CHECK(feed.Take(work) && work.spawns.size() == 1 && work.spawns[0].slot == 1);
+    CHECK(Near(work.elapsed, 0.75f, 1e-6f) && Near(work.spawns[0].pending, 0.25f, 1e-6f));
+    CHECK(work.range == 4); // slot 3 was freed: its particle still has to die on the GPU
+    glm::vec3 lo, hi;
+    CHECK(feed.Bounds(lo, hi) && lo.x <= -0.5f && hi.x >= 3.5f);
+
+    // Nobody takes the work for a long time: what died unseen is dropped, nothing piles up.
+    for (int i = 0; i < 20000; ++i) {
+        feed.Advance(0.1f);
+        while (!feed.Full())
+            spawn(0.05f, 100.0f);
+    }
+    feed.Advance(0.01f);
+    feed.Publish();
+    CHECK(feed.Take(work) && work.spawns.size() == 4 && feed.SlotCount() == 4);
+    CHECK(feed.Bounds(lo, hi) && lo.x > 90.0f); // the old particles no longer widen the bounds
+    CHECK(feed.Advance(1.0f) == 4 && feed.Alive() == 0 && !feed.Bounds(lo, hi));
+}
+
+TEST_CASE(Particles_GpuEmitters)
+{
+    // `gpu` survives a round trip with its own limit; emitters that need the CPU say so and run there.
+    ParticleEffect effect;
+    ParticleEmitter e = Bare("Sparks", 500000);
+    e.gpu = true;
+    Add(e, SpawnRateModule{.rate = 600.0f});
+    Add(e, LifetimeModule{.seconds = {0.5f, 0.5f}});
+    Add(e, VelocityModule{.direction = {0.0f, 1.0f, 0.0f}, .spread = 30.0f, .speed = {1.0f, 3.0f}});
+    Add(e, GravityModule{});
+    effect.emitters.push_back(e);
+    const auto parsed = ParseParticleEffect(ParticleEffectToJson(effect, "/tmp"), "/tmp");
+    CHECK(parsed && *parsed == effect && parsed->emitters[0].maxParticles == 500000);
+    CHECK(SimulatesOnGpu(e) && ValidateParticleEffect(effect).empty());
+    ParticleEmitter blocked = e;
+    Add(blocked, CollisionModule{});
+    CHECK(!SimulatesOnGpu(blocked) && GpuSimulationBlockers(blocked).size() == 1);
+    blocked = e;
+    blocked.render.type = ParticleRenderType::Ribbon;
+    CHECK(!SimulatesOnGpu(blocked));
+    blocked = e;
+    Add(blocked, SubEmitterModule{.event = ParticleEvent::Spawn, .emitter = "Sparks"});
+    CHECK(SimulatesOnGpu(blocked)); // spawning happens on the CPU
+    Add(blocked, SubEmitterModule{.event = ParticleEvent::Death, .emitter = "Sparks"});
+    CHECK(!SimulatesOnGpu(blocked));
+
+    // Same number of living particles as the CPU simulation, no particle data for the renderer to
+    // copy, and bounds around where the CPU's particles are.
+    ParticleEffect cpu = effect;
+    cpu.emitters[0].gpu = false;
+    cpu.emitters[0].maxParticles = 100000;
+    const auto run = [](const ParticleEffect& fx, auto&& check) {
+        Scene         scene;
+        ParticleWorld world;
+        world.Provide("fx.uparticle", Shared(fx));
+        const Entity entity = Spawner(scene, "fx.uparticle");
+        Run(world, scene, 1.5f);
+        check(world, entity);
+        world.Stop(entity);
+        Run(world, scene, 1.0f);
+        CHECK(!world.IsActive(entity) && world.ParticleCount(entity) == 0);
+        world.Play(entity);
+        Run(world, scene, 0.25f);
+        CHECK(world.ParticleCount(entity) > 0);
+        world.Stop(entity, true);
+        CHECK(world.ParticleCount(entity) == 0);
+    };
+    std::uint32_t alive = 0;
+    glm::vec3     lo(0.0f), hi(0.0f);
+    run(cpu, [&](ParticleWorld& world, Entity) {
+        alive = world.Stats().particles;
+        lo    = world.RenderData().batches.at(0).boundsMin;
+        hi    = world.RenderData().batches.at(0).boundsMax;
+        CHECK(world.Stats().gpuParticles == 0 && !world.RenderData().batches[0].gpu);
+    });
+    run(effect, [&](ParticleWorld& world, Entity) {
+        const ParticleBatch& b = world.RenderData().batches.at(0);
+        CHECK(b.gpu && world.RenderData().particles.empty());
+        CHECK(std::abs(static_cast<int>(world.Stats().particles) - static_cast<int>(alive)) <= 10);
+        CHECK(world.Stats().gpuParticles == world.Stats().particles && b.count >= world.Stats().particles);
+        CHECK(glm::all(glm::lessThanEqual(b.boundsMin, lo)) && glm::all(glm::greaterThanEqual(b.boundsMax, hi)));
+        CHECK(glm::all(glm::greaterThan(b.boundsMin, glm::vec3(-6.0f)))); // and not the whole world
+    });
 }

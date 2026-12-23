@@ -5,9 +5,12 @@
 #include "Engine/Renderer/Vulkan/VkUtils.h"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cstddef>
+#include <cstring>
 #include <stdexcept>
+#include <utility>
 
 namespace Engine {
 
@@ -99,6 +102,19 @@ std::optional<FrameContext> Renderer::BeginFrame()
     ++m_FrameCounter;
     RetirePresents(false);
     f.transientOffset = 0;
+    f.transientSpill.clear(); // this slot's GPU work is done
+    // Grown when the last frame of this slot spilled, shrunk after a while of low use.
+    if (const VkDeviceSize capacity = f.transientSizing.Next(f.transient.Size(), f.transientUsed);
+        capacity != f.transient.Size()) {
+        ENGINE_INFO("Frame transient buffer {} to {} MB", capacity > f.transient.Size() ? "grown" : "shrunk",
+                    capacity >> 20);
+        DeferRelease(std::exchange(f.transient, Buffer(m_Ctx, {.size      = capacity,
+                                                               .usage     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                               .memory    = MemoryUsage::Upload,
+                                                               .debugName = "FrameTransient"})));
+    }
+    f.spillOffset   = 0;
+    f.transientUsed = 0;
     m_Profiler->BeginFrame(m_FrameIndex); // this slot's timestamps are complete now
     UpdateTextureTable(f);
 
@@ -175,6 +191,8 @@ void Renderer::EndFrame(const FrameContext& frame)
 
     if (f.transientOffset > 0) // no-op on HOST_COHERENT memory
         f.transient.Flush(0, f.transientOffset);
+    for (std::size_t i = 0; i < f.transientSpill.size(); ++i)
+        f.transientSpill[i].Flush(0, i + 1 == f.transientSpill.size() ? f.spillOffset : f.transientSpill[i].Size());
 
     VkSemaphore renderFinished = VK_NULL_HANDLE;
     VkFence     presentFence   = VK_NULL_HANDLE;
@@ -257,13 +275,32 @@ void Renderer::EndFrame(const FrameContext& frame)
 TransientAllocation Renderer::AllocateTransient(VkDeviceSize size, VkDeviceSize alignment)
 {
     assert(m_FrameActive && "Transient memory is only valid inside a frame");
-    assert(alignment > 0 && (alignment & (alignment - 1)) == 0);
-    FrameData&         f      = m_Frames[m_FrameIndex];
-    const VkDeviceSize offset = (f.transientOffset + alignment - 1) & ~(alignment - 1);
-    if (offset + size > f.transient.Size())
-        throw std::runtime_error("Transient frame buffer exhausted - raise kTransientBufferSize");
-    f.transientOffset = offset + size;
-    return {static_cast<std::byte*>(f.transient.Mapped()) + offset, f.transient.Address() + offset};
+    assert(alignment > 0 && alignment <= 256 && (alignment & (alignment - 1)) == 0);
+    FrameData&   f       = m_Frames[m_FrameIndex];
+    const auto   aligned = [alignment](VkDeviceSize v) { return (v + alignment - 1) & ~(alignment - 1); };
+    if (size > kMaxTransientBytes || TransientSizing::Reserve(f.transientUsed, size, alignment) > kMaxTransientBytes)
+        throw std::runtime_error("Transient frame memory exceeds kMaxTransientBytes");
+    f.transientUsed = TransientSizing::Reserve(f.transientUsed, size, alignment); // one buffer for the whole frame
+    if (f.transientSpill.empty()) {
+        const VkDeviceSize offset = aligned(f.transientOffset);
+        if (offset + size <= f.transient.Size()) {
+            f.transientOffset = offset + size;
+            return {static_cast<std::byte*>(f.transient.Mapped()) + offset, f.transient.Address() + offset};
+        }
+    }
+    // Overflow (a large scene, many views): continue in extra buffers instead of failing the frame
+    // in the middle of recording. Buffers are 256-byte aligned, so `aligned` holds for offset 0.
+    VkDeviceSize offset = f.transientSpill.empty() ? 0 : aligned(f.spillOffset);
+    if (f.transientSpill.empty() || offset + size > f.transientSpill.back().Size()) {
+        f.transientSpill.push_back(Buffer(m_Ctx, {.size      = std::max(std::bit_ceil(size), kTransientBufferSize),
+                                                  .usage     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                                  .memory    = MemoryUsage::Upload,
+                                                  .debugName = "FrameTransientSpill"}));
+        offset = 0;
+    }
+    Buffer& spill = f.transientSpill.back();
+    f.spillOffset = offset + size;
+    return {static_cast<std::byte*>(spill.Mapped()) + offset, spill.Address() + offset};
 }
 
 void Renderer::CreateDefaultTextures()
@@ -314,7 +351,32 @@ std::uint32_t Renderer::AllocateTextureEntry(std::uint32_t bindlessSlot)
         m_TextureTable.push_back(bindlessSlot);
     }
     ++m_TextureTableVersion;
+    // A texture loaded while a frame is recorded (an asset window's preview, a widget image): its
+    // material or draw may use the entry this frame already, so this frame's copy gets it too
+    // (the copy keeps room for that, see UpdateTextureTable).
+    if (m_FrameActive) {
+        FrameData& f = m_Frames[m_FrameIndex];
+        if ((VkDeviceSize{entry} + 1) * sizeof(std::uint32_t) > f.textureTable.Size())
+            GrowFrameTextureTable(f);
+        f.textureTable.Write(&bindlessSlot, sizeof(std::uint32_t), VkDeviceSize{entry} * sizeof(std::uint32_t));
+    }
     return entry;
+}
+
+void Renderer::GrowFrameTextureTable(FrameData& frame)
+{
+    // More entries during one frame than the copy has room for: continue in a larger copy. Passes
+    // recorded so far keep the old one (they cannot use the new entries, which did not exist yet);
+    // passes recorded from now on read TextureTableAddress() again (frame uniforms are built per
+    // render, after the scene's texture requests) and get this one.
+    const VkDeviceSize bytes = m_TextureTable.size() * sizeof(std::uint32_t);
+    Buffer grown(m_Ctx, {.size      = std::max<VkDeviceSize>(bytes * 2, bytes + kTextureTableMidFrameRoom * sizeof(std::uint32_t)),
+                         .usage     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                         .memory    = MemoryUsage::Upload,
+                         .debugName = "TextureTable"});
+    // This frame's contents as they are (entries set since BeginFrame stay for the next frame).
+    grown.Write(frame.textureTable.Mapped(), frame.textureTable.Size());
+    DeferRelease(std::exchange(frame.textureTable, std::move(grown))); // the frame's earlier passes read it
 }
 
 void Renderer::SetTextureEntry(std::uint32_t entry, std::uint32_t bindlessSlot)
@@ -342,13 +404,24 @@ VkDeviceAddress Renderer::TextureTableAddress() const
     return m_Frames[m_FrameIndex].textureTable.Address();
 }
 
+std::optional<std::uint32_t> Renderer::FrameTextureEntry(std::uint32_t entry) const
+{
+    const Buffer& table = m_Frames[m_FrameIndex].textureTable;
+    if (!m_FrameActive || (VkDeviceSize{entry} + 1) * sizeof(std::uint32_t) > table.Size())
+        return std::nullopt;
+    std::uint32_t slot = 0;
+    std::memcpy(&slot, static_cast<const std::byte*>(table.Mapped()) + VkDeviceSize{entry} * sizeof(std::uint32_t), sizeof slot);
+    return slot;
+}
+
 void Renderer::UpdateTextureTable(FrameData& frame)
 {
     if (frame.textureTableVersion == m_TextureTableVersion)
         return;
     const VkDeviceSize bytes = m_TextureTable.size() * sizeof(std::uint32_t);
-    if (!frame.textureTable || frame.textureTable.Size() < bytes) // this slot's GPU work is done
-        frame.textureTable = Buffer(m_Ctx, {.size      = std::max<VkDeviceSize>(bytes * 2, 4096),
+    constexpr VkDeviceSize kMidFrameRoom = kTextureTableMidFrameRoom * sizeof(std::uint32_t); // entries allocated during the frame
+    if (!frame.textureTable || frame.textureTable.Size() < bytes + kMidFrameRoom) // this slot's GPU work is done
+        frame.textureTable = Buffer(m_Ctx, {.size      = std::max<VkDeviceSize>(bytes * 2, bytes + kMidFrameRoom),
                                             .usage     = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                             .memory    = MemoryUsage::Upload,
                                             .debugName = "TextureTable"});

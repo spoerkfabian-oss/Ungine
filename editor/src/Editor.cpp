@@ -1,4 +1,5 @@
 #include "Editor/Editor.h"
+#include "ViewportProjector.h"
 #include "Editor/AnimGraphEditor.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Editor/ParticleEditor.h"
@@ -10,9 +11,12 @@
 #include "Editor/FileDialog.h"
 #include "Editor/History.h"
 #include "Editor/ImGuiLayer.h"
+#include "Editor/UiTheme.h"
+#include "Editor/UpdateWindow.h"
 
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/ContentCooker.h"
+#include "Engine/Assets/Packaging.h"
 #include "Engine/Audio/AudioSystem.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Project.h"
@@ -42,7 +46,10 @@
 #include <glm/gtx/matrix_decompose.hpp>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <format>
+#include <string_view>
 #include <utility>
 
 namespace Engine {
@@ -69,6 +76,44 @@ bool SetWorldMatrix(Scene& scene, Entity entity, const glm::mat4& world)
 }
 } // namespace
 
+namespace {
+// Renderer > Performance: [Performance][Viewport] in the layout file.
+void RegisterPerformanceSettings(SceneRenderer& renderer)
+{
+    ImGuiSettingsHandler handler;
+    handler.TypeName   = "Performance";
+    handler.TypeHash   = ImHashStr("Performance");
+    handler.UserData   = &renderer;
+    handler.ReadOpenFn = [](ImGuiContext*, ImGuiSettingsHandler* h, const char*) { return h->UserData; };
+    handler.ReadLineFn = [](ImGuiContext*, ImGuiSettingsHandler*, void* entry, const char* line) {
+        SceneRenderer& sr      = *static_cast<SceneRenderer*>(entry);
+        const std::string_view text(line);
+        const auto             equals = text.find('=');
+        if (equals == std::string_view::npos)
+            return;
+        const std::string_view key   = text.substr(0, equals);
+        const float            value = std::strtof(line + equals + 1, nullptr);
+        if (!std::isfinite(value))
+            return;
+        if (key == "Quality" && value >= 0.0f && value < static_cast<float>(kGraphicsQualityCount))
+            sr.quality = static_cast<GraphicsQuality>(static_cast<std::uint32_t>(value));
+        else if (key == "DynamicResolution")
+            sr.dynamicResolution.enabled = value != 0.0f;
+        else if (key == "TargetFps")
+            sr.dynamicResolution.targetFps = std::clamp(value, 20.0f, 240.0f);
+        else if (key == "MinScale")
+            sr.dynamicResolution.minScale = std::clamp(value, 0.5f, 1.0f);
+    };
+    handler.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
+        const SceneRenderer& sr = *static_cast<const SceneRenderer*>(h->UserData);
+        out->appendf("[%s][Viewport]\nQuality=%u\nDynamicResolution=%d\nTargetFps=%.0f\nMinScale=%.2f\n\n", h->TypeName,
+                     static_cast<unsigned>(sr.quality), sr.dynamicResolution.enabled ? 1 : 0,
+                     static_cast<double>(sr.dynamicResolution.targetFps), static_cast<double>(sr.dynamicResolution.minScale));
+    };
+    ImGui::AddSettingsHandler(&handler);
+}
+} // namespace
+
 Editor::Editor(const EditorContext& context)
     : m_Ctx(context),
       m_ImGui(std::make_unique<ImGuiLayer>(context.window, context.renderer, PathToUtf8(context.layoutFile))),
@@ -84,19 +129,14 @@ Editor::Editor(const EditorContext& context)
 {
     m_Ctx.camera.moveRequiresLook       = true; // WASD would fight the W/E/R gizmo hotkeys otherwise
     m_Ctx.sceneRenderer.overlay.picking = true;
+    RegisterPerformanceSettings(m_Ctx.sceneRenderer); // before the first frame reads the layout file
     ReloadScriptRegistry();
     if (m_Ctx.project) {
         m_Graphs->SetSearchRoot(m_Ctx.project->ContentDirectory()); // Find in Blueprints
         PurgeTrash();
     }
-    if (m_Ctx.streaming) {
+    if (m_Ctx.streaming) // its wiring to the scripts belongs to the owner (GameSystems)
         m_Ctx.streaming->volumesEnabled = false; // edit mode: previews only
-        if (m_Ctx.scripts) {
-            ScriptSystem* scripts = m_Ctx.scripts;
-            m_Ctx.streaming->SetUnloadHook([scripts](Scene& scene, std::span<const Entity> roots) { scripts->EndPlayFor(scene, roots); });
-            scripts->SetLevelStreamer(m_Ctx.streaming);
-        }
-    }
 }
 
 void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
@@ -114,8 +154,14 @@ void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
 
 void Editor::SimulateKey(std::string_view key, bool down)
 {
+    if (key == "Ctrl") { // the modifier as the platform backend reports it
+        ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
+        ImGui::GetIO().AddKeyEvent(ImGuiKey_LeftCtrl, down);
+        return;
+    }
     const ImGuiKey k = key == "Enter" ? ImGuiKey_Enter : key == "Escape" ? ImGuiKey_Escape : key == "Delete" ? ImGuiKey_Delete
                      : key == "Tab"   ? ImGuiKey_Tab
+                     : key.size() == 1 && key[0] >= 'A' && key[0] <= 'Z' ? static_cast<ImGuiKey>(ImGuiKey_A + (key[0] - 'A'))
                                       : ImGuiKey_None;
     if (k != ImGuiKey_None)
         ImGui::GetIO().AddKeyEvent(k, down);
@@ -159,12 +205,8 @@ Editor::~Editor()
         m_PackageWorker.join();
     }
     Stop(); // leaving the editor while playing returns to the edit scene
-    if (m_Ctx.streaming) { // previews belong to the editor
+    if (m_Ctx.streaming) // previews belong to the editor
         m_Ctx.streaming->UnloadAll(m_Ctx.scene);
-        m_Ctx.streaming->SetUnloadHook({});
-        if (m_Ctx.scripts)
-            m_Ctx.scripts->SetLevelStreamer(nullptr);
-    }
     ReleaseContentPreview();
     m_Ctx.camera.moveRequiresLook = false;
     m_Ctx.sceneRenderer.overlay   = {};
@@ -215,6 +257,8 @@ void Editor::Update(float dt)
 
     m_ImGui->NewFrame();
     DrawMenuBar();
+    DrawToolbar();
+    DrawStatusBar();
 
     const ImGuiID dockspace = ImGui::GetID("EditorDockSpace");
     if (!ImGui::DockBuilderGetNode(dockspace))
@@ -239,12 +283,10 @@ void Editor::Update(float dt)
     if (m_ShowPackageReport)
         DrawPackageReport();
     DrawPackagingProgress();
-    if (m_ShowTypes)
-        DrawBlueprintTypes();
-    if (m_ShowPhysicsMaterial)
-        DrawPhysicsMaterial();
-    if (m_ShowSoundCue)
-        DrawSoundCue();
+    bool assetFocus = m_ShowTypes && DrawBlueprintTypes();
+    assetFocus |= m_ShowPhysicsMaterial && DrawPhysicsMaterial();
+    assetFocus |= m_ShowSoundCue && DrawSoundCue();
+    m_AssetWindowFocused = assetFocus;
     m_ParticleEditor->Draw(dt);
     m_AnimGraphEditor->Draw(dt);
     m_MaterialEditor->Draw(dt);
@@ -252,6 +294,7 @@ void Editor::Update(float dt)
         DrawLevels();
     if (m_ShowNavigation && m_Ctx.navigation)
         DrawNavigation();
+    CommitTerrainSettings(); // also with the window hidden behind another tab or closed
     if (m_ShowTerrain)
         DrawTerrainTools();
     if (m_ShowStats)
@@ -260,6 +303,9 @@ void Editor::Update(float dt)
         DrawContentBrowser();
     if (m_ShowDemo)
         ImGui::ShowDemoWindow(&m_ShowDemo);
+    Ui::DrawAboutWindow(m_ShowAbout);
+    if (m_Ctx.updater)
+        Ui::DrawUpdateWindow(*m_Ctx.updater, m_Ctx.window);
     DrawDialogs();
 
     HandleHotkeys();
@@ -436,6 +482,7 @@ void Editor::BuildDefaultLayout(ImGuiID dockspace)
     ImGui::DockBuilderDockWindow("Assets", bottom);
     ImGui::DockBuilderDockWindow("Levels", left);
     ImGui::DockBuilderDockWindow("Navigation", rightBottom);
+    ImGui::DockBuilderDockWindow("Terrain", rightBottom);
     ImGui::DockBuilderFinish(dockspace);
 }
 
@@ -453,21 +500,14 @@ void Editor::DrawMenuBar()
                                    m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
                                    {".json"});
             });
-        if (ImGui::MenuItem("Save scene", "Ctrl+S")) {
-            if (m_ScenePath.empty()) {
-                m_DialogPurpose = DialogPurpose::SaveScene;
-                m_FileDialog->Open("Save scene", FileDialog::Mode::Save, ContentRoot(),
-                                   {".scene.json", ".json"}, "untitled.scene.json");
-            } else {
-                SaveScene(m_ScenePath);
-            }
-        }
+        if (ImGui::MenuItem("Save scene", "Ctrl+S"))
+            SaveSceneOrAsk();
         if (ImGui::MenuItem("Save scene as...", "Ctrl+Shift+S")) {
             m_DialogPurpose = DialogPurpose::SaveScene;
             m_FileDialog->Open("Save scene", FileDialog::Mode::Save,
                                m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
                                {".scene.json", ".json"},
-                               m_ScenePath.empty() ? "untitled.scene.json" : m_ScenePath.filename().string());
+                               m_ScenePath.empty() ? "untitled.scene.json" : PathToUtf8(m_ScenePath.filename()));
         }
         if (ImGui::MenuItem("Save all"))
             SaveAll();
@@ -496,6 +536,19 @@ void Editor::DrawMenuBar()
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Patch_<n>.upak with only what changed since the game in the chosen folder was packaged");
+        if (ImGui::BeginMenu("Package DLC", !m_PackageWorker.joinable())) {
+            const std::vector<std::string> dlcs = ProjectDlcs(*m_Ctx.project);
+            for (const std::string& name : dlcs)
+                if (ImGui::MenuItem((name + "...").c_str())) {
+                    m_PackageDlc    = name;
+                    m_DialogPurpose = DialogPurpose::PackageDlc;
+                    m_FileDialog->Open("Folder for DLC_" + name + ".upak (next to the game)", FileDialog::Mode::Folder,
+                                       m_PackageOutput.empty() ? m_Ctx.project->Root().parent_path() : m_PackageOutput, {});
+                }
+            if (dlcs.empty())
+                ImGui::TextDisabled("No DLC: create a folder Content/DLC/<name>");
+            ImGui::EndMenu();
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
@@ -537,26 +590,89 @@ void Editor::DrawMenuBar()
         ImGui::MenuItem("ImGui demo", nullptr, &m_ShowDemo);
         ImGui::EndMenu();
     }
-    if (m_Ctx.physics || m_Ctx.scripts) {
-        ImGui::Separator();
-        const bool playing = m_PlayState == PlayState::Playing;
-        if (playing)
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.4f, 1.0f, 0.4f, 1.0f));
-        if (ImGui::MenuItem(m_PlayState == PlayState::Edit ? "Play" : "Resume", "Ctrl+P", playing, !playing))
-            Play();
-        if (playing)
-            ImGui::PopStyleColor();
-        if (ImGui::MenuItem("Pause", nullptr, m_PlayState == PlayState::Paused, playing))
-            Pause();
-        if (ImGui::MenuItem("Step", nullptr, false, m_PlayState != PlayState::Edit))
-            StepOnce();
-        if (ImGui::MenuItem("Stop", "Ctrl+P", false, m_PlayState != PlayState::Edit))
-            Stop();
-        ImGui::Separator();
+    if (ImGui::BeginMenu("Help")) {
+        if (m_Ctx.updater) {
+            Ui::UpdateMenuItems(*m_Ctx.updater);
+            ImGui::Separator();
+        }
+        if (ImGui::MenuItem("About Ungine"))
+            m_ShowAbout = true;
+        ImGui::EndMenu();
     }
-    const std::string scene = m_ScenePath.empty() ? "untitled" : m_ScenePath.filename().string();
-    ImGui::TextDisabled("  %s%s  %s", scene.c_str(), HasUnsavedChanges() ? "*" : "", m_Status.c_str());
     ImGui::EndMainMenuBar();
+}
+
+void Editor::DrawToolbar()
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Ui::Px(ImVec2(8.0f, 5.0f)));
+    const float height = ImGui::GetFrameHeight() + 12.0f;
+    if (ImGui::BeginViewportSideBar("##toolbar", ImGui::GetMainViewport(), ImGuiDir_Up, height,
+                                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::BeginDisabled(m_PlayState != PlayState::Edit);
+        if (Ui::IconButton(Ui::Icon::Save, "save", "Save scene (Ctrl+S)"))
+            SaveSceneOrAsk();
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!CanUndo());
+        if (Ui::IconButton(Ui::Icon::Reset, "undo", ("Undo " + m_History->UndoLabel() + " (Ctrl+Z)").c_str()))
+            Undo();
+        ImGui::EndDisabled();
+        if (m_Ctx.physics || m_Ctx.scripts) { // centered, like the player's controls
+            const bool  edit    = m_PlayState == PlayState::Edit;
+            const bool  playing = m_PlayState == PlayState::Playing;
+            const float width   = 4.0f * (ImGui::GetFontSize() + 12.0f) + 3.0f * ImGui::GetStyle().ItemSpacing.x;
+            ImGui::SameLine((ImGui::GetWindowWidth() - width) * 0.5f);
+            ImGui::BeginDisabled(playing);
+            if (Ui::IconButton(Ui::Icon::Play, "play", edit ? "Play (Ctrl+P)" : "Resume", false, Ui::Rgb(90, 210, 100)))
+                Play();
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!playing);
+            if (Ui::IconButton(Ui::Icon::Pause, "pause", "Pause"))
+                Pause();
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(edit);
+            if (Ui::IconButton(Ui::Icon::Step, "step", "Step one frame"))
+                StepOnce();
+            ImGui::SameLine();
+            if (Ui::IconButton(Ui::Icon::Stop, "stop", "Stop (Ctrl+P)", false, Ui::Rgb(235, 85, 75)))
+                Stop();
+            ImGui::EndDisabled();
+        }
+        const std::string scene = (m_ScenePath.empty() ? std::string("untitled") : PathToUtf8(m_ScenePath.filename())) + (HasUnsavedChanges() ? " *" : "");
+        ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(scene.c_str()).x - 16.0f);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", scene.c_str());
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
+void Editor::DrawStatusBar()
+{
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Ui::Px(ImVec2(10.0f, 4.0f)));
+    const float height = ImGui::GetTextLineHeight() + 9.0f;
+    if (ImGui::BeginViewportSideBar("##statusbar", ImGui::GetMainViewport(), ImGuiDir_Down, height,
+                                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        const char* state = m_PlayState == PlayState::Playing ? "Playing" : m_PlayState == PlayState::Paused ? "Paused" : "Ready";
+        ImGui::TextDisabled("%s", m_Status.empty() ? state : m_Status.c_str());
+        const std::string fps = std::format("{:.0f} FPS   {:.1f} ms", ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 0.01f));
+        ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(fps.c_str()).x - 12.0f);
+        ImGui::TextDisabled("%s", fps.c_str());
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
+void Editor::SaveSceneOrAsk()
+{
+    if (!m_ScenePath.empty()) {
+        SaveScene(m_ScenePath);
+        return;
+    }
+    m_DialogPurpose = DialogPurpose::SaveScene;
+    m_FileDialog->Open("Save scene", FileDialog::Mode::Save, ContentRoot(), {".scene.json", ".json"}, "untitled.scene.json");
 }
 
 void Editor::DrawViewport()
@@ -593,7 +709,7 @@ void Editor::DrawViewport()
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("UNGINE_CONTENT")) {
             const std::filesystem::path file = PathFromUtf8(static_cast<const char*>(payload->Data));
-            const std::string           ext  = file.extension().string();
+            const std::string           ext  = PathToUtf8(file.extension());
             if (ext == ".ugraph") {
                 if (Selected() != NullEntity)
                     AssignScript(Selected(), file);
@@ -773,7 +889,7 @@ void Editor::DrawViewport()
     if (m_Ctx.scripts && m_Ctx.scripts->Running()) {
         const auto  messages = m_Ctx.scripts->Messages();
         ImDrawList* list     = ImGui::GetWindowDrawList();
-        float       y        = origin.y + 40.0f;
+        float       y        = origin.y + Ui::Px(40.0f);
         for (auto it = messages.rbegin(); it != messages.rend() && y < origin.y + static_cast<float>(height) - 20.0f; ++it) {
             const ImU32 color = it->error ? IM_COL32(255, 90, 90, 255) : IM_COL32(120, 200, 255, 255);
             list->AddText(ImVec2(origin.x + 11.0f, y + 1.0f), IM_COL32(0, 0, 0, 200), it->text.c_str());
@@ -789,7 +905,7 @@ void Editor::DrawViewport()
                                                                                 : IM_COL32(230, 170, 40, 255),
                                             0.0f, 3.0f);
         if (breakpoint)
-            ImGui::GetWindowDrawList()->AddText(ImVec2(origin.x + 10.0f, origin.y + static_cast<float>(height) - 24.0f),
+            ImGui::GetWindowDrawList()->AddText(ImVec2(origin.x + 10.0f, origin.y + static_cast<float>(height) - Ui::Px(24.0f)),
                                                 IM_COL32(255, 120, 120, 255), "Breakpoint - see the Blueprint window (F5 continue, F10 step)");
     }
     // Left button: a click picks (on release), a drag selects everything in the box.
@@ -825,31 +941,46 @@ void Editor::DrawViewport()
         }
     }
 
-    // Toolbar overlay.
-    ImGui::SetCursorScreenPos(ImVec2(origin.x + 8.0f, origin.y + 8.0f));
-    const auto toolButton = [&](const char* label, bool active) {
-        if (active)
-            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        const bool pressed = ImGui::Button(label);
-        if (active)
-            ImGui::PopStyleColor();
+    // Toolbar overlay: gizmo on the left, what is shown on the right.
+    const float barHeight = ImGui::GetFrameHeight() + Ui::Px(6.0f);
+    const auto  beginBar  = [&](const char* id, float x) {
+        ImGui::SetCursorScreenPos(ImVec2(x, origin.y + 8.0f));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Rgb(22, 22, 22, 225));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Ui::Px(ImVec2(3.0f, 3.0f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, Ui::Px(6.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Ui::Px(ImVec2(2.0f, 2.0f)));
+        ImGui::BeginChild(id, ImVec2(0.0f, barHeight), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    };
+    const auto endBar = [&] {
+        ImGui::EndChild();
+        ImGui::PopStyleVar(4);
+        ImGui::PopStyleColor();
+    };
+    const auto tool = [&](const char* icon, const char* id, const char* tooltip, bool active) {
+        const bool pressed = Ui::IconButton(icon, id, tooltip, active);
         ImGui::SameLine();
         return pressed;
     };
-    if (toolButton("Move", m_GizmoOperation == GizmoOperation::Translate))
+    const auto toolButton = [&](const char* label, bool active) {
+        ImGui::PushStyleColor(ImGuiCol_Button, active ? ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive) : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+        const bool pressed = ImGui::Button(label);
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        return pressed;
+    };
+    beginBar("##gizmobar", origin.x + 8.0f);
+    if (tool(Ui::Icon::Move, "move", "Move", m_GizmoOperation == GizmoOperation::Translate))
         m_GizmoOperation = GizmoOperation::Translate;
-    if (toolButton("Rotate", m_GizmoOperation == GizmoOperation::Rotate))
+    if (tool(Ui::Icon::Rotate, "rotate", "Rotate", m_GizmoOperation == GizmoOperation::Rotate))
         m_GizmoOperation = GizmoOperation::Rotate;
-    if (toolButton("Scale", m_GizmoOperation == GizmoOperation::Scale))
+    if (tool(Ui::Icon::Scale, "scale", "Scale", m_GizmoOperation == GizmoOperation::Scale))
         m_GizmoOperation = GizmoOperation::Scale;
-    if (toolButton(m_GizmoLocal ? "Local" : "World", false))
+    if (tool(m_GizmoLocal ? Ui::Icon::Local : Ui::Icon::World, "space", m_GizmoLocal ? "Local axes" : "World axes", false))
         m_GizmoLocal = !m_GizmoLocal;
-    if (toolButton("Lights", m_ShowLightIcons))
-        m_ShowLightIcons = !m_ShowLightIcons;
-    if (toolButton("BVH", m_ShowBvh))
-        m_ShowBvh = !m_ShowBvh;
-    if (m_Ctx.physics && toolButton("Colliders", m_ShowColliders))
-        m_ShowColliders = !m_ShowColliders;
     if (m_Ctx.scene.GetRegistry().Valid(Selected()) && m_Ctx.scene.GetRegistry().Has<NavLink>(Selected())) {
         if (toolButton("Link start", m_GizmoTarget == GizmoTarget::LinkStart))
             SetGizmoTarget(m_GizmoTarget == GizmoTarget::LinkStart ? GizmoTarget::Transform : GizmoTarget::LinkStart);
@@ -866,29 +997,43 @@ void Editor::DrawViewport()
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("The gizmo moves / turns the selected joint's anchor (X: hinge / slider / twist axis)");
     }
-    if (toolButton("Audio", m_ShowAudio))
-        m_ShowAudio = !m_ShowAudio;
-    if (toolButton("Bones", m_ShowBones))
-        m_ShowBones = !m_ShowBones;
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Skeletons of the selected model instances (click a joint to select it)");
-    if (toolButton("FX", m_ShowParticles))
-        m_ShowParticles = !m_ShowParticles;
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Particle system icons");
-    if (toolButton("Volumes", m_ShowVolumes))
-        m_ShowVolumes = !m_ShowVolumes;
-    if (m_Ctx.navigation) {
-        if (toolButton("Nav", m_ShowNavMesh))
-            m_ShowNavMesh = !m_ShowNavMesh;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Navmesh (areas colored), links, obstacles, agents and the test path");
-    }
-    if (toolButton("Game cam", m_GameCamera))
+    ImGui::NewLine();
+    endBar();
+
+    const std::string showLabel = UNGINE_ICON_TEXT(Ui::Icon::Show, "Show");
+    const std::string camLabel  = UNGINE_ICON_TEXT(Ui::Icon::Camera, "Game");
+    const ImGuiStyle& style     = ImGui::GetStyle();
+    const float       showWidth = ImGui::CalcTextSize(showLabel.c_str()).x + ImGui::CalcTextSize(camLabel.c_str()).x + 4.0f * style.FramePadding.x + 8.0f;
+    beginBar("##showbar", origin.x + std::max(static_cast<float>(width) - showWidth - 8.0f, 0.0f));
+    if (toolButton(camLabel.c_str(), m_GameCamera))
         m_GameCamera = !m_GameCamera;
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Look through the scene's primary Camera component (as the player will)");
+    if (toolButton(showLabel.c_str(), false))
+        ImGui::OpenPopup("show");
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Ui::Px(ImVec2(10.0f, 8.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Ui::Px(ImVec2(6.0f, 5.0f)));
+    if (ImGui::BeginPopup("show")) {
+        const auto toggle = [](const char* label, bool* value, const char* tooltip) {
+            ImGui::Checkbox(label, value);
+            if (tooltip && ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tooltip);
+        };
+        toggle("Lights", &m_ShowLightIcons, "Light icons");
+        toggle("Audio", &m_ShowAudio, "Audio sources and their distances");
+        toggle("Effects", &m_ShowParticles, "Particle system icons");
+        toggle("Volumes", &m_ShowVolumes, nullptr);
+        if (m_Ctx.physics)
+            toggle("Colliders", &m_ShowColliders, nullptr);
+        toggle("Bones", &m_ShowBones, "Skeletons of the selected model instances (click a joint to select it)");
+        if (m_Ctx.navigation)
+            toggle("Navigation", &m_ShowNavMesh, "Navmesh (areas colored), links, obstacles, agents and the test path");
+        toggle("Bounding volumes (BVH)", &m_ShowBvh, nullptr);
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(2);
     ImGui::NewLine();
+    endBar();
 
     if (!m_GameCamera && !IsStreamed(Selected())) // the gizmo works in the editor camera; streamed levels are read-only
         DrawGizmo(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
@@ -1073,60 +1218,6 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
 
 namespace {
 
-// World -> viewport pixels through clip space; segments are clipped against w = epsilon (in front of
-// the camera). The engine flips Y with the viewport, so NDC +Y is up.
-struct ViewportProjector {
-    glm::mat4 viewProj;
-    ImVec2    origin;
-    ImVec2    size;
-
-    [[nodiscard]] ImVec2 ToScreen(const glm::vec4& clip) const
-    {
-        const glm::vec2 ndc = glm::vec2(clip) / clip.w;
-        return {origin.x + (ndc.x * 0.5f + 0.5f) * size.x, origin.y + (0.5f - ndc.y * 0.5f) * size.y};
-    }
-    [[nodiscard]] bool Project(const glm::vec3& p, ImVec2& out) const
-    {
-        const glm::vec4 clip = viewProj * glm::vec4(p, 1.0f);
-        if (clip.w <= 1e-4f)
-            return false;
-        out = ToScreen(clip);
-        return true;
-    }
-    void Line(ImDrawList* list, const glm::vec3& a, const glm::vec3& b, ImU32 color) const
-    {
-        constexpr float kMinW = 1e-4f;
-        glm::vec4       ca    = viewProj * glm::vec4(a, 1.0f);
-        glm::vec4       cb    = viewProj * glm::vec4(b, 1.0f);
-        if (ca.w <= kMinW && cb.w <= kMinW)
-            return;
-        if (ca.w <= kMinW)
-            ca = glm::mix(ca, cb, (kMinW - ca.w) / (cb.w - ca.w));
-        else if (cb.w <= kMinW)
-            cb = glm::mix(cb, ca, (kMinW - cb.w) / (ca.w - cb.w));
-        list->AddLine(ToScreen(ca), ToScreen(cb), color, 1.5f);
-    }
-    void Triangle(ImDrawList* list, const glm::vec3& a, const glm::vec3& b, const glm::vec3& c, ImU32 color) const
-    {
-        ImVec2 pa, pb, pc;
-        if (Project(a, pa) && Project(b, pb) && Project(c, pc))
-            list->AddTriangleFilled(pa, pb, pc, color);
-    }
-    // Circle of `radius` around `center` in the plane spanned by u and v (unit vectors).
-    void Circle(ImDrawList* list, const glm::vec3& center, const glm::vec3& u, const glm::vec3& v, float radius,
-                ImU32 color) const
-    {
-        constexpr int kSegments = 48;
-        glm::vec3     prev      = center + u * radius;
-        for (int i = 1; i <= kSegments; ++i) {
-            const float     t    = glm::two_pi<float>() * static_cast<float>(i) / kSegments;
-            const glm::vec3 next = center + (u * std::cos(t) + v * std::sin(t)) * radius;
-            Line(list, prev, next, color);
-            prev = next;
-        }
-    }
-};
-
 ImU32 LightColor(const Light& light, float alpha)
 {
     const glm::vec3 c = light.color / std::max({light.color.r, light.color.g, light.color.b, 1e-4f});
@@ -1145,7 +1236,7 @@ bool Editor::DrawLightOverlay(float x, float y, float width, float height, bool 
     ImDrawList*             list = ImGui::GetWindowDrawList();
     list->PushClipRect(ImVec2(x, y), ImVec2(x + width, y + height), true);
 
-    constexpr float kIconRadius = 7.0f;
+    const float     kIconRadius = Ui::Px(7.0f);
     const ImVec2    mouse       = ImGui::GetIO().MousePos;
     Entity          hit         = NullEntity;
     float           hitDistance = kIconRadius + 3.0f;
@@ -1225,7 +1316,7 @@ bool Editor::DrawAudioOverlay(float x, float y, float width, float height, bool 
     });
 
     // Sources: speaker icons (click selects), distance spheres of the selected ones.
-    constexpr float kIcon       = 7.0f;
+    const float     kIcon       = Ui::Px(7.0f);
     const ImVec2    mouse       = ImGui::GetIO().MousePos;
     Entity          hit         = NullEntity;
     float           hitDistance = kIcon + 3.0f;
@@ -1287,7 +1378,7 @@ bool Editor::DrawBoneOverlay(float x, float y, float width, float height, bool c
     const ViewportProjector projector{camera.projection * camera.view, ImVec2(x, y), ImVec2(width, height)};
     ImDrawList*             list = ImGui::GetWindowDrawList();
     list->PushClipRect(ImVec2(x, y), ImVec2(x + width, y + height), true);
-    constexpr float kJoint      = 3.5f;
+    const float     kJoint      = Ui::Px(3.5f);
     const ImVec2    mouse       = ImGui::GetIO().MousePos;
     Entity          hit         = NullEntity;
     float           hitDistance = kJoint + 4.0f;
@@ -1295,37 +1386,18 @@ bool Editor::DrawBoneOverlay(float x, float y, float width, float height, bool c
         const Model* model = m_Ctx.assets.Get(registry.Get<ModelInstance>(root).model);
         if (!model)
             continue;
-        std::vector<bool> joint(model->nodes.size(), false);
-        for (const Skin& skin : model->skins)
-            for (const SkinJoint& j : skin.joints)
-                if (j.node >= 0 && static_cast<std::size_t>(j.node) < joint.size())
-                    joint[static_cast<std::size_t>(j.node)] = true;
-        registry.ViewOf<ModelNodeRef, WorldTransform>().Each([&](Entity e, ModelNodeRef& ref, WorldTransform& world) {
-            if (ref.instanceRoot != root || ref.node >= joint.size() || !joint[ref.node])
-                return;
-            const glm::vec3 position = glm::vec3(world.matrix[3]);
-            const bool      selected = IsSelected(e);
-            const ImU32     color    = selected ? IM_COL32(255, 200, 40, 255) : IM_COL32(120, 220, 255, 230);
-            // The bone: from the parent joint to this one.
-            if (const Hierarchy* h = registry.TryGet<Hierarchy>(e); h && registry.Valid(h->parent))
-                if (const ModelNodeRef* parent = registry.TryGet<ModelNodeRef>(h->parent);
-                    parent && parent->instanceRoot == root && parent->node < joint.size() && joint[parent->node])
-                    projector.Line(list, glm::vec3(registry.Get<WorldTransform>(h->parent).matrix[3]), position, color);
-            ImVec2 p;
-            if (!projector.Project(position, p))
-                return;
+        const auto color = [&](Entity e, std::size_t) { return IsSelected(e) ? IM_COL32(255, 200, 40, 255) : IM_COL32(120, 220, 255, 230); };
+        for (const DrawnJoint& joint : DrawSkeleton(registry, root, *model, projector, list, kJoint, color)) {
             ++m_DrawnBones;
-            list->AddCircleFilled(p, kJoint, color);
-            list->AddCircle(p, kJoint + 1.0f, IM_COL32(0, 0, 0, 200));
-            if (selected)
-                if (const Name* name = registry.TryGet<Name>(e))
-                    list->AddText(ImVec2(p.x + kJoint + 4.0f, p.y - kJoint - 6.0f), IM_COL32(230, 230, 230, 230), name->value.c_str());
-            const float d = std::hypot(mouse.x - p.x, mouse.y - p.y);
-            if (d < hitDistance) {
+            if (IsSelected(joint.entity))
+                if (const Name* name = registry.TryGet<Name>(joint.entity))
+                    list->AddText(ImVec2(joint.at.x + kJoint + 4.0f, joint.at.y - kJoint - 6.0f), IM_COL32(230, 230, 230, 230),
+                                  name->value.c_str());
+            if (const float d = std::hypot(mouse.x - joint.at.x, mouse.y - joint.at.y); d < hitDistance) {
                 hitDistance = d;
-                hit         = e;
+                hit         = joint.entity;
             }
-        });
+        }
     }
     if (clicked && hit != NullEntity)
         SelectFromClick(hit, ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift);
@@ -1340,7 +1412,7 @@ bool Editor::DrawParticleOverlay(float x, float y, float width, float height, bo
     const ViewportProjector projector{camera.projection * camera.view, ImVec2(x, y), ImVec2(width, height)};
     ImDrawList*             list = ImGui::GetWindowDrawList();
     list->PushClipRect(ImVec2(x, y), ImVec2(x + width, y + height), true);
-    constexpr float kIcon       = 7.0f;
+    const float     kIcon       = Ui::Px(7.0f);
     const ImVec2    mouse       = ImGui::GetIO().MousePos;
     Entity          hit         = NullEntity;
     float           hitDistance = kIcon + 3.0f;
@@ -1765,7 +1837,9 @@ void Editor::HandleHotkeys()
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantTextInput || m_Ctx.camera.IsCaptured() || ImGui::IsAnyItemActive() || m_FileDialog->IsOpen())
         return;
-    if (m_Graphs->Focused()) { // the graph editor has its own undo / copy / delete keys
+    // Document windows have their own undo / save (and copy / delete) keys: only Play stays global.
+    if (m_Graphs->Focused() || m_MaterialEditor->Focused() || m_ParticleEditor->Focused() || m_AnimGraphEditor->Focused() ||
+        m_AssetWindowFocused) {
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
             if (m_PlayState == PlayState::Edit)
                 Play();
@@ -1810,7 +1884,7 @@ void Editor::HandleHotkeys()
                 m_FileDialog->Open("Save scene", FileDialog::Mode::Save,
                                    m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
                                    {".scene.json", ".json"},
-                                   m_ScenePath.empty() ? "untitled.scene.json" : m_ScenePath.filename().string());
+                                   m_ScenePath.empty() ? "untitled.scene.json" : PathToUtf8(m_ScenePath.filename()));
             } else {
                 SaveScene(m_ScenePath);
             }

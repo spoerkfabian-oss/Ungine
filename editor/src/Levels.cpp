@@ -1,4 +1,5 @@
 // Levels panel: streaming volumes of the scene and the sub-levels of the level streamer.
+#include "Editor/UiTheme.h"
 #include "Editor/Editor.h"
 #include "Editor/FileDialog.h"
 
@@ -66,9 +67,9 @@ void Editor::DrawLevels()
         ImGui::TextDisabled("none");
     else if (ImGui::BeginTable("levels", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupColumn("Level", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed, 110.0f);
-        ImGui::TableSetupColumn("Entities", ImGuiTableColumnFlags_WidthFixed, 60.0f);
-        ImGui::TableSetupColumn("##actions", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+        ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed, Ui::Px(110.0f));
+        ImGui::TableSetupColumn("Entities", ImGuiTableColumnFlags_WidthFixed, Ui::Px(60.0f));
+        ImGui::TableSetupColumn("##actions", ImGuiTableColumnFlags_WidthFixed, Ui::Px(120.0f));
         ImGui::TableHeadersRow();
         for (const StreamedLevelInfo& level : levels) {
             ImGui::PushID(level.key.c_str());

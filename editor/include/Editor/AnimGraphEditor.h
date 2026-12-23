@@ -1,4 +1,5 @@
 #pragma once
+#include "Editor/DocumentRewrite.h"
 #include "Engine/Animation/AnimGraph.h"
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/ECS/Entity.h"
@@ -17,6 +18,7 @@
 
 namespace Engine {
 
+struct CameraData;
 class AnimationSystem;
 class AssetManager;
 class FileDialog;
@@ -52,6 +54,11 @@ public:
     [[nodiscard]] bool IsOpen() const { return m_Open; }
     [[nodiscard]] const std::filesystem::path& File() const { return m_File; }
     [[nodiscard]] bool Dirty() const;
+    // Content browser move / rename: the window edits `file` from now on (the same file when only
+    // files it uses moved); every state goes through `rewrite`, so unsaved edits stay unsaved.
+    void Relocate(const std::filesystem::path& file, const DocumentRewrite& rewrite);
+    // The window has keyboard focus: Ctrl+Z / Y / S belong to it, not to the scene.
+    [[nodiscard]] bool Focused() const { return m_Focused; }
     bool Save(std::string* error = nullptr);
     void Revert();
 
@@ -71,6 +78,11 @@ public:
     [[nodiscard]] AnimationSystem& Preview() { return *m_Preview; }
     [[nodiscard]] Entity PreviewEntity() const { return m_PreviewRoot; }
     [[nodiscard]] const Model* PreviewModel() const;
+    // Bone overlay of the preview ("Bones"): bones the selected layer's mask leaves out are dim, IK
+    // chain ends are orange, the hovered joint shows its name. DrawnBones: joints in the last frame.
+    void SetShowBones(bool show) { m_ShowBones = show; }
+    [[nodiscard]] std::size_t DrawnBones() const { return m_DrawnBones; }
+    [[nodiscard]] std::size_t MaskedBones() const { return m_MaskedBones; } // dim ones
 
 private:
     void DrawToolbar();
@@ -84,7 +96,10 @@ private:
     void DrawBlendSpace(AnimState& state);
     void DrawTransition(AnimTransition& transition);
     void DrawGraphSettings();
+    void DrawRetarget(Engine::AnimSource& source);
     void DrawPreview(float dt);
+    void DrawPreviewBones(glm::vec2 origin, glm::vec2 size);
+    [[nodiscard]] CameraData PreviewCamera(float aspect) const;
     bool PathField(const char* label, std::string& path, const std::vector<std::string>& extensions, int purpose,
                    std::size_t index = 0);
     std::vector<std::shared_ptr<const Model>> LoadedSources(); // animation sources through the preview system
@@ -99,6 +114,7 @@ private:
 
     Context                   m_Ctx;
     bool                      m_Open = false;
+    bool                        m_Focused = false;
     std::filesystem::path     m_File;
     AnimGraph                 m_Graph, m_Committed, m_Saved;
     std::optional<AnimGraph>  m_Applied;
@@ -133,6 +149,8 @@ private:
     Image                            m_Image;
     std::uint64_t                    m_Texture = 0;
     bool                             m_PreviewVisible = false;
+    bool                             m_ShowBones      = false;
+    std::size_t                      m_DrawnBones = 0, m_MaskedBones = 0;
 };
 
 } // namespace Engine

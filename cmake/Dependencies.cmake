@@ -267,3 +267,7 @@ add_library(imguizmo STATIC ${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp)
 target_include_directories(imguizmo SYSTEM PUBLIC ${imguizmo_SOURCE_DIR}/src)
 target_link_libraries(imguizmo PUBLIC imgui)
 set_target_properties(imguizmo PROPERTIES FOLDER "ThirdParty")
+
+# Everything above: their license texts are installed with Ungine (apps/CMakeLists.txt).
+set(ENGINE_THIRD_PARTY Vulkan-Headers volk vk_bootstrap VulkanMemoryAllocator glfw glm cgltf stb meshoptimizer bc7enc zstd monocypher
+    miniaudio recastnavigation glslang JoltPhysics nlohmann_json imgui imguizmo)

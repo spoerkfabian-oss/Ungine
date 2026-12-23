@@ -1,10 +1,12 @@
 #include "Engine/Audio/AudioEngine.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/Platform.h"
 
 #include <miniaudio.h>
 #include <verblib.h>
 
-#include "SoundFile.h"
+#include "SoundStream.h"
 
 #include <algorithm>
 #include <atomic>
@@ -353,6 +355,60 @@ struct ReverbNode {
 ma_node_vtable g_ReverbNodeVTable = {ReverbNode::Process, nullptr, 1, 1,
                                      MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT};
 
+// A streamed voice's data source: reads the stream's ring buffer (filled by the streaming thread),
+// so the audio thread never touches the file. Looping is done by the stream itself (seamless).
+struct StreamSource {
+    ma_data_source_base          base; // must be first
+    std::shared_ptr<SoundStream> stream;
+
+    static SoundStream& Of(ma_data_source* source) { return *static_cast<StreamSource*>(source)->stream; }
+    static ma_result Read(ma_data_source* source, void* out, ma_uint64 frames, ma_uint64* read)
+    {
+        const std::uint64_t n = Of(source).Read(static_cast<float*>(out), frames);
+        if (read)
+            *read = n;
+        return n < frames ? MA_AT_END : MA_SUCCESS;
+    }
+    static ma_result Seek(ma_data_source* source, ma_uint64 frame)
+    {
+        Of(source).RequestSeek(frame);
+        return MA_SUCCESS;
+    }
+    static ma_result Format(ma_data_source* source, ma_format* format, ma_uint32* channels, ma_uint32* sampleRate,
+                            ma_channel* channelMap, size_t channelMapCap)
+    {
+        const SoundStream& stream = Of(source);
+        *format     = ma_format_f32;
+        *channels   = stream.Channels();
+        *sampleRate = stream.SampleRate();
+        ma_channel_map_init_standard(ma_standard_channel_map_default, channelMap, channelMapCap, stream.Channels());
+        return MA_SUCCESS;
+    }
+    static ma_result Cursor(ma_data_source* source, ma_uint64* cursor)
+    {
+        *cursor = Of(source).Cursor();
+        return MA_SUCCESS;
+    }
+    static ma_result Length(ma_data_source* source, ma_uint64* length)
+    {
+        *length = Of(source).Length();
+        return *length > 0 ? MA_SUCCESS : MA_NOT_IMPLEMENTED;
+    }
+    static ma_result SetLooping(ma_data_source* source, ma_bool32 loop)
+    {
+        Of(source).SetLooping(loop != MA_FALSE);
+        return MA_SUCCESS;
+    }
+};
+
+ma_data_source_vtable g_StreamSourceVTable = {StreamSource::Read,   StreamSource::Seek,   StreamSource::Format,
+                                              StreamSource::Cursor, StreamSource::Length, StreamSource::SetLooping,
+                                              MA_DATA_SOURCE_SELF_MANAGED_RANGE_AND_LOOP_POINT};
+
+constexpr double kStreamBufferSeconds  = 1.0;  // decoded ahead of the audio thread (seconds of the sound)
+constexpr double kStreamPrefillSeconds = 0.25; // decoded by Play() itself: no silent start
+constexpr double kOfflineBlockSeconds  = 0.25; // Render() without a device mixes at most this much per wait
+
 ma_attenuation_model ToMa(Attenuation a)
 {
     switch (a) {
@@ -370,8 +426,9 @@ struct AudioEngine::Impl {
         ma_sound                         sound{};
         VoiceNode                        node;
         ma_audio_buffer_ref              buffer{};
-        ma_decoder                       decoder{};
-        bool                             soundInit = false, nodeInit = false, bufferInit = false, decoderInit = false;
+        StreamSource                     stream{};
+        SoundStreamer*                   streamer  = nullptr; // set while the stream is registered
+        bool                             soundInit = false, nodeInit = false, bufferInit = false, streamInit = false;
         std::shared_ptr<const SoundData> data;
         bool                             stopping = false;
         bool                             paused   = false;
@@ -392,8 +449,12 @@ struct AudioEngine::Impl {
                 ma_sound_uninit(&sound);
             if (nodeInit)
                 ma_node_uninit(&node, nullptr);
-            if (decoderInit)
-                ma_decoder_uninit(&decoder);
+            // The sound is detached from the graph above: the audio thread no longer reads the
+            // stream. The streaming thread drops it after its current pass (decoder closed there).
+            if (streamInit)
+                ma_data_source_uninit(&stream.base);
+            if (streamer)
+                streamer->Remove(stream.stream.get());
             if (bufferInit)
                 ma_audio_buffer_ref_uninit(&buffer);
         }
@@ -418,6 +479,7 @@ struct AudioEngine::Impl {
     ReverbNode      reverb;
     bool            reverbInit = false;
     ReverbParams    reverbParams;
+    SoundStreamer   streamer; // outlives the voices (declared before them)
     std::unordered_map<VoiceId, std::unique_ptr<Voice>> voices;
     VoiceId         nextId = 1;
     AudioStats      stats;
@@ -653,14 +715,24 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
 
     ma_data_source* source = nullptr;
     if (v.data->Streamed()) {
-        const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
-        const ma_result         result = InitFileDecoder(v.data->streamFile, config, v.decoder); // pak or disk
-        if (result != MA_SUCCESS) {
-            ENGINE_WARN("Audio: cannot stream '{}' ({})", v.data->streamFile.string(), ma_result_description(result));
+        // Opened, sought and prefilled by the streaming thread (no file access or decompression on
+        // the caller's thread); the voice starts once the prefill is there. The format is the one
+        // the sound was loaded with; a file that vanished since does not play.
+        if (v.data->channels == 0 || v.data->sampleRate == 0 || !Vfs::Exists(v.data->streamFile)) {
+            ENGINE_WARN("Audio: cannot stream '{}' (missing or unsupported)", Engine::PathToUtf8(v.data->streamFile));
             return 0;
         }
-        v.decoderInit = true;
-        source        = &v.decoder;
+        const double rate  = v.data->sampleRate;
+        const auto   start = desc.startSeconds > 0.0 ? static_cast<std::uint64_t>(desc.startSeconds * rate) : 0;
+        v.stream.stream    = SoundStream::OpenDeferred(v.data->streamFile, start, static_cast<std::uint32_t>(kStreamBufferSeconds * rate),
+                                                       static_cast<std::uint32_t>(kStreamPrefillSeconds * rate), v.data->channels,
+                                                       v.data->sampleRate, v.data->frames, desc.loop);
+        ma_data_source_config base = ma_data_source_config_init();
+        base.vtable                = &g_StreamSourceVTable;
+        if (ma_data_source_init(&base, &v.stream.base) != MA_SUCCESS)
+            return 0;
+        v.streamInit = true;
+        source       = &v.stream.base;
     } else {
         if (ma_audio_buffer_ref_init(ma_format_f32, v.data->channels, v.data->samples.data(), v.data->frames, &v.buffer) != MA_SUCCESS)
             return 0;
@@ -679,7 +751,7 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
     config.pInitialAttachment = &v.node;
     config.flags              = (desc.spatial ? 0u : static_cast<ma_uint32>(MA_SOUND_FLAG_NO_SPATIALIZATION)) |
                    (desc.loop ? static_cast<ma_uint32>(MA_SOUND_FLAG_LOOPING) : 0u);
-    if (desc.startSeconds > 0.0) // not attached yet: seek synchronously
+    if (desc.startSeconds > 0.0 && !v.streamInit) // not attached yet: seek synchronously (streams opened there)
         ma_data_source_seek_to_pcm_frame(source, static_cast<ma_uint64>(desc.startSeconds * v.data->sampleRate));
     if (ma_sound_init_ex(&s.engine, &config, &v.sound) != MA_SUCCESS)
         return 0;
@@ -705,6 +777,10 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
     v.minDistance = desc.minDistance;
     v.maxDistance = desc.maxDistance;
     v.rolloff     = desc.rolloff;
+    if (v.streamInit) {
+        v.streamer = &s.streamer;
+        s.streamer.Add(v.stream.stream);
+    }
     if (!desc.paused)
         ma_sound_start(&v.sound);
 
@@ -954,8 +1030,20 @@ void AudioEngine::Render(std::span<float> out)
         std::fill(out.begin(), out.end(), 0.0f);
         return;
     }
-    ma_uint64 read = 0;
-    ma_engine_read_pcm_frames(&s.engine, out.data(), frames, &read);
+    // Offline mixing runs faster than real time: before each block, wait until the streaming
+    // thread has filled the streams' buffers, so the mix is deterministic (no underruns).
+    const auto block = std::max<ma_uint64>(static_cast<ma_uint64>(kOfflineBlockSeconds * ma_engine_get_sample_rate(&s.engine)), 1);
+    ma_uint64  read  = 0;
+    while (read < frames) {
+        if (!s.streamer.Empty() && !s.streamer.WaitSaturated())
+            ENGINE_WARN("Audio: streamed sounds did not buffer in time");
+        const ma_uint64 want = std::min(block, frames - read);
+        ma_uint64       got  = 0;
+        ma_engine_read_pcm_frames(&s.engine, out.data() + read * channels, want, &got);
+        read += got;
+        if (got < want)
+            break;
+    }
     std::fill(out.begin() + static_cast<std::ptrdiff_t>(read * channels), out.end(), 0.0f);
     s.stats.framesMixed += frames;
 }

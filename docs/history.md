@@ -49,6 +49,9 @@ Each phase was delivered as one or more commits and, from Phase 24 on, as one pu
 | 40 | Content: LODs for skinned meshes, morph targets (import, GPU, animation, Blueprint, inspector), retargeted clips from animation sources |
 | D1 | Debug pass: ASan/UBSan over all suites, TSan over the CPU suite (physics job closures fixed), one-click releases |
 | 41 | Rendering: contact-hardening soft shadows (PCSS), TAA upscaling (render scale), temporal AO |
+| 42 | Hardening after the 3x3 review: atomic writes, packaging guards, shared path / constant / system helpers, streamed audio thread, GPU suite on Windows CI |
+| 43 | Hardening after the second review: open documents and terrains follow moves, sleeping stream thread, upload tickets that report failure, growing / shrinking frame buffers, pinned CI downloads, Release CI job, sun shadows default to 2048 |
+| 44 | iGPU performance (cached far cascades, quality levels, dynamic resolution), editor tools, content (retargeting maps, material functions, GPU particles, custom materials everywhere), shadow Hi-Z, modern editor look with display scaling, self-updating app |
 
 Details of each phase's verification are in [verification.md](verification.md); decisions and lessons
 are in [MEMORY.md](../MEMORY.md).

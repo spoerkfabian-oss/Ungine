@@ -1,5 +1,6 @@
 #ifndef ENGINE_FRAME_GLSL
 #define ENGINE_FRAME_GLSL
+#include "engine_shared.h"
 // Requires: #extension GL_EXT_buffer_reference : require
 // Mirrors Engine::FrameUniforms (SceneRenderer.cpp).
 #include "lights.glsl"
@@ -18,8 +19,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Fr
     vec4  sky;          // x: sky intensity, y: IBL intensity
     uvec4 ibl;          // x: irradiance cube, y: prefiltered cube, z: BRDF LUT, w: prefiltered mip count
 
-    // Cascaded shadow maps (Engine::kMaxCascades = 4)
-    mat4  cascadeViewProj[4];
+    // Cascaded shadow maps (Engine::kMaxCascades; vec4 fields below hold one value per cascade)
+    mat4  cascadeViewProj[ENGINE_MAX_CASCADES];
     vec4  cascadeSplits;  // view-space far distance per cascade
     vec4  cascadeTexel;   // world units per shadow texel, per cascade
     uvec4 shadowMaps;     // bindless texture2D slot per cascade

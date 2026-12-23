@@ -30,21 +30,51 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   "Project – Scene* – Ungine Editor". Closing with unsaved changes asks (`Editor::ConfirmQuit` + modal
   Save all / Discard / Cancel).
 - On Windows the GUI apps link with `/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup` (no console) and embed
-  the icon resource (`resources/windows/ungine.rc`).
+  the icon (`resources/windows/ungine.rc`; the editor also its name and version, `editor.rc.in`).
+- An error that ends the program (no Vulkan 1.3 driver, a broken project) shows a message box
+  (`ShowErrorMessage`; Linux: zenity or kdialog when installed), not in `--frames` runs.
+
+### Self-update (`Core/SelfUpdate.h`, `Editor/UpdateWindow.h`)
+
+- `SelfUpdater` is owned by `main()` and passed to the project browser and the editor
+  (`EditorContext::updater`, null in tests). States: Checking → Available → Downloading → Ready; the work
+  runs on its thread, `Poll` takes results once per frame. Copies without a build number never go online.
+- Check: GitHub's latest release (`build-<n>`) against `EngineBuildNumber()`. `DetectInstall` picks the
+  package: Windows setup (`Uninstall.exe` present), Windows ZIP, Linux `.tar.gz` in a writable folder.
+  Only assets below the repository's download address with a SHA-256 digest are taken.
+- Download with the system's `curl` (https only, cancellable), SHA-256 check, unpacking with the system's
+  `tar` into `<user settings>/update/build-<n>`. Paths go to these tools relative to their working folder:
+  the Windows ones read arguments in the ANSI code page.
+- *Restart and update* closes the window through the normal quit dialog; then `LaunchInstall` starts a
+  script (PowerShell / sh) that waits for the process, runs the setup silently and elevated (`/S /D=`) or
+  copies the files, and starts the editor with the same project. A failure is written to
+  `update/failed.txt` and shown at the next start.
+- `update/settings.json`: `checkAtStart`.
 
 ## Editor layout and panels
 
+- **Look** (`Ui::ApplyTheme`, `Editor/UiTheme.h`): Roboto Regular 16 px (bold for section headers), Material
+  Icons merged into both fonts, neutral dark grays with one blue accent. The fonts are subsets in
+  `resources/fonts/`, embedded into the binary by `cmake/EmbedFiles.cmake`. Style colors are linearized for
+  the sRGB swapchain; draw-list colors of panels go through `Ui::Rgb` (a plain `IM_COL32` comes out brighter;
+  viewport overlays use it on purpose). Use `Ui::Header` for sections and `Ui::IconButton` for icon buttons.
+- **UI scale** (`Ui::SetScale`, `Ui::Px`): the display scaling of the monitor the window is on (100–400 %),
+  checked every frame; `UNGINE_UI_SCALE=1.5` overrides it. ImGui scales text and style; every other fixed
+  length must go through `Ui::Px`, first window sizes through `Ui::WindowSize`. `PushFont` takes unscaled
+  sizes. The zoom of the Blueprint and material canvases is in screen pixels, so it includes the scale.
+- **Toolbar** under the menu bar: save, undo, play controls in the middle, scene name (`*` = unsaved changes).
+  **Status bar** at the bottom: last message, frame rate.
 - `ImGuiLayer` (private): ImGui 1.92.9 docking, GLFW backend chained with the engine callbacks, Vulkan
-  backend with dynamic rendering and its own descriptor pool, style linearized for the sRGB swapchain,
+  backend with dynamic rendering and its own descriptor pool,
   no keyboard navigation (keys stay engine hotkeys). Viewport textures are freed after
   `kFramesInFlight + 1` rendered frames (own list; they must not outlive the backend).
 - `Editor` (`EditorContext`: window, renderer, scene, assets, scene renderer, camera + optional
   physics, scripts, audio, particles, navigation, animation, streaming, project, layout file,
   model references): dock space with a default layout (DockBuilder).
-- **Viewport:** scene rendered into a texture sized to the panel, only when visible; toolbar with
-  gizmo modes (W/E/R, local/world), overlays (Lights, BVH with depth, Colliders, Audio, Bones, FX,
-  Volumes, Nav), Anchor (joint frame), Link start / Link end (the gizmo moves a selected Nav Link's
-  point, one undo step per drag), Game cam (view through the primary camera, gizmo off), debug views.
+- **Viewport:** scene rendered into a texture sized to the panel, only when visible; left bar with
+  gizmo modes (W/E/R, local/world), Anchor (joint frame), Link start / Link end (the gizmo moves a selected Nav Link's
+  point, one undo step per drag); right bar with Game (view through the primary camera, gizmo off) and the
+  Show menu (Lights, Audio, Effects, Volumes, Colliders, Bones, Navigation, BVH).
   **Bones** draws the skin joints of the selected model instances (or of the instance a selected node
   belongs to); a click on a joint selects its node entity. While playing, the Animation Controller
   inspector lists the graph's IK goals: **Drag** puts the gizmo on the goal's end bone and moves its
@@ -54,7 +84,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   selection's world bounds, Delete deletes. Hotkeys only when the viewport is hovered/focused.
   `FlyCamera::moveRequiresLook` (WASD only with the right mouse button).
 - **Hierarchy:** tree, selection, drag & drop reparenting (world pose kept), context menu (create
-  child, focus, delete, lights, prefab operations), "+ Add" menu (entities, lights, audio, particles,
+  child, focus, delete, lights, prefab operations), "Add" menu (entities, lights, audio, particles,
   volumes, decals, fog, navigation, terrain). Changes are applied after drawing. Colors: prefab
   instances blue, streamed entities turquoise, constructed entities grey.
 - **Inspector:** name, TRS with an Euler cache (no flips), a section per component, "Add component",
@@ -69,13 +99,33 @@ The engine core does not depend on ImGui; everything editor-related lives in the
 - **Content browser** (with a project): folders and typed files (Scene, BP, Model, Tex, SND, CUE, PFB,
   PFX, PHYS, ANIM, TER, MAT, MINST, TYPE); double-click opens or places, drag & drop into the viewport
   (models, prefabs, sounds/cues, effects, terrains, materials onto meshes) or onto the selection
-  (Blueprints); "+ New" (folder, Blueprint, scene, library, enum, struct, interface, physics material,
+  (Blueprints); "Add" (folder, Blueprint, scene, library, enum, struct, interface, physics material,
   sound cue, particle effect, animation graph, terrain, material, material instance); import, move,
   rename (with reference repair), delete (confirmation; with a project the file or folder, a scene
   with its baked navmesh, moves to `Saved/Trash/<time>-<n>/` and Ctrl+Z restores it and the start
   scene; restores never overwrite a name taken again; trash folders older than 7 days are purged when
   the editor opens the project; without a project the delete is permanent); set as start scene; assign to
-  selection; create child blueprint/variant/instance.
+  selection; create child blueprint/variant/instance. Rename (`RenameContent`) takes plain names that
+  every platform can store (`ContentNameProblem`: no separators, `<>"|?*`, control characters,
+  trailing dot or space, or Windows device names such as `CON`, `nul.txt`, `COM1`, `LPT9`). Rename and
+  move share `RelocateContentAsset`, an editor command (Ctrl+Z / Ctrl+Y move the files and the
+  repaired references back and forth). Stored paths are found through `AssetPaths` (one list for
+  serializer, cooker and repair; Blueprint pins holding asset paths are listed in `AssetPathPins`);
+  folder moves also fix relative paths from inside the folder to files outside it. Open Blueprint,
+  Particle, Animation Graph and Material documents follow a move with their unsaved edits and history
+  (every held state is rewritten through `DocumentRewrite` / `RewriteDocumentState`; a document whose
+  folder moved is read again from the new folder even when no stored value changes); one with
+  unsaved changes blocks a delete, also when the delete is redone after reopening it. The same holds for
+  the sound cue, physics material and Blueprint type windows and for terrains of the open scene
+  (`TerrainStore::Relocate` takes loaded terrains to their new path, unsaved edits included). Placed models
+  follow a move with a new handle; the old one keeps one keep-alive entry in `modelRefs` for scene
+  undo (`m_RelocationKeepAlive`, at most one per model however often the move is undone / redone). Moves never replace an existing item; across volumes they copy, and a removal that fails
+  half way is restored from the copy (`MoveContentPath`).
+- Sound cue, physics material and Blueprint type windows (`AssetDocument`): each has its own undo
+  history (deleting a variant, value or field included), Undo / Redo buttons and an undoable Revert;
+  one with unsaved changes keeps them when another file is opened; *Save all* and quitting include them.
+- Shortcuts: while any of these document windows (Blueprint, Particle, Animation Graph, Material too) has the focus, Ctrl+Z /
+  Ctrl+Y / Ctrl+S belong to that document only (Ctrl+P still plays).
 - Other windows: Blueprint, Blueprint types, Find in Blueprints, Particle Effect, Animation Graph,
   Material, Sound Cue, Physics material, Terrain, Navigation, Levels, Project Settings (incl. input,
   navigation, loading screen, save version), Package report, file dialog (filters, places, overwrite
@@ -101,7 +151,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
 ## Scenes in the editor
 
 File menu New/Open/Save/Save As (Ctrl+N/O/S/Shift+S), unsaved-changes prompt, Open checks the file in
-a scratch scene first, status line in the menu bar. Save all saves scene, project, open asset windows
+a scratch scene first, messages in the status bar. Save all saves scene, project, open asset windows
 and terrains. `EditorContext::modelRefs` owns all models the editor acquired (released on New/Open).
 
 ## Play mode
@@ -141,8 +191,10 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
   fullscreen. Caches in `Saved/` (development) or `UserConfigDirectory()/Games/<Name>`; log file
   `player.log`; prints audio/particle/navigation/animation stats on exit.
 - Open Level loads asynchronously behind a loading screen (see [scene.md](scene.md#level-streaming)).
+- The editor's own performance settings (Renderer > *Performance*: quality, dynamic resolution) apply to
+  its viewport only and are kept in the layout file (`[Performance]` in `Saved/EditorLayout.ini`).
 - **Options** (`Core/GameOptions.h`, `apps/player/OptionsMenu.h`): `UserSettings` (fullscreen,
-  vsync, window size, shadow quality 0–3, AO, bloom, bus volumes/mute, remapped actions/axes) with
+  vsync, window size, quality 0–2, dynamic resolution FPS, shadow quality 0–3, AO, bloom, bus volumes/mute, remapped actions/axes) with
   project defaults, saved as `Settings.json` (`{version, graphics, audio, input}`) per user.
   `Input()` = project map + overrides; `RemapAction / RemapAxis`, `Conflicts`, `ResetInput /
   ResetToDefaults`. `ApplyOptions`: fullscreen, `Window::SetSize`, `Renderer::SetVSync`, caps shadow/
@@ -152,7 +204,9 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
 
 ## UngineCook (`apps/cook`)
 
-Console tool: `UngineCook <project> <out> [--pak-only | --patch] [--key <file>]` (`PackageProject`,
+**Package DLC** lists the folders below `Content/DLC/` and writes `DLC_<name>.upak` into a chosen folder.
+
+Console tool: `UngineCook <project> <out> [--pak-only | --patch | --dlc <name>] [--key <file>]` (`PackageProject`,
 `CookPak` for `--pak-only` with the same output-folder and start-scene checks, `PackagePatch`; see
 [assets.md](assets.md#packaging)).
 

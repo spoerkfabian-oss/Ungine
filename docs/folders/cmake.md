@@ -22,6 +22,10 @@ Compiles `engine/shaders/*.{vert,frag,comp}` to SPIR-V with `glslc` from the Vul
 (`ENGINE_SHADER_OUTPUT_DIR`, depfiles for include tracking; Debug adds `-g -O0`). It also copies the
 GLSL sources to `<output>/source`, which the runtime material compiler and shader hot reload use.
 
+## EmbedFiles.cmake
+
+Script (`cmake -P`): writes binary files as C++ arrays; the Editor library uses it for its fonts.
+
 ## Package.cmake
 
 CPack configuration for installers (`cpack -C Release` in the build folder):

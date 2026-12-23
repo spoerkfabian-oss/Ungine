@@ -93,8 +93,10 @@ ScriptValue SaveValueFromJson(const nlohmann::json& j, PinType type, Scene& scen
                     SetStructField(value, def->name, f.name, SaveValueFromJson(*it, f.type, scene));
         return value;
     }
-    if (type.kind == PinKind::Entity)
-        return j.is_object() && j.contains("$uuid") ? scene.FindByUuid(j["$uuid"].get<std::uint64_t>()) : NullEntity;
+    if (type.kind == PinKind::Entity) {
+        const auto uuid = j.is_object() ? j.find("$uuid") : j.end();
+        return uuid != j.end() && uuid->is_number_unsigned() ? scene.FindByUuid(uuid->get<std::uint64_t>()) : NullEntity;
+    }
     return ScriptValueFromJson(j, type);
 }
 
@@ -613,10 +615,19 @@ struct ScriptSystem::Impl {
             if (!j || !j->contains(key))
                 return std::nullopt;
             const nlohmann::json& entry = j->at(key);
-            const auto stored = PinTypeFromString(entry.value("type", std::string()));
+            if (!entry.is_object())
+                return std::nullopt; // damaged entry
+            const auto typeName = entry.find("type");
+            if (typeName == entry.end() || !typeName->is_string())
+                return std::nullopt; // damaged entry
+            const auto stored = PinTypeFromString(typeName->get<std::string>());
             if (!stored || !CanConvert(*stored, type))
                 return std::nullopt;
-            return ConvertFrom(SaveValueFromJson(entry.value("value", nlohmann::json()), *stored, m_Scene), *stored, type);
+            try {
+                return ConvertFrom(SaveValueFromJson(entry.value("value", nlohmann::json()), *stored, m_Scene), *stored, type);
+            } catch (const nlohmann::json::exception&) {
+                return std::nullopt; // a mistyped value: damaged entry
+            }
         }
         bool SaveWrite(const std::string& slot) override { return SlotOrError(slot) && m_Impl.WriteSlot(slot); }
         bool SaveRead(const std::string& slot) override { return ValidSlot(slot) && m_Impl.ReadSlot(slot, &m_Scene); }
@@ -795,6 +806,11 @@ struct ScriptSystem::Impl {
             PrintMessage("Save slot '" + slot + "' is damaged: " + e.what(), 4.0f, true);
             return false;
         }
+        if (const auto values = root.is_object() ? root.find("values") : root.end();
+            !root.is_object() || (values != root.end() && !values->is_object())) {
+            PrintMessage("Save slot '" + slot + "' is damaged: not a save game", 4.0f, true);
+            return false;
+        }
         const std::uint32_t version = SlotVersionOf(root);
         if (version > saveVersion) {
             incompatibleSlots.insert(slot);
@@ -900,7 +916,7 @@ struct ScriptSystem::Impl {
                         : !o->second.library.empty()
                             ? ScriptDiagnostic{o->second.use, "Library '" + o->second.library + "': " + d.message, d.error}
                         : !o->second.file.empty()
-                            ? ScriptDiagnostic{0, "Parent class '" + std::filesystem::path(o->second.file).filename().string() + "': " + d.message, d.error}
+                            ? ScriptDiagnostic{0, "Parent class '" + PathToUtf8(PathFromUtf8(o->second.file).filename()) + "': " + d.message, d.error}
                             : ScriptDiagnostic{o->second.node, d.message, d.error};
                     if (std::ranges::none_of(diagnostics, [&](const ScriptDiagnostic& x) {
                             return x.node == mapped.node && x.message == mapped.message;
@@ -923,7 +939,7 @@ struct ScriptSystem::Impl {
                 if (d.error)
                     ENGINE_ERROR("[Script] {}: {}{}", graphPath, d.node ? "node " + std::to_string(d.node) + ": " : "",
                                  d.message);
-            PrintMessage("Script '" + std::filesystem::path(graphPath).filename().string() + "' has errors (not run)",
+            PrintMessage("Script '" + PathToUtf8(PathFromUtf8(graphPath).filename()) + "' has errors (not run)",
                          5.0f, true);
         }
         programs[key] = program;
@@ -1676,7 +1692,7 @@ struct ScriptSystem::Impl {
         const CompiledNode& c    = inst.program->nodes[static_cast<std::size_t>(node)];
         const std::string&  file = inst.program->files[static_cast<std::size_t>(c.file)];
         debug[file].diagnostics.push_back({c.id, message, true});
-        PrintMessage(std::filesystem::path(file).filename().string() + ": " +
+        PrintMessage(PathToUtf8(PathFromUtf8(file).filename()) + ": " +
                          inst.program->nodes[static_cast<std::size_t>(node)].desc->title + ": " + message,
                      4.0f, true);
     }

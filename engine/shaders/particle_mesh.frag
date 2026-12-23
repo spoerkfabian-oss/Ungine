@@ -8,8 +8,8 @@
 
 layout(location = 0) in vec4 inColor;
 layout(location = 1) in vec2 inUv;
-layout(location = 2) in vec3 inNormal;
-layout(location = 3) in float inViewDistance;
+layout(location = 2) in float inViewDistance;
+layout(location = 3) in vec3 inNormal;
 layout(location = 4) in vec4 inCurrentClip;
 layout(location = 5) in vec4 inPreviousClip;
 layout(location = 0) out vec4 outColor;

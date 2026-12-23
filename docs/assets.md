@@ -26,7 +26,9 @@ textures → `BuildModelMaterials` (materials and `GpuSubmesh` records; CPU copy
 
 - **meshoptimizer:** vertex cache, overdraw, vertex fetch (only for exclusive vertex ranges; skin
   influences are remapped too). **LODs:** up to 4 levels for submeshes with ≥ 256 triangles, target
-  × 0.5 from LOD 0, locked borders, absolute object-space error, stop below 10 % savings.
+  × 0.5 from LOD 0, locked borders, absolute object-space error, stop below 10 % savings. glTF
+  primitives without indices get their identical vertices merged at import (`WeldVertices`), so they
+  have LODs too.
 - glTF support: meshes, PBR metallic-roughness materials (incl. normal/occlusion/emissive, alpha
   modes, double-sided), `KHR_lights_punctual` point/spot lights, skins (joints, inverse bind
   matrices, JOINTS_0/WEIGHTS_0), morph targets and animation tracks (STEP/LINEAR/CUBICSPLINE).
@@ -52,7 +54,10 @@ textures → `BuildModelMaterials` (materials and `GpuSubmesh` records; CPU copy
   support. Disk cache `<cacheDirectory>/<hash>.ktx2`, key = source bytes + kind + settings + cooker
   version; LRU pruning by mtime above 4 GB. `VulkanContext::SupportsBC()`.
 - **Texture table:** materials store table entries; `FrameUniforms::textureTable` maps them to
-  bindless slots (copied in `BeginFrame` when changed). Entries 0–3 are White, Black, FlatNormal and
+  bindless slots (copied in `BeginFrame` when changed). Entries allocated while a frame is recorded
+  are written into that frame's copy too; the copy keeps room for `kTextureTableMidFrameRoom` (1024)
+  of them and, past that, continues in a larger copy (later passes of the frame read the new
+  address, the old copy is released with the frame). Entries 0–3 are White, Black, FlatNormal and
   **Error** (8×8 magenta checkerboard). While loading, a neutral default is used; failed color
   textures show the error texture. Entries are freed late (`FreeTextureEntry`).
 
@@ -105,6 +110,20 @@ textures → `BuildModelMaterials` (materials and `GpuSubmesh` records; CPU copy
   (`ReadCooked`, `ReadCookedFor(file, category)`). `PakWriter` deletes the file unless `Finish`
   succeeds.
 
+## Stored paths (`AssetPaths`)
+
+`Assets/AssetPaths.h` is the single list of file paths stored in asset files: `VisitEntityPaths`
+(components of scene / prefab entities and override patches) and `VisitDocumentPaths` (whole
+scenes, Blueprints, glTF, sound cues, particle effects, animation graphs, materials and instances,
+terrains, recognized by `StoredPathDocumentOf`; a terrain's paths are in the JSON settings of its
+binary file, read and replaced with `TerrainFileSettings` / `ReplaceTerrainFileSettings`).
+`AssetPaths_EveryPathDocumentTypeIsListed` saves one document per path-bearing serializer with every
+path field set and checks that each stored value is visited. Each path carries its base (the file's folder or the project
+root) and kind (plain file, model reference, percent-encoded glTF uri, image with texture kind).
+Scene serialization, prefab patches, the cooker and the editor's reference repair all visit paths
+through it, so a new path-bearing field is added there once. `AssetPathPins` lists the Blueprint
+pins whose default is a project-relative asset path.
+
 ## Cooker
 
 `CookProjectContent(project, pak, CookOptions)` (`Assets/ContentCooker.h`) packs everything below
@@ -122,6 +141,11 @@ with a warning), sorted, reproducibly:
 - At runtime `LoadModel` tries `LoadCookedModel` first (only if the mesh settings hash matches;
   `ModelData::optimized` skips re-optimization) and `CookTexture` looks in the pak, then the disk
   cache, then encodes (with a mounted pak this logs "not cooked into the pak").
+- `DeserializeModelData` reads through `Core/BinaryReader.h` (the same bounds-safe reader as navmesh
+  bake files): every read is checked against the remaining bytes, element counts (`Count`, `String`,
+  `Array`, u64 prefixes) against the smallest serialized record before anything is allocated, and a
+  failed read does not move. The cooker's adapter turns failures into "cooked model: truncated" /
+  "bad element count".
 
 ## Packaging
 
@@ -156,11 +180,19 @@ Packaging lives in `Assets/Packaging.h` (`Core/Project` only reads and writes th
   signed like the base, plus the project file and `BuildReport_Patch_<n>.txt`; nothing is written
   when nothing changed. A full `PackageProject` removes old patches. The player and shaders are not
   patched.
-- **UngineCook** (`apps/cook`, console): `UngineCook <project> <out> [--pak-only | --patch] [--key
+- **DLC:** every folder `Content/DLC/<name>/` (`ProjectDlcs`) is left out of the base game and its
+  patches; `PackageDlc(project, name, dir)` cooks it into `DLC_<name>.upak` (via a temporary file,
+  signed like the base, `BuildReport_DLC_<name>.txt`). The player installs it by putting the file next
+  to the game; a new version replaces the file. A DLC may use base files; base content that uses a DLC
+  file is reported by the cook. The cooker's side is `CookOptions::dlc`. The Blueprint node **Is DLC
+  Installed** asks for it (during development: the folder exists).
+- **UngineCook** (`apps/cook`, console): `UngineCook <project> <out> [--pak-only | --patch | --dlc <name>] [--key
   <file>]` (`PackageProject`, `CookPak`, `PackagePatch`); exit 0 success, 1 arguments/project, 2
   cooking.
 - The player mounts the content with `MountPackagedContent`: `<root>/Content.upak`, then
   `Patch_<n>.upak` in increasing n, all or nothing, each checked against `pakPublicKey` when set. The
+  DLC paks follow; one that is broken, wrongly signed or holds files outside its own folder is skipped
+  with a warning and does not stop the game. The
   editor shows the **Package report** window after *Build → Package project…* / *Package patch…*.
 
 ## Content import (editor)

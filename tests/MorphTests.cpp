@@ -12,6 +12,8 @@
 #include "Engine/Scene/Scene.h"
 #include "Engine/Scene/SceneSerializer.h"
 
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -171,4 +173,54 @@ TEST_CASE(Morph_WeightsInSceneFiles)
     CHECK(weights && (weights->weights == std::vector<float>{0.5f, 1.0f, 0.0f}));
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+// Primitives without indices repeat their vertices per triangle: identical ones are merged at import
+// (they used to stay separate, every edge was an open border and the mesh got no LODs).
+TEST_CASE(Gltf_NonIndexedPrimitivesAreWelded)
+{
+    // A quad as two loose triangles with a morph target. The deltas of the shared corner (1, 1)
+    // differ, so that corner must stay split; (-1, -1) is merged: 6 -> 5 vertices.
+    const float positions[] = {1, -1, 0, 1, 1, 0, -1, -1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0};
+    const float deltas[]    = {0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0, 3, 0, 0, 4, 0, 0, 5};
+    std::vector<std::uint8_t> buffer(sizeof(positions) + sizeof(deltas));
+    std::memcpy(buffer.data(), positions, sizeof(positions));
+    std::memcpy(buffer.data() + sizeof(positions), deltas, sizeof(deltas));
+    const fs::path dir = fs::temp_directory_path() / std::format("ungine_weld_{}", std::random_device{}());
+    fs::create_directories(dir);
+    std::ofstream(dir / "Loose.gltf") << std::format(R"({{
+  "asset": {{"version": "2.0"}}, "scene": 0, "scenes": [{{"nodes": [0]}}], "nodes": [{{"mesh": 0}}],
+  "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}, "targets": [{{"POSITION": 1}}]}},
+                              {{"attributes": {{"POSITION": 0}}, "targets": [{{"POSITION": 1}}]}}]}}],
+  "buffers": [{{"byteLength": 144, "uri": "data:application/octet-stream;base64,{}"}}],
+  "bufferViews": [{{"buffer": 0, "byteOffset": 0, "byteLength": 72}}, {{"buffer": 0, "byteOffset": 72, "byteLength": 72}}],
+  "accessors": [{{"bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3", "min": [-1, -1, 0], "max": [1, 1, 0]}},
+                {{"bufferView": 1, "componentType": 5126, "count": 6, "type": "VEC3", "min": [0, 0, 1], "max": [0, 0, 5]}}]
+}})", MorphTest::Base64(buffer));
+    const ModelData loose = LoadGltf(dir / "Loose.gltf");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    const Mesh& mesh = loose.meshes.at(0);
+    CHECK(mesh.submeshes.size() == 2 && loose.vertices.size() == 10 && mesh.morph.vertexCount == 10);
+    CHECK(mesh.morph.deltas.size() == 20);
+    bool same = true;
+    for (const Submesh& sm : mesh.submeshes) {
+        CHECK(sm.indexCount == 6 && glm::distance(sm.boundsMax, glm::vec3(1.0f, 1.0f, 5.0f)) < 1e-5f);
+        for (std::uint32_t i = 0; i < sm.indexCount; ++i) { // every corner keeps its own data
+            const std::size_t v = static_cast<std::size_t>(sm.vertexOffset) + loose.indices[sm.firstIndex + i];
+            same = same && v < 10 && loose.vertices[v].position == glm::vec3(positions[i * 3], positions[i * 3 + 1], 0.0f) &&
+                   mesh.morph.deltas[v * 2].z == deltas[i * 3 + 2];
+        }
+    }
+    CHECK(same);
+
+    // The skinned Fox has no indices: 576 triangles as 1728 loose vertices.
+    ModelData fox = LoadGltf(fs::path(ENGINE_ASSET_DIR) / "models" / "Fox.glb");
+    CHECK(fox.vertices.size() < 1728 && fox.skinInfluences.size() == fox.vertices.size() && fox.indices.size() == 1728);
+    const MeshOptimizeStats stats = OptimizeMeshes(fox, {});
+    const Submesh&          sm    = fox.meshes.at(0).submeshes.at(0);
+    std::printf("  Fox: %zu vertices, %u LODs, last %u indices\n", fox.vertices.size(), sm.lodCount,
+                sm.lods[sm.lodCount - 1].indexCount);
+    CHECK(stats.lodLevels >= 1 && sm.lodCount >= 2);
+    CHECK(sm.lods[sm.lodCount - 1].indexCount * 10 <= sm.indexCount * 9);
 }

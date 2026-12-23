@@ -3,6 +3,7 @@
 #include "Test.h"
 
 #include "Engine/Assets/Model.h"
+#include "Engine/Core/MathUtil.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Events/EventBus.h"
@@ -22,6 +23,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <thread>
 
@@ -646,4 +648,119 @@ TEST_CASE(Physics_StepsWhilePoolIsBusy)
     release.store(true);
     w.Run(0.5f); // the stale closures run now, while the next updates queue new jobs
     CHECK(Near(w.Position(ball).y, 0.5f, 0.1f));
+}
+
+// Engineering rule 7: NaN / infinity from scripts (Pow(-1, 0.5), Exp(100)), transforms or
+// components never reach Jolt. Inputs (impulses, velocities, character input, query arguments) are
+// ignored, bodies with a non-finite pose are not created / dropped until the transform is valid,
+// and a pose write whose local transform is not finite leaves the transform untouched.
+TEST_CASE(Physics_RejectsNonFiniteInput)
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    World       w;
+    w.Body("Ground", {0, -0.5f, 0}, BodyType::Static, World::Box({20, 0.5f, 20}));
+    const Entity ball  = w.Body("Ball", {0, 2, 0}, BodyType::Dynamic, World::Sphere(0.5f));
+    const Entity stray = w.Body("Stray", {nan, 3, 0}, BodyType::Dynamic, World::Sphere(0.5f));
+    w.Run(0.1f);
+    CHECK(w.physics.HasBody(ball) && !w.physics.HasBody(stray)); // never created at a non-finite pose
+    w.physics.AddImpulse(ball, {nan, 0, 0});
+    w.physics.AddImpulseAt(ball, {0, inf, 0}, {0, 2, 0});
+    w.physics.AddImpulseAt(ball, {0, 1, 0}, {nan, 2, 0});
+    w.physics.SetLinearVelocity(ball, {0, -inf, 0});
+    w.Run(0.2f);
+    CHECK(IsFinite(w.physics.LinearVelocity(ball)) && IsFinite(w.Position(ball)) && w.Position(ball).y > 1.0f);
+    CHECK(!w.physics.Raycast({nan, 5, 0}, {0, -1, 0}, 10.0f).has_value());
+    CHECK(!w.physics.Raycast({0, 5, 0}, {0, -inf, 0}, 10.0f).has_value());
+    CHECK(!w.physics.Raycast({0, 5, 0}, {0, -1, 0}, inf).has_value());
+    CHECK(!w.physics.SphereCast({0, 5, 0}, inf, {0, -1, 0}, 10.0f).has_value());
+    CHECK(w.physics.Raycast({0, 5, 0}, {0, -1, 0}, 10.0f).has_value());
+
+    // A non-finite translation drops the body until the transform is valid again.
+    w.scene.EditTransform(ball).position = {nan, 2, 0};
+    w.Run(0.05f);
+    CHECK(!w.physics.HasBody(ball));
+    w.scene.EditTransform(ball).position = {0, 2, 0};
+    w.Run(0.05f);
+    CHECK(w.physics.HasBody(ball));
+    w.scene.EditTransform(stray).position = {0, 3, 6}; // a valid position brings the refused body in
+    w.Run(0.05f);
+    CHECK(w.physics.HasBody(stray));
+
+    // Characters: no character at a non-finite position, non-finite input ignored.
+    const Entity character = w.scene.CreateEntity("Character");
+    w.scene.EditTransform(character).position = {inf, 0, 0};
+    w.scene.GetRegistry().Emplace<CharacterController>(character);
+    w.Run(0.05f);
+    CHECK(!w.physics.GetCharacterState(character).has_value());
+    w.scene.EditTransform(character).position = {3, 0, 0};
+    w.Run(0.05f);
+    CHECK(w.physics.GetCharacterState(character).has_value());
+    w.physics.SetCharacterInput(character, {nan, 0, 1}, false);
+    w.Run(0.2f);
+    CHECK(IsFinite(w.Position(character)) && IsFinite(w.physics.LinearVelocity(character)));
+
+    // Component values set from code: clamped / replaced before Jolt sees them.
+    const Entity odd = w.Body("Odd", {4, 2, 0}, BodyType::Dynamic, World::Sphere(0.5f), nan);
+    w.scene.GetRegistry().Get<RigidBody>(odd).linearDamping = -inf;
+    w.scene.GetRegistry().Get<Collider>(odd).friction       = nan;
+    w.scene.GetRegistry().Get<Collider>(odd).restitution    = inf;
+    w.Run(0.5f);
+    CHECK(w.physics.HasBody(odd) && IsFinite(w.Position(odd)) && IsFinite(w.physics.LinearVelocity(odd)));
+
+    // A parent whose inverse overflows (finite matrix, finite determinant check passes): the body
+    // simulates, but its local pose is not finite - the old code wrote NaN into the Transform
+    // before refusing the write.
+    const Entity parent = w.scene.CreateEntity("Squashed");
+    w.scene.EditTransform(parent) = Transform{.position = {-4, 3, 0}, .rotation = glm::quat(1, 0, 0, 0), .scale = {1e20f, 1e20f, 1e-32f}};
+    const Entity child = w.scene.CreateEntity("Child", parent);
+    w.scene.EditTransform(child).scale = {1e-20f, 1e-20f, 1e32f};
+    w.scene.GetRegistry().Emplace<RigidBody>(child, RigidBody{.type = BodyType::Dynamic});
+    w.scene.GetRegistry().Emplace<Collider>(child, World::Sphere(0.25f));
+    w.Run(0.3f);
+    CHECK(w.physics.HasBody(child));
+    const Transform& local = w.scene.GetRegistry().Get<Transform>(child);
+    CHECK(IsFinite(local.position) && IsFinite(local.rotation) && IsFinite(local.scale));
+}
+
+// Script math can produce NaN / infinity: transform and physics nodes refuse such vectors (node
+// error) instead of writing them into transforms or handing them to the physics engine.
+TEST_CASE(Blueprint_NonFiniteTransformAndPhysicsInputs)
+{
+    using namespace BlueprintTest;
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    ThreadPool   pool{2};
+    EventBus     bus;
+    Scene        scene;
+    PhysicsWorld physics{pool, bus};
+    ScriptSystem scripts{bus, nullptr, &physics, nullptr};
+    const Entity ball = scene.CreateEntity("Ball");
+    scene.EditTransform(ball) = Transform{.position = {1, 2, 3}, .rotation = glm::quat(1, 0, 0, 0), .scale = glm::vec3(2.0f)};
+    scene.GetRegistry().Emplace<RigidBody>(ball, RigidBody{.type = BodyType::Dynamic});
+    scene.GetRegistry().Emplace<Collider>(ball, World::Sphere(0.5f));
+    scene.GetRegistry().Emplace<ScriptComponent>(ball, ScriptComponent{"bad.ugraph"});
+
+    Graph g;
+    std::uint32_t last = g.Node("Event.BeginPlay");
+    const auto    then = [&](const char* type, const char* pin, glm::vec3 value) {
+        const std::uint32_t n = g.Node(type);
+        g.Set(n, pin, value);
+        g.Link(last, last == g.g.nodes.front().id ? "Out" : "Then", n, "In");
+        last = n;
+    };
+    then("Entity.SetPosition", "Position", {nan, 0, 0});
+    then("Entity.AddOffset", "Offset", {0, inf, 0});
+    then("Entity.SetRotation", "Rotation", {nan, 0, 0});
+    then("Entity.SetScale", "Scale", {0, 0, -inf});
+    then("Physics.AddImpulse", "Impulse", {nan, 0, 0});
+    then("Physics.SetVelocity", "Velocity", {0, inf, 0});
+    CHECK(g.Valid());
+    scripts.Provide("bad.ugraph", g.g);
+    physics.Step(scene, 1.0f / 60.0f);
+    scripts.Begin(scene);
+    physics.Step(scene, 1.0f / 60.0f);
+    const Transform& t = scene.GetRegistry().Get<Transform>(ball);
+    CHECK(IsFinite(t.position) && IsFinite(t.rotation) && t.scale == glm::vec3(2.0f));
+    CHECK(Near(t.position.x, 1.0f, 1e-3f) && Near(t.position.z, 3.0f, 1e-3f));
+    CHECK(IsFinite(physics.LinearVelocity(ball)) && scripts.Stats().errors >= 6);
+    scripts.End(scene);
 }

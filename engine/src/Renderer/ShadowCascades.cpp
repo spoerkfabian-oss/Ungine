@@ -72,8 +72,12 @@ std::array<Cascade, kMaxCascades> ComputeCascades(const CameraData& camera, cons
             radius = std::max(radius, glm::length(c - center));
         radius = std::ceil(radius * 16.0f) / 16.0f; // quantize: float noise must not resize the map
 
+        const float slice = radius;
+        if (IsCachedCascade(settings, i, count))
+            radius *= kCachedCascadeMargin;
+
         // Snap the center to whole texels in light space.
-        const float texel = 2.0f * radius / static_cast<float>(settings.resolution);
+        const float texel = 2.0f * radius / static_cast<float>(ShadowMapResolution(settings));
         glm::vec3   lc    = glm::vec3(lightView * glm::vec4(center, 1.0f));
         lc.x              = std::floor(lc.x / texel) * texel;
         lc.y              = std::floor(lc.y / texel) * texel;
@@ -82,10 +86,77 @@ std::array<Cascade, kMaxCascades> ComputeCascades(const CameraData& camera, cons
         // Casters in front of the near plane are depth-clamped onto it (pancaking).
         const glm::mat4 proj = OrthoReverseZ(lc.x - radius, lc.x + radius, lc.y - radius, lc.y + radius,
                                              -lc.z - radius, -lc.z + radius);
-        cascades[i] = {.viewProj = proj * lightView, .splitFar = sliceFar, .texelWorldSize = texel, .depthRange = 2.0f * radius};
+        cascades[i] = {.viewProj = proj * lightView, .splitFar = sliceFar, .texelWorldSize = texel, .depthRange = 2.0f * radius,
+                       .sliceCenter = center, .sliceRadius = slice};
         sliceNear   = sliceFar;
     }
     return cascades;
+}
+
+bool CascadeAffected(const Cascade& cascade, const Aabb& box)
+{
+    const glm::vec3 center = (box.min + box.max) * 0.5f, extent = (box.max - box.min) * 0.5f;
+    const glm::mat4& m     = cascade.viewProj;
+    const glm::vec3  c     = glm::vec3(m * glm::vec4(center, 1.0f)); // orthographic: w == 1
+    const glm::vec3  e     = glm::mat3(glm::abs(glm::vec3(m[0])), glm::abs(glm::vec3(m[1])), glm::abs(glm::vec3(m[2]))) * extent;
+    // Reverse-Z: beyond the far plane (z < 0) nothing in the map is reached; nearer casters count.
+    return !(std::abs(c.x) - e.x > 1.0f || std::abs(c.y) - e.y > 1.0f || c.z + e.z < 0.0f); // NaN: affected
+}
+
+void CascadeCache::MarkChanged(const Aabb& box)
+{
+    for (Entry& e : m_Entries)
+        if (e.valid && !e.changed)
+            e.changed = CascadeAffected(e.cascade, box);
+}
+
+void CascadeCache::MarkAllChanged()
+{
+    for (Entry& e : m_Entries)
+        e.changed = true;
+}
+
+std::uint32_t CascadeCache::Update(std::array<Cascade, kMaxCascades>& cascades, std::uint32_t count,
+                                   const glm::vec3& lightDirection, const ShadowSettings& settings)
+{
+    if (settings != m_Settings || count != m_Count) {
+        Invalidate();
+        m_Settings = settings;
+        m_Count    = count;
+    }
+    // The map still holds the whole slice (its size changes with the field of view).
+    const auto covers = [](const Cascade& map, const Cascade& slice) {
+        const float     radius = map.depthRange * 0.5f;
+        const glm::vec3 ndc    = glm::vec3(map.viewProj * glm::vec4(slice.sliceCenter, 1.0f));
+        const glm::vec3 offset = glm::abs(glm::vec3(ndc.x, ndc.y, 2.0f * ndc.z - 1.0f)) * radius;
+        return std::abs(map.sliceRadius - slice.sliceRadius) < 0.1f && // rounding noise of a rotating camera
+               std::max({offset.x, offset.y, offset.z}) + slice.sliceRadius <= radius;
+    };
+    std::uint32_t draw = 0;
+    for (std::uint32_t c = 0; c < count; ++c) {
+        if (!IsCachedCascade(settings, c, count)) {
+            draw |= 1u << c;
+            continue;
+        }
+        Entry& e = m_Entries[c];
+        ++e.age;
+        const bool sunMoved = e.lightDirection != lightDirection;
+        const bool usable   = e.valid && covers(e.cascade, cascades[c]);
+        if (usable && !((e.changed || sunMoved) && e.age >= Interval(c, count)) && e.age < kRefreshFrames) {
+            const float split    = cascades[c].splitFar;
+            cascades[c]          = e.cascade;
+            cascades[c].splitFar = split;
+            continue;
+        }
+        if (usable && !sunMoved) { // same view: only what changed in it changes on screen
+            const float split    = cascades[c].splitFar;
+            cascades[c]          = e.cascade;
+            cascades[c].splitFar = split;
+        }
+        e = {.cascade = cascades[c], .lightDirection = lightDirection, .age = 0, .valid = true, .changed = false};
+        draw |= 1u << c;
+    }
+    return draw;
 }
 
 } // namespace Engine

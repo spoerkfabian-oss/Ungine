@@ -1,4 +1,5 @@
 #pragma once
+#include "Editor/AssetDocument.h"
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/Assets/Texture.h"
 #include "Engine/ECS/Entity.h"
@@ -26,6 +27,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <system_error>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
@@ -57,6 +59,7 @@ class Scene;
 class SceneRenderer;
 class ScriptGraphEditor;
 class ScriptSystem;
+class SelfUpdater;
 class TextOverlay;
 class Window;
 struct ScriptComponent;
@@ -83,7 +86,8 @@ struct EditorContext {
     // Optional: the open project (Content browser root, project settings, Build & Run, packaging).
     Project* project = nullptr;
     // Optional: level streaming. Edit mode: sub-levels previewed from the Levels panel (not saved,
-    // read-only); play mode: streaming volumes and Load Stream Level as in the player.
+    // read-only); play mode: streaming volumes and Load Stream Level as in the player. Its wiring
+    // to `scripts` (SetLevelStreamer, unload hook) is the owner's: GameSystems does it.
     LevelStreamer* streaming = nullptr;
     // Optional: particle effects. Simulated every frame (edit mode too, like a live viewport),
     // restarted on Play / Stop; the particle effect window edits them live.
@@ -94,6 +98,8 @@ struct EditorContext {
     // Optional: animation graphs (AnimationController). Run while playing (Reset on Play / Stop);
     // the animation graph window edits them live.
     AnimationSystem* animation = nullptr;
+    // Optional: self-update (Help > Check for updates). Owned by main(), which installs after the exit.
+    SelfUpdater* updater = nullptr;
     // ImGui layout file (empty: not saved).
     std::filesystem::path layoutFile = "editor.ini";
 };
@@ -169,7 +175,8 @@ public:
     void                    Pause();
     void                    Stop();     // back to the snapshot
     // UI automation (tests): input for the next frame, in window pixels. Keys: "Enter", "Escape",
-    // "Delete", "Tab". Double clicks may be slow (several frames apart).
+    // "Delete", "Tab", "Ctrl" (the modifier) and the letters "A".."Z". Double clicks may be slow
+    // (several frames apart).
     void SimulateMouse(glm::vec2 position, int button = -1, bool down = false);
     void SimulateKey(std::string_view key, bool down);
     void SimulateText(std::string_view utf8);
@@ -196,6 +203,10 @@ public:
     // Animation graph window (.uanim).
     [[nodiscard]] AnimGraphEditor& AnimGraphs() { return *m_AnimGraphEditor; }
     [[nodiscard]] MaterialEditor&  MaterialWindow() { return *m_MaterialEditor; }
+    // The documents of the small asset windows (tests, scripted tools).
+    [[nodiscard]] AssetDocument<PhysicsMaterialData>& PhysicsMaterialWindow() { return m_PhysicsMaterial; }
+    [[nodiscard]] AssetDocument<SoundCue>&            SoundCueWindow() { return m_SoundCue; }
+    [[nodiscard]] AssetDocument<BlueprintTypeDef, BlueprintTypeEqual>& BlueprintTypeWindow() { return m_BlueprintType; }
 
     // Project: Content browser root (the project's Content/, else the working directory), Build &
     // Run (saves, starts UnginePlayer with the project), packaging into a standalone game folder.
@@ -205,7 +216,8 @@ public:
     // Background packaging (Build > Package project): a progress window shows the step and offers
     // Cancel; the report window opens when it ends. False if one is running or there is no project.
     // patch: Patch_<n>.upak against the game already packaged into outputDirectory (PackagePatch).
-    bool StartPackaging(const std::filesystem::path& outputDirectory, bool patch = false);
+    // dlc: DLC_<name>.upak from Content/DLC/<name>/ instead (PackageDlc).
+    bool StartPackaging(const std::filesystem::path& outputDirectory, bool patch = false, const std::string& dlc = {});
     [[nodiscard]] bool  PackagingBusy() const { return m_PackageWorker.joinable(); } // until its result is shown
     [[nodiscard]] float PackagingProgress() const { return m_PackageProgress.load(std::memory_order_relaxed); }
     void                CancelPackaging() { m_PackageCancel.store(true, std::memory_order_relaxed); }
@@ -244,15 +256,22 @@ public:
     // a .gltf brings its external files along): false if rejected, see Status().
     bool ImportContent(const std::filesystem::path& source, const std::filesystem::path& directory);
     [[nodiscard]] bool ContentImportBusy() const { return m_ImportWorker.joinable(); } // until its result is shown
-    // Move / rename a file or folder; references in stored scenes, prefabs, blueprints and glTF
-    // files, the open scene (undoable) and the start scene follow. False: nothing changed.
+    // Move / rename a file or folder below ContentRoot() (the target too). References follow: the
+    // stored files (AssetPaths.h: scenes, prefabs, blueprints, glTF, materials, effects, ...), the
+    // open scene, open documents (unsaved edits kept), the start scene and loading screen. One
+    // undo step (Undo moves it back and reverts the repairs). Refused while playing. False: nothing
+    // changed (see Status()).
     bool MoveContent(const std::filesystem::path& source, const std::filesystem::path& target)
     {
         return RelocateContentAsset(source, target);
     }
+    // Rename in place (the content browser's Rename): a plain name, no separators, "." or "..".
+    // A name differing only in case works on case-insensitive file systems too.
+    bool RenameContent(const std::filesystem::path& item, const std::string& newName);
     // Delete a file or folder below ContentRoot() (a scene takes its baked navmesh along). With a
     // project it moves to Saved/Trash (kept for kTrashDays) and Undo restores it, the start scene
-    // included; without a project it is deleted for good. False: nothing changed (see Status()).
+    // included; without a project it is deleted for good. Open documents of deleted files are
+    // closed; one with unsaved changes refuses the delete. False: nothing changed (see Status()).
     bool DeleteContent(const std::filesystem::path& target);
     static constexpr int kTrashDays = 7;
     [[nodiscard]] const std::string& Status() const { return m_Status; } // last file operation
@@ -292,6 +311,9 @@ private:
     // Layout and panels
     void BuildDefaultLayout(unsigned int dockspace);
     void DrawMenuBar();
+    void DrawToolbar();   // save, undo, play controls
+    void DrawStatusBar(); // last message, frame rate
+    void SaveSceneOrAsk();
     void DrawViewport();
     void DrawGizmo(float x, float y, float width, float height);
     // Light icons (click selects), range sphere / spot cone of the selected light. True: an icon was hit.
@@ -355,12 +377,23 @@ private:
     void UpdatePackaging();         // collects a finished background packaging
     void DrawPackagingProgress();
     bool RelocateContentAsset(const std::filesystem::path& source, const std::filesystem::path& target);
+    // The move and every repair (Undo / Redo run it in either direction). sceneChanged: entities
+    // of the open scene were repaired. False: nothing changed.
+    bool PerformRelocation(const std::filesystem::path& source, const std::filesystem::path& target, bool& sceneChanged);
+    void RelocateOpenDocuments(const std::filesystem::path& from, const std::filesystem::path& to, bool directory);
+    // Closes the open documents of `target` (a file, or the files below a folder); false (nothing
+    // closed) when one of them has unsaved changes.
+    bool CloseDocumentsOf(const std::filesystem::path& target);
     void PurgeTrash(); // Saved/Trash entries older than kTrashDays
     void DrawProjectSettings();
     void DrawPackageReport();
-    void DrawBlueprintTypes();
-    void DrawPhysicsMaterial();
-    void DrawSoundCue();
+    // The small asset windows; true: the window has the keyboard focus (Ctrl+Z / Y / S are its own).
+    bool DrawBlueprintTypes();
+    bool DrawPhysicsMaterial();
+    bool DrawSoundCue();
+    bool SaveBlueprintType();
+    bool SavePhysicsMaterialWindow();
+    bool SaveSoundCueWindow();
     void OpenTypeFile(const std::filesystem::path& file);
     void RefreshContent();
     void UpdatePendingInstances(); // models opened from the content browser: instantiate when ready
@@ -520,18 +553,15 @@ private:
 
     // Panels
     bool m_ShowHierarchy = true, m_ShowInspector = true, m_ShowRenderer = true, m_ShowStats = true;
-    bool m_ShowAssets = true, m_ShowDemo = false, m_ShowBlueprint = true, m_ShowContent = true;
+    bool m_ShowAssets = true, m_ShowDemo = false, m_ShowAbout = false, m_ShowBlueprint = true, m_ShowContent = true;
     bool m_ShowProjectSettings = false;
     bool m_ShowPackageReport   = false;
     bool m_ShowTypes           = false; // Blueprint Types window
     bool m_ShowPhysicsMaterial = false; // physics material (.uphysmat) editor
-    std::filesystem::path m_PhysicsMaterialFile;
-    PhysicsMaterialData   m_PhysicsMaterialEdit;
-    bool                  m_PhysicsMaterialDirty = false;
+    AssetDocument<PhysicsMaterialData> m_PhysicsMaterial;
     bool                  m_ShowSoundCue = false; // sound cue (.ucue) editor
-    std::filesystem::path m_SoundCueFile;
-    SoundCue              m_SoundCueEdit;
-    bool                  m_SoundCueDirty   = false;
+    AssetDocument<SoundCue> m_SoundCue;
+    bool                  m_AssetWindowFocused = false; // one of the small asset windows has the keyboard focus
     std::size_t           m_SoundCueVariant = 0; // variant whose sound the file dialog chooses
     bool m_ShowLevels          = true;  // Levels window (with a level streamer)
     bool m_ShowVolumes         = true;  // streaming volume boxes in the viewport
@@ -560,9 +590,9 @@ private:
     std::optional<glm::vec3> m_NavStart, m_NavEnd; // test path end points
     NavPath                  m_NavPath;
     bool                     m_NavOtherLevel = false; // Open Level while playing replaced the navmesh
-    struct TypeEdit;                    // the enum / struct / interface edited there
-    std::shared_ptr<TypeEdit> m_TypeEdit;
+    AssetDocument<BlueprintTypeDef, BlueprintTypeEqual> m_BlueprintType; // the enum / struct / interface edited there
     std::uint32_t m_TrashCounter = 0; // makes trash folders of one second unique
+    std::vector<ModelHandle> m_RelocationKeepAlive; // models with one keep-alive entry in modelRefs (content moves)
     bool m_ProjectDirty = false; // project settings changed outside the Project Settings window (audio)
     bool m_AskQuit = false, m_QuitConfirmed = false;
 
@@ -570,7 +600,7 @@ private:
     struct ContentItem {
         std::filesystem::path path;
         std::string           label;
-        enum class Kind { Folder, Scene, Blueprint, Prefab, Model, Texture, Sound, Type, PhysicsMaterial, SoundCue, ParticleEffect, AnimGraph, Terrain, Material, MaterialInstance, Other } kind = Kind::Other;
+        enum class Kind { Folder, Scene, Blueprint, Prefab, Model, Texture, Sound, Type, PhysicsMaterial, SoundCue, ParticleEffect, AnimGraph, Terrain, Material, MaterialInstance, MaterialFunction, Other } kind = Kind::Other;
     };
     std::filesystem::path                             m_ContentDir;     // shown directory
     std::vector<ContentItem>                          m_ContentItems;
@@ -607,7 +637,7 @@ private:
     std::string                 m_Status; // last file operation, shown in the menu bar
     std::function<void()>       m_PendingSceneChange; // waiting for "discard changes?"
     bool                        m_ConfirmDiscard = false;
-    enum class DialogPurpose { None, OpenScene, SaveScene, LoadModel, NewScript, AssignScript, AssignSound, Package, PackagePatch, CreatePrefab, ImportContent, MoveContent, AssignLevel, PreviewLevel, AssignPhysicsMaterial, AssignCueSound, AssignEffect, AssignAnimGraph, ImportHeightmap, ExportHeightmap, TerrainAsset, AssignTerrain } m_DialogPurpose = DialogPurpose::None;
+    enum class DialogPurpose { None, OpenScene, SaveScene, LoadModel, NewScript, AssignScript, AssignSound, Package, PackagePatch, PackageDlc, CreatePrefab, ImportContent, MoveContent, AssignLevel, PreviewLevel, AssignPhysicsMaterial, AssignCueSound, AssignEffect, AssignAnimGraph, ImportHeightmap, ExportHeightmap, TerrainAsset, AssignTerrain } m_DialogPurpose = DialogPurpose::None;
     Entity                      m_LevelTarget  = NullEntity; // entity whose streaming volume the dialog fills
     std::unique_ptr<GameOptions> m_PlayOptions;   // user options while playing (Options nodes)
     std::unique_ptr<CookReport>  m_PackageReport; // last packaging
@@ -617,6 +647,7 @@ private:
     std::string                  m_PackageError;
     bool                         m_PackageOk = false;
     bool                         m_PackageIsPatch = false;
+    std::string                  m_PackageDlc; // Package DLC: the name chosen in the menu
     std::atomic<bool>            m_PackageDone{false}, m_PackageCancel{false};
     std::atomic<float>           m_PackageProgress{0.0f};
     std::mutex                   m_PackageStepMutex;
@@ -631,5 +662,15 @@ private:
     Entity                      m_AnimGraphTarget = NullEntity; // entity whose Animation Controller the dialog fills
     std::string                 m_LoadPath = "assets/models/BoxTextured.glb";
 };
+
+// Content browser file moves (trash, restore): a rename; copy + remove only across volumes (a
+// partly failed remove is restored from the copy). False: ec says why.
+bool MoveContentPath(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec);
+
+// Why `name` cannot name a content file or folder (empty when it can). Projects move between
+// platforms, so names are checked against all of them: a plain name (no separators, '.', '..',
+// drive or stream colons, control characters) that Windows can store too (none of <>"|?*, no
+// trailing dot or space, no reserved device name such as CON, nul.txt or COM1, in any case).
+[[nodiscard]] std::string ContentNameProblem(std::string_view name);
 
 } // namespace Engine

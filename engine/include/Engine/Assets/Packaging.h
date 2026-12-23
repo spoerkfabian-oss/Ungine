@@ -54,6 +54,22 @@ bool PackagePatch(const Project& project, const std::filesystem::path& outputDir
 // The patches in `directory` (Patch_<n>.upak) in mount order.
 [[nodiscard]] std::vector<std::filesystem::path> PakPatches(const std::filesystem::path& directory);
 
+// --- DLC ---------------------------------------------------------------------------------------------
+// Optional content: every folder Content/DLC/<name>/ is left out of the base game and its patches
+// and packaged on its own as DLC_<name>.upak; the player installs it by putting that file next to
+// the game. A new version of a DLC replaces its file (there are no DLC patches).
+
+// The DLC folders of a project (names, sorted; only names IsValidProjectName accepts).
+[[nodiscard]] std::vector<std::string> ProjectDlcs(const Project& project);
+// Cooks Content/DLC/<name>/ into outputDirectory/DLC_<name>.upak (signed like the base game) with
+// BuildReport_DLC_<name>.txt. The folder is checked like PackageProject's, needs no game in it, and
+// an existing pak is only replaced by a complete one. `dlcFile` gets the path.
+bool PackageDlc(const Project& project, const std::string& name, const std::filesystem::path& outputDirectory,
+                std::string* error = nullptr, CookReport* report = nullptr, const PackageOptions* options = nullptr,
+                std::filesystem::path* dlcFile = nullptr);
+// The DLC paks in `directory` (DLC_<name>.upak), sorted by name.
+[[nodiscard]] std::vector<std::filesystem::path> DlcPaks(const std::filesystem::path& directory);
+
 // --- Pak signing (ProjectSettings::pakPublicKey) ----------------------------------------------------
 // The private key never goes into the project: it is kept per user in
 // UserConfigDirectory()/keys/<public key>.key (the seed as hex; on POSIX the folder is 0700 and the
@@ -70,6 +86,9 @@ bool CreatePakSigningKey(Project& project, std::string* error = nullptr);
 // Packaged game: mounts <root>/Content.upak and its patches <root>/Patch_<n>.upak (in increasing n)
 // at the root. With a pakPublicKey every pak must be signed by it. True without paks (loose
 // Content/); false with an error when a pak is missing its base, broken or refused.
-bool MountPackagedContent(const Project& project, std::string* error = nullptr);
+// DLC paks (DLC_<name>.upak) are mounted last. One that is broken, not signed as required or holds
+// anything outside Content/DLC/<name>/ (and cooked data) is left out with a message in
+// `dlcProblems` (logged when null): the game itself still starts.
+bool MountPackagedContent(const Project& project, std::string* error = nullptr, std::vector<std::string>* dlcProblems = nullptr);
 
 } // namespace Engine

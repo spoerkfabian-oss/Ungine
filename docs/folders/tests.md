@@ -7,12 +7,14 @@ Test executables and CMake test scripts. How to build and run them is described 
 
 | Target | Sources | Needs |
 |---|---|---|
-| `EngineTests` | `CoreTests`, `ScriptTests`, `BlueprintTests` (incl. prefabs), `Blueprint2Tests`, `Blueprint3Tests`, `ProjectTests`, `AudioTests`, `AudioMixTests`, `LifecycleTests`, `StreamingTests`, `CookTests`, `PhysicsToolsTests`, `ParticleTests`, `NavigationTests`, `AnimationTests`, `RenderingTests`, `TerrainTests`, `MaterialTests`, `MalformedInputTests` | CPU only (audio uses the offline mixer or miniaudio's null device) |
-| `EngineGpuTests` | `GpuTests.cpp` | A Vulkan device and a window (lavapipe + Xvfb in CI) |
+| `EngineTests` | `CoreTests`, `ScriptTests`, `BlueprintTests` (incl. prefabs), `Blueprint2Tests`, `Blueprint3Tests`, `ProjectTests`, `AudioTests`, `AudioMixTests`, `LifecycleTests`, `StreamingTests`, `CookTests`, `PhysicsToolsTests`, `ParticleTests`, `NavigationTests`, `AnimationTests`, `RenderingTests`, `TerrainTests`, `MaterialTests`, `MorphTests`, `MalformedInputTests`, `CrashReport.cpp` | CPU only (audio uses the offline mixer or miniaudio's null device) |
+| `EngineGpuTests` | `GpuTests.cpp`, `CrashReport.cpp` | A Vulkan device and a window (lavapipe + Xvfb in CI) |
 
 Both take an optional filter argument: only cases whose name contains it run
 (`EngineTests Blueprint`). Helpers: `Test.h` (`TEST_CASE`, checks, `RunAll`),
-`BlueprintTestUtil.h` (graph building helpers), `AllocationProbe.h` (replaces the global `operator new`
+`BlueprintTestUtil.h` (graph building helpers), `MorphTestUtil.h` (a tiny glTF with morph targets, shared
+by the CPU and GPU morph tests), `CrashReport.cpp` (Windows: an unhandled exception prints the
+running test case and a symbolized stack; a no-op elsewhere), `AllocationProbe.h` (replaces the global `operator new`
 in `EngineTests`; `Begin(limit)` makes larger single allocations on the calling thread throw
 `std::bad_alloc` and records the largest request, so tests can prove a loader never asks for huge
 buffers). Tests read sample content via `ENGINE_ASSET_DIR`
@@ -27,6 +29,11 @@ two frames.
 
 - Sandbox runs: plain, editor (64 lights), 1024 lights, 5000 instances, physics (300 bodies), physics
   with the editor, CPU culling, hot reload. They fail on validation errors (exit code 2).
+- The editor and player smokes below also fail when their log contains `[ERROR]`
+  (`FAIL_REGULAR_EXPRESSION`): the exit code alone misses a start scene that does not load or a
+  failed asset. Some add further failure patterns (`not used`, `not cooked into the pak`); those with
+  a `PASS_REGULAR_EXPRESSION` ignore the exit code, so errors (validation included) fail only through
+  these patterns.
 - Project runs built by fixtures:
   - `SmokeProjectSetup` (Physics template) → `UngineEditorSmoke`, `UnginePlayerSmoke`
   - `SmokeBasicProjectSetup` (Basic template) → `UnginePlayerBasicSmoke`
@@ -50,6 +57,9 @@ Smokes need a display: run CTest under `xvfb-run -a` on headless Linux.
   level-switch project from the packaged Basic template, cooks it with the packaged `UngineCook` and
   optionally runs the cooked game (200 frames, must reach the Annex level without errors). Used by the
   release workflow.
+- `PatchSmoke.cmake` — writes a content change into a project and adds a patch to its package:
+  `cmake -DCOOK=<UngineCook> -DPROJECT=<project file> -DPACKAGE=<package dir> -P PatchSmoke.cmake`;
+  fails unless `Patch_1.upak` appears. Used by `SmokePatchSetup`.
 
 ## Adding tests
 

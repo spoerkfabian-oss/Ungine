@@ -52,8 +52,6 @@ std::vector<UiLayoutItem> BuildUiLayout(const Scene& scene, Entity canvasEntity,
                 continue;
             const UiWidget* widget = registry.TryGet<UiWidget>(child);
             UiRect rect = parentRect;
-            float childScaleX = parentScaleX;
-            float childScaleY = parentScaleY;
             if (widget) {
                 if (!widget->visible)
                     continue;
@@ -82,7 +80,7 @@ std::vector<UiLayoutItem> BuildUiLayout(const Scene& scene, Entity canvasEntity,
                 result.push_back({.entity = child, .type = widget->type, .rect = rect,
                                   .scale = {parentScaleX, parentScaleY}, .order = order++});
             }
-            visit(child, rect, childScaleX, childScaleY);
+            visit(child, rect, parentScaleX, parentScaleY);
         }
     };
     visit(canvasEntity, root, scaleX, scaleY);

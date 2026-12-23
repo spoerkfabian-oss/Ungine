@@ -4,9 +4,9 @@ Leading handover file: current state, decisions, lessons and priorities. Technic
 [docs/](docs/README.md); working rules in [CLAUDE.md](CLAUDE.md). Update this file whenever the
 project state materially changes.
 
-- Last updated: 2026-11-17
+- Last updated: 2026-12-23
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.37.0 (`CMakeLists.txt`)
+- Version: 0.44.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -21,22 +21,24 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–39 and the audit hardening are merged (PR #26, merge e781101; see
-  [docs/history.md](docs/history.md)).
-- **Phase 40 Content** (skinned-mesh LODs, morph targets incl. animation/Blueprint/inspector,
-  retargeted clips from animation sources) is built on `branch` and goes up as a new PR.
-- **PR #27** (on `branch`): phase 40, the debug pass and the one-click release (green CI incl. the
-  release packages; a test .exe was built from it). Waiting for the owner's merge.
-- **Phase 41 Rendering** (owner choice 2026-11-17, stacked locally on `phase-41`, PR after #27):
-  PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling (`taa.renderScale`),
-  temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred to a later phase (owner decision).
-- **Debug pass** (owner request 2026-11-16, now in PR #27):
-  ASan/UBSan over CPU, GPU and smoke suites, TSan over the CPU suite. Found and fixed: physics job
-  closures outliving `PhysicsSystem::Update` (TSan), alloc-dealloc mismatch in the test
-  `AllocationProbe`. Commands in [docs/build-and-test.md](docs/build-and-test.md).
-- **One-click release workflow** (same PR): "Run workflow" with a version builds, tests and
-  publishes the Windows setup/ZIP and Linux TGZ (README, "Making a release").
-- No GitHub release published yet; the one-click release workflow replaces pushing tags by hand.
+- Phases 1–44 except meshlets, the debug pass and the one-click release are merged
+  (last: PR #29, 0b57f21; see [docs/history.md](docs/history.md)).
+- Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
+  (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
+- **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
+  818cdcf..6250183 (27 findings, all confirmed by two reviewers): editor content operations, runtime
+  (audio streaming, uploads, `GameSystems`), renderer cleanup and shared constants, CI/release
+  pinning and test hygiene. See section 5, item 6.
+- **Phase 44** (owner request 2026-12-22, "1+2+3+4", merged with phase 43 in PR #29), in parts:
+  44a performance on integrated GPUs (cached far cascades, quality levels, dynamic resolution; done);
+  44b editor tools (`AssetDocument` undo for the small asset windows, moves keep unsaved terrain edits,
+  bone overlay in the anim-graph preview, DLC paks; done); 44c content (retargeting maps, material functions + switches, GPU particles, custom
+  materials on particles, terrain and foliage, LODs for non-indexed meshes; done); 44d shadow Hi-Z
+  (done) + meshlets (open, comes as its own PR); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done, follows the display scaling);
+  44f real app with self-update like the owner's Musiton (owner request 2026-12-23; done, see
+  [docs/editor.md](docs/editor.md)): the first release appears when PR #29 is merged, check it then.
+- Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
+  owner's two old releases (`Alpha`, `v1.0.1-alpha`) are empty prereleases, left alone.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.
 
 ## 3. Git and delivery rules
@@ -55,9 +57,24 @@ project state materially changes.
 - Cloud containers can be reset between turns: push every local commit right away (at least to the
   session branch). Phase 41 existed only locally once and had to be replayed from the session transcript.
 
+Rendering and shaders
+- lavapipe: in compute shaders a `buffer_reference` read inside a branch that no invocation takes still reads
+  (null pointer, crash). Mask arithmetic, and `if` instead of `?:` for reads that may be invalid.
+- ImGui draws into an sRGB target: colors for panels go through `Ui::Rgb` / the linearized style.
+- Fixed lengths in the editor UI go through `Ui::Px` (display scaling). To test: `UNGINE_UI_SCALE=1.5`, or
+  `xvfb-run -s "... -noreset"` with `Xft.dpi: 144` set through `xrdb`.
+
 Build and CI
+- `cmd.exe` does not take a quoted `"/c"` for a switch: `RunProcess` quotes only arguments that need it.
+- Windows threads have 1 MB of stack (Linux 8 MB): no large buffers on the stack of worker threads.
+- The Windows CI runner is elevated: the Vulkan loader ignores `VK_DRIVER_FILES`/`VK_ADD_LAYER_PATH`
+  there, so drivers and layers are registered in `HKLM\SOFTWARE\Khronos\Vulkan`. Ubuntu's glslc is
+  older than the Windows SDK's: SPIR-V differences (e.g. demote for `discard`) only show on Windows.
 - Compile the real targets with production warning flags; `-fsyntax-only` misses
   `-Wunused-function` (ValidPhysicsScale incident).
+- `Editor_AnimationGraphWindowAndPlay` failed once on CI (97e3700, Linux gcc: pose after Stop differs from the
+  rest pose) and in none of ~25 local runs, 80 Play/Stop rounds and 16 000 snapshot/restore rounds. Cause
+  unknown; the test now names the bones that differ, also right before Play.
 - MSVC-only failures seen repeatedly: C4458/C4456 shadowing (also a local in a nested `Impl` hiding a
   member of the outer class, e.g. never name a local `settings` in `PhysicsWorld.cpp`), C4505 unused
   functions, `fs::path` has no implicit conversion to `std::string` (use UTF-8 strings + `PathFromUtf8`),
@@ -74,9 +91,13 @@ Build and CI
 Vulkan and lavapipe
 - llvmpipe loads speculatively from buffer references even when a loop runs zero times → never pass
   address 0 for lists read in loops (use a dummy element).
+- New buffers can reuse memory of destroyed ones; sync validation does not always see the fence wait in
+  between. The first fill / copy into them needs a source scope with the transfer stage and
+  `TRANSFER_WRITE` (intermittent WAR/WAW reports in the GPU suite, only under load).
 - Reused staging/readback memory needs execution barriers (sync-validation WAR); a swapchain pass that
   loads the image needs READ in the acquire barrier.
-- glslang with SPIR-V 1.6 turns `discard` into DemoteToHelperInvocation → target SPIR-V 1.5.
+- Newer glslc turns `discard` into OpDemoteToHelperInvocation; shaders target `vulkan1.3` and the
+  device enables `shaderDemoteToHelperInvocation` (dab41fc).
 - TAA jitter breaks pixel-exact comparisons → disable TAA in such tests. Fog history must reset on
   settings changes.
 - Push constants must be re-pushed after switching from a depth-only to a fragment pipeline (lavapipe).
@@ -143,17 +164,64 @@ and targeted tests. Still open:
    reload + release.
 
 5. 3x3 team review of 7ef2251 (renderer, runtime, editor/tools; each finding confirmed by two reviewers).
-   Not fixed yet, owner decides. High: writers check `!out` before close (full disk replaces a good file
-   with an empty one; 12 writers incl. the pak signing key); Content Browser rename/move/delete ignores
-   documents open in the asset editors; the Rename popup copies `RelocateContentAsset` without its guards;
-   folder moves break outward relative references. Medium: unchecked `modelNode` (32 GB resize per frame),
-   cooked model node indices, duplicate emitter names loop forever, one mistyped scene field fails the
-   level, damaged save slot throws out of `ScriptSystem::Update`, shadow resolution unbounded, NaN/Inf from
-   scripts into Jolt, mid-frame texture-table entries, 8 MB transient overflow, poisoned upload batches,
-   CPU culling ignores WPO displacement, `ResetHistory` keeps SSR history, double hotkeys in asset
-   editors, unvalidated project name, `PackageProject` wipes `out/Content`, `UnloadAll` iterator
-   invalidation, Windows `path::string()` in UI/save paths, `--pak-only` unguarded, smokes without
-   `FAIL_REGULAR_EXPRESSION`. Plus low items and doc drift.
+   Fixed (818cdcf, f264386, 4a8b128, each with a regression test): atomic writes for every writer incl.
+   the pak signing key; project name validation; `PackageProject` no longer wipes foreign folders;
+   `--pak-only` guarded; smokes with `FAIL_REGULAR_EXPRESSION`; unchecked `modelNode` (RecordModelNode);
+   cooked model cross references; duplicate emitter names looping; damaged save slots throwing out of
+   `ScriptSystem::Update`; mistyped scene fields failing the level (a mesh without a file still fails on
+   purpose); shadow resolution (16..4096); NaN/Inf into Jolt; `ResetHistory` keeps SSR history;
+   `UnloadAll` iterator invalidation (the test shows it only under ASan).
+   Editor findings fixed (8192994, ce886ef): rename/move/delete respect open asset-editor documents;
+   the Rename popup uses `RelocateContentAsset`; folder moves fix outward relative references; asset
+   editors own Ctrl+Z/Y/S (no test: no key simulation); `path::string()` → `PathToUtf8` (Windows only,
+   unverified on Windows).
+   Renderer findings fixed (855a3c7 and the follow-up): transient spill buffers instead of a throw at
+   8 MB; mid-frame texture-table entries reach the current frame's copy; a failed upload no longer
+   poisons its batch (GPU `Upload_InjectedFailuresKeepTicketsHonest`, via upload failure injection);
+   the CPU culling path grows bounds by material `maxDisplacement` (Render_CustomMaterials) and picks
+   LODs from the grown bounds like the GPU path (Render_DisplacedLodSelection).
+   Low findings (rebuilt from the review report and the phase-42 WIP patches on
+   `claude/friendly-mccarthy-33nhl0`, 7d290e4), fixed: Jolt body values (negative/NaN damping,
+   friction, restitution, mass, gravity) and non-finite character transforms; script transform nodes
+   refuse NaN; terrain raycast hang (far origin) and truncated terrain files; navmesh bake reader
+   (shared `BinaryReader`, damaged tiles; its test also passes without the change - the old reader was
+   safe on 64-bit); anim graph mask parents; save entries with a mistyped `type`; shader cache files
+   (header + checksum, unique temporaries); particle assets leased (`AssetLeaseCache`); terrain brush
+   uploads rectangle-sized; cull dispatch over x/y (`DispatchGrid`); Blueprint pin sound paths follow
+   renames; safe cross-volume content moves (no test: needs a failing removal, impossible as root);
+   streamed audio decoded on a streaming thread (`SoundStream`); CI runs once per PR push; release
+   publishes with `gh` and only tags on main; doc drift (frame order, ResetHistory, geometry pool).
+   WIP refactors taken over on the owner's request (PR #28): upload failure injection (found two
+   real bugs: tickets of a discarded batch read as ready; a failed batch waiting behind one in flight
+   was submitted), `Frustum::Expanded` for the CPU BVH query of displaced meshes, decal textures on
+   `AssetLeaseCache`, `AssetPaths` (one list of stored paths) with undoable content moves and
+   `DocumentRewrite` (open documents keep unsaved edits across a move; it replaced the 8192994
+   close/reopen design), `GameSystems` for the three apps, `engine_shared.h` constants. The Windows
+   CI job now also runs the GPU suite and smokes on Mesa lavapipe (mesa-dist-win + LunarG runtime
+   loader). Still without a failing test: cull `DispatchGrid` (static_asserts; > 4M draws needed),
+   restore after a half-failed cross-volume move (root ignores permissions). Audio streaming is covered
+   by `Audio_StreamRingBuffer` and `Audio_StreamedVoiceMatchesDecoded` (new API, no "before" to fail).
+   The first Windows GPU runs found two real Windows-only bugs, fixed: the current SDK's glslc
+   compiles `discard` to OpDemoteToHelperInvocation (feature now enabled at device creation; every
+   shader module failed validation), and the content import worker kept a 1 MB buffer on its stack
+   (Windows threads have 1 MB: every import crashed the editor). A third one also affected Linux:
+   content moves compared paths lexically while the AssetManager keeps weakly_canonical ones, so a
+   project opened through an 8.3 short name or a symlink lost its model references on a move
+   (`RelocateReference` canonicalizes now; the test opens its project through a symlink on Linux). Test executables print the running
+   case and a symbolized stack on a Windows crash (`tests/CrashReport.cpp`).
+
+6. Second team review of 818cdcf..6250183 (three reviewers, 27 findings, each confirmed by all). Fixed in
+   phase 43, with regression tests unless noted:
+   - Editor: open documents moved together with their files kept old absolute paths; redo of a delete
+     closes reopened documents; one keep-alive model reference per move; names Windows cannot store
+     are refused; `.uterrain` paths follow moves (completeness test per document type).
+     Known gap: a terrain open with unsaved edits is not relocated in memory.
+   - Runtime: short looping streams; the streaming thread sleeps on an atomic signal; tickets cover a
+     batch range (`IsFailed`, `IsSettled`); `GameSystems` lives in `Engine/Game`, its teardown test
+     fails with a reversed order. No test: the AssetManager "upload failed" path.
+   - Renderer: the frame's texture table grows past 1024 mid-frame entries; transient buffers shrink;
+     sampler, particle, cull-stat and light-cull constants in `engine_shared.h`.
+   - CI: actions pinned by SHA, SDK / runtime / Mesa by SHA-256, gcc Release job, MakeSounds.
 
 ## 6. Decision log (owner decisions)
 
@@ -198,6 +266,14 @@ and targeted tests. Still open:
 - 2026-11-09: phase 39 = Paks, stacked on PR #26: zstd per entry; Ed25519 via Monocypher with the
   private key per user outside the repo (`UserConfigDirectory()/keys`), public key in the project;
   delta patch paks (`Patch_<n>.upak`) over the shipped base.
+- 2026-12-21: fix all findings of the second team review, refactors included (phase 43).
+- 2026-12-22: sun shadow default 2048 instead of 4096 (owner's Iris Xe: 8.6 ms of the GPU frame at any
+  window size); scenes that store 4096 keep it.
+- 2026-12-22: phase 44 = all four candidate areas (iGPU performance, content, editor tools, shadow Hi-Z
+  + meshlets), delivered into PR #29 instead of a new PR.
+- 2026-12-23: "mit+apache" = Ungine itself is dual-licensed MIT OR Apache-2.0, as Musiton is (the owner can
+  still object before PR #29 is merged). Self-update of the installed editor only; curl and tar of the system
+  instead of an HTTP library.
 
 ## 7. Merge log
 
@@ -218,3 +294,6 @@ and targeted tests. Still open:
 | #24 | Phases 35–37 Blueprints, installers | fc5e213, 2026-11-05 |
 | #25 | NSIS fix + documentation overhaul | c917f0a, 2026-11-09 |
 | #26 | Hardening after the external audit (BUG-002…008) + phases 38 (tools) and 39 (paks) | e781101, 2026-11-09 |
+| #27 | Phases 40 + 41, debug pass, one-click release, 3x3 review fixes (package A + hardening) | a90a1e3, 2026-12-20 |
+| #28 | Remaining 3x3 review fixes and refactors, Windows GPU CI on lavapipe | f001be4, 2026-12-21 |
+| #29 | Phases 43 + 44 (second review, iGPU performance, tools, content, shadow Hi-Z, look, self-update) | 2026-12-23, 0b57f21 |

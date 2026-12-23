@@ -2,7 +2,7 @@
 
 ## Effect data (`Particles/ParticleEffect.h`)
 
-`.uparticle` (JSON v1): `warmup` and emitters `{name, enabled, maxParticles (≤ 100 000), localSpace,
+`.uparticle` (JSON v1): `warmup` and emitters `{name, enabled, maxParticles (≤ 100 000, on the GPU ≤ 1 000 000), localSpace, gpu,
 duration (0 = endless), loop, delay (first cycle only), modules [{type, enabled, fields}], render}`.
 
 Modules are a `std::variant` of 22 parameter structs in four stages:
@@ -43,7 +43,29 @@ Modules are a `std::variant` of 22 parameter structs in four stages:
 - API: `Play / Stop(immediate) / IsActive / ParticleCount`, `SpawnAt` (one-shot, returns an ID) /
   `StopOneShot`, `Reset`, `SetPaused`, `Effect(path)` (cache, `FileReloadCache` mtime check once per second
   of game time after the change was stable for one check, restart only when content changed), `Provide` (unsaved editor version), `Stats()`. Textures and models are
-  acquired once per path until the destructor (destroy before the AssetManager).
+  acquired once per path (`AssetLeaseCache`) and released after 300 updates in which no emitter used
+  them, the rest in the destructor (destroy before the AssetManager).
+
+### GPU emitters (`ParticleEmitter::gpu`, `Particles/GpuParticles.h`)
+
+For many particles. The work is split so that no particle data is copied per frame or read back:
+
+- The **CPU spawns** (same modules, same random numbers as CPU emitters) and owns the slots: it knows
+  every lifetime, so `GpuParticleFeed` frees and reuses slots (lowest first) by its own clock.
+  Sub emitters can target GPU emitters; Spawn events of GPU emitters work.
+- The **GPU** ages, moves, colors and kills (`particle_simulate.comp`: the update modules in file
+  order, curves sampled at 128 points, up to 64 integration steps to catch up after warmup or while
+  no view was drawn) and sorts alpha emitters per view (`particle_sort.comp`, bitonic merge sort).
+- `ParticleRenderer::Prepare` records the simulation once per world update, in the first view that
+  draws; other views of the same world only sort and draw. The buffers belong to the feed, grow with
+  the slot count and are released deferred.
+- Culling uses conservative bounds from start speed, accelerations, drag, speed limit and lifetime.
+- Not possible on the GPU: ribbons, collision, sub emitters on Death / Collision / Trail. Such an
+  emitter runs on the CPU and `ValidateParticleEffect` says why (`GpuSimulationBlockers`).
+- Particles killed early (kill volume, attractor kill radius) keep their slot, and count as alive in
+  the stats, until their lifetime ends.
+- Nothing in `particle_simulate.comp` may branch on whether a particle is alive: lavapipe crashes on
+  buffer reads moved into a branch no invocation takes.
 
 ## Rendering (`ParticleRenderer`, private to the SceneRenderer)
 
@@ -56,6 +78,19 @@ tangent and view direction), mesh particles (geometry pool index buffer, `vkCmdD
 submesh, axis/angle or velocity alignment, material base color × particle color, back-face culling,
 no depth writes). Particles are unlit except for emissive color and fog. Stats: batches, particles
 drawn, draw calls.
+
+### Custom materials (`ParticleRender::material`)
+
+A `.umat`/`.uminst` on sprites, ribbons or mesh particles (CPU and GPU emitters) replaces texture,
+blend mode and shading of the emitter; soft edges, camera fade, fog, facing, flipbook UV and sorting
+stay. The material fills the whole quad (no round mask), its blend mode decides blending (opaque and
+masked ones do not write depth), lit materials use the full forward shading. The particle's color
+multiplies base color, emissive and opacity unless the graph reads it itself (*Particle Color* node);
+*Particle Age* runs from 0 to 1 over the lifetime. *Object Position* is the particle's center, world
+position offset works (bounds grow by `maxDisplacement`). `ParticleWorld` holds the material and names
+its use, so only the needed shaders compile; batches wait while it loads, a broken material falls back
+to the built-in look. Shaders: the particle vertex shaders and `particle_material.frag` with
+`CUSTOM_MATERIAL`.
 
 ## Component and Blueprint nodes
 
@@ -73,6 +108,7 @@ validation problems.
 
 - `EditorContext::particles`: effects simulate in edit mode too; Play/Stop/New/Open reset the world;
   pause and debugger halts pause it.
+- "Simulate on GPU" per emitter; statistics show how many of the drawn particles are simulated there.
 - **Particle Effect** window (`ParticleEditor`): toolbar (Save Ctrl+S, Revert, Undo/Redo, Restart,
   Pause, Speed, Ground), warmup, emitter list (enable, select, reorder, duplicate, delete, rename
   updates sub-emitter references), stage sections with "+" module picker, module stack (enable,
@@ -82,8 +118,8 @@ validation problems.
 - Changes go live to the preview and, via `Provide`, to the scene (unsaved); an undo step is recorded
   when no widget is active. Saving does not restart running instances. Opening another effect with
   unsaved changes is refused. Save all and the quit prompt include it.
-- Inspector "Particle System", Add component, Hierarchy "+ Add → Particle System", content type PFX
-  (+ New → Particle effect, double-click opens, place/assign, drag & drop into the viewport), viewport
+- Inspector "Particle System", Add component, Hierarchy "Add → Particle System", content type PFX
+  (Add → Particle effect, double-click opens, place/assign, drag & drop into the viewport), viewport
   overlay "FX", stats section.
 - Template effects: `Campfire.uparticle` (Basic), `SparkFountain.uparticle` with collision and trails
   (Physics).

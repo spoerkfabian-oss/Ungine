@@ -4,13 +4,16 @@
 #include "Engine/Assets/Primitives.h"
 #include "Engine/Audio/AudioSystem.h"
 #include "Engine/Core/Input.h"
+#include "Engine/Core/MathUtil.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Physics/Ragdoll.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/GameOptions.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Project.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/LevelStreaming.h"
@@ -243,16 +246,38 @@ glm::quat RotationOf(const glm::mat4& m)
     return glm::normalize(glm::quat_cast(glm::mat3(glm::vec3(m[0]) / s.x, glm::vec3(m[1]) / s.y, glm::vec3(m[2]) / s.z)));
 }
 
+// Script math can produce NaN / infinity (Pow(-1, 0.5), Exp(100), a singular parent): such values
+// never reach transforms or the physics engine. The node reports an error and does nothing.
+bool FiniteInput(ScriptContext& c, const glm::vec3& v)
+{
+    if (IsFinite(v))
+        return true;
+    c.Error("Ignored a non-finite vector (NaN or infinity)");
+    return false;
+}
+
 void SetWorldPosition(ScriptContext& c, Entity e, const glm::vec3& p)
 {
     const glm::mat4 parent = ParentWorld(c, e);
-    c.GetScene().EditTransform(e).position = glm::vec3(glm::inverse(parent) * glm::vec4(p, 1.0f));
+    const glm::vec3 local  = glm::vec3(glm::inverse(parent) * glm::vec4(p, 1.0f));
+    if (FiniteInput(c, local))
+        c.GetScene().EditTransform(e).position = local;
 }
 
 void SetWorldRotation(ScriptContext& c, Entity e, const glm::quat& q)
 {
     const glm::quat parent = RotationOf(ParentWorld(c, e));
-    c.GetScene().EditTransform(e).rotation = glm::normalize(glm::conjugate(parent) * q);
+    const glm::quat local  = glm::normalize(glm::conjugate(parent) * q);
+    if (IsFinite(local))
+        c.GetScene().EditTransform(e).rotation = local;
+    else
+        c.Error("Ignored a non-finite rotation (NaN or infinity)");
+}
+
+void SetLocalScale(ScriptContext& c, Entity e, const glm::vec3& scale)
+{
+    if (FiniteInput(c, scale))
+        c.GetScene().EditTransform(e).scale = scale;
 }
 
 glm::quat FromEulerDegrees(const glm::vec3& degrees) { return glm::quat(glm::radians(degrees)); }
@@ -1144,7 +1169,7 @@ std::vector<NodeDesc> BuildRegistry()
                }, "Rotates by Euler angles in degrees (world axes)"));
     add(Action("Entity.SetScale", "Set Scale", "Transform", {In("Target", P::Entity), In("Scale", P::Vec3)}, [](ScriptContext& c) {
         if (const auto e = Target(c, 2))
-            c.GetScene().EditTransform(*e).scale = c.InVec3(3);
+            SetLocalScale(c, *e, c.InVec3(3));
     }, "Local scale"));
     add(Action("Entity.Destroy", "Destroy Entity", "Entity", {In("Target", P::Entity)}, [](ScriptContext& c) {
         if (const auto e = Target(c, 2))
@@ -1180,7 +1205,8 @@ std::vector<NodeDesc> BuildRegistry()
                              Scene&            scene = c.GetScene();
                              const std::string name  = c.InString(5);
                              const Entity e = scene.CreateEntity(name.empty() ? std::string(ToString(shape)) : name);
-                             scene.EditTransform(e).position = c.InVec3(2);
+                             if (const glm::vec3 location = c.InVec3(2); FiniteInput(c, location))
+                                 scene.EditTransform(e).position = location;
                              Registry& r = scene.GetRegistry();
                              r.Emplace<MeshRenderer>(e, MeshRenderer{.model = model, .meshIndex = 0});
                              if (c.InBool(4)) {
@@ -1237,12 +1263,14 @@ std::vector<NodeDesc> BuildRegistry()
     add(Action("Physics.AddImpulse", "Add Impulse", "Physics", {In("Target", P::Entity), In("Impulse", P::Vec3)},
                [](ScriptContext& c) {
                    if (const auto e = Target(c, 2); e && c.Physics())
-                       c.Physics()->AddImpulse(*e, c.InVec3(3));
+                       if (const glm::vec3 impulse = c.InVec3(3); FiniteInput(c, impulse))
+                           c.Physics()->AddImpulse(*e, impulse);
                }, "Dynamic bodies (kg*m/s)"));
     add(Action("Physics.SetVelocity", "Set Linear Velocity", "Physics", {In("Target", P::Entity), In("Velocity", P::Vec3)},
                [](ScriptContext& c) {
                    if (const auto e = Target(c, 2); e && c.Physics())
-                       c.Physics()->SetLinearVelocity(*e, c.InVec3(3));
+                       if (const glm::vec3 velocity = c.InVec3(3); FiniteInput(c, velocity))
+                           c.Physics()->SetLinearVelocity(*e, velocity);
                }));
     add(Pure("Physics.GetVelocity", "Get Linear Velocity", "Physics", {In("Target", P::Entity), Out("Velocity", P::Vec3)},
              [](ScriptContext& c) {
@@ -1268,7 +1296,8 @@ std::vector<NodeDesc> BuildRegistry()
     add(Action("Physics.CharacterInput", "Set Character Input", "Physics",
                {In("Target", P::Entity), In("Move", P::Vec3), In("Jump", P::Bool)}, [](ScriptContext& c) {
                    if (const auto e = Target(c, 2); e && c.Physics())
-                       c.Physics()->SetCharacterInput(*e, c.InVec3(3), c.InBool(4));
+                       if (const glm::vec3 move = c.InVec3(3); FiniteInput(c, move))
+                           c.Physics()->SetCharacterInput(*e, move, c.InBool(4));
                }, "Character Controller: horizontal velocity (m/s) and jump"));
     add(Action("Physics.CharacterCrouch", "Set Character Crouch", "Physics", {In("Target", P::Entity), In("Crouch", P::Bool)},
                [](ScriptContext& c) {
@@ -1563,7 +1592,8 @@ std::vector<NodeDesc> BuildRegistry()
                                 Scene&       scene = c.GetScene();
                                 const Entity e     = scene.CreateEntity("Decal");
                                 Transform&   t     = scene.EditTransform(e);
-                                t.position         = c.InVec3(3);
+                                if (const glm::vec3 location = c.InVec3(3); FiniteInput(c, location))
+                                    t.position = location;
                                 // Decal -Z projects into the surface: +Z along the normal, then spun around it.
                                 const glm::vec3 up = std::abs(normal.y) < 0.99f ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
                                 const glm::vec3 x  = glm::normalize(glm::cross(up, normal));
@@ -2840,7 +2870,7 @@ std::vector<NodeDesc> BuildRegistry()
         tween("Tween.ScaleTo", "Scale To", In("Scale", P::Vec3), glm::vec3(1.0f),
               [](ScriptContext& c, Entity e) { return ScriptValue(c.GetScene().GetRegistry().Get<Transform>(e).scale); },
               [](ScriptContext& c, Entity e, const ScriptValue& a, const ScriptValue& b, float t) {
-                  c.GetScene().EditTransform(e).scale = glm::mix(std::get<glm::vec3>(a), std::get<glm::vec3>(Convert(b, P::Vec3)), t);
+                  SetLocalScale(c, e, glm::mix(std::get<glm::vec3>(a), std::get<glm::vec3>(Convert(b, P::Vec3)), t));
               },
               "Scales the target (local scale) over Duration seconds");
         NodeDesc f = Flow("Tween.Float", "Tween Float",
@@ -3015,6 +3045,12 @@ std::vector<NodeDesc> BuildRegistry()
                [](ScriptContext& c, UserSettings& u) { u.fullscreen = c.InBool(2); }, "Fullscreen or windowed");
         setter("Options.SetVSync", "Set VSync", In("VSync", P::Bool),
                [](ScriptContext& c, UserSettings& u) { u.vsync = c.InBool(2); }, "Wait for the display (no tearing)");
+        setter("Options.SetGraphicsQuality", "Set Graphics Quality", In("Quality", P::Int),
+               [](ScriptContext& c, UserSettings& u) { u.graphicsQuality = static_cast<std::uint32_t>(std::clamp(c.InInt(2), 0, 2)); },
+               "0 low (integrated GPUs), 1 medium, 2 high (the level's settings)");
+        setter("Options.SetDynamicResolution", "Set Dynamic Resolution", In("Target FPS", P::Int),
+               [](ScriptContext& c, UserSettings& u) { u.dynamicFps = static_cast<std::uint32_t>(std::clamp(c.InInt(2), 0, 1000)); },
+               "Lowers the render resolution when the GPU cannot keep this frame rate (needs TAA); 0 turns it off");
         setter("Options.SetShadowQuality", "Set Shadow Quality", In("Quality", P::Int),
                [](ScriptContext& c, UserSettings& u) { u.shadowQuality = static_cast<std::uint32_t>(std::clamp(c.InInt(2), 0, 3)); },
                "0 off, 1 low, 2 medium, 3 high");
@@ -3024,7 +3060,7 @@ std::vector<NodeDesc> BuildRegistry()
                [](ScriptContext& c, UserSettings& u) { u.bloom = c.InBool(2); }, "Glow around bright areas");
         add(Pure("Options.GetGraphics", "Get Graphics Options", "Options",
                  {Out("Fullscreen", P::Bool), Out("VSync", P::Bool), Out("Shadow Quality", P::Int), Out("Ambient Occlusion", P::Bool),
-                  Out("Bloom", P::Bool)},
+                  Out("Bloom", P::Bool), Out("Quality", P::Int), Out("Dynamic Resolution FPS", P::Int)},
                  [options](ScriptContext& c) {
                      const UserSettings u = options(c) ? c.Options()->Values() : UserSettings{};
                      c.Out(0, u.fullscreen);
@@ -3032,6 +3068,8 @@ std::vector<NodeDesc> BuildRegistry()
                      c.Out(2, static_cast<std::int32_t>(u.shadowQuality));
                      c.Out(3, u.ambientOcclusion);
                      c.Out(4, u.bloom);
+                     c.Out(5, static_cast<std::int32_t>(u.graphicsQuality));
+                     c.Out(6, static_cast<std::int32_t>(u.dynamicFps));
                  }, "The current graphics options"));
         add(busParam(WithDefaults(Action("Options.SetVolume", "Set Volume Option", "Options", {In("Volume", P::Float)},
                                          [options, bus](ScriptContext& c) {
@@ -3122,6 +3160,15 @@ std::vector<NodeDesc> BuildRegistry()
                "Ends the game after this frame (in the editor: stops playing)"));
     add(Pure("Game.CurrentLevel", "Get Current Level", "Game", {Out("Scene", P::String)},
              [](ScriptContext& c) { c.Out(0, c.CurrentLevel()); }, "The scene file being played"));
+    add(Pure("Game.IsDlcInstalled", "Is DLC Installed", "Game", {In("Name", P::String), Out("Installed", P::Bool)},
+             [](ScriptContext& c) {
+                 // Content/DLC/<name>/ holds files: from its pak, or the folder itself during development.
+                 const std::string name = c.InString(0);
+                 c.Out(0, IsValidProjectName(name) &&
+                              !Vfs::ListFiles(std::filesystem::path("Content/DLC") / PathFromUtf8(name), true).empty());
+             },
+             "Whether the player has the DLC (Content/DLC/<name>, packaged as DLC_<name>.upak). Ask before opening its levels; "
+             "keep the answer in a variable instead of asking every frame"));
 
     // Level streaming: sub-levels added to / removed from the running scene (LevelStreamer).
     // Latent: they wait (re-checked every update) until the level is in / out of the scene.

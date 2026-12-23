@@ -31,6 +31,7 @@ struct MaterialBuildInput {
     std::map<std::string, MaterialGraph>        providedGraphs;
     std::map<std::string, MaterialInstanceFile> providedInstances;
     std::filesystem::path shaderCacheDirectory; // empty: memory only
+    MaterialUses          uses = kMaterialOnMeshes;
 };
 
 struct MaterialBuildOutput {
@@ -38,6 +39,11 @@ struct MaterialBuildOutput {
     std::vector<std::filesystem::path> dependencies; // every file of the chain
     std::string                        error;
 };
+
+// SPIR-V files of the shader cache (header with length and checksum: truncated or mixed files
+// are rejected). Writing is safe from several threads / processes at once.
+[[nodiscard]] bool ReadSpirvCacheFile(const std::filesystem::path& file, std::vector<std::uint32_t>& out);
+bool               WriteSpirvCacheFile(const std::filesystem::path& file, const std::vector<std::uint32_t>& spirv);
 
 // Absolute + canonical (like the AssetManager's cache keys) and its generic UTF-8 key.
 [[nodiscard]] std::filesystem::path NormalizeMaterialPath(const std::filesystem::path& path);

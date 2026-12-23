@@ -1,3 +1,4 @@
+#include "Editor/UiTheme.h"
 #include "Editor/FileDialog.h"
 
 #include "Engine/Core/Platform.h"
@@ -155,7 +156,7 @@ std::optional<std::filesystem::path> FileDialog::Draw()
         ImGui::OpenPopup(id.c_str());
 
     std::optional<std::filesystem::path> result;
-    ImGui::SetNextWindowSize(ImVec2(640.0f, 420.0f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(Ui::WindowSize(640.0f, 420.0f), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal(id.c_str(), &m_Open)) {
         m_Open = ImGui::IsPopupOpen(id.c_str());
         return std::nullopt;
@@ -164,7 +165,7 @@ std::optional<std::filesystem::path> FileDialog::Draw()
     if (ImGui::Button("Up") && m_Directory.has_parent_path() && m_Directory.parent_path() != m_Directory)
         Navigate(m_Directory.parent_path());
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(130.0f);
+    ImGui::SetNextItemWidth(Ui::Px(130.0f));
     if (ImGui::BeginCombo("##places", "Places")) {
         for (const std::filesystem::path& place : m_Places)
             if (ImGui::Selectable(Utf8(place).c_str()))
@@ -217,14 +218,14 @@ std::optional<std::filesystem::path> FileDialog::Draw()
         if (ImGui::IsItemEdited())
             m_Error.clear();
         ImGui::SameLine();
-        if (ImGui::Button(action, ImVec2(70.0f, 0.0f)) || enter)
+        if (ImGui::Button(action, Ui::Px(ImVec2(70.0f, 0.0f))) || enter)
             result = Confirm();
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(70.0f, 0.0f)))
+        if (ImGui::Button("Cancel", Ui::Px(ImVec2(70.0f, 0.0f))))
             m_Open = false;
         if (m_Mode == Mode::Folder) {
             ImGui::SameLine();
-            if (ImGui::Button("New folder", ImVec2(90.0f, 0.0f)) && !m_FileName.empty()) {
+            if (ImGui::Button("New folder", Ui::Px(ImVec2(90.0f, 0.0f))) && !m_FileName.empty()) {
                 std::error_code ec;
                 std::filesystem::create_directories(m_Directory / FromUtf8(m_FileName), ec);
                 if (ec)

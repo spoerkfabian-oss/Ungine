@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -76,33 +77,50 @@ UiWidgetType UiWidgetTypeFromName(const std::string& name)
     return UiWidgetType::Panel;
 }
 
+// The value as T, or nothing when the JSON holds another type (hand-edited or damaged files).
+template <class T>
+std::optional<T> As(const json& j)
+{
+    try {
+        return j.get<T>();
+    } catch (const json::exception&) {
+        return std::nullopt;
+    }
+}
+
 // Missing or mistyped fields keep their current value (older or hand-edited files).
 template <class T>
 void Read(const json& j, const char* key, T& value)
 {
     if (const auto it = j.find(key); it != j.end() && !it->is_null())
-        value = it->get<T>();
+        if (auto v = As<T>(*it))
+            value = std::move(*v);
 }
-void Read(const json& j, const char* key, glm::vec2& v)
+template <glm::length_t N>
+std::optional<glm::vec<N, float, glm::defaultp>> ReadVector(const json& j, const char* key)
 {
-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 2)
-        v = {(*it)[0].get<float>(), (*it)[1].get<float>()};
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_array() || it->size() != N)
+        return std::nullopt;
+    glm::vec<N, float, glm::defaultp> v;
+    for (glm::length_t i = 0; i < N; ++i) {
+        const auto c = As<float>((*it)[static_cast<std::size_t>(i)]);
+        if (!c)
+            return std::nullopt;
+        v[i] = *c;
+    }
+    return v;
 }
-void Read(const json& j, const char* key, glm::vec3& v)
+template <glm::length_t N>
+void Read(const json& j, const char* key, glm::vec<N, float, glm::defaultp>& v)
 {
-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 3)
-        v = {(*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>()};
-}
-void Read(const json& j, const char* key, glm::vec4& v)
-{
-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 4)
-        v = {(*it)[0].get<float>(), (*it)[1].get<float>(), (*it)[2].get<float>(), (*it)[3].get<float>()};
+    if (const auto read = ReadVector<N>(j, key))
+        v = *read;
 }
 void Read(const json& j, const char* key, glm::quat& q)
 {
-    if (const auto it = j.find(key); it != j.end() && it->is_array() && it->size() == 4)
-        q = glm::normalize(glm::quat((*it)[3].get<float>(), (*it)[0].get<float>(), (*it)[1].get<float>(),
-                                     (*it)[2].get<float>()));
+    if (const auto v = ReadVector<4>(j, key))
+        q = glm::normalize(glm::quat(v->w, v->x, v->y, v->z));
 }
 template <class E>
 void ReadEnum(const json& j, const char* key, E& value)
@@ -324,8 +342,8 @@ void PhysicsSettingsFromJson(const json& j, PhysicsSettings& p)
     if (const auto it = j.find("layerCollision"); it != j.end() && it->is_array() && it->size() == kPhysicsLayers)
         for (std::uint32_t a = 0; a < kPhysicsLayers; ++a)
             for (std::uint32_t b = 0; b < kPhysicsLayers; ++b) // symmetric by construction
-                p.SetLayerCollision(a, b, ((it->at(a).get<std::uint32_t>() >> b) & 1u) != 0 &&
-                                              ((it->at(b).get<std::uint32_t>() >> a) & 1u) != 0);
+                p.SetLayerCollision(a, b, ((As<std::uint32_t>(it->at(a)).value_or(~0u) >> b) & 1u) != 0 &&
+                                              ((As<std::uint32_t>(it->at(b)).value_or(~0u) >> a) & 1u) != 0);
 }
 
 json CharacterToJson(const CharacterController& c)
@@ -519,13 +537,13 @@ json ParticleSystemToJson(const ParticleSystem& p, const std::string& effect)
             {"tint", ToJson(p.tint)}};
 }
 
-json DecalToJson(const Decal& d, const ModelRefs& paths)
+json DecalToJson(const Decal& d)
 {
     return {{"halfExtents", ToJson(d.halfExtents)},
-            {"albedo", paths.WritePath(d.albedo)},
-            {"normal", paths.WritePath(d.normal)},
-            {"mask", paths.WritePath(d.mask)},
-            {"emissive", paths.WritePath(d.emissive)},
+            {"albedo", d.albedo},
+            {"normal", d.normal},
+            {"mask", d.mask},
+            {"emissive", d.emissive},
             {"color", ToJson(d.color)},
             {"emissiveColor", ToJson(d.emissiveColor)},
             {"roughness", d.roughness},
@@ -540,23 +558,23 @@ json DecalToJson(const Decal& d, const ModelRefs& paths)
             {"age", d.age}};
 }
 
-json MaterialOverridesToJson(const MaterialOverrides& m, const ModelRefs& paths)
+json MaterialOverridesToJson(const MaterialOverrides& m)
 {
     json materials = json::array();
     for (const std::string& path : m.materials)
-        materials.push_back(paths.WritePath(path));
+        materials.push_back(path);
     json parameters = json::array();
     for (const MaterialParameterOverride& p : m.parameters)
         parameters.push_back({{"name", p.name}, {"value", ToJson(p.value)}, {"submesh", p.submesh}});
     return {{"materials", std::move(materials)}, {"parameters", std::move(parameters)}};
 }
 
-MaterialOverrides MaterialOverridesFromJson(const json& j, const ModelRefs& paths)
+MaterialOverrides MaterialOverridesFromJson(const json& j)
 {
     MaterialOverrides m;
     if (const auto it = j.find("materials"); it != j.end() && it->is_array())
         for (const json& path : *it)
-            m.materials.push_back(path.is_string() ? paths.ReadPath(path.get<std::string>()) : std::string{});
+            m.materials.push_back(path.is_string() ? path.get<std::string>() : std::string{});
     if (const auto it = j.find("parameters"); it != j.end() && it->is_array())
         for (const json& p : *it) {
             MaterialParameterOverride o;
@@ -628,7 +646,7 @@ Terrain TerrainFromJson(const json& j)
     return t;
 }
 
-Decal DecalFromJson(const json& j, const ModelRefs& paths)
+Decal DecalFromJson(const json& j)
 {
     Decal d;
     Read(j, "halfExtents", d.halfExtents);
@@ -648,8 +666,6 @@ Decal DecalFromJson(const json& j, const ModelRefs& paths)
     Read(j, "lifetime", d.lifetime);
     Read(j, "fadeOut", d.fadeOut);
     Read(j, "age", d.age);
-    for (std::string* path : {&d.albedo, &d.normal, &d.mask, &d.emissive})
-        *path = paths.ReadPath(*path);
     const auto finite = [](float v, float fallback) { return std::isfinite(v) ? v : fallback; };
     d.halfExtents     = glm::max(glm::abs(d.halfExtents), glm::vec3(1e-3f));
     d.roughness       = std::clamp(finite(d.roughness, 0.6f), 0.0f, 1.0f);
@@ -848,7 +864,7 @@ ModelHandle ModelRefs::Read(const json& j)
             slot->second = assets->CreatePrimitive(desc);
         return slot->second;
     }
-    std::filesystem::path file = FromUtf8(j.at("file").get<std::string>());
+    std::filesystem::path file = FromUtf8(j.at("file").get<std::string>()); // a broken reference fails the level
     if (file.is_relative() && mode == PathMode::File)
         file = baseDir / file;
     auto [slot, added] = acquired->try_emplace(NormalizedFile(file));
@@ -904,7 +920,7 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
                          {"color", ToJson(widget->color)},
                          {"background", ToJson(widget->background)},
                          {"text", widget->text},
-                         {"image", models.WritePath(widget->image)},
+                         {"image", widget->image},
                          {"value", widget->value},
                          {"minimum", widget->minimum},
                          {"maximum", widget->maximum},
@@ -920,11 +936,11 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
     if (const auto* collider = r.TryGet<Collider>(e)) {
         json c = ColliderToJson(*collider);
         if (!collider->material.empty())
-            c["material"] = models.WritePath(collider->material);
+            c["material"] = collider->material;
         if (!collider->meshMaterials.empty()) {
             json materials = json::object();
             for (const auto& [name, path] : collider->meshMaterials)
-                materials[name] = models.WritePath(path);
+                materials[name] = path;
             c["meshMaterials"] = std::move(materials);
         }
         j["collider"] = std::move(c);
@@ -940,7 +956,7 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
     if (const auto* cam = r.TryGet<CameraComponent>(e))
         j["cameraComponent"] = {{"fovY", cam->fovY}, {"nearPlane", cam->nearPlane}, {"primary", cam->primary}};
     if (const auto* script = r.TryGet<ScriptComponent>(e)) {
-        json s{{"graph", models.WritePath(script->graph)}};
+        json s{{"graph", script->graph}};
         if (!script->variables.empty()) {
             json vars = json::object();
             for (const auto& [name, v] : script->variables) {
@@ -955,21 +971,21 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
     if (const auto* tags = r.TryGet<Tags>(e))
         j["tags"] = tags->values;
     if (const auto* source = r.TryGet<AudioSource>(e))
-        j["audioSource"] = AudioSourceToJson(*source, models.WritePath(source->sound));
+        j["audioSource"] = AudioSourceToJson(*source, source->sound);
     if (r.Has<AudioListener>(e))
         j["audioListener"] = json::object();
     if (const auto* decal = r.TryGet<Decal>(e))
-        j["decal"] = DecalToJson(*decal, models);
+        j["decal"] = DecalToJson(*decal);
     if (const auto* fog = r.TryGet<FogVolume>(e))
         j["fogVolume"] = FogVolumeToJson(*fog);
     if (const auto* materials = r.TryGet<MaterialOverrides>(e))
-        j["materialOverrides"] = MaterialOverridesToJson(*materials, models);
+        j["materialOverrides"] = MaterialOverridesToJson(*materials);
     if (const auto* terrain = r.TryGet<Terrain>(e))
-        j["terrain"] = TerrainToJson(*terrain, models.WritePath(terrain->data));
+        j["terrain"] = TerrainToJson(*terrain, terrain->data);
     if (const auto* particles = r.TryGet<ParticleSystem>(e))
-        j["particleSystem"] = ParticleSystemToJson(*particles, models.WritePath(particles->effect));
+        j["particleSystem"] = ParticleSystemToJson(*particles, particles->effect);
     if (const auto* controller = r.TryGet<AnimationController>(e))
-        j["animationController"] = AnimationControllerToJson(*controller, models.WritePath(controller->graph));
+        j["animationController"] = AnimationControllerToJson(*controller, controller->graph);
     if (const auto* zone = r.TryGet<ReverbZone>(e))
         j["reverbZone"] = ReverbZoneToJson(*zone);
     if (const auto* navBounds = r.TryGet<NavMeshBounds>(e))
@@ -983,7 +999,7 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
     if (const auto* navAgent = r.TryGet<NavAgent>(e))
         j["navAgent"] = NavAgentToJson(*navAgent);
     if (const auto* volume = r.TryGet<LevelStreamingVolume>(e))
-        j["levelStreamingVolume"] = {{"level", models.WritePath(volume->level)},
+        j["levelStreamingVolume"] = {{"level", volume->level},
                                      {"halfExtents", ToJson(volume->halfExtents)},
                                      {"loadMargin", volume->loadMargin},
                                      {"unloadMargin", volume->unloadMargin}};
@@ -997,6 +1013,12 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
         if (const auto* owned = r.TryGet<ConstructionOwned>(e))
             j["constructionOwned"] = owned->owner;
     }
+    // Files: every stored path (AssetPaths.h; models were written by `models` above) relative to the file.
+    if (!models.Memory())
+        VisitEntityPaths(j, [&](json& value, const StoredPathInfo& info) {
+            if (info.kind != StoredPathKind::Model)
+                value = models.WritePath(value.get<std::string>());
+        });
     return j;
 }
 
@@ -1010,8 +1032,18 @@ void ApplyOptional(Registry& r, Entity e, const json& j, const char* key, F from
 }
 
 // Overwrites the components with the JSON's; components missing there are removed.
-void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
+void ApplyComponents(Scene& scene, Entity e, const json& stored, ModelRefs& models)
 {
+    // Files: every stored path (AssetPaths.h) back to absolute first; models are read by `models`.
+    json resolved;
+    if (!models.Memory()) {
+        resolved = stored;
+        VisitEntityPaths(resolved, [&](json& value, const StoredPathInfo& info) {
+            if (info.kind != StoredPathKind::Model)
+                value = models.ReadPath(value.get<std::string>());
+        });
+    }
+    const json& j = models.Memory() ? stored : resolved;
     Registry& r = scene.GetRegistry();
     Read(j, "name", r.Get<Name>(e).value);
     if (const auto it = j.find("transform"); it != j.end()) {
@@ -1091,7 +1123,6 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
         Read(data, "background", widget.background);
         Read(data, "text", widget.text);
         Read(data, "image", widget.image);
-        widget.image = models.ReadPath(widget.image);
         Read(data, "value", widget.value);
         Read(data, "minimum", widget.minimum);
         Read(data, "maximum", widget.maximum);
@@ -1107,16 +1138,12 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
         return widget;
     });
     if (const auto it = j.find("modelNode"); it != j.end())
-        r.EmplaceOrReplace<ModelNodeRef>(e, ModelNodeRef{.node = it->get<std::uint32_t>()});
+        r.EmplaceOrReplace<ModelNodeRef>(e, ModelNodeRef{.node = As<std::uint32_t>(*it).value_or(~0u)});
     else
         r.Remove<ModelNodeRef>(e);
     ApplyOptional<RigidBody>(r, e, j, "rigidBody", RigidBodyFromJson);
     ApplyOptional<Collider>(r, e, j, "collider", [&](const json& c) {
-        Collider collider = ColliderFromJson(c);
-        collider.material = models.ReadPath(collider.material);
-        for (auto& [name, path] : collider.meshMaterials)
-            path = models.ReadPath(path);
-        return collider;
+        return ColliderFromJson(c);
     });
     ApplyOptional<CharacterController>(r, e, j, "character", CharacterFromJson);
     ApplyOptional<Joint>(r, e, j, "joint", JointFromJson);
@@ -1140,7 +1167,6 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
     ApplyOptional<ScriptComponent>(r, e, j, "script", [&](const json& s) {
         ScriptComponent script;
         Read(s, "graph", script.graph);
-        script.graph = models.ReadPath(script.graph);
         if (const auto vars = s.find("variables"); vars != s.end() && vars->is_object())
             for (auto it = vars->begin(); it != vars->end(); ++it) {
                 ScriptVariableOverride v;
@@ -1164,29 +1190,21 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
         return tags;
     });
     ApplyOptional<AudioSource>(r, e, j, "audioSource", [&](const json& a) {
-        AudioSource source = AudioSourceFromJson(a);
-        source.sound       = models.ReadPath(source.sound);
-        return source;
+        return AudioSourceFromJson(a);
     });
     ApplyOptional<AudioListener>(r, e, j, "audioListener", [](const json&) { return AudioListener{}; });
     ApplyOptional<ParticleSystem>(r, e, j, "particleSystem", [&](const json& p) {
-        ParticleSystem particles = ParticleSystemFromJson(p);
-        particles.effect         = models.ReadPath(particles.effect);
-        return particles;
+        return ParticleSystemFromJson(p);
     });
-    ApplyOptional<Decal>(r, e, j, "decal", [&](const json& d) { return DecalFromJson(d, models); });
+    ApplyOptional<Decal>(r, e, j, "decal", [](const json& d) { return DecalFromJson(d); });
     ApplyOptional<FogVolume>(r, e, j, "fogVolume", [](const json& f) { return FogVolumeFromJson(f); });
     ApplyOptional<MaterialOverrides>(r, e, j, "materialOverrides",
-                                     [&](const json& m) { return MaterialOverridesFromJson(m, models); });
+                                     [](const json& m) { return MaterialOverridesFromJson(m); });
     ApplyOptional<Terrain>(r, e, j, "terrain", [&](const json& t) {
-        Terrain terrain = TerrainFromJson(t);
-        terrain.data    = models.ReadPath(terrain.data);
-        return terrain;
+        return TerrainFromJson(t);
     });
     ApplyOptional<AnimationController>(r, e, j, "animationController", [&](const json& a) {
-        AnimationController controller = AnimationControllerFromJson(a);
-        controller.graph               = models.ReadPath(controller.graph);
-        return controller;
+        return AnimationControllerFromJson(a);
     });
     ApplyOptional<ReverbZone>(r, e, j, "reverbZone", ReverbZoneFromJson);
     ApplyOptional<NavMeshBounds>(r, e, j, "navMeshBounds", [](const json& b) {
@@ -1202,7 +1220,6 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
     ApplyOptional<LevelStreamingVolume>(r, e, j, "levelStreamingVolume", [&](const json& v) {
         LevelStreamingVolume volume;
         Read(v, "level", volume.level);
-        volume.level = models.ReadPath(volume.level);
         Read(v, "halfExtents", volume.halfExtents);
         Read(v, "loadMargin", volume.loadMargin);
         Read(v, "unloadMargin", volume.unloadMargin);
@@ -1222,10 +1239,13 @@ void ApplyComponents(Scene& scene, Entity e, const json& j, ModelRefs& models)
             r.Remove<PrefabInstance>(e);
         }
         ApplyOptional<PrefabLink>(r, e, j, "prefabLink", [](const json& l) {
-            return PrefabLink{.instance = l.value("instance", std::uint64_t{0}), .source = l.value("source", std::uint64_t{0})};
+            PrefabLink link;
+            Read(l, "instance", link.instance);
+            Read(l, "source", link.source);
+            return link;
         });
         ApplyOptional<ConstructionOwned>(r, e, j, "constructionOwned",
-                                         [](const json& o) { return ConstructionOwned{o.get<std::uint64_t>()}; });
+                                         [](const json& o) { return ConstructionOwned{As<std::uint64_t>(o).value_or(0)}; });
     }
     scene.MarkChanged(e); // bounds / shadow caches
 }
@@ -1293,7 +1313,8 @@ json RendererToJson(const SceneRenderer& sr)
          {{"enabled", s.enabled}, {"cascadeCount", s.cascadeCount}, {"resolution", s.resolution},
           {"maxDistance", s.maxDistance}, {"splitLambda", s.splitLambda}, {"depthBias", s.depthBias},
           {"slopeBias", s.slopeBias}, {"normalBias", s.normalBias}, {"filterRadius", s.filterRadius},
-          {"cascadeBlend", s.cascadeBlend}, {"sunAngle", s.sunAngle}, {"maxSoftness", s.maxSoftness}}},
+          {"cascadeBlend", s.cascadeBlend}, {"sunAngle", s.sunAngle}, {"maxSoftness", s.maxSoftness},
+          {"cacheFar", s.cacheFar}}},
         {"ao",
          {{"enabled", ao.enabled}, {"radius", ao.radius}, {"falloff", ao.falloff}, {"power", ao.power},
           {"sliceCount", ao.sliceCount}, {"stepsPerSide", ao.stepsPerSide}, {"sharpness", ao.sharpness},
@@ -1358,6 +1379,7 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "cascadeBlend", s.cascadeBlend);
         Read(*it, "sunAngle", s.sunAngle);
         Read(*it, "maxSoftness", s.maxSoftness);
+        Read(*it, "cacheFar", s.cacheFar);
     }
     if (const auto it = j.find("ao"); it != j.end()) {
         AoSettings& ao = sr.ao;
@@ -1566,7 +1588,7 @@ std::shared_ptr<const PreparedScene> PrepareSceneFile(const std::filesystem::pat
         }
     }
     const json& root    = prepared->root;
-    const int   version = root.is_object() ? root.value("version", 0) : 0;
+    const int   version = root.is_object() && root.contains("version") ? As<int>(root["version"]).value_or(0) : 0;
     if (version < 1 || version > kSceneVersion)
         throw std::runtime_error("'" + ToUtf8(file) + "': unsupported scene version " + std::to_string(version));
     const auto entities = root.find("entities");
@@ -1588,12 +1610,10 @@ std::shared_ptr<const PreparedScene> PrepareSceneFile(const std::filesystem::pat
         }
     };
     const auto addEntity = [&](const json& entity, const std::filesystem::path& dir) {
-        if (!entity.is_object())
-            return;
-        for (const char* key : {"mesh", "modelInstance"})
-            if (const auto it = entity.find(key); it != entity.end() && it->is_object())
-                if (const auto model = it->find("model"); model != it->end())
-                    addModel(*model, dir);
+        VisitEntityPaths(entity, [&](const json& value, const StoredPathInfo& info) {
+            if (info.kind == StoredPathKind::Model)
+                addModel(value, dir);
+        });
     };
     std::unordered_set<std::string> prefabs;
     // Entities of the scene and of the prefabs it instantiates (nested prefabs included).
@@ -1661,11 +1681,14 @@ std::vector<Entity> InstantiatePreparedScene(const PreparedScene& prepared, Scen
     std::unordered_map<std::uint64_t, Entity> byFileUuid;
     try {
         for (const json& j : root.at("entities")) {
-            const std::uint64_t uuid       = j.value<std::uint64_t>("uuid", 0);
-            const std::uint64_t parentUuid = j.value<std::uint64_t>("parent", 0);
+            std::uint64_t uuid = 0, parentUuid = 0;
+            Read(j, "uuid", uuid);
+            Read(j, "parent", parentUuid);
             const auto          parentIt   = byFileUuid.find(parentUuid);
             const Entity        parent     = parentIt != byFileUuid.end() ? parentIt->second : NullEntity;
-            const Entity        e = scene.CreateEntity(j.value("name", std::string("Entity")), parent, uuid);
+            std::string         name = "Entity";
+            Read(j, "name", name);
+            const Entity        e = scene.CreateEntity(name, parent, uuid);
             created.push_back(e);
             if (parent == NullEntity)
                 roots.push_back(e);

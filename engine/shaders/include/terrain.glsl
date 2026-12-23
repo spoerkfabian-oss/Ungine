@@ -40,6 +40,7 @@ layout(push_constant) uniform TerrainPush {
     TerrainNodeBuffer nodes;
     uint              cascade; // shadow passes
     uint              flags;
+    MaterialParamBuffer params; // custom material
 } pc;
 #endif
 

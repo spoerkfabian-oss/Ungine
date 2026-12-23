@@ -29,6 +29,9 @@ void BuildModelGeometry(Renderer& renderer, const ModelData& data, Model& out, U
     out.vertices = pool.Upload(GeometryKind::Vertices, std::span<const Vertex>{vertices}, ticket);
     out.indices  = pool.Upload(GeometryKind::Indices, std::span{data.indices}, ticket);
 
+    if (!data.clusters.empty())
+        out.clusters = pool.Upload(GeometryKind::Clusters, std::span<const MeshCluster>{data.clusters}, ticket);
+
     out.meshes = data.meshes;
     // Morph deltas of every mesh into the pool; the GPU keeps the only copy.
     std::vector<glm::vec4> morphs;
@@ -57,9 +60,13 @@ void BuildModelGeometry(Renderer& renderer, const ModelData& data, Model& out, U
                 sm.lods[0]  = {.firstIndex = sm.firstIndex, .indexCount = sm.indexCount, .error = 0.0f};
             }
             sm.lodCount = std::min(sm.lodCount, kMaxLods);
-            for (std::uint32_t l = 0; l < sm.lodCount; ++l)
-                if (std::uint64_t{sm.lods[l].firstIndex} + sm.lods[l].indexCount > data.indices.size())
+            for (std::uint32_t l = 0; l < sm.lodCount; ++l) {
+                const SubmeshLod& lod = sm.lods[l];
+                if (std::uint64_t{lod.firstIndex} + lod.indexCount > data.indices.size())
                     throw std::runtime_error("BuildModel: '" + data.name + "' has an index range out of bounds");
+                if (std::uint64_t{lod.firstCluster} + lod.clusterCount > data.clusters.size())
+                    throw std::runtime_error("BuildModel: '" + data.name + "' has a cluster range out of bounds");
+            }
         }
     out.nodes      = data.nodes;
     BuildMorphPoseLayout(out);
@@ -141,6 +148,8 @@ void BuildModelMaterials(Renderer& renderer, std::span<const MaterialData> mater
                 record.lodFirstIndex[i] = out.indices.offset + sm.lods[l].firstIndex;
                 record.lodIndexCount[i] = sm.lods[l].indexCount;
                 record.lodError[i]      = sm.lods[l].error;
+                record.lodFirstCluster[i] = out.clusters.offset + sm.lods[l].firstCluster;
+                record.lodClusterCount[i] = sm.lods[l].clusterCount;
             }
             records.push_back(record);
         }
@@ -179,13 +188,14 @@ void ReleaseModel(Renderer& renderer, Model&& model)
 {
     Renderer* r = &renderer;
     renderer.DeferCall([r, vertices = model.vertices, indices = model.indices, materials = model.materials,
-                        submeshes = model.submeshes, morphs = model.morphs] {
+                        submeshes = model.submeshes, morphs = model.morphs, clusters = model.clusters] {
         GeometryPool& pool = r->Geometry();
         pool.Free(GeometryKind::Vertices, vertices); // empty ranges (failed builds) are ignored
         pool.Free(GeometryKind::Indices, indices);
         pool.Free(GeometryKind::Materials, materials);
         pool.Free(GeometryKind::Submeshes, submeshes);
         pool.Free(GeometryKind::Morphs, morphs);
+        pool.Free(GeometryKind::Clusters, clusters);
     });
     renderer.DeferRelease(std::move(model));
 }
@@ -196,7 +206,8 @@ std::uint64_t ModelGpuBytes(const Model& model)
            std::uint64_t{model.indices.count} * GeometryPool::Stride(GeometryKind::Indices) +
            std::uint64_t{model.materials.count} * GeometryPool::Stride(GeometryKind::Materials) +
            std::uint64_t{model.submeshes.count} * GeometryPool::Stride(GeometryKind::Submeshes) +
-           std::uint64_t{model.morphs.count} * GeometryPool::Stride(GeometryKind::Morphs);
+           std::uint64_t{model.morphs.count} * GeometryPool::Stride(GeometryKind::Morphs) +
+           std::uint64_t{model.clusters.count} * GeometryPool::Stride(GeometryKind::Clusters);
 }
 
 std::uint64_t ModelCpuBytes(const Model& model)
@@ -253,6 +264,16 @@ Entity FindModelInstanceRoot(const Registry& registry, Entity node)
         if (registry.Has<ModelInstance>(e))
             return e;
     return NullEntity;
+}
+
+bool RecordModelNode(std::vector<Entity>& nodes, std::size_t nodeCount, std::uint32_t node, Entity entity)
+{
+    if (node >= nodeCount)
+        return false;
+    if (nodes.size() <= node)
+        nodes.resize(static_cast<std::size_t>(node) + 1, NullEntity);
+    nodes[node] = entity;
+    return true;
 }
 
 std::size_t RefreshModelInstances(Scene& scene, ModelHandle handle, const Model& model)

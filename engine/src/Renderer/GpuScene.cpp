@@ -86,13 +86,8 @@ GpuScene::~GpuScene()
 
 // --- CPU side -----------------------------------------------------------------------------------
 
-LodChoice SelectLod(const GpuSubmesh& submesh, const glm::mat4& model, const glm::vec4& lodCamera, std::uint32_t forced)
-{
-    return SelectLod(submesh, submesh.boundsMin, submesh.boundsMax, model, lodCamera, forced);
-}
-
 LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const glm::vec3& boundsMax, const glm::mat4& model,
-                    const glm::vec4& lodCamera, std::uint32_t forced)
+                    const glm::vec4& lodCamera, std::uint32_t forced, float displacement)
 {
     constexpr float kFadeBand = 0.2f; // LOD_FADE_BAND
     if (submesh.lodCount <= 1)
@@ -105,7 +100,8 @@ LodChoice SelectLod(const GpuSubmesh& submesh, const glm::vec3& boundsMin, const
     const glm::vec3 e      = (boundsMax - boundsMin) * 0.5f;
     const glm::vec3 center = glm::vec3(model * glm::vec4(c, 1.0f));
     const glm::vec3 extent = glm::mat3(glm::abs(glm::vec3(model[0])), glm::abs(glm::vec3(model[1])),
-                                       glm::abs(glm::vec3(model[2]))) * e;
+                                       glm::abs(glm::vec3(model[2]))) * e +
+                             glm::vec3(displacement);
     const float scale    = std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
                                      glm::length(glm::vec3(model[2]))});
     const float distance = glm::length(glm::vec3(lodCamera) - center) - glm::length(extent);
@@ -137,6 +133,7 @@ void GpuScene::Update(const Scene& scene, const SpatialIndex& spatial, const Ass
         }
     }
     m_Moved.clear();
+    m_PoseRegions.clear();
 
     // Released models: their pool ranges are freed a few frames from now, so the instances must
     // go now. Reloaded / failed / retried models (new revision): rebuild their draws. Both before
@@ -181,7 +178,7 @@ void GpuScene::Update(const Scene& scene, const SpatialIndex& spatial, const Ass
         for (const SpatialIndex::MeshProxy& proxy : spatial.Meshes())
             Upsert(scene, assets, proxy.entity);
         UpdateJointPalettes(scene, assets);
-    UpdateMorphWeights(scene, assets);
+        UpdateMorphWeights(scene, assets, spatial);
         return;
     }
     for (const Entity e : spatial.MeshUpdates()) {
@@ -191,7 +188,7 @@ void GpuScene::Update(const Scene& scene, const SpatialIndex& spatial, const Ass
             Remove(e);
     }
     UpdateJointPalettes(scene, assets);
-    UpdateMorphWeights(scene, assets);
+    UpdateMorphWeights(scene, assets, spatial);
 }
 
 void GpuScene::UpdateJointPalettes(const Scene& scene, const AssetManager& assets)
@@ -204,12 +201,11 @@ void GpuScene::UpdateJointPalettes(const Scene& scene, const AssetManager& asset
         if (root == NullEntity)
             return;
         rootOf.emplace(entity, root);
-        auto& nodes = nodeEntitiesByRoot[root];
-        if (nodes.size() <= reference.node)
-            nodes.resize(static_cast<std::size_t>(reference.node) + 1, NullEntity);
-        nodes[reference.node] = entity;
+        const Model* model = assets.Get(registry.Get<ModelInstance>(root).model);
+        RecordModelNode(nodeEntitiesByRoot[root], model ? model->nodes.size() : 0, reference.node, entity);
     });
 
+    std::swap(m_JointMatrixData, m_LastJointMatrixData);
     m_JointMatrixData.clear();
     for (std::uint32_t i = 0; i < m_Instances.size(); ++i) {
         const Entity entity = m_Instances[i].entity;
@@ -300,13 +296,27 @@ void GpuScene::UpdateJointPalettes(const Scene& scene, const AssetManager& asset
             gpu.skinnedBoundsMax = glm::vec4(bounds->second, 0.0f);
             gpu.flags |= kInstanceSkinBoundsValid;
         }
+        const auto* last = oldOffset != ~0u && oldCount == gpu.jointCount && oldOffset + oldCount <= m_LastJointMatrixData.size()
+                               ? m_LastJointMatrixData.data() + oldOffset
+                               : nullptr;
+        if (!last || !std::equal(last, last + oldCount, m_JointMatrixData.begin() + offset)) {
+            const auto region = [&](std::uint32_t flags, const glm::vec3& lo, const glm::vec3& hi) {
+                constexpr float kInfinity = std::numeric_limits<float>::infinity();
+                m_PoseRegions.push_back((flags & kInstanceSkinBoundsValid) != 0 ? TransformAabb({lo, hi}, meshWorld)
+                                                                                : Aabb{glm::vec3(-kInfinity), glm::vec3(kInfinity)});
+            };
+            region(gpu.flags, glm::vec3(gpu.skinnedBoundsMin), glm::vec3(gpu.skinnedBoundsMax));
+            if (last)
+                region(oldFlags, oldBoundsMin, oldBoundsMax);
+        }
         markIfChanged();
     }
 }
 
-void GpuScene::UpdateMorphWeights(const Scene& scene, const AssetManager& assets)
+void GpuScene::UpdateMorphWeights(const Scene& scene, const AssetManager& assets, const SpatialIndex& spatial)
 {
     const Registry& registry = scene.GetRegistry();
+    std::swap(m_MorphWeightData, m_LastMorphWeightData);
     m_MorphWeightData.clear();
     for (std::uint32_t i = 0; i < m_Instances.size(); ++i) {
         GpuInstance&        gpu       = m_InstanceData[i];
@@ -330,6 +340,11 @@ void GpuScene::UpdateMorphWeights(const Scene& scene, const AssetManager& assets
                 // Last frame's weights of this instance sit in the other buffer at its old offset.
                 if (oldOffset != ~0u && oldCount == count)
                     gpu.prevMorphWeightOffset = oldOffset;
+                const bool known = oldOffset != ~0u && oldCount == count && oldOffset + count <= m_LastMorphWeightData.size();
+                if (!known || !std::equal(m_LastMorphWeightData.begin() + oldOffset, m_LastMorphWeightData.begin() + oldOffset + count,
+                                          m_MorphWeightData.begin() + gpu.morphWeightOffset))
+                    if (const SpatialIndex::MeshProxy* proxy = spatial.FindMesh(entity))
+                        m_PoseRegions.push_back(proxy->bounds);
             }
         }
         if (gpu.morphWeightOffset != oldOffset || gpu.prevMorphWeightOffset != oldPrev || gpu.morphWeightCount != oldCount)
@@ -508,6 +523,7 @@ void GpuScene::Upsert(const Scene& scene, const AssetManager& assets, Entity ent
             if (material)
                 WriteParams(scene, assets, entity, d, k, *material);
             m_BlendDraws += IsBlendDraw(d) ? 1u : 0u;
+            m_DisplacedDraws += DrawDisplacement(d) > 0.0f ? 1u : 0u;
             MarkDraw(d);
         }
     }
@@ -537,6 +553,7 @@ void GpuScene::ReleaseDraws(std::uint32_t instance)
     GpuInstance& data = m_InstanceData[instance];
     for (std::uint32_t d = data.firstDraw; d < data.firstDraw + data.drawCount; ++d) {
         m_BlendDraws -= IsBlendDraw(d) ? 1u : 0u;
+        m_DisplacedDraws -= DrawDisplacement(d) > 0.0f ? 1u : 0u;
         const std::uint32_t material = m_Batches[m_Draws[d].batch].material;
         ReleaseBatch(m_Draws[d].batch);
         if (material != 0)
@@ -677,6 +694,7 @@ std::uint32_t GpuScene::AcquireBatch(const GpuSubmesh& submesh, std::uint32_t su
         m_BatchRanges.Grow(capacity);
         m_Batches.resize(capacity);
         m_BatchRefs.resize(capacity, 0);
+        m_BatchClusters.resize(capacity, 0);
         m_BatchKeys.resize(capacity, 0);
         m_BatchSizes.resize(capacity, 0);
         first = m_BatchRanges.Allocate(lods);
@@ -705,7 +723,8 @@ std::uint32_t GpuScene::AcquireBatch(const GpuSubmesh& submesh, std::uint32_t su
                                .shadowBucket = shadowBucket,
                                .displacement = displacement,
                                .material     = static_cast<std::uint32_t>(material)};
-        m_BatchRefs[base + l] = 1;
+        m_BatchRefs[base + l]     = 1;
+        m_BatchClusters[base + l] = submesh.lodClusterCount[i];
     }
     m_BatchKeys[base]  = key;
     m_BatchSizes[base] = lods;
@@ -775,11 +794,10 @@ void GpuScene::Scatter(VkCommandBuffer cmd, VkDeviceAddress dst, const void* dat
                            .strideWords = static_cast<std::uint32_t>(elementBytes / 4),
                            .useIndices  = indices.empty() ? 0u : 1u};
     const std::uint64_t threads = std::uint64_t{count} * push.strideWords;
-    const auto          groups  = static_cast<std::uint32_t>((threads + 63) / 64);
-    const std::uint32_t x       = std::min(groups, 65535u);
+    const DispatchSize  grid    = DispatchGrid((threads + ENGINE_SCATTER_GROUP_SIZE - 1) / ENGINE_SCATTER_GROUP_SIZE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Scatter.Handle());
     vkCmdPushConstants(cmd, m_Renderer.GetBindless().PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, x, (groups + x - 1) / x, 1);
+    vkCmdDispatch(cmd, grid.x, grid.y, 1);
 }
 
 void GpuScene::Upload(VkCommandBuffer cmd)
@@ -797,6 +815,7 @@ void GpuScene::Upload(VkCommandBuffer cmd)
         const std::uint32_t cameraCount = CameraBucketCount();
         const std::uint32_t shadowCount = ShadowBucketCount();
         m_BucketCapacity.assign(cameraCount + shadowCount, 0u);
+        m_ClusterLoad = {};
         for (std::size_t b = 0; b < m_Batches.size(); ++b) {
             if (m_BatchRefs[b] == 0)
                 continue;
@@ -804,6 +823,16 @@ void GpuScene::Upload(VkCommandBuffer cmd)
                 ++m_BucketCapacity[m_Batches[b].cameraBucket];
             if (m_Batches[b].shadowBucket < shadowCount)
                 ++m_BucketCapacity[cameraCount + m_Batches[b].shadowBucket];
+            // Custom materials draw whole meshes (EmitClusters in gpu_cull.comp).
+            if (m_BatchClusters[b] > 0 && m_Batches[b].material == 0) {
+                const std::uint64_t commands = std::uint64_t{m_BatchRefs[b]} * ((m_BatchClusters[b] + 1) / 2);
+                m_ClusterLoad.items += std::uint64_t{m_BatchRefs[b]} *
+                                       ((m_BatchClusters[b] + ENGINE_CLUSTER_GROUP_SIZE - 1) / ENGINE_CLUSTER_GROUP_SIZE);
+                if (m_Batches[b].cameraBucket < kCameraBuckets)
+                    m_ClusterLoad.cameraCommands[m_Batches[b].cameraBucket] += commands;
+                if (m_Batches[b].shadowBucket < kShadowBuckets)
+                    m_ClusterLoad.shadowCommands[m_Batches[b].shadowBucket] += commands;
+            }
         }
         m_BucketData.assign(cameraCount + shadowCount, 0u);
         for (const auto& [first, count] : {std::pair{0u, cameraCount}, std::pair{cameraCount, shadowCount}}) {
@@ -840,8 +869,11 @@ void GpuScene::Upload(VkCommandBuffer cmd)
         return;
 
     // Earlier frames' culling, vertex and (material parameters) fragment shaders read these buffers (WAR).
-    Barrier(cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, // + WAW with earlier uploads
+    // Transfers too: new buffers may reuse memory that destroyed buffers' copies (e.g. culling stats
+    // readbacks, fenced long ago) touched, and sync validation does not always see that host wait.
+    Barrier(cmd, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                     VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT, // + WAW with earlier uploads
             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
             VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT);
     if (newVisible) // stale visibility only costs one frame of extra early draws: start from "not visible"

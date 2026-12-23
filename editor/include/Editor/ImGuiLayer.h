@@ -36,6 +36,7 @@ private:
         std::uint32_t framesLeft;
     };
 
+    Window&                     m_Window;
     Renderer&                   m_Renderer;
     std::string                 m_IniFile; // ImGui keeps the pointer
     std::vector<PendingRemoval> m_PendingRemovals; // kept here: must not outlive the backend

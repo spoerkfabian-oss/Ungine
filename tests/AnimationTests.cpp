@@ -800,7 +800,7 @@ TEST_CASE(Animation_RetargetedClipsFromSources)
     layer.states.push_back(AnimState{.name = "Wave", .clip = "Wave", .loop = false});
     graph.layers.push_back(layer);
     graph.rootMotionBone = "Hips";
-    graph.animationSources = {"lib.glb"};
+    graph.animationSources = {{.path = "lib.glb"}};
     CHECK(ValidateAnimGraph(graph, &hero, std::vector<std::shared_ptr<const Model>>{sourcePtr}).empty());
     const auto missing = ValidateAnimGraph(graph, &hero, std::vector<std::shared_ptr<const Model>>{nullptr});
     CHECK(std::ranges::any_of(missing, [](const std::string& p) { return p.find("cannot be loaded") != std::string::npos; }));
@@ -821,10 +821,127 @@ TEST_CASE(Animation_RetargetedClipsFromSources)
     // Paths are stored relative to the graph's folder.
     const fs::path dir = fs::temp_directory_path() / std::format("ungine_retarget_{}", std::random_device{}());
     fs::create_directories(dir / "Lib");
-    graph.animationSources = {PathToUtf8(dir / "Lib" / "lib.glb")};
+    graph.animationSources = {{.path = PathToUtf8(dir / "Lib" / "lib.glb")},
+                              {.path = PathToUtf8(dir / "Lib" / "other.glb"), .mode = AnimRetargetMode::MatchPose,
+                               .bones = {{.target = "Hips", .source = "Pelvis"}, {.target = "Tail", .source = ""}}}};
     CHECK(SaveAnimGraph(dir / "Hero.uanim", graph));
     const auto loaded = LoadAnimGraph(dir / "Hero.uanim");
     CHECK(loaded && loaded->animationSources == graph.animationSources);
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+namespace {
+
+// Model space positions of the nodes of a pose.
+std::vector<glm::vec3> PosePositions(const Model& model, std::span<const Transform> pose)
+{
+    std::vector<glm::mat4> world(model.nodes.size());
+    std::vector<glm::vec3> positions;
+    for (std::size_t n = 0; n < model.nodes.size(); ++n) {
+        const int parent = model.nodes[n].parent;
+        world[n] = parent >= 0 ? world[static_cast<std::size_t>(parent)] * pose[n].LocalMatrix() : pose[n].LocalMatrix();
+        positions.emplace_back(world[n][3]);
+    }
+    return positions;
+}
+
+// The same rest pose (positions) with other bone axes: every bone's frame turned by `axes`.
+Model WithAxes(const Model& model, const std::vector<glm::quat>& axes)
+{
+    Model out = model;
+    for (std::size_t n = 0; n < out.nodes.size(); ++n) {
+        const int       parent = out.nodes[n].parent;
+        const glm::quat above  = parent >= 0 ? axes[static_cast<std::size_t>(parent)] : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        out.nodes[n].local.position = glm::inverse(above) * model.nodes[n].local.position;
+        out.nodes[n].local.rotation = glm::inverse(above) * model.nodes[n].local.rotation * axes[n];
+    }
+    return out;
+}
+
+bool SamePositions(const std::vector<glm::vec3>& a, const std::vector<glm::vec3>& b)
+{
+    bool same = a.size() == b.size();
+    for (std::size_t i = 0; same && i < a.size(); ++i)
+        same = Near(a[i], b[i], 1.0e-3f);
+    return same;
+}
+
+} // namespace
+
+// Rigs with other bone axes or another rest pose: the model space modes put every joint where the
+// source has it; the bone space mode cannot.
+TEST_CASE(Animation_RetargetAcrossBoneAxesAndRestPoses)
+{
+    const glm::quat id(1.0f, 0.0f, 0.0f, 0.0f);
+    const glm::vec3 x(1.0f, 0.0f, 0.0f), y(0.0f, 1.0f, 0.0f), z(0.0f, 0.0f, 1.0f);
+    // Hips - chest - arm - forearm - hand, in a T-pose; an "Armature" node at the origin on top.
+    const Model source = Skeleton({{"Armature", -1}, {"Hips", 0}, {"Chest", 1}, {"Arm", 2}, {"Forearm", 3}, {"Hand", 4}},
+                                  {glm::vec3(0.0f), y, 0.5f * y, 0.2f * x, 0.3f * x, 0.3f * x}, {id, id, id, id, id, id});
+    std::vector<Transform> animated(AnimationPoseSize(source));
+    RestPose(source, animated);
+    animated[1].position += glm::vec3(0.1f, -0.2f, 0.3f); // a crouching step
+    animated[1].rotation = glm::angleAxis(0.4f, y);
+    animated[2].rotation = glm::angleAxis(0.3f, x);
+    animated[3].rotation = glm::angleAxis(-1.1f, z);
+    animated[4].rotation = glm::angleAxis(0.9f, y);
+    const std::vector<glm::vec3> expected = PosePositions(source, animated);
+
+    const auto play = [&](const Model& target, AnimRetargetMode mode) {
+        const AnimRetarget map = BuildRetarget(target, source, {.mode = mode});
+        CHECK(map.Mapped() == 6);
+        std::vector<Transform> pose(AnimationPoseSize(target));
+        RetargetPose(map, target, animated, pose);
+        return PosePositions(target, pose);
+    };
+    // The hips move although the "Armature" above them is mapped as well.
+    CHECK(SamePositions(play(source, AnimRetargetMode::BoneAxes), expected));
+
+    const Model turned = WithAxes(source, {glm::angleAxis(-glm::half_pi<float>(), x), glm::angleAxis(0.7f, z), glm::angleAxis(2.0f, y),
+                                           glm::angleAxis(glm::half_pi<float>(), z), glm::angleAxis(1.0f, x), glm::angleAxis(0.5f, y)});
+    CHECK(!SamePositions(play(turned, AnimRetargetMode::BoneAxes), expected));
+    CHECK(SamePositions(play(turned, AnimRetargetMode::ModelSpace), expected));
+    CHECK(SamePositions(play(turned, AnimRetargetMode::MatchPose), expected));
+
+    // An A-pose of the same rig, with its own axes too.
+    Model lowered = source;
+    lowered.nodes[3].local.rotation = glm::angleAxis(-0.8f, z);
+    lowered.nodes[4].local.rotation = glm::angleAxis(-0.2f, z);
+    lowered = WithAxes(lowered, {id, glm::angleAxis(0.7f, z), id, glm::angleAxis(1.2f, y), id, glm::angleAxis(0.4f, x)});
+    CHECK(!SamePositions(play(lowered, AnimRetargetMode::ModelSpace), expected));
+    CHECK(SamePositions(play(lowered, AnimRetargetMode::MatchPose), expected));
+
+    // Root motion turns into the target's parent space.
+    const AnimRetarget map = BuildRetarget(turned, source, {.mode = AnimRetargetMode::ModelSpace});
+    CHECK(Near(glm::angleAxis(-glm::half_pi<float>(), x) * map.Translation(1, z), z, 1.0e-4f));
+}
+
+// Bones mapped by hand: other names, bones left alone; unknown names are reported.
+TEST_CASE(Animation_RetargetBoneMap)
+{
+    const glm::quat id(1.0f, 0.0f, 0.0f, 0.0f);
+    const glm::quat turn = glm::angleAxis(0.5f, glm::vec3(1.0f, 0.0f, 0.0f));
+    const glm::vec3 up(0.0f, 1.0f, 0.0f);
+    const auto source = std::make_shared<const Model>(Skeleton({{"Pelvis", -1}, {"Spine_01", 0}, {"Head", 1}}, {up, up, up}, {id, id, id}));
+    const Model hero  = Skeleton({{"Hips", -1}, {"Spine", 0}, {"Head", 1}}, {up, up, up}, {id, id, id});
+    AnimGraph graph = MakeDefaultAnimGraph();
+    graph.animationSources.push_back({.path = "lib.glb",
+                                      .bones = {{.target = "Hips", .source = "Pelvis"}, {.target = "Spine", .source = "Spine_01"},
+                                                {.target = "Head", .source = ""}}});
+    const AnimRetarget map = BuildRetarget(hero, *source, graph.animationSources.front());
+    CHECK((map.sourceOf == std::vector<int>{0, 1, -1}));
+    std::vector<Transform> animated(AnimationPoseSize(*source)), pose(AnimationPoseSize(hero));
+    RestPose(*source, animated);
+    animated[1].rotation = animated[2].rotation = turn;
+    RetargetPose(map, hero, animated, pose);
+    CHECK(Near(pose[1].rotation, turn, 1.0e-5f) && Near(pose[2].rotation, id, 1.0e-5f));
+
+    const auto mentions = [&](const char* text) {
+        const auto problems = ValidateAnimGraph(graph, &hero, std::vector<std::shared_ptr<const Model>>{source});
+        return std::ranges::any_of(problems, [&](const std::string& p) { return p.find(text) != std::string::npos; });
+    };
+    CHECK(!mentions("animation source"));
+    graph.animationSources.front().bones.push_back({.target = "Wing", .source = "Pelvis"});
+    graph.animationSources.front().bones.push_back({.target = "Spine", .source = "Spine_99"});
+    CHECK(mentions("'Wing' not in the model") && mentions("'Spine_99' not in the source"));
 }

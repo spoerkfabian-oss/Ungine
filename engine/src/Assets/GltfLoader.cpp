@@ -6,6 +6,7 @@
 
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtx/matrix_decompose.hpp>
+#include <meshoptimizer.h>
 
 #include <algorithm>
 #include <cmath>
@@ -328,7 +329,6 @@ private:
                 sm.material     = prim.material ? static_cast<std::uint32_t>(IndexIn(m_Data.materials, prim.material))
                                                 : DefaultMaterial();
                 mesh.submeshes.push_back(sm);
-                primitiveRanges.emplace_back(base, count);
 
                 // Morph targets (every primitive of a glTF mesh has the same number of them).
                 if (targets.empty() && prim.targets_count > 0) {
@@ -354,6 +354,8 @@ private:
                             targets[t][(base - meshBase + i) * 2 + slot] = glm::vec4(glm::make_vec3(&m_Scratch[i * 3]), 0.0f);
                     }
                 }
+                primitiveRanges.emplace_back(base, prim.indices ? count
+                                                                : WeldVertices(sm, base, count, meshBase, targets));
             }
             if (!targets.empty())
                 FinishMorph(gm, mesh, meshBase, targets, primitiveRanges);
@@ -364,6 +366,48 @@ private:
             ENGINE_WARN("glTF: {} primitive(s) without normals (flat +Z used)", m_MissingNormals);
         if (m_MissingTangents)
             ENGINE_TRACE("glTF: {} primitive(s) without tangents (derive in shader)", m_MissingTangents);
+    }
+
+    // A primitive without indices repeats every vertex per triangle: merges the identical ones (all
+    // attributes, skin influences and morph deltas) at the end of the vertex array and rewrites the
+    // submesh's indices. Without shared vertices every edge is an open border and the mesh gets no
+    // LODs. Returns the new vertex count.
+    std::size_t WeldVertices(const Submesh& sm, std::size_t base, std::size_t count, std::size_t meshBase,
+                             std::vector<std::vector<glm::vec4>>& targets)
+    {
+        Vertex* const vertices = m_Out->vertices.data() + base;
+        auto* const   skin     = m_Out->skinInfluences.empty() ? nullptr : m_Out->skinInfluences.data() + base;
+        const std::size_t firstDelta = (base - meshBase) * 2;
+        const auto        same       = [&](unsigned int a, unsigned int b) {
+            const Vertex &va = vertices[a], &vb = vertices[b];
+            if (va.normal != vb.normal || va.uvX != vb.uvX || va.uvY != vb.uvY || va.tangent != vb.tangent)
+                return false;
+            if (skin && (skin[a].joints != skin[b].joints || skin[a].weights != skin[b].weights))
+                return false;
+            return std::ranges::all_of(targets, [&](const std::vector<glm::vec4>& t) {
+                return t[firstDelta + a * std::size_t{2}] == t[firstDelta + b * std::size_t{2}] &&
+                       t[firstDelta + a * std::size_t{2} + 1] == t[firstDelta + b * std::size_t{2} + 1];
+            });
+        };
+        std::vector<unsigned int> remap(count);
+        const std::size_t unique = meshopt_generateVertexRemapCustom(
+            remap.data(), static_cast<const unsigned int*>(nullptr), count, &vertices[0].position.x, count,
+            sizeof(Vertex), same);
+        if (unique == count)
+            return count;
+        meshopt_remapVertexBuffer(vertices, vertices, count, sizeof(Vertex), remap.data());
+        m_Out->vertices.resize(base + unique);
+        if (skin) {
+            meshopt_remapVertexBuffer(skin, skin, count, sizeof(VertexSkinInfluence), remap.data());
+            m_Out->skinInfluences.resize(base + unique);
+        }
+        for (std::vector<glm::vec4>& t : targets) {
+            meshopt_remapVertexBuffer(t.data() + firstDelta, t.data() + firstDelta, count, 2 * sizeof(glm::vec4),
+                                      remap.data());
+            t.resize(firstDelta + unique * 2);
+        }
+        std::ranges::copy(remap, m_Out->indices.begin() + static_cast<std::ptrdiff_t>(sm.firstIndex));
+        return unique;
     }
 
     // Packs the targets into the mesh and grows each submesh's bounds by what the targets can add

@@ -8,6 +8,8 @@
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Scene/Decals.h"
 #include "Engine/Core/Application.h"
+#include "Engine/Game/GameSystems.h"
+#include "Engine/Core/Platform.h"
 #include "Engine/Events/Events.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Renderer/SceneRenderer.h"
@@ -27,7 +29,10 @@
 #include <format>
 #include <memory>
 #include <random>
+#include <string>
 #include <string_view>
+#include <system_error>
+#include <vector>
 
 class Sandbox final : public Engine::Application {
 public:
@@ -60,29 +65,20 @@ protected:
             GetRenderer().SetShaderHotReload(true);
         m_SceneRenderer->post.debugView =
             static_cast<Engine::DebugView>(std::min(m_StartDebugView, static_cast<std::uint32_t>(Engine::DebugView::Count) - 1));
-        m_Physics       = std::make_unique<Engine::PhysicsWorld>(GetJobs(), GetEvents(), &GetAssets());
-        m_Audio         = std::make_unique<Engine::AudioSystem>(GetAudio(), &GetAssets(), m_Physics.get());
-        m_CollisionSub  = GetEvents().Subscribe<Engine::CollisionEvent>([this](const Engine::CollisionEvent& e) {
+        m_Systems    = std::make_unique<Engine::GameSystems>(Engine::GameSystems::Desc{.jobs          = GetJobs(),
+                                                                                       .events        = GetEvents(),
+                                                                                       .assets        = GetAssets(),
+                                                                                       .audio         = GetAudio(),
+                                                                                       .input         = &GetInput(),
+                                                                                       .sceneRenderer = m_SceneRenderer.get()});
+        m_CollisionSub = GetEvents().Subscribe<Engine::CollisionEvent>([this](const Engine::CollisionEvent& e) {
             m_Collisions += e.begin ? 1u : 0u;
             if (e.begin && !e.trigger)
                 PlayImpact(e);
         });
-        // Visual scripts and audio sources run in the game view; the editor runs them only while playing.
-        m_Scripts = std::make_unique<Engine::ScriptSystem>(GetEvents(), &GetInput(), m_Physics.get(), &GetAssets(),
-                                                           m_Audio.get());
-        m_Streamer = std::make_unique<Engine::LevelStreamer>(GetJobs(), &GetAssets(), &GetEvents()); // editor previews
-        m_Particles = std::make_unique<Engine::ParticleWorld>(&GetJobs(), &GetAssets(), m_Physics.get());
-        m_Scripts->SetParticleWorld(m_Particles.get());
-        m_SceneRenderer->particles = m_Particles.get();
-        m_Navigation = std::make_unique<Engine::NavigationWorld>(&GetJobs(), &GetAssets(), m_Physics.get());
-        m_Scripts->SetNavigationWorld(m_Navigation.get());
-        m_Animation = std::make_unique<Engine::AnimationSystem>(&GetAssets(), m_Physics.get(), &GetEvents());
-        m_Animation->SetAudio(m_Audio.get());
-        m_Animation->SetParticles(m_Particles.get());
-        m_Scripts->SetAnimationSystem(m_Animation.get());
         if (!m_StartWithEditor) {
-            m_Audio->Begin(m_Scene);
-            m_Scripts->Begin(m_Scene);
+            Audio().Begin(m_Scene);
+            Scripts().Begin(m_Scene);
         }
         SetEditorEnabled(m_StartWithEditor);
 
@@ -137,18 +133,18 @@ protected:
         }
         AnimateInstances(static_cast<float>(dt));
         if (!m_Editor) // Space etc. belong to the character in character mode
-            m_Scripts->Update(m_Scene, static_cast<float>(dt), !m_CharacterMode);
+            Scripts().Update(m_Scene, static_cast<float>(dt), !m_CharacterMode);
         m_Scene.UpdateTransforms(); // only the dirty subtrees
         m_ImpactsThisFrame = 0;
         if (m_Editor) {
             m_Editor->Update(static_cast<float>(dt)); // updates the audio too
         } else {
             const Engine::CameraData view = m_Camera.GetData(1.0f);
-            m_Audio->Update(m_Scene, static_cast<float>(dt), &view);
-            m_Animation->Update(m_Scene, static_cast<float>(dt));
-            m_Navigation->Update(m_Scene, static_cast<float>(dt));
+            Audio().Update(m_Scene, static_cast<float>(dt), &view);
+            Animation().Update(m_Scene, static_cast<float>(dt));
+            Navigation().Update(m_Scene, static_cast<float>(dt));
             Engine::UpdateDecals(m_Scene, static_cast<float>(dt));
-            m_Particles->Update(m_Scene, static_cast<float>(dt));
+            Particles().Update(m_Scene, static_cast<float>(dt));
         }
 
         if (m_LoadDone && m_ExitAfterFrames > 0 && ++m_FramesSinceLoad >= m_ExitAfterFrames)
@@ -160,7 +156,7 @@ protected:
             const auto& stats  = m_SceneRenderer->Stats();
             const auto& post   = m_SceneRenderer->post;
             const char* status = m_LoadFailed ? " | load failed" : (m_LoadDone ? "" : " | loading...");
-            const auto& phys = m_Physics->Stats();
+            const auto& phys = Physics().Stats();
             GetWindow().SetTitle(std::format(
                 "Sandbox | {} FPS | {:.2f} ms | {} | {} draws ({} culled, {} shadow) | {} tris | {}/{} lights | "
                 "phys {} ({} active) {:.2f} ms, {} hits | "
@@ -187,7 +183,7 @@ protected:
         if (m_Editor)
             m_Editor->FixedUpdate(static_cast<float>(dt));
         else
-            m_Physics->Step(m_Scene, static_cast<float>(dt));
+            Physics().Step(m_Scene, static_cast<float>(dt));
     }
 
     void OnRender(const Engine::FrameContext& frame, double alpha) override
@@ -196,7 +192,7 @@ protected:
             m_Editor->Render(frame, static_cast<float>(alpha));
             return;
         }
-        m_Physics->Interpolate(m_Scene, static_cast<float>(alpha)); // smooth motion between fixed steps
+        Physics().Interpolate(m_Scene, static_cast<float>(alpha)); // smooth motion between fixed steps
         if (m_CharacterMode && m_Scene.GetRegistry().Valid(m_Player))
             FollowPlayer();
         const float aspect = static_cast<float>(frame.extent.width) / static_cast<float>(frame.extent.height);
@@ -206,17 +202,9 @@ protected:
     void OnShutdown() override
     {
         m_Editor.reset(); // unloads streamed levels
-        m_Streamer.reset();
-        m_SceneRenderer->particles = nullptr;
-        m_Scripts->SetParticleWorld(nullptr);
-        m_Particles.reset();
-        m_Scripts->SetNavigationWorld(nullptr);
-        m_Navigation.reset();
-        m_Scripts->SetAnimationSystem(nullptr);
-        m_Animation.reset();
-        m_Scripts->End(m_Scene); // releases spawned models
-        m_Audio->End(m_Scene);
-        m_Audio.reset(); // releases its sounds
+        Scripts().End(m_Scene); // releases spawned models
+        Audio().End(m_Scene);
+        m_Systems.reset(); // reverse construction order
         if (m_InstanceModel)
             GetAssets().Release(m_InstanceModel);
         GetAssets().Release(m_Model);
@@ -233,6 +221,16 @@ protected:
     }
 
 private:
+    // The game systems, owned by m_Systems (valid from OnInit until OnShutdown resets it). Accessors
+    // instead of pointers into it, so nothing here can outlive it.
+    [[nodiscard]] Engine::PhysicsWorld&    Physics() { return m_Systems->Physics(); }
+    [[nodiscard]] Engine::AudioSystem&     Audio() { return m_Systems->Audio(); }
+    [[nodiscard]] Engine::ScriptSystem&    Scripts() { return m_Systems->Scripts(); }
+    [[nodiscard]] Engine::LevelStreamer&   Streamer() { return m_Systems->Streamer(); }
+    [[nodiscard]] Engine::ParticleWorld&   Particles() { return m_Systems->Particles(); }
+    [[nodiscard]] Engine::NavigationWorld& Navigation() { return m_Systems->Navigation(); }
+    [[nodiscard]] Engine::AnimationSystem& Animation() { return m_Systems->Animation(); }
+
     // F1 toggles between the editor (dockable panels, scene in a viewport) and the plain game view.
     void SetEditorEnabled(bool enabled)
     {
@@ -241,8 +239,8 @@ private:
         if (enabled)
             SetCharacterMode(false);
         if (enabled) {
-            m_Scripts->End(m_Scene); // edit mode: scripts and audio sources run again when playing
-            m_Audio->End(m_Scene);
+            Scripts().End(m_Scene); // edit mode: scripts and audio sources run again when playing
+            Audio().End(m_Scene);
             m_Editor = std::make_unique<Engine::Editor>(Engine::EditorContext{
                 .window        = GetWindow(),
                 .renderer      = GetRenderer(),
@@ -251,17 +249,17 @@ private:
                 .sceneRenderer = *m_SceneRenderer,
                 .camera        = m_Camera,
                 .modelRefs     = m_EditorModels,
-                .physics       = m_Physics.get(),
-                .scripts       = m_Scripts.get(),
-                .audio         = m_Audio.get(),
-                .streaming     = m_Streamer.get(),
-                .particles     = m_Particles.get(),
-                .navigation    = m_Navigation.get(),
-                .animation     = m_Animation.get()});
+                .physics       = &Physics(),
+                .scripts       = &Scripts(),
+                .audio         = &Audio(),
+                .streaming     = &Streamer(),
+                .particles     = &Particles(),
+                .navigation    = &Navigation(),
+                .animation     = &Animation()});
         } else {
             m_Editor.reset(); // waits for the GPU once
-            m_Audio->Begin(m_Scene);
-            m_Scripts->Begin(m_Scene);
+            Audio().Begin(m_Scene);
+            Scripts().Begin(m_Scene);
         }
     }
 
@@ -273,7 +271,7 @@ private:
             return;
         ++m_ImpactsThisFrame;
         std::uniform_real_distribution<float> pitch(0.8f, 1.25f);
-        (void)m_Audio->PlayAt("assets/sounds/impact.wav", glm::vec3(r.Get<Engine::WorldTransform>(e.a).matrix[3]), 0.6f,
+        (void)Audio().PlayAt("assets/sounds/impact.wav", glm::vec3(r.Get<Engine::WorldTransform>(e.a).matrix[3]), 0.6f,
                               pitch(m_Random));
     }
 
@@ -440,10 +438,10 @@ private:
             const glm::vec4         mid  = inv * glm::vec4(ndc, 0.5f, 1.0f);
             const glm::vec3         from = glm::vec3(near) / near.w;
             const glm::vec3         dir  = glm::normalize(glm::vec3(mid) / mid.w - from);
-            if (const auto hit = m_Physics->Raycast(from, dir, 1000.0f, m_Player)) {
+            if (const auto hit = Physics().Raycast(from, dir, 1000.0f, m_Player)) {
                 const Engine::RigidBody* body = m_Scene.GetRegistry().TryGet<Engine::RigidBody>(hit->entity);
                 if (body && body->type == Engine::BodyType::Dynamic)
-                    m_Physics->AddImpulseAt(hit->entity, (dir + glm::vec3(0.0f, 0.3f, 0.0f)) * (body->mass * 6.0f), hit->point);
+                    Physics().AddImpulseAt(hit->entity, (dir + glm::vec3(0.0f, 0.3f, 0.0f)) * (body->mass * 6.0f), hit->point);
             }
         }
     }
@@ -498,7 +496,7 @@ private:
         if (input.IsKeyDown(Engine::Key::A)) move -= right;
         if (glm::dot(move, move) > 0.0f)
             move = glm::normalize(move) * (input.IsKeyDown(Engine::Key::LeftShift) ? 6.0f : 3.0f);
-        m_Physics->SetCharacterInput(m_Player, move, input.WasKeyPressed(Engine::Key::Space));
+        Physics().SetCharacterInput(m_Player, move, input.WasKeyPressed(Engine::Key::Space));
         FollowPlayer();
     }
 
@@ -586,7 +584,7 @@ private:
         if (!m_StartScript.empty()) {
             std::error_code             ec;
             const std::filesystem::path graph = std::filesystem::absolute(m_StartScript, ec);
-            registry.Emplace<Engine::ScriptComponent>(root, Engine::ScriptComponent{graph.string()});
+            registry.Emplace<Engine::ScriptComponent>(root, Engine::ScriptComponent{Engine::PathToUtf8(graph)});
             if (m_Editor && m_Editor->Blueprints().Open(graph)) // ready to edit in the Blueprint tab
                 m_Editor->Blueprints().Focus();
         }
@@ -654,14 +652,8 @@ private:
     std::vector<Engine::Entity>            m_AnimatedInstances;
     Engine::Entity                         m_LightRoot      = Engine::NullEntity;
     std::unique_ptr<Engine::SceneRenderer> m_SceneRenderer;
-    std::unique_ptr<Engine::PhysicsWorld>  m_Physics;
-    std::unique_ptr<Engine::AudioSystem>   m_Audio; // before the scripts: they play through it
+    std::unique_ptr<Engine::GameSystems>   m_Systems; // OnInit .. OnShutdown; reached through the accessors
     std::uint32_t                          m_ImpactsThisFrame = 0;
-    std::unique_ptr<Engine::ScriptSystem>  m_Scripts;
-    std::unique_ptr<Engine::LevelStreamer> m_Streamer;
-    std::unique_ptr<Engine::ParticleWorld> m_Particles;
-    std::unique_ptr<Engine::NavigationWorld> m_Navigation;
-    std::unique_ptr<Engine::AnimationSystem> m_Animation;
     std::filesystem::path                  m_StartScript; // --script
     Engine::Subscription                   m_CollisionSub;
     std::uint32_t                          m_Collisions = 0; // Begin events since the last title update
@@ -703,36 +695,40 @@ int main(int argc, char** argv)
     std::uint32_t         debugView  = 0;
     std::filesystem::path script;
     Engine::AssetManagerDesc assets;
-    for (int i = 1; i < argc; ++i) {
-        const std::string_view arg = argv[i];
-        if (arg == "--frames" && i + 1 < argc)
-            frames = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+    const std::vector<std::string> args = Engine::CommandLineUtf8(argc, argv); // UTF-8 on every platform
+    const auto number = [&](std::size_t& i) { return static_cast<std::uint32_t>(std::strtoul(args[++i].c_str(), nullptr, 10)); };
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& arg  = args[i];
+        const bool         more = i + 1 < args.size();
+        if (arg == "--frames" && more)
+            frames = number(i);
         else if (arg == "--editor")
             editor = true;
-        else if (arg == "--lights" && i + 1 < argc)
-            lights = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
-        else if (arg == "--instances" && i + 1 < argc)
-            instances = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
-        else if (arg == "--physics" && i + 1 < argc)
-            bodies = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        else if (arg == "--lights" && more)
+            lights = number(i);
+        else if (arg == "--instances" && more)
+            instances = number(i);
+        else if (arg == "--physics" && more)
+            bodies = number(i);
         else if (arg == "--cpu-culling")
             cpuCulling = true;
-        else if (arg == "--debug-view" && i + 1 < argc)
-            debugView = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        else if (arg == "--debug-view" && more)
+            debugView = number(i);
         else if (arg == "--hot-reload")
             assets.hotReload = true;
         else if (arg == "--uncompressed") // textures stay RGBA8 (e.g. software rasterizers: slow BC decoding)
             assets.textures.compress = false;
-        else if (arg == "--script" && i + 1 < argc)
-            script = argv[++i];
+        else if (arg == "--script" && more)
+            script = Engine::PathFromUtf8(args[++i]);
         else
-            modelPath = arg;
+            modelPath = Engine::PathFromUtf8(arg);
     }
-    if (!std::filesystem::exists(modelPath)) {
+    std::error_code exists;
+    if (!std::filesystem::exists(modelPath, exists)) {
         ENGINE_ERROR("Model not found: '{}'. Usage: Sandbox [path/to/model.gltf|.glb] [--frames N] [--editor] [--lights N] "
                      "[--instances N] [--physics N] [--cpu-culling] [--debug-view N] [--hot-reload] [--uncompressed] "
                      "[--script graph.ugraph]",
-                     modelPath.string());
+                     Engine::PathToUtf8(modelPath));
         return 1;
     }
 

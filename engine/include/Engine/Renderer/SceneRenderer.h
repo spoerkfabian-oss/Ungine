@@ -1,15 +1,19 @@
 #pragma once
 #include "Engine/Assets/AssetHandle.h"
+#include "Engine/Assets/AssetLeaseCache.h"
 #include "Engine/Assets/Texture.h"
 #include "Engine/ECS/Entity.h"
 #include "Engine/Material/MaterialAsset.h"
 #include "Engine/Renderer/Environment.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/ShadowAtlas.h"
+#include "Engine/Renderer/RenderQuality.h"
 #include "Engine/Renderer/ShadowCascades.h"
 #include "Engine/Renderer/Vulkan/Pipeline.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/SpatialIndex.h"
+
+#include "engine_shared.h" // constants shared with the shaders (engine/shaders/include)
 
 #include <glm/glm.hpp>
 
@@ -126,10 +130,10 @@ struct AoSettings {
 };
 
 // Clustered forward shading of punctual lights (Light components).
-inline constexpr std::uint32_t kClusterGridX         = 16; // mirrored in lights.glsl
-inline constexpr std::uint32_t kClusterGridY         = 9;
-inline constexpr std::uint32_t kClusterGridZ         = 24; // logarithmic depth slices
-inline constexpr std::uint32_t kClusterMaxLights     = 256; // per cluster; longer lists are truncated
+inline constexpr std::uint32_t kClusterGridX         = ENGINE_CLUSTER_GRID_X; // engine_shared.h (lights.glsl)
+inline constexpr std::uint32_t kClusterGridY         = ENGINE_CLUSTER_GRID_Y;
+inline constexpr std::uint32_t kClusterGridZ         = ENGINE_CLUSTER_GRID_Z; // logarithmic depth slices
+inline constexpr std::uint32_t kClusterMaxLights     = ENGINE_CLUSTER_MAX_LIGHTS; // per cluster; longer lists are truncated
 inline constexpr std::uint32_t kMaxVisibleLights     = 4096; // after CPU frustum culling
 
 struct LightSettings {
@@ -137,14 +141,16 @@ struct LightSettings {
     float clusterFar = 300.0f; // view distance covered by the depth slices; farther pixels use the last one
 };
 
-// Shadows of point and spot lights: one D32 atlas, re-rendered every frame. The most important
-// shadow-casting lights (screen size of their range) get tiles: spot = 1, point = 6 (cube faces).
+// Shadows of point and spot lights: one D32 atlas whose tiles are cached across frames. The most
+// important shadow-casting lights (screen size of their range) get tiles: spot = 1, point = 6 (cube
+// faces). A tile is re-rendered only when its view changed, a caster moved, appeared or vanished within
+// the light's range, or the rasterizer bias changed; disabling local shadows releases the atlas.
 struct LocalShadowSettings {
     bool          enabled      = true;
-    std::uint32_t atlasSize    = 4096; // power of two; changing it recreates the atlas
+    std::uint32_t atlasSize    = 4096; // rounded down to a power of two in [256, device max]; a change recreates the atlas
     std::uint32_t maxLights    = 8;    // shadowed lights per frame
-    std::uint32_t maxTileSize  = 1024; // tile of a light that fills the screen (point lights: half per face)
-    std::uint32_t minTileSize  = 128;
+    std::uint32_t maxTileSize  = 1024; // tile of a light that fills the screen (point lights: half per face); power of two
+    std::uint32_t minTileSize  = 128;  // power of two, at least 16; full atlas: tiles halve down to this, then evict
     float         depthBias    = 1.0f; // rasterizer constant bias
     float         slopeBias    = 2.0f; // rasterizer slope-scaled bias
     float         normalBias   = 1.5f; // receiver offset along its normal, in shadow texels
@@ -169,11 +175,31 @@ struct CullingSettings {
     // GPU + occlusion: skip sun cascade casters whose shadow volume lies behind the camera Hi-Z
     // (cascades are then rendered after the depth prepass).
     bool          shadowOcclusion = true;
+    // GPU: skip sun cascade casters hidden from the light behind other casters (two passes per cascade
+    // with a Hi-Z in between). Costs a little per cascade: only in scenes with at least shadowHiZMinDraws
+    // draws (instance x submesh).
+    bool          shadowHiZ         = true;
+    std::uint32_t shadowHiZMinDraws = 1024;
+    // GPU: large meshes are culled per cluster of up to 128 triangles (frustum, back-facing, Hi-Z) in the
+    // camera view and the sun cascades.
+    bool          clusters = true;
 };
+
+// The scene settings a quality level can lower (RenderQuality.h).
+struct SceneFeatures {
+    ShadowSettings      shadows;
+    LocalShadowSettings localShadows;
+    AoSettings          ao;
+    SsrSettings         ssr;
+    FogSettings         fog;
+    TaaSettings         taa;
+    CullingSettings     culling;
+};
+void LimitQuality(SceneFeatures& features, GraphicsQuality quality); // never raises anything
 
 // Projected decals (Decal components): clustered like the lights, applied to opaque surfaces
 // before lighting, in sort order.
-inline constexpr std::uint32_t kClusterMaxDecals = 32;   // per cluster, mirrored in lights.glsl
+inline constexpr std::uint32_t kClusterMaxDecals = ENGINE_CLUSTER_MAX_DECALS; // per cluster (engine_shared.h)
 inline constexpr std::uint32_t kMaxVisibleDecals = 1024; // after CPU frustum culling
 
 struct DecalSettings {
@@ -196,7 +222,7 @@ static_assert(sizeof(GpuDecal) == 192);
 
 // Volumetric fog boxes (FogVolume components).
 inline constexpr std::uint32_t kMaxFogVolumes  = 64;  // visible per frame
-inline constexpr std::uint32_t kFogTileSize    = 16;  // froxel width / height in pixels, mirrored in fog.glsl
+inline constexpr std::uint32_t kFogTileSize    = ENGINE_FOG_TILE_SIZE; // froxel width / height in pixels (engine_shared.h)
 inline constexpr std::uint32_t kFogSlices      = 64;  // depth slices (quadratic distribution)
 
 // Mirrors GpuFogVolume in fog.glsl.
@@ -245,6 +271,7 @@ struct SceneRenderStats {
     std::uint32_t renderHeight = 0;
     std::uint32_t drawCalls   = 0; // CPU: draw commands recorded; GPU: indirect multi-draws recorded
     std::uint32_t culled      = 0; // submeshes rejected by frustum (and occlusion) culling (camera)
+    std::uint32_t cascadesDrawn = 0; // sun cascades drawn this frame (the others were cached)
     std::uint32_t shadowDraws = 0; // over all cascades (GPU: draws emitted by the culling pass)
     std::uint64_t triangles   = 0;
     std::uint32_t lights      = 0; // punctual lights after frustum culling (sent to the GPU)
@@ -281,9 +308,13 @@ struct SceneRenderStats {
     std::uint32_t lodDraws        = 0; // camera draws with a LOD > 0 or cross-fading (GPU: counter, CPU: this frame)
     std::uint32_t transparentDraws = 0; // alpha-blended draws (sorted CPU pass, both paths)
     std::uint32_t shadowOccluded  = 0; // GPU: cascade casters culled against the camera Hi-Z
+    std::uint32_t shadowHidden    = 0; // GPU: cascade casters behind other casters, seen from the light
+    std::uint32_t meshClusters      = 0; // GPU, camera: clusters of large meshes tested
+    std::uint32_t meshClustersDrawn = 0; // GPU, camera: drawn of those
     std::uint32_t particleBatches   = 0; // emitter instances drawn (after frustum culling)
     std::uint32_t particlesDrawn    = 0; // sprites + mesh instances + ribbon points
     std::uint32_t particleDrawCalls = 0;
+    std::uint32_t gpuParticles      = 0; // of the drawn ones: simulated on the GPU
     std::uint32_t geometryVertices = 0, geometryVertexCapacity = 0; // geometry pool use
     std::uint32_t geometryIndices  = 0, geometryIndexCapacity  = 0;
     float         exposure         = 1.0f; // applied exposure (auto exposure: a few frames old)
@@ -340,6 +371,10 @@ public:
     DecalSettings                         decals;
     SsrSettings                           ssr;
     FogSettings                           fog;
+    // The user's choices: applied on top of the settings above while rendering (these stay as they
+    // are), not stored in scenes.
+    GraphicsQuality                       quality = GraphicsQuality::High;
+    DynamicResolutionSettings             dynamicResolution;
     // Particle effects to draw (ParticleWorld::RenderData, after its Update); null: none.
     const ParticleWorld*                  particles = nullptr;
 
@@ -355,6 +390,8 @@ public:
         m_HistoryValid    = false;
         m_FogHistoryValid = false;
         m_AoHistoryValid  = false;
+        m_SsrHistoryValid = false; // without TAA, SSR would blend the frames before the cut
+        m_PrevHdrValid    = false;
     }
     // Bounds of the rendered scene (BVH), synced at the start of every Render: queries and raycasts.
     [[nodiscard]] const SpatialIndex&     Spatial() const { return m_Spatial; }
@@ -366,6 +403,9 @@ private:
         VkDeviceAddress            address = 0;
     };
 
+    [[nodiscard]] SceneFeatures Features() const { return {shadows, localShadows, ao, ssr, fog, taa, culling}; }
+    void SetFeatures(const SceneFeatures& f);
+    void RenderScene(const FrameContext& frame, Scene& scene, const CameraData& camera, const RenderOutput& output);
     void EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent); // scene targets, output-sized history + bloom
     void EnsureShadowMap();
     // CPU path: draws of the meshes the BVH finds in the frustum (+ within `sphere` if radius > 0).
@@ -388,6 +428,9 @@ private:
     void DrawGpuShadow(VkCommandBuffer cmd, std::uint32_t view, VkDeviceAddress frameAddress, std::uint32_t cascade,
                        const Pipeline& plain, const Pipeline& masked, MeshPass pass);
     [[nodiscard]] const Pipeline& StandardPipeline(MeshPass pass) const;
+    // Cull mode and winding of a camera bucket (GpuBatch::cameraBucket). A custom-material bucket
+    // needs its slot's pipelines (MaterialPipeline() != nullptr): their settings decide two-sidedness.
+    void SetCameraBucketState(VkCommandBuffer cmd, std::uint32_t bucket) const;
 
     // Custom materials: pipelines per compiled shader set (shared by every instance of a material),
     // built on first use, dropped when unused for a while.
@@ -407,7 +450,6 @@ private:
     void CollectLights(Scene& scene, const Frustum& frustum);
     void CollectDecals(Scene& scene, const Frustum& frustum);
     [[nodiscard]] std::uint32_t DecalTexture(const std::string& path, TextureKind kind); // table entry, ~0u: none
-    void ReleaseUnusedDecalTextures();
     void CullLights(VkCommandBuffer cmd, VkDeviceAddress frameAddress);
     void CollectFogVolumes(Scene& scene, const Frustum& frustum, const glm::vec3& cameraPosition);
     void EnsureFogVolumes(VkExtent2D extent); // froxel grid for this output size
@@ -420,7 +462,7 @@ private:
     void AssignLocalShadows(const CameraData& camera);
     void RenderLocalShadows(VkCommandBuffer cmd, VkDeviceAddress frameAddress);
     void RenderShadows(VkCommandBuffer cmd, VkDeviceAddress frameAddress,
-                       const std::array<Cascade, kMaxCascades>& cascades, std::uint32_t cascadeCount);
+                       const std::array<Cascade, kMaxCascades>& cascades);
     void RenderPrepass(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceAddress frameAddress, std::uint32_t frameIndex);
     void EnsurePickingTarget(VkExtent2D extent);
     void ReleasePickingTarget();
@@ -436,6 +478,9 @@ private:
     void RenderExposure(VkCommandBuffer cmd, std::uint32_t frameIndex, float deltaTime);
     void ReadExposure(std::uint32_t frameIndex);
     void ReleaseTargets();
+    void ReleaseSceneTargets();  // sized by the render scale
+    void CreateOutputTargets(VkExtent2D outputExtent);
+    void ReleaseOutputTargets(); // TAA history, bloom
     void ReleaseShadowMap();
 
     Renderer&           m_Renderer;
@@ -523,6 +568,13 @@ private:
     Image                                   m_ShadowMap;
     std::vector<ImageView>                  m_ShadowViews;
     std::array<std::uint32_t, kMaxCascades> m_ShadowSlots{};
+    bool                                    m_ShadowMapWritten = false; // has left UNDEFINED
+    CascadeCache                            m_CascadeCache;
+    std::uint32_t                           m_CascadesToDraw = 0;          // this frame, bit per cascade
+    std::array<std::uint32_t, kMaxCascades> m_CascadeGpuView{};            // GPU path: culling view (drawn ones)
+    std::array<std::uint32_t, kMaxCascades> m_CascadeGpuLateView{};        // m_CascadeHiZ: casters the early view left out
+    glm::vec3                               m_CascadeCamera{0.0f};         // last frame's camera (terrain LODs)
+    RenderScaleController                   m_ScaleController;
 
     SpatialIndex                m_Spatial;
     std::unique_ptr<GpuScene>   m_GpuScene;   // persistent instances / draw records (both paths draw them)
@@ -530,6 +582,7 @@ private:
     std::unique_ptr<ParticleRenderer> m_Particles;
     std::unique_ptr<TerrainRenderer>  m_Terrain;
     bool                        m_ShadowOcclusion = false; // this frame: cascades culled against the Hi-Z
+    bool                        m_CascadeHiZ      = false; // this frame: cascades in two passes, Hi-Z in between
     glm::vec4                   m_LodCamera{0.0f}; // this frame's LOD selection (see SelectLod)
     std::uint32_t               m_LodForced = 0;
     DrawList                    m_TransparentDraws; // sorted back to front
@@ -548,11 +601,7 @@ private:
 
     std::vector<GpuDecal> m_Decals; // this frame's visible decals, in sort order
     Buffer                m_DecalClusters; // per-cluster counts + decal index lists (light_cull.comp)
-    struct DecalTextureEntry {
-        TextureHandle handle;
-        std::uint64_t lastUsed = 0; // m_FrameCounter
-    };
-    std::unordered_map<std::string, DecalTextureEntry> m_DecalTextures; // kind + '|' + path
+    AssetLeaseCache<TextureHandle> m_DecalTextures; // kind + '|' + path; one tick per CollectDecals
     std::unordered_map<std::uint64_t, MaterialPipelines> m_MaterialPipelines; // MaterialShaders::key
     std::vector<MaterialPipelines*>                      m_SlotPipelines;     // per GpuScene material slot, this frame
     std::unordered_map<std::string, MaterialHandle>      m_MaterialRefs;      // MaterialOverrides paths held

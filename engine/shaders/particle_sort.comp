@@ -1,0 +1,120 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+// Draw order of a GPU emitter's particles for one view, far to near: bitonic merge sort over
+// (distance, slot) pairs. Every comparison puts the larger key first ("flip" form), so positions past
+// the end count as smallest and any number of particles works without padding.
+//   KEYS:     distance to the camera per slot (dead particles: -1, they end up last)
+//   LOCAL:    sorts blocks of 2 * group size in shared memory
+//   FLIP:     first step of merging blocks of `size`: element i against its mirror image
+//   DISPERSE: following steps with distance size / 2, down to the block size
+//   FINISH:   the remaining steps within a block in shared memory
+#include "engine_shared.h"
+layout(local_size_x = ENGINE_PGPU_SORT_GROUP, local_size_y = 1, local_size_z = 1) in;
+
+const uint BLOCK = 2u * ENGINE_PGPU_SORT_GROUP;
+
+struct Particle { // particle.glsl
+    vec3  position;
+    float rotation;
+    vec4  color;
+    vec3  velocity;
+    float frame;
+    vec3  size;
+    float pad;
+};
+struct Entry {
+    float key;
+    uint  slot;
+};
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer ParticleBuffer { Particle p[]; };
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer EntryBuffer { Entry e[]; };
+
+layout(push_constant) uniform ParticleSortPush { // ParticleRenderer.cpp
+    ParticleBuffer particles;
+    EntryBuffer    entries;
+    vec3           camera;
+    uint           mode;
+    uint           count;
+    uint           size;
+} pc;
+
+shared Entry sLocal[BLOCK];
+
+// Total order (ties by slot): stable from frame to frame.
+bool Before(Entry a, Entry b) { return a.key > b.key || (a.key == b.key && a.slot < b.slot); }
+
+void Exchange(uint i, uint j) // i < j, global
+{
+    if (j >= pc.count)
+        return;
+    const Entry a = pc.entries.e[i], b = pc.entries.e[j];
+    if (Before(b, a)) {
+        pc.entries.e[i] = b;
+        pc.entries.e[j] = a;
+    }
+}
+
+void ExchangeLocal(uint i, uint j)
+{
+    const Entry a = sLocal[i], b = sLocal[j];
+    if (Before(b, a)) {
+        sLocal[i] = b;
+        sLocal[j] = a;
+    }
+}
+
+// The index-th pair of a step: blocks of `size`, mirrored or `size / 2` apart.
+uvec2 Pair(uint index, uint size, bool flip)
+{
+    const uint half_ = size / 2u;
+    const uint block = index / half_ * size;
+    const uint k     = index % half_;
+    return uvec2(block + k, flip ? block + size - 1u - k : block + k + half_);
+}
+
+void main()
+{
+    const uint i = gl_GlobalInvocationID.x;
+    if (pc.mode == ENGINE_PGPU_SORT_KEYS) {
+        if (i < pc.count) {
+            const Particle p = pc.particles.p[i];
+            const vec3     d = p.position - pc.camera;
+            pc.entries.e[i]  = Entry(p.size == vec3(0.0) ? -1.0 : dot(d, d), i);
+        }
+        return;
+    }
+    if (pc.mode == ENGINE_PGPU_SORT_FLIP || pc.mode == ENGINE_PGPU_SORT_DISPERSE) {
+        const uvec2 pair = Pair(i, pc.size, pc.mode == ENGINE_PGPU_SORT_FLIP);
+        Exchange(pair.x, pair.y);
+        return;
+    }
+    // LOCAL / FINISH: one block per group, two entries per invocation.
+    const uint base = gl_WorkGroupID.x * BLOCK;
+    const uint l    = gl_LocalInvocationIndex;
+    for (uint k = 0u; k < 2u; ++k) {
+        const uint at = base + l * 2u + k;
+        Entry e = Entry(-2.0, 0xFFFFFFFFu);
+        if (at < pc.count) // not `?:`, which may read past the end
+            e = pc.entries.e[at];
+        sLocal[l * 2u + k] = e;
+    }
+    barrier();
+    for (uint size = pc.mode == ENGINE_PGPU_SORT_LOCAL ? 2u : BLOCK; size <= BLOCK; size *= 2u) {
+        if (pc.mode == ENGINE_PGPU_SORT_LOCAL) {
+            const uvec2 pair = Pair(l, size, true);
+            ExchangeLocal(pair.x, pair.y);
+            barrier();
+        }
+        for (uint s = pc.mode == ENGINE_PGPU_SORT_LOCAL ? size / 2u : size; s >= 2u; s /= 2u) {
+            const uvec2 pair = Pair(l, s, false);
+            ExchangeLocal(pair.x, pair.y);
+            barrier();
+        }
+    }
+    for (uint k = 0u; k < 2u; ++k) {
+        const uint at = base + l * 2u + k;
+        if (at < pc.count)
+            pc.entries.e[at] = sLocal[l * 2u + k];
+    }
+}
