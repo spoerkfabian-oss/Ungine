@@ -1,4 +1,5 @@
 #include "Engine/Renderer/TextOverlay.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/Vulkan/Bindless.h"
 #include "Engine/Renderer/Vulkan/VkUtils.h"
@@ -124,6 +125,7 @@ void TextOverlay::Render(const FrameContext& frame)
 
 void TextOverlay::Render(const FrameContext& frame, VkImageView view, VkFormat format, VkExtent2D extent)
 {
+    TS_ZONE_COLOR("UI pass", 160, 100, 220); // the game's UI and text
     if (m_Items.empty() || extent.width == 0 || extent.height == 0) {
         m_Items.clear();
         return;

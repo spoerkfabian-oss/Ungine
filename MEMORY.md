@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–44 except 44d meshlets and 44h, the debug pass and the one-click release are merged
-  (last: PR #30, cd14685, release `build-45`; see [docs/history.md](docs/history.md)).
+- Phases 1–44, the debug pass and the one-click release are merged
+  (last: PR #31, 6c03325; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -42,16 +42,23 @@ project state materially changes.
   like Musiton's (`resources/linux/make-deb.sh`), entry "Ungine" with icon in the app menu, window class
   `Ungine`, self-update through `pkexec apt-get`. Needs Zorin OS 18 (glibc 2.38).
 - **Meshlets (44d)**: compute cluster culling (`cluster_cull.comp`), tested against whole meshes frame by
-  frame. Delivered with 44h in PR #31 (head `claude/bold-lovelace-90vtc8`, base `main`). Not measured on a
+  frame. Merged with 44h in PR #31. Not measured on a
   real GPU yet: ask the owner for the GPU table (Iris Xe) with "Mesh clusters" on and off.
 - **44h simpler Blueprint editor** (owner request 2026-12-23: fewer buttons, easier node search, clearer
   nodes, beginner mode): simple mode on by default, see [docs/scripting.md](docs/scripting.md).
-- **Phase 45** (owner request 2026-12-23, "Beides" + "Alle fünf"; delivered in PR #31 on the owner's word):
+- **Phase 45 profiling** (owner request 2026-12-23): Timesaver client, off by default in own
+  builds, on in the releases (owner decision), see [docs/profiling.md](docs/profiling.md). Fix the vendored header in the Timesaver repository, then copy it.
+- **Phase 45b moving around** (owner request 2026-12-23, "Beides" + "Alle fünf"; one PR with phase 45):
   moving around in the editor and playing as a figure ([docs/editor.md](docs/editor.md)), plus an external bug
   list (static analysis, U-xx). Verdicts: U-08 (presents at exit) and U-09 (failed swapchain) were real but
   rare; U-01 (shared upload tickets), U-02 (handle generation overflow), U-07 (bindless limits) theoretical;
   all five are secured. U-03 (dedicated transfer queue) stays unverified: no such hardware in CI. The list's
   findings in the owner's other repositories belong to the sessions working there.
+- **Phase 46 terrain generator** (owner decision 2026-12-23): a window in the Ungine editor, in C++, not a
+  separate Rust program. Starts after phase 45 is merged. Then **phase 47 AI logic** (behavior trees, senses;
+  owner choice 2026-12-23). No coder agents; one reviewer agent per phase before its PR.
+- **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
+  with only the build number next to the program in every package: `bin/build.txt` since phase 45.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
   owner's two old releases (`Alpha`, `v1.0.1-alpha`) are empty prereleases, left alone.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.
@@ -71,6 +78,9 @@ project state materially changes.
 
 - Cloud containers can be reset between turns: push every local commit right away (at least to the
   session branch). Phase 41 existed only locally once and had to be replayed from the session transcript.
+
+- `Editor_RuntimeUiInPlayMode` failed twice on Windows CI (slider value, 0b57f21 and b5ab2db) and passed on a
+  re-run. Not explained yet; perhaps the runner's real mouse cursor. Look into it when it returns.
 
 Rendering and shaders
 - lavapipe: in compute shaders a `buffer_reference` read inside a branch that no invocation takes still reads

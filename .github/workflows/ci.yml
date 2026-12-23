@@ -51,6 +51,7 @@ jobs:
             cxx: clang++
             build_type: Debug
             gpu: false
+            timesaver: 'ON' # one job builds with profiling, so that both ways keep compiling
           - name: gcc Release
             compiler: gcc
             cc: gcc
@@ -80,7 +81,7 @@ jobs:
       - name: Configure
         run: >
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DGLFW_BUILD_WAYLAND=OFF
-          -DENGINE_GPU_TESTS=ON -DENGINE_WARNINGS_AS_ERRORS=ON
+          -DENGINE_GPU_TESTS=ON -DENGINE_WARNINGS_AS_ERRORS=ON -DENGINE_TIMESAVER=${{ matrix.timesaver || 'OFF' }}
           -DFETCHCONTENT_BASE_DIR="$GITHUB_WORKSPACE/.deps"
 
       - name: Build

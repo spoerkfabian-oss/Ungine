@@ -2,6 +2,7 @@
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Profiling.h"
 
 #include <miniaudio.h>
 #include <verblib.h>
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <numbers>
@@ -611,6 +613,28 @@ struct AudioEngine::Impl {
 
 };
 
+#ifdef ENABLE_TIMESAVER
+namespace {
+// miniaudio's own device callback plus measuring. Runs on the device thread, which miniaudio starts
+// (and may replace): it records into the buffer prepared in the constructor. No allocation, lock or I/O.
+void ProfiledDeviceCallback(ma_device* device, void* output, const void*, ma_uint32 frames)
+{
+    auto* engine = static_cast<ma_engine*>(device->pUserData);
+    const timesaver::ThreadScope thread(static_cast<timesaver::ThreadToken*>(engine->pProcessUserData));
+    const auto start = std::chrono::steady_clock::now();
+    {
+        TS_ZONE_COLOR("Audio block", 230, 200, 80);
+        ma_engine_read_pcm_frames(engine, output, frames, nullptr);
+    }
+    const std::chrono::duration<double> used = std::chrono::steady_clock::now() - start;
+    TS_COUNTER("Audio block frames", static_cast<double>(frames));
+    if (frames > 0) // 100 % = the block took as long as it plays: the sound breaks up
+        TS_COUNTER("Audio load %", used.count() * device->sampleRate / frames * 100.0);
+    TS_FRAME_NAMED("Audio block");
+}
+} // namespace
+#endif
+
 AudioEngine::AudioEngine(const AudioEngineDesc& desc) : m_Impl(std::make_unique<Impl>())
 {
     Impl& s = *m_Impl;
@@ -624,6 +648,10 @@ AudioEngine::AudioEngine(const AudioEngineDesc& desc) : m_Impl(std::make_unique<
     config.sampleRate       = s.desc.sampleRate;
     config.listenerCount    = 1;
     config.noAutoStart      = MA_TRUE; // started once the graph is complete
+#ifdef ENABLE_TIMESAVER
+    config.dataCallback     = ProfiledDeviceCallback;
+    config.pProcessUserData = desc.device ? timesaver::prepare_thread("Audio device") : nullptr;
+#endif
     ma_result result        = MA_ERROR;
     if (desc.device) {
         result = ma_engine_init(&config, &s.engine);

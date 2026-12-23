@@ -2,6 +2,7 @@
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Audio/AudioEngine.h"
 #include "Engine/Core/Input.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Core/Window.h"
 #include "Engine/Events/EventBus.h"
@@ -28,6 +29,7 @@ struct ApplicationDesc {
     double        fixedTimestep    = 1.0 / 60.0; // physics tick (Jolt, Phase 3)
     double        maxFrameTime     = 0.25;       // clamp to avoid "spiral of death"
     std::uint32_t workerThreads    = 0;          // 0 = ThreadPool::DefaultThreadCount()
+    ProfileOptions profile{};                    // --profile: Timesaver (Engine/Core/Profiling.h)
 };
 
 class Application {
@@ -59,7 +61,8 @@ protected:
 private:
     ApplicationDesc m_Desc;
     // Declaration order = reverse destruction order:
-    // audio -> assets -> jobs -> renderer -> context -> window -> input -> event bus.
+    // audio -> assets -> jobs -> renderer -> context -> window -> input -> event bus -> profiling.
+    ProfilingSession               m_Profiling{m_Desc.profile}; // first: every thread is measured
     EventBus                       m_Events;
     Input                          m_Input{m_Events};
     std::unique_ptr<Window>        m_Window;

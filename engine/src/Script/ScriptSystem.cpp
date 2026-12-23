@@ -1,6 +1,7 @@
 #include "Engine/Script/ScriptSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/UI/UiLayout.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Core/Input.h"
@@ -1826,6 +1827,7 @@ void ScriptSystem::Begin(Scene& scene)
 
 void ScriptSystem::Update(Scene& scene, float dt, bool acceptInput)
 {
+    TS_ZONE_COLOR("Blueprint VM", 230, 120, 60);
     Impl& w = *m_Impl;
     if (!w.running || w.paused) // the debugger holds everything
         return;

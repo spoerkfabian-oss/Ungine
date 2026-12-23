@@ -41,7 +41,7 @@ Sanitizer runs (debug pass, 2026-11-17; repeat after threading or lifetime chang
 
 | Command | Purpose |
 |---|---|
-| `UngineEditor [project.ungineproj] [--frames N]` | Editor; without a project the project browser opens |
+| `UngineEditor [project.ungineproj] [--frames N]` | Editor; without a project the project browser opens. Editor, player and sandbox also take `--profile`, see [profiling.md](profiling.md) |
 | `UnginePlayer [project.ungineproj] [--frames N]` | Runs a project; without an argument the project next to the executable (packaged game, mounts `Content.upak`) |
 | `UngineCook <project> <out> [--pak-only \| --patch \| --dlc <name>] [--key <file>]` | Cooks and packages a game (or a patch against the game in `<out>`, or one DLC); exit 0 ok, 1 arguments/project, 2 cooking |
 | `Sandbox …` | Developer demo (below) |
