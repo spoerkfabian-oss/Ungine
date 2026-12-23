@@ -105,6 +105,7 @@ protected:
                                                                  .animation     = &m_Systems->Animation(),
                                                                  .updater       = &m_Updater,
                                                                  .layoutFile    = m_Project.SavedDirectory() / "EditorLayout.ini"});
+        m_Editor->SetPlayFigure(true); // unless the layout file says otherwise
         std::error_code ec;
         if (const fs::path start = m_Project.StartScene(); !start.empty() && fs::exists(start, ec))
             m_StartSceneFailed = !m_Editor->OpenScene(start); // logged; the editor starts with an empty scene
@@ -116,8 +117,7 @@ protected:
 
     void OnUpdate(double dt) override
     {
-        if (m_Editor->ViewportHovered() || m_Camera.IsCaptured())
-            m_Camera.Update(GetInput(), GetWindow(), static_cast<float>(dt));
+        m_Editor->UpdateCamera(GetInput(), static_cast<float>(dt));
         m_Editor->Update(static_cast<float>(dt));
 
         m_TitleTimer += dt;

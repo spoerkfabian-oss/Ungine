@@ -287,10 +287,54 @@ Entity Editor::CreatePrimitiveEntity(PrimitiveShape shape)
     const Entity                 e        = m_Ctx.scene.CreateEntity(name);
     const float lift = shape == PrimitiveShape::Capsule ? scale : 0.5f * scale; // rest on the surface
     m_Ctx.scene.EditTransform(e).position = PlacementPoint(3.0f * scale) + glm::vec3(0.0f, lift, 0.0f);
-    m_Ctx.scene.GetRegistry().Emplace<MeshRenderer>(e, MeshRenderer{.model = handle, .meshIndex = 0});
+    Registry& registry = m_Ctx.scene.GetRegistry();
+    registry.Emplace<MeshRenderer>(e, MeshRenderer{.model = handle, .meshIndex = 0});
+    // Solid at once: figures stand on it and things land on it.
+    Collider collider;
+    collider.halfExtents = glm::vec3(0.5f * scale);
+    collider.radius = collider.halfHeight = 0.5f * scale;
+    collider.shape = shape == PrimitiveShape::Sphere    ? ColliderShape::Sphere
+                     : shape == PrimitiveShape::Capsule ? ColliderShape::Capsule
+                                                        : ColliderShape::Box;
+    if (shape == PrimitiveShape::Plane) { // a slab below the surface
+        collider.halfExtents.y = 0.05f * scale;
+        collider.center.y      = -collider.halfExtents.y;
+    }
+    registry.Emplace<RigidBody>(e, RigidBody{.type = BodyType::Static});
+    registry.Emplace<Collider>(e, std::move(collider));
     const Entity roots[] = {e};
     PushCreated(std::string("Create ") + name, roots);
     return e;
+}
+
+Entity Editor::CreatePlayerEntity()
+{
+    Registry&  registry = m_Ctx.scene.GetRegistry();
+    const bool another  = PlayerControl::Find(m_Ctx.scene) != NullEntity;
+    // Feet on the surface in view; behind it, a body to look at (made of primitives, replace it freely).
+    const CharacterController character{.rotation = CharacterRotation::Movement};
+    const Entity              player = m_Ctx.scene.CreateEntity("Player");
+    m_Ctx.scene.EditTransform(player).position = PlacementPoint(std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f);
+    registry.Emplace<CharacterController>(player, character);
+    registry.Emplace<PlayerController>(player, PlayerController{.cameraDistance = 4.0f});
+    const auto part = [&](const char* name, const PrimitiveDesc& desc, const glm::vec3& position, const glm::vec3& scale) {
+        const ModelHandle handle = m_Ctx.assets.CreatePrimitive(desc);
+        m_Ctx.modelRefs.push_back(handle);
+        const Entity e = m_Ctx.scene.CreateEntity(name, player);
+        Transform&   t = m_Ctx.scene.EditTransform(e);
+        t.position     = position;
+        t.scale        = scale;
+        registry.Emplace<MeshRenderer>(e, MeshRenderer{.model = handle, .meshIndex = 0});
+    };
+    const float width = 2.0f * character.radius;
+    part("Body", {.shape = PrimitiveShape::Capsule, .size = width, .baseColor = glm::vec4(0.85f, 0.87f, 0.9f, 1.0f)},
+         {0.0f, 0.5f * character.height, 0.0f}, {1.0f, character.height / (2.0f * width), 1.0f});
+    part("Visor", {.shape = PrimitiveShape::Box, .size = 1.0f, .baseColor = glm::vec4(0.05f, 0.35f, 0.9f, 1.0f), .roughness = 0.25f},
+         {0.0f, 0.82f * character.height, -0.8f * character.radius}, {0.36f, 0.13f, 0.2f}); // shows where it faces
+    const Entity roots[] = {player};
+    PushCreated("Create player character", roots);
+    m_Status = another ? "The scene has more than one player character: Play controls only one of them" : "Play (Ctrl+P) controls the player character";
+    return player;
 }
 
 void Editor::DuplicateSelection()
@@ -954,6 +998,7 @@ void Editor::Play()
         m_Ctx.physics->Reset(); // fresh bodies: no velocities or sleep state from editing
         m_Ctx.physics->Sync(m_Ctx.scene); // bodies exist for BeginPlay (impulses, raycasts)
     }
+    SpawnPlayFigure();
     if (m_Ctx.audio) {
         m_Ctx.audio->StopPreview();
         m_Ctx.audio->Begin(m_Ctx.scene); // before BeginPlay: scripts may play sources right away
@@ -982,7 +1027,7 @@ void Editor::Play()
     }
     m_PlayState    = PlayState::Playing;
     m_StepRequested = false;
-    m_Status       = "Playing";
+    m_Status        = m_FigureProblem.empty() ? "Playing" : "Playing - " + m_FigureProblem;
 }
 
 bool Editor::PlayLevel(const std::filesystem::path& scene)
@@ -1031,6 +1076,8 @@ bool Editor::PlayLevel(const std::filesystem::path& scene)
     m_Ctx.scene.UpdateTransforms();
     if (m_Ctx.physics)
         m_Ctx.physics->Sync(m_Ctx.scene);
+    m_Player.Reset();
+    SpawnPlayFigure();
     if (m_Ctx.navigation) { // the level's navmesh until Stop
         LoadNavigation(file);
         m_NavOtherLevel = true;
@@ -1107,6 +1154,18 @@ void Editor::Stop()
     m_EulerEntity   = NullEntity;
     m_PlaySnapshot.clear();
     m_PlayState     = PlayState::Edit;
+    m_Player.Reset(); // UpdateCamera gives the mouse back
+    m_FigureActive = false;
+    m_PlayFigure   = NullEntity;
+    m_FigureProblem.clear();
+    if (m_EditCamera) { // back to where the editor was looking from
+        const FlyCamera before = *std::exchange(m_EditCamera, std::nullopt);
+        m_Ctx.camera.position  = before.position;
+        m_Ctx.camera.yaw       = before.yaw;
+        m_Ctx.camera.pitch     = before.pitch;
+        m_Ctx.camera.fovY      = before.fovY;
+        m_Ctx.camera.nearPlane = before.nearPlane;
+    }
     m_ConstructedRevision = ~std::uint64_t{0}; // constructed entities of the snapshot: rebuilt
     m_StepRequested = false;
     ResetSettingsBaselines();

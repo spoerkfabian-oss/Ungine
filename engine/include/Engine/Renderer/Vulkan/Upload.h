@@ -77,7 +77,8 @@ public:
     UploadQueue& operator=(const UploadQueue&) = delete;
 
     // --- Thread-safe ---------------------------------------------------------------------
-    // `ticket` is raised (never lowered) to cover this upload, so one ticket can track many.
+    // `ticket` is raised (never lowered) to cover this upload, so one ticket can track many, also
+    // from several threads at once (RaiseTicket). Read it after those calls have returned.
     [[nodiscard]] Buffer CreateBuffer(std::span<const std::byte> data, VkBufferUsageFlags usage,
                                       UploadTicket& ticket, const char* debugName = nullptr);
     [[nodiscard]] Image  CreateTexture2D(const TextureDesc& desc, UploadTicket& ticket);
@@ -109,6 +110,8 @@ public:
 
     // `ticket` raised to also cover the batch with timeline value `value`.
     [[nodiscard]] static UploadTicket CombineTicket(UploadTicket ticket, std::uint64_t value) noexcept;
+    // The same in place and atomically: threads sharing a ticket lose none of their batches.
+    static void RaiseTicket(UploadTicket& ticket, std::uint64_t value) noexcept;
     [[nodiscard]] static std::uint64_t LastValue(UploadTicket ticket) noexcept { return ticket & kTicketValueMask; }
     [[nodiscard]] static std::uint64_t FirstValue(UploadTicket ticket) noexcept;
 

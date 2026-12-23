@@ -73,7 +73,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   physics, scripts, audio, particles, navigation, animation, streaming, project, layout file,
   model references): dock space with a default layout (DockBuilder).
 - **Viewport:** scene rendered into a texture sized to the panel, only when visible; left bar with
-  gizmo modes (W/E/R, local/world), Anchor (joint frame), Link start / Link end (the gizmo moves a selected Nav Link's
+  gizmo modes (keys 1/2/3, local/world), Anchor (joint frame), Link start / Link end (the gizmo moves a selected Nav Link's
   point, one undo step per drag); right bar with Game (view through the primary camera, gizmo off) and the
   Show menu (Lights, Audio, Effects, Volumes, Colliders, Bones, Navigation, BVH).
   **Bones** draws the skin joints of the selected model instances (or of the instance a selected node
@@ -83,7 +83,26 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   ImGuizmo results become local TRS relative to the parent's world matrix. Picking by GPU ID buffer
   (two frames late), Ctrl/Shift-click toggles, box selection by dragging (bounds centers), F frames the
   selection's world bounds, Delete deletes. Hotkeys only when the viewport is hovered/focused.
-  `FlyCamera::moveRequiresLook` (WASD only with the right mouse button).
+- **Moving around** (`ViewportNavigation.cpp`, `FlyCamera::Navigate`): after a click into the viewport
+
+  | Input | Editor camera |
+  |---|---|
+  | W A S D, Q / E | move, down / up; Shift four times faster |
+  | Arrow keys, or right mouse button | look around (arrow keys: no button to hold on a touchpad) |
+  | Mouse wheel | forward / back; with the right button held: speed |
+  | Middle button | pan |
+  | Alt + left button | orbit around the selection, else around the surface in the middle of the view |
+
+  Keys with Ctrl are shortcuts, never movement (also when Ctrl is released first); text fields keep their
+  keys. A hint at the bottom of the viewport lists the keys; it hides itself after 20 s of moving
+  (Show → Controls brings it back; saved in the layout file, section `[Viewport][Controls]`).
+- **Playing as a figure:** Play gives keys and mouse to the scene's *Player Controller*
+  ([scene.md](scene.md#player-controller)). Without one, a temporary first-person figure starts on the
+  ground below the camera (`Editor::SetPlayFigure`; Show → Play as a figure; not when a Blueprint drives a
+  character or nothing solid is below: the hint says why). Esc frees the mouse, a click into the viewport
+  takes it again, Ctrl+P stops. Pause and breakpoints free the editor camera; Stop puts it back where it was.
+  Add → **Player Character** creates a third-person one. New primitives (Add → Plane, Cube, …) get a
+  static body with a fitting collider, so figures and bodies stand on them.
 - **Hierarchy:** tree, selection, drag & drop reparenting (world pose kept), context menu (create
   child, focus, delete, lights, prefab operations), "Add" menu (entities, lights, audio, particles,
   volumes, decals, fog, navigation, terrain). Changes are applied after drawing. Colors: prefab

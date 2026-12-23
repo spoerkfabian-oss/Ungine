@@ -238,6 +238,21 @@ struct CharacterController {
     bool operator==(const CharacterController&) const = default;
 };
 
+// The figure the user plays: the engine moves the entity's CharacterController with WASD / the left
+// stick, mouse / right stick / arrow keys, Space and Shift, and shows the scene through its eyes or
+// from behind it (PlayerControl). Needs a CharacterController on the same entity; the first one of
+// a scene is used. No scripts necessary; it replaces the primary camera while it exists.
+struct PlayerController {
+    float walkSpeed        = 3.0f;  // m/s
+    float sprintSpeed      = 6.0f;  // m/s, Shift held
+    float eyeHeight        = 1.65f; // above the feet (the point a third-person view turns around)
+    float cameraDistance   = 0.0f;  // 0: first person, else that far behind the figure
+    float mouseSensitivity = 0.12f; // degrees per pixel
+    float fovY             = 1.2217305f; // radians (70 degrees)
+
+    bool operator==(const PlayerController&) const = default;
+};
+
 // --- Joints (constraints between two bodies, simulated by PhysicsWorld) ---
 
 enum class JointType : std::uint8_t { Fixed, Hinge, Slider, Ball, Distance, Cone, SwingTwist, SixDof };

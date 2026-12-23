@@ -127,10 +127,10 @@ Editor::Editor(const EditorContext& context)
           AnimGraphEditor::Context{context.renderer, context.assets, *m_ImGui, context.animation})),
       m_MaterialEditor(std::make_unique<MaterialEditor>(MaterialEditor::Context{context.renderer, context.assets, *m_ImGui}))
 {
-    m_Ctx.camera.moveRequiresLook       = true; // WASD would fight the W/E/R gizmo hotkeys otherwise
     m_Ctx.sceneRenderer.overlay.picking = true;
     RegisterPerformanceSettings(m_Ctx.sceneRenderer); // before the first frame reads the layout file
     m_Graphs->RegisterSettings();
+    RegisterViewportSettings(m_ViewportOptions);
     ReloadScriptRegistry();
     if (m_Ctx.project) {
         m_Graphs->SetSearchRoot(m_Ctx.project->ContentDirectory()); // Find in Blueprints
@@ -164,6 +164,7 @@ void Editor::SimulateKey(std::string_view key, bool down)
                      : key == "Tab"   ? ImGuiKey_Tab
                      : key == "Up"    ? ImGuiKey_UpArrow
                      : key == "Down"  ? ImGuiKey_DownArrow
+                     : key.size() == 1 && key[0] >= '0' && key[0] <= '9' ? static_cast<ImGuiKey>(ImGuiKey_0 + (key[0] - '0'))
                      : key.size() == 1 && key[0] >= 'A' && key[0] <= 'Z' ? static_cast<ImGuiKey>(ImGuiKey_A + (key[0] - 'A'))
                                       : ImGuiKey_None;
     if (k != ImGuiKey_None)
@@ -211,8 +212,7 @@ Editor::~Editor()
     if (m_Ctx.streaming) // previews belong to the editor
         m_Ctx.streaming->UnloadAll(m_Ctx.scene);
     ReleaseContentPreview();
-    m_Ctx.camera.moveRequiresLook = false;
-    m_Ctx.sceneRenderer.overlay   = {};
+    m_Ctx.sceneRenderer.overlay = {};
 
     if (m_ViewportImage) {
         m_ImGui->RemoveTexture(m_ViewportTexture);
@@ -399,6 +399,10 @@ void Editor::Render(const FrameContext& frame, float physicsAlpha)
     const bool running = m_PlayState == PlayState::Playing && !(m_Ctx.scripts && m_Ctx.scripts->DebugPaused());
     if (m_Ctx.physics && m_PlayState != PlayState::Edit)
         m_Ctx.physics->Interpolate(m_Ctx.scene, running ? physicsAlpha : 1.0f);
+    if (m_FigureActive) {
+        m_Player.UpdateView(m_Ctx.scene, *m_Ctx.physics);
+        FollowGameCamera();
+    }
 
     const VkCommandBuffer cmd = frame.cmd;
     if (m_ViewportImage && m_ViewportVisible) {
@@ -410,7 +414,7 @@ void Editor::Render(const FrameContext& frame, float physicsAlpha)
                               .dstStage  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                               .dstAccess = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT});
         CameraData camera = m_Ctx.camera.GetData(ViewportAspect());
-        if (m_GameCamera) // preview through the game camera (what the player shows)
+        if (m_GameCamera || m_FigureActive) // preview through the game camera (what the player shows)
             if (const Entity e = m_Ctx.scene.FindPrimaryCamera(); e != NullEntity) {
                 const CameraComponent& cam = m_Ctx.scene.GetRegistry().Get<CameraComponent>(e);
                 camera = CameraFromWorld(m_Ctx.scene.GetRegistry().Get<WorldTransform>(e).matrix, cam.fovY, cam.nearPlane,
@@ -812,7 +816,7 @@ void Editor::DrawViewport()
         ImGui::EndDragDropTarget();
     }
     m_ViewportHovered  = ImGui::IsItemHovered();
-    m_ViewportFocused  = ImGui::IsWindowFocused();
+    m_ViewportFocused  = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows); // also after a click on its toolbar
     // Runtime UI while playing: the viewport is the game's screen (pointer in image pixels); a
     // click on a widget belongs to the game, not to picking.
     bool uiPointer = false;
@@ -841,7 +845,7 @@ void Editor::DrawViewport()
         uiPointer = m_UiSystem.CapturesPointer();
     }
     const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing() &&
-                         !uiPointer;
+                         !uiPointer && !m_FigureActive && !ImGui::GetIO().KeyAlt; // Alt + drag orbits
     bool iconHit = DrawLightOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height), clicked);
     if (m_ShowAudio)
         iconHit = DrawAudioOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height), clicked && !iconHit) || iconHit;
@@ -976,11 +980,11 @@ void Editor::DrawViewport()
         return pressed;
     };
     beginBar("##gizmobar", origin.x + 8.0f);
-    if (tool(Ui::Icon::Move, "move", "Move", m_GizmoOperation == GizmoOperation::Translate))
+    if (tool(Ui::Icon::Move, "move", "Move (1)", m_GizmoOperation == GizmoOperation::Translate))
         m_GizmoOperation = GizmoOperation::Translate;
-    if (tool(Ui::Icon::Rotate, "rotate", "Rotate", m_GizmoOperation == GizmoOperation::Rotate))
+    if (tool(Ui::Icon::Rotate, "rotate", "Rotate (2)", m_GizmoOperation == GizmoOperation::Rotate))
         m_GizmoOperation = GizmoOperation::Rotate;
-    if (tool(Ui::Icon::Scale, "scale", "Scale", m_GizmoOperation == GizmoOperation::Scale))
+    if (tool(Ui::Icon::Scale, "scale", "Scale (3)", m_GizmoOperation == GizmoOperation::Scale))
         m_GizmoOperation = GizmoOperation::Scale;
     if (tool(m_GizmoLocal ? Ui::Icon::Local : Ui::Icon::World, "space", m_GizmoLocal ? "Local axes" : "World axes", false))
         m_GizmoLocal = !m_GizmoLocal;
@@ -1032,13 +1036,25 @@ void Editor::DrawViewport()
         if (m_Ctx.navigation)
             toggle("Navigation", &m_ShowNavMesh, "Navmesh (areas colored), links, obstacles, agents and the test path");
         toggle("Bounding volumes (BVH)", &m_ShowBvh, nullptr);
+        ImGui::Separator();
+        if (ImGui::Checkbox("Controls", &m_ViewportOptions.hint))
+            m_ViewportOptions.practice = 0.0f;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How to move in the viewport, written at its lower edge");
+        if (m_Ctx.physics) {
+            ImGui::Checkbox("Play as a figure", &m_ViewportOptions.figure);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Play walks through the scene from here, also without a Player Character in it.\n"
+                                  "Off: the editor camera stays, as in a scene that controls itself.");
+        }
         ImGui::EndPopup();
     }
     ImGui::PopStyleVar(2);
     ImGui::NewLine();
     endBar();
 
-    if (!m_GameCamera && !IsStreamed(Selected())) // the gizmo works in the editor camera; streamed levels are read-only
+    DrawControlsHint(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
+    if (!m_GameCamera && !m_FigureActive && !IsStreamed(Selected())) // the gizmo works in the editor camera; streamed levels are read-only
         DrawGizmo(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
     ImGui::End();
 }
@@ -1156,6 +1172,7 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
     ImGuizmo::SetOrthographic(false);
     ImGuizmo::SetDrawlist();
     ImGuizmo::SetRect(x, y, width, height);
+    ImGuizmo::Enable(!ImGui::GetIO().KeyAlt || ImGuizmo::IsUsing()); // Alt + drag orbits, also over the gizmo
 
     // The engine projection is reverse-Z with an infinite far plane; ImGuizmo handles both.
     const CameraData camera = m_Ctx.camera.GetData(width / std::max(height, 1.0f));
@@ -1838,6 +1855,10 @@ glm::vec3 Editor::PlacementPoint(float distance) const
 void Editor::HandleHotkeys()
 {
     const ImGuiIO& io = ImGui::GetIO();
+    if (m_FigureActive && m_Ctx.camera.IsCaptured() && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
+        Stop(); // the figure has the mouse: the toolbar is out of reach
+        return;
+    }
     if (io.WantTextInput || m_Ctx.camera.IsCaptured() || ImGui::IsAnyItemActive() || m_FileDialog->IsOpen())
         return;
     // Document windows have their own undo / save (and copy / delete) keys: only Play stays global.
@@ -1898,11 +1919,13 @@ void Editor::HandleHotkeys()
     // Viewport tools.
     if (!(m_ViewportHovered || m_ViewportFocused))
         return;
-    if (ImGui::IsKeyPressed(ImGuiKey_W, false))
+    if (m_FigureActive)
+        return; // the keys are the game's
+    if (ImGui::IsKeyPressed(ImGuiKey_1, false)) // W/A/S/D and Q/E move the camera (UpdateCamera)
         m_GizmoOperation = GizmoOperation::Translate;
-    if (ImGui::IsKeyPressed(ImGuiKey_E, false))
+    if (ImGui::IsKeyPressed(ImGuiKey_2, false))
         m_GizmoOperation = GizmoOperation::Rotate;
-    if (ImGui::IsKeyPressed(ImGuiKey_R, false))
+    if (ImGui::IsKeyPressed(ImGuiKey_3, false))
         m_GizmoOperation = GizmoOperation::Scale;
     if (ImGui::IsKeyPressed(ImGuiKey_F, false))
         FocusSelected();
