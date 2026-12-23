@@ -1560,6 +1560,7 @@ TEST_CASE(Render_MeshLodSelection)
     SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
     renderer.post.autoExposure = false;
     renderer.shadows.resolution = 512;
+    renderer.culling.clusters   = false; // whole levels: triangle and draw counts per LOD (clusters: Render_MeshClusters)
 
     struct Result {
         std::uint32_t lodDraws  = 0;
