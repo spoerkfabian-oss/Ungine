@@ -39,7 +39,9 @@
 #define ENGINE_CULL_STAT_LOD             8u // camera: draws emitted with a LOD > 0
 #define ENGINE_CULL_STAT_SHADOW_OCCLUDED 9u // cascades: casters whose shadow nobody sees
 #define ENGINE_CULL_STAT_CASCADE_HIDDEN  10u // cascades: casters behind other casters, seen from the light
-#define ENGINE_CULL_STAT_COUNT           11u
+#define ENGINE_CULL_STAT_CLUSTERS        11u // camera: clusters tested
+#define ENGINE_CULL_STAT_CLUSTERS_DRAWN  12u // camera: clusters drawn
+#define ENGINE_CULL_STAT_COUNT           13u
 
 // Culling view flags (GpuCulling.h kCullView*, gpu_cull.comp VIEW_*).
 #define ENGINE_CULL_VIEW_SHADOW           1u
@@ -50,7 +52,15 @@
 #define ENGINE_CULL_VIEW_SHADOW_OCCLUSION 32u
 #define ENGINE_CULL_VIEW_CASCADE_EARLY    64u  // sun cascade, two-phase occlusion from the light: visible last time
 #define ENGINE_CULL_VIEW_CASCADE_LATE     128u // the rest, against the Hi-Z of the early pass
-#define ENGINE_CULL_VIEW_CASCADE_SHIFT    8u   // both: cascade index
+#define ENGINE_CULL_VIEW_CASCADE_SHIFT    8u   // both: cascade index (2 bits)
+#define ENGINE_CULL_VIEW_CLUSTERS         1024u // draws with clusters go through cluster_cull.comp
+
+// Cluster culling (gpu_cull.comp emits items, cluster_cull.comp turns them into commands).
+#define ENGINE_CLUSTER_GROUP_SIZE     64  // clusters per work item = local size of cluster_cull.comp
+#define ENGINE_CLUSTER_CAMERA_BUCKETS 4   // the glTF material buckets (custom materials: whole draws)
+#define ENGINE_CLUSTER_SHADOW_BUCKETS 2
+#define ENGINE_CLUSTER_PASSES         3   // culling passes of a frame: early, camera late, cascades late
+#define ENGINE_CLUSTER_RECHECK        0x80000000u // item flag: drawn early, only what the early test hid
 
 // Visible list entry: draw record (22 bits) | LOD << 22 | cross-fade << 24 | fading in << 31
 // (GpuScene.h kVisible*, scene_common.glsl VISIBLE_*).

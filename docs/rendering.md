@@ -155,6 +155,17 @@ texels. glTF lights have no source size (cooked model lights keep 0).
 - **Two-phase occlusion:** prepass early (records visible last frame) → Hi-Z (`hiz.comp`, min
   reduction, level 0 = half resolution) → late culling → prepass late. A box is occluded when its
   nearest depth is behind the Hi-Z minimum at the level where it covers ≤ 2×2 texels.
+- **Clusters (meshlets):** submesh levels with ≥ 1024 triangles are split into clusters of up to 128
+  neighbouring triangles (`BuildMeshClusters`, box + normal cone, see [assets.md](assets.md)). In the
+  camera and cascade views `gpu_cull.comp` hands such draws to `cluster_cull.comp`, dispatched
+  indirectly after each culling phase; runs of visible clusters become one indexed indirect command, so
+  no mesh shader support is needed. The early camera pass tests frustum, cone (not for double-sided
+  materials) and **last frame's** Hi-Z with last frame's camera and object matrix; the late pass
+  repeats exactly that test (`ENGINE_CLUSTER_RECHECK`) and draws what it left out unless this frame's
+  Hi-Z hides it, so nothing is missing in any frame. Hence two camera pyramids take turns. Cascades
+  test the frustum and, in the late pass, the cascade's Hi-Z (no cone: shadow maps draw both faces).
+  Whole draws remain for skinned / morphed meshes, custom materials, blended draws, local lights, and
+  whenever a frame's cluster buffers (65535 items per pass, 32768 commands per view) are full.
 - **Buckets:** camera 0–3 (double-sided × mirrored), 4 blend (sorted on the CPU), `5 + 2·slot +
   mirrored` per custom material; shadow 0/1 (alpha-masked or not), `2 + slot` per custom material,
   `kBucketNone` = casts no shadow. Bucket offsets are prefix sums uploaded for the culling shader.
@@ -172,7 +183,8 @@ texels. glTF lights have no source size (cooked model lights keep 0).
   (`SAMPLER_*`, `PARTICLE_*`, `FACING_*`, `STAT_*`, `VISIBLE_*`, …) only as aliases of the
   `ENGINE_*` values; C++ enums and structs that mirror them (`DefaultSampler`, `ParticleFacing`,
   `GpuCullStats` field order) and mirrored structs (exact size) are checked by `static_assert`s.
-- `CullingSettings`: gpuDriven (default on), occlusion, freeze (debug), Hi-Z debug level, LODs.
+- `CullingSettings`: gpuDriven (default on), occlusion, freeze (debug), Hi-Z debug level, LODs,
+  clusters (default on; counters `SceneRenderStats::meshClusters` / `meshClustersDrawn`).
   Debug views `HiZ`, `Culling` (late draws tinted orange).
 
 ## LODs

@@ -16,11 +16,12 @@ struct GeometryPoolDesc {
     std::uint32_t maxVertices  = 4u << 20;  // 80 B each (320 MB)
     std::uint32_t maxIndices   = 16u << 20; // 4 B each (64 MB)
     std::uint32_t maxMaterials = 1u << 16;  // 80 B each
-    std::uint32_t maxSubmeshes = 1u << 18;  // 112 B each (GpuSubmesh, 28 MB)
+    std::uint32_t maxSubmeshes = 1u << 18;  // 144 B each (GpuSubmesh, 36 MB)
     std::uint32_t maxMorphs    = 4u << 20;  // 16 B each (morph deltas, 64 MB)
+    std::uint32_t maxClusters  = 1u << 17;  // 32 B each (MeshCluster, 4 MB)
 };
 
-enum class GeometryKind : std::uint32_t { Vertices, Indices, Materials, Submeshes, Morphs, Count };
+enum class GeometryKind : std::uint32_t { Vertices, Indices, Materials, Submeshes, Morphs, Clusters, Count };
 
 // Elements [offset, offset + count) of one pool buffer.
 struct PoolRange {
@@ -35,7 +36,7 @@ struct PoolUsage {
 };
 
 // Global geometry for GPU-driven rendering: every model's vertices, indices, materials and
-// submesh records live in four shared buffers, so one index buffer binding and one multi-draw
+// submesh records live in shared buffers, so one index buffer binding and one multi-draw
 // covers the whole scene. Allocation + upload are thread-safe (asset workers); ranges are
 // freed by the owner once the GPU is done with them (Renderer::DeferCall).
 class GeometryPool {

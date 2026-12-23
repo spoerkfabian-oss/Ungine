@@ -180,6 +180,9 @@ struct CullingSettings {
     // draws (instance x submesh).
     bool          shadowHiZ         = true;
     std::uint32_t shadowHiZMinDraws = 1024;
+    // GPU: large meshes are culled per cluster of up to 128 triangles (frustum, back-facing, Hi-Z) in the
+    // camera view and the sun cascades.
+    bool          clusters = true;
 };
 
 // The scene settings a quality level can lower (RenderQuality.h).
@@ -306,6 +309,8 @@ struct SceneRenderStats {
     std::uint32_t transparentDraws = 0; // alpha-blended draws (sorted CPU pass, both paths)
     std::uint32_t shadowOccluded  = 0; // GPU: cascade casters culled against the camera Hi-Z
     std::uint32_t shadowHidden    = 0; // GPU: cascade casters behind other casters, seen from the light
+    std::uint32_t meshClusters      = 0; // GPU, camera: clusters of large meshes tested
+    std::uint32_t meshClustersDrawn = 0; // GPU, camera: drawn of those
     std::uint32_t particleBatches   = 0; // emitter instances drawn (after frustum culling)
     std::uint32_t particlesDrawn    = 0; // sprites + mesh instances + ribbon points
     std::uint32_t particleDrawCalls = 0;

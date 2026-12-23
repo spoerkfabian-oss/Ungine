@@ -9,6 +9,7 @@
 #include "Engine/Assets/AssetPaths.h"
 #include "Engine/Assets/ContentCooker.h"
 #include "Engine/Assets/GltfLoader.h"
+#include "Engine/Assets/Primitives.h"
 #include "Engine/Assets/TextureCooker.h"
 #include "Engine/Audio/Sound.h"
 #include "Engine/Audio/SoundCue.h"
@@ -123,7 +124,7 @@ bool SameBytes(const std::vector<T>& a, const std::vector<T>& b)
 
 bool SameModel(const ModelData& a, const ModelData& b)
 {
-    bool same = a.name == b.name && SameBytes(a.vertices, b.vertices) && SameBytes(a.indices, b.indices) &&
+    bool same = a.name == b.name && SameBytes(a.vertices, b.vertices) && SameBytes(a.indices, b.indices) && SameBytes(a.clusters, b.clusters) &&
                 SameBytes(a.skinInfluences, b.skinInfluences) && a.textures.size() == b.textures.size() &&
                 a.materials.size() == b.materials.size() && a.meshes.size() == b.meshes.size() &&
                 a.nodes.size() == b.nodes.size() && a.skins.size() == b.skins.size() &&
@@ -724,6 +725,51 @@ TEST_CASE(Cook_ModelDataRoundTrip)
     CHECK(moved.dependencies.size() == 1 && moved.dependencies[0] == (dir / "B" / "tri.bin").lexically_normal());
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+// Games packaged before models had clusters (version 2) keep loading; their models get clusters then.
+TEST_CASE(Cook_ModelVersion2)
+{
+    const fs::path             file = TempDir("cook_v2") / "Ball.glb";
+    const MeshOptimizeSettings settings{};
+    ModelData data = MakeCapsule("Ball", 1.0f, 0.0f, MaterialData{}, 96, 48);
+    OptimizeMeshes(data, settings);
+    CHECK(!data.clusters.empty());
+    const std::vector<std::byte> bytes = SerializeModelData(data, file, settings);
+    CHECK(SameModel(data, DeserializeModelData(bytes, file, settings)));
+
+    // Version 2: no cluster array, submeshes without the two cluster fields per LOD.
+    std::vector<std::byte> old  = bytes;
+    const auto             find = [&](const auto& items) {
+        const auto wanted = std::as_bytes(std::span(items));
+        return std::ranges::search(old, wanted).begin();
+    };
+    const auto submesh = find(data.meshes[0].submeshes);
+    CHECK(submesh != old.end());
+    std::vector<std::byte> v2(submesh, submesh + 44);
+    for (std::size_t l = 0; l < kMaxLods; ++l)
+        v2.insert(v2.end(), submesh + 44 + static_cast<std::ptrdiff_t>(l) * 20, submesh + 56 + static_cast<std::ptrdiff_t>(l) * 20);
+    old.insert(old.erase(submesh, submesh + sizeof(Submesh)), v2.begin(), v2.end());
+    const auto clusters = find(data.clusters);
+    CHECK(clusters != old.end());
+    old.erase(clusters - 8, clusters + static_cast<std::ptrdiff_t>(data.clusters.size() * sizeof(MeshCluster))); // with its count
+    old[4] = std::byte{2};
+    bool match = false;
+    const ModelData back = DeserializeModelData(old, file, settings, &match);
+    CHECK(match && back.clusters.size() > 0 && back.vertices.size() == data.vertices.size());
+    CHECK(back.meshes[0].submeshes[0].lods[0].clusterCount > 0);
+    CHECK(SameModel(back, DeserializeModelData(SerializeModelData(back, file, settings), file, settings))); // they are valid
+
+    // Clusters that do not cover their level are refused.
+    ModelData bad = data;
+    bad.clusters[1].triangles += 1u << 7;
+    bool refused = false;
+    try {
+        (void)DeserializeModelData(SerializeModelData(bad, file, settings), file, settings);
+    } catch (const std::runtime_error&) {
+        refused = true;
+    }
+    CHECK(refused);
 }
 
 TEST_CASE(Cook_ProjectContentIntoPakAndPackagedView)

@@ -41,8 +41,9 @@ project state materially changes.
 - **44g Linux app** (owner request 2026-12-23; the owner now uses **Zorin OS**, no longer Windows): `.deb`
   like Musiton's (`resources/linux/make-deb.sh`), entry "Ungine" with icon in the app menu, window class
   `Ungine`, self-update through `pkexec apt-get`. Needs Zorin OS 18 (glibc 2.38).
-- Meshlets (44d): CPU and GPU side build, tests not written yet; the commit is on
-  `claude/friendly-mccarthy-33nhl0` ("WIP: cluster culling", local branch `meshlets-wip`). Continue after 44g.
+- **Meshlets (44d)**: compute cluster culling (`cluster_cull.comp`), tested against whole meshes frame by
+  frame; own PR after 44g. Not measured on a real GPU yet: ask the owner for the GPU table (Iris Xe) with
+  "Mesh clusters" on and off.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
   owner's two old releases (`Alpha`, `v1.0.1-alpha`) are empty prereleases, left alone.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.
@@ -129,6 +130,8 @@ Engine
   `nodes.size()`.
 - Non-indexed glTF meshes (the Fox) get no LODs: every edge is an open border for the simplifier;
   test LODs with indexed meshes (e.g. `MakeCapsule` + a skin).
+- GPU append buffers: never take an index back (`atomicAdd` + undo leaves gaps for whoever reserved in
+  between); reserve on a second counter that may be undone, then take the index (`EmitClusters`).
 - Model data that must follow vertices (skin influences, morph deltas) has to be remapped wherever
   the optimizer reorders vertices.
 - Pak decompression bombs: the writer stores entries raw beyond 1:1024 and the reader refuses larger

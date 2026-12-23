@@ -2006,6 +2006,126 @@ TEST_CASE(Render_CascadeHiZ)
     F().assets->Release(box);
 }
 
+// Large meshes culled per cluster: every frame of a moving scene looks exactly as with whole meshes
+// (mirrored, scaled and double-sided instances, an occluder that moves away), with fewer triangles.
+TEST_CASE(Render_MeshClusters)
+{
+    const auto ball = [](bool doubleSided) {
+        return F().assets->CreateModel(MakeCapsule(doubleSided ? "Shell" : "ClusterBall", 1.0f, 0.0f,
+                                                   MaterialData{.name = "Ball", .metallic = 0.0f, .roughness = 0.5f, .doubleSided = doubleSided},
+                                                   128, 64));
+    };
+    const ModelHandle single = ball(false), both = ball(true);
+    const ModelHandle box    = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(single) && Settled(both) && Settled(box); }));
+
+    Scene      scene;
+    Registry&  r   = scene.GetRegistry();
+    const auto add = [&](ModelHandle model, glm::vec3 position, glm::vec3 scale) {
+        const Entity e = scene.CreateEntity("E");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = model, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    };
+    add(box, {0.0f, -1.5f, 0.0f}, {40.0f, 1.0f, 40.0f});
+    const Entity wall = add(box, {0.0f, 1.0f, 4.0f}, {6.0f, 4.0f, 0.3f});
+    add(single, {-3.0f, 0.5f, 0.0f}, glm::vec3(1.0f));
+    add(single, {0.0f, 0.5f, -1.0f}, {-1.2f, 1.2f, 1.2f}); // mirrored
+    const Entity mover = add(single, {3.0f, 0.8f, 0.0f}, {1.8f, 0.6f, 1.1f});
+    add(single, {9.0f, 1.0f, 2.0f}, glm::vec3(3.0f)); // partly outside the view
+    add(both, {0.0f, 0.0f, 9.5f}, glm::vec3(1.5f));   // the camera is inside: its back faces fill the view behind the others
+    scene.UpdateTransforms();
+
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled        = false;
+    renderer.post.autoExposure  = false;
+    renderer.shadows.resolution = 512;
+    renderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(0.4f, -1.0f, -0.3f));
+
+    struct Run {
+        std::vector<std::vector<std::uint8_t>> images;
+        std::uint64_t                          triangles = 0;
+        std::uint32_t                          clusters = 0, drawn = 0;
+    };
+    const auto play = [&](bool clusters, bool inside) {
+        renderer.culling.clusters = clusters;
+        Run run;
+        for (int i = 0; i < 14; ++i) {
+            const float t = static_cast<float>(i);
+            scene.EditTransform(wall).position.x  = i < 8 ? 0.0f : 12.0f; // what it hid appears in the same frame
+            scene.EditTransform(mover).position.x = 3.0f - t * 0.35f;
+            scene.EditTransform(mover).rotation   = glm::angleAxis(t * 0.3f, glm::vec3(0.0f, 1.0f, 0.0f));
+            scene.UpdateTransforms();
+            const glm::vec3  eye = inside ? glm::vec3(0.1f * t, 0.3f, 9.5f) : glm::vec3(-1.0f + 0.3f * t, 1.6f, 12.0f - 0.2f * t);
+            const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f, 0.5f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                                    .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                                    .position   = eye};
+            run.images.push_back(RenderImage(renderer, scene, camera, i == 0 ? 4 : 1));
+            run.triangles += renderer.Stats().triangles;
+            run.clusters   = std::max(run.clusters, renderer.Stats().meshClusters);
+            run.drawn      = std::max(run.drawn, renderer.Stats().meshClustersDrawn);
+        }
+        return run;
+    };
+    const auto compare = [&](const Run& a, const Run& b) {
+        std::size_t differing = 0;
+        for (std::size_t i = 0; i < a.images.size(); ++i)
+            for (std::size_t p = 0; p < a.images[i].size(); ++p)
+                differing += std::abs(static_cast<int>(a.images[i][p]) - static_cast<int>(b.images[i][p])) > 2 ? 1u : 0u;
+        return differing;
+    };
+    for (int mode = 0; mode < 4; ++mode) {
+        renderer.culling.occlusion         = mode != 1;
+        renderer.culling.shadowHiZMinDraws = mode == 2 ? 1 : 1024; // two passes per cascade
+        const bool inside = mode == 3;
+        const Run  with = play(true, inside), without = play(false, inside);
+        std::printf("  mode %d: %u of %u clusters, triangles %llu / %llu, differing %zu\n", mode, with.drawn, with.clusters,
+                    static_cast<unsigned long long>(with.triangles), static_cast<unsigned long long>(without.triangles),
+                    compare(with, without));
+        CHECK(compare(with, without) == 0);
+        CHECK(with.clusters > 100 && with.drawn > 0 && with.drawn < with.clusters);
+        CHECK(without.clusters == 0 && with.triangles * 10 < without.triangles * 8);
+    }
+    for (const ModelHandle h : {single, both, box})
+        F().assets->Release(h);
+}
+
+// More clusters than the buffers of a view hold: the draws that no longer fit are drawn whole.
+TEST_CASE(Render_MeshClustersOverflow)
+{
+    const ModelHandle ball = F().assets->CreateModel(
+        MakeCapsule("ManyBalls", 0.45f, 0.0f, MaterialData{.name = "Ball", .metallic = 0.0f, .roughness = 0.5f}, 64, 32));
+    CHECK(F().Pump([&] { return Settled(ball); }));
+    Scene scene;
+    for (int z = 0; z < 56; ++z)
+        for (int x = 0; x < 56; ++x) {
+            const Entity e = scene.CreateEntity("Ball");
+            scene.GetRegistry().Emplace<MeshRenderer>(e, MeshRenderer{.model = ball, .meshIndex = 0});
+            scene.EditTransform(e).position = {static_cast<float>(x) - 27.5f, 0.0f, static_cast<float>(z) - 27.5f};
+        }
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled       = false;
+    renderer.post.autoExposure = false;
+    renderer.shadows.resolution = 256;
+    renderer.culling.forceLod  = 0;
+    const glm::vec3  eye{0.0f, 40.0f, 30.0f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(70.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    const auto with = RenderImage(renderer, scene, camera, 4);
+    const SceneRenderStats stats = renderer.Stats();
+    const Model*           model = F().assets->Get(ball);
+    const std::uint32_t    all   = (stats.gpuTested - stats.gpuFrustumCulled) * (model ? model->meshes[0].submeshes[0].lods[0].clusterCount : 0);
+    renderer.culling.clusters = false;
+    const auto without = RenderImage(renderer, scene, camera, 4);
+    std::printf("  %u of %u clusters tested\n", stats.meshClusters, all);
+    CHECK(stats.meshClusters > 0 && stats.meshClusters < all);
+    CHECK(with == without);
+    F().assets->Release(ball);
+}
+
 int main(int argc, char** argv)
 {
     // Unbuffered: a crash keeps the log up to its last line (piped stdout is fully buffered on Windows).

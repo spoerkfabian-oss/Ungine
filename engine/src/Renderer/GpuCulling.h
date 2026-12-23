@@ -13,7 +13,7 @@
 
 namespace Engine {
 
-// Mirrors CullView in gpu_cull.comp.
+// Mirrors CullView in cull_common.glsl.
 struct GpuCullView {
     glm::mat4                viewProj{1.0f};
     std::array<glm::vec4, 6> planes{}; // dot(xyz, p) + w >= 0 inside
@@ -37,6 +37,8 @@ inline constexpr std::uint32_t kCullViewShadowOcclusion = ENGINE_CULL_VIEW_SHADO
 // late view (the rest against the Hi-Z of the early pass) per cascade; flags | CascadeFlag(index).
 inline constexpr std::uint32_t kCullViewCascadeEarly = ENGINE_CULL_VIEW_CASCADE_EARLY;
 inline constexpr std::uint32_t kCullViewCascadeLate  = ENGINE_CULL_VIEW_CASCADE_LATE;
+// Set by CullEarly: draws of large meshes are culled per cluster in this view.
+inline constexpr std::uint32_t kCullViewClusters     = ENGINE_CULL_VIEW_CLUSTERS;
 [[nodiscard]] constexpr std::uint32_t CascadeFlag(std::uint32_t cascade) { return cascade << ENGINE_CULL_VIEW_CASCADE_SHIFT; }
 
 // View slots of a frame: camera early + late first, then the shadow views.
@@ -57,6 +59,8 @@ struct GpuCullStats {
     std::uint32_t lodDraws  = 0; // camera: draws with a LOD > 0
     std::uint32_t shadowOccluded = 0; // cascades: casters skipped, their shadow is behind the camera Hi-Z
     std::uint32_t cascadeHidden  = 0; // cascades: casters skipped, behind other casters seen from the light
+    std::uint32_t clusters       = 0; // camera: clusters tested
+    std::uint32_t clustersDrawn  = 0; // camera: clusters drawn
 };
 
 // Per-frame culling parameters.
@@ -67,6 +71,7 @@ struct GpuLodParams {
     // receivers there sample the cascades).
     glm::vec3 shadowRegionMin{0.0f};
     glm::vec3 shadowRegionMax{0.0f};
+    bool      clusters = true; // cluster culling of the camera and the sun cascades
 };
 
 // GPU-driven culling of a GpuScene: per-view visible lists, instance batching and indirect
@@ -109,9 +114,9 @@ public:
     [[nodiscard]] bool            Active() const { return m_ViewCount > 0; } // culled this frame
     [[nodiscard]] std::uint32_t   IndirectCalls() const { return m_IndirectCalls; }
     // Hi-Z (debug view, frame uniforms): level 0 size, level count (0: none yet).
-    [[nodiscard]] VkDeviceAddress HiZAddress() const { return m_HiZ ? m_HiZ.Address() : 0; }
-    [[nodiscard]] glm::uvec2      HiZSize() const { return m_HiZSize; }
-    [[nodiscard]] std::uint32_t   HiZLevels() const { return m_HiZLevels; }
+    [[nodiscard]] VkDeviceAddress HiZAddress() const { return m_HiZ[m_HiZIndex].buffer ? m_HiZ[m_HiZIndex].buffer.Address() : 0; }
+    [[nodiscard]] glm::uvec2      HiZSize() const { return m_HiZ[m_HiZIndex].size; }
+    [[nodiscard]] std::uint32_t   HiZLevels() const { return m_HiZ[m_HiZIndex].levels; }
 
 private:
     struct CullData { // mirrors CullData in gpu_cull.comp
@@ -129,8 +134,33 @@ private:
         VkDeviceAddress cascadeHiz = 0, cascadeVisibility = 0;
         glm::uvec4      cascadeHizInfo{0};
         glm::uvec4      cascadeSize{0};
+        VkDeviceAddress clusters = 0, clusterItems = 0, clusterCommands = 0, clusterCounts = 0, clusterArgs = 0, hizEarly = 0;
+        glm::uvec4      clusterInfo{0};
+        glm::uvec4      clusterCameraFirst{0};
+        glm::uvec4      clusterCameraCapacity{0};
+        glm::uvec4      clusterShadow{0};
+        glm::uvec4      hizEarlyInfo{0};
+        glm::uvec4      hizEarlySize{0};
+        glm::mat4       hizEarlyViewProj{1.0f};
+        glm::vec4       clusterCamera{0.0f};
     };
-    static_assert(sizeof(CullData) == 272);
+    static_assert(sizeof(CullData) == 496);
+
+    // A camera Hi-Z pyramid. Two take turns: the early pass tests clusters against the last one while
+    // this frame's is not built yet, and the late pass repeats that test.
+    struct HiZ {
+        Buffer        buffer;
+        glm::uvec2    size{0}; // level 0
+        std::uint32_t levels = 0;
+        VkExtent2D    extent{}; // depth target
+        glm::mat4     viewProj{1.0f};
+    };
+
+    // Buffer ranges for the clusters of this frame (sets the kCullViewClusters flags).
+    void PrepareClusters(const GpuScene& scene, bool enabled, std::uint32_t listEnd);
+    // Commands of the draws a culling phase emitted: batches, then the cluster items of `pass`.
+    void EmitCommands(VkCommandBuffer cmd, std::uint32_t firstView, std::uint32_t viewCount, std::uint32_t pass);
+    [[nodiscard]] VkDeviceAddress HiZOrDummy(const HiZ& hiz) const { return hiz.buffer ? hiz.buffer.Address() : m_StatsBuffer.Address(); }
 
     // Records one pyramid: level 0 from the depth texture (`footprint` 1: 2 x 2, 2: 4 x 4 pixels per
     // texel), then halved down to 1 x 1.
@@ -142,9 +172,12 @@ private:
                   std::uint32_t threads);
 
     Renderer& m_Renderer;
-    Pipeline  m_Cull, m_HiZBuild;
+    Pipeline  m_Cull, m_HiZBuild, m_ClusterCull;
 
-    Buffer m_Visible, m_Counters, m_Commands, m_DrawCounts, m_StatsBuffer, m_HiZ, m_CascadeHiZ, m_CascadeVisibility;
+    Buffer m_Visible, m_Counters, m_Commands, m_DrawCounts, m_StatsBuffer, m_CascadeHiZ, m_CascadeVisibility;
+    Buffer m_ClusterItems, m_ClusterCommands, m_ClusterCounts, m_ClusterArgs;
+    std::array<HiZ, 2> m_HiZ;
+    std::uint32_t      m_HiZIndex = 0; // the newest
     std::array<Buffer, kFramesInFlight> m_Readback;
     std::array<bool, kFramesInFlight>   m_ReadbackValid{};
     GpuCullStats                        m_Stats;
@@ -163,9 +196,7 @@ private:
     std::uint32_t              m_BucketStride  = 0;
     std::vector<std::uint32_t> m_CameraBucketOffset, m_CameraBucketCapacity; // this frame's layout
     std::vector<std::uint32_t> m_ShadowBucketOffset, m_ShadowBucketCapacity;
-    glm::uvec2                 m_HiZSize{0};
-    std::uint32_t              m_HiZLevels = 0;
-    VkExtent2D                 m_HiZExtent{};
+    std::uint32_t              m_ClusterViews = 0; // views [0, n) with cluster commands (0: no clusters)
 };
 
 template <class F>

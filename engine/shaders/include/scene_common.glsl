@@ -55,6 +55,16 @@ struct GpuSubmesh {
     uvec4 lodIndexCount;
     vec4  lodError;      // object-space deviation from LOD 0
     uvec4 morph;         // x: first delta, y: target count (0: none), z: first vertex of the mesh, w: vertex count
+    uvec4 lodFirstCluster; // per LOD, absolute
+    uvec4 lodClusterCount; // 0: drawn as a whole
+};
+
+// Up to 128 consecutive triangles of a submesh LOD (Engine::MeshCluster).
+struct GpuCluster {
+    vec3 center; // object-space box
+    uint triangles; // first triangle of its LOD << 7 | (count - 1)
+    vec3 extent;
+    uint cone; // snorm8: axis xyz, cutoff (127: never back-facing as a whole)
 };
 
 // One MeshRenderer entity.
@@ -110,6 +120,7 @@ struct GpuBatch {
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer VertexBuffer   { Vertex      v[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer MaterialBuffer { Material    m[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer SubmeshBuffer  { GpuSubmesh  s[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer MeshClusterBuffer  { GpuCluster  c[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer InstanceBuffer { GpuInstance i[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer JointMatrixBuffer { mat4 m[]; };
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer DrawBuffer     { GpuDraw     d[]; };

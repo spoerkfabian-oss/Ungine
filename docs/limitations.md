@@ -38,7 +38,11 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 
 ## Rendering
 
-- No mesh shaders/meshlets, no deferred path, no area/IES lights, simple analytic sky; IBL
+- Clusters (meshlets) are culled in compute and drawn with indirect draws (no mesh shaders), only for the
+  camera and the sun, not for skinned, morphed or custom-material meshes; LODs are still chosen per
+  mesh, not per cluster (no Nanite-like hierarchy). The gain has only been counted in triangles, not
+  measured in time on a real GPU.
+- No deferred path, no area/IES lights, simple analytic sky; IBL
   regenerates completely on every sun change.
 - AO is screen-space only (temporal filter only with TAA, no depth mip chain); auto exposure has no center
   weighting; bloom has no lens dirt and is dominated by the sun disc.

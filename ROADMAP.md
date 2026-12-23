@@ -46,7 +46,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 42 | Hardening: findings of the 3x3 review (package A, runtime, renderer, editor), shared refactors, Windows GPU CI | Merged (PRs #27, #28) |
 | 43 | Hardening: findings of the second review (content moves, audio streaming, upload failures, frame buffers, pinned CI), sun shadows default to 2048 | Merged (PR #29) |
 | 44 | iGPU performance (cached far cascades, quality levels, dynamic resolution), editor tools, content, shadow Hi-Z, modern editor look (Roboto, icons, toolbar), self-updating app (MIT / Apache-2.0) | Merged (PR #29) |
-| 44d | Meshlets / cluster culling | In progress (own PR after 44g) |
+| 44d | Meshlets / cluster culling | In review |
 | 44g | Linux app package: `.deb` with menu entry, icon and self-update | In review |
 
 ## Candidates for future phases
