@@ -1318,7 +1318,8 @@ void SceneRenderer::CullGpu(VkCommandBuffer cmd, const CameraData& camera,
                             {.camera          = m_LodCamera,
                              .forced          = m_LodForced,
                              .shadowRegionMin = regionMin,
-                             .shadowRegionMax = regionMax});
+                             .shadowRegionMax = regionMax,
+                             .clusters        = culling.clusters});
 }
 
 const Pipeline& SceneRenderer::TonemapPipeline(VkFormat outputFormat)
@@ -1701,6 +1702,8 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
         m_Stats.lodDraws         = gpu.lodDraws;
         m_Stats.shadowOccluded   = gpu.shadowOccluded;
         m_Stats.shadowHidden     = gpu.cascadeHidden;
+        m_Stats.meshClusters      = gpu.clusters;
+        m_Stats.meshClustersDrawn = gpu.clustersDrawn;
     }
 
     // --- Tone mapping into the swapchain image ---

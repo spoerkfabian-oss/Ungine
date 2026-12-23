@@ -37,7 +37,31 @@ using json   = nlohmann::json;
 namespace {
 
 constexpr char          kModelMagic[4] = {'U', 'M', 'D', 'L'};
-constexpr std::uint32_t kModelVersion  = 2; // bump when the layout below changes (2: morph targets)
+constexpr std::uint32_t kModelVersion  = 3; // bump when the layout below changes (2: morph targets, 3: clusters)
+
+// Submesh as version 2 stored it (before SubmeshLod had clusters).
+struct SubmeshV2 {
+    struct Lod {
+        std::uint32_t firstIndex, indexCount;
+        float         error;
+    };
+    std::uint32_t                  firstIndex, indexCount;
+    std::int32_t                   vertexOffset;
+    std::uint32_t                  material;
+    glm::vec3                      boundsMin, boundsMax;
+    std::uint32_t                  lodCount;
+    std::array<Lod, kMaxLods>      lods;
+
+    [[nodiscard]] Submesh Current() const
+    {
+        Submesh s{.firstIndex = firstIndex, .indexCount = indexCount, .vertexOffset = vertexOffset, .material = material,
+                  .boundsMin = boundsMin, .boundsMax = boundsMax, .lodCount = lodCount};
+        for (std::size_t l = 0; l < lods.size(); ++l)
+            s.lods[l] = {.firstIndex = lods[l].firstIndex, .indexCount = lods[l].indexCount, .error = lods[l].error};
+        return s;
+    }
+};
+static_assert(sizeof(SubmeshV2) == 92);
 
 std::string GenericUtf8(const fs::path& path)
 {
@@ -156,7 +180,7 @@ private:
 // Layouts written as raw arrays must not contain padding (uninitialized bytes would make the
 // output depend on the stack).
 static_assert(sizeof(Vertex) == 80);
-static_assert(sizeof(Submesh) == 3 * 4 + 4 + 2 * 12 + 4 + kMaxLods * 12);
+static_assert(sizeof(Submesh) == 3 * 4 + 4 + 2 * 12 + 4 + kMaxLods * 20);
 static_assert(sizeof(VertexSkinInfluence) == 24);
 static_assert(sizeof(SkinJoint) == 4 + 64);
 
@@ -218,6 +242,21 @@ void ValidateGeometry(const ModelData& d)
             checkRange(sm.firstIndex, sm.indexCount, sm.vertexOffset);
             for (std::uint32_t l = 1; l < sm.lodCount; ++l)
                 checkRange(sm.lods[l].firstIndex, sm.lods[l].indexCount, sm.vertexOffset);
+            for (std::uint32_t l = 0; l < sm.lodCount; ++l) {
+                const SubmeshLod& lod = sm.lods[l];
+                if (std::uint64_t{lod.firstCluster} + lod.clusterCount > d.clusters.size())
+                    throw std::runtime_error("cooked model: cluster range out of bounds");
+                // Consecutive and complete: together they draw exactly the level.
+                std::uint64_t triangles = 0;
+                for (std::uint32_t c = 0; c < lod.clusterCount; ++c) {
+                    const MeshCluster& cluster = d.clusters[lod.firstCluster + c];
+                    if (cluster.FirstTriangle() != triangles)
+                        throw std::runtime_error("cooked model: invalid cluster");
+                    triangles += cluster.TriangleCount();
+                }
+                if (lod.clusterCount > 0 && triangles * 3 != lod.indexCount)
+                    throw std::runtime_error("cooked model: invalid cluster");
+            }
         }
 }
 
@@ -289,6 +328,7 @@ std::vector<std::byte> SerializeModelData(const ModelData& d, const fs::path& mo
     w.String(d.name);
     w.Array(d.vertices);
     w.Array(d.indices);
+    w.Array(d.clusters);
     w.U64(d.textures.size());
     for (const TextureData& t : d.textures) {
         w.String(t.name);
@@ -374,8 +414,9 @@ ModelData DeserializeModelData(std::span<const std::byte> bytes, const fs::path&
     if (bytes.size() < sizeof(kModelMagic) || std::memcmp(bytes.data(), kModelMagic, sizeof(kModelMagic)) != 0)
         throw std::runtime_error("not a cooked model");
     Reader r(bytes.subspan(sizeof(kModelMagic)));
-    if (const std::uint32_t version = r.U32(); version != kModelVersion)
-        throw std::runtime_error(std::format("cooked model version {} (expected {})", version, kModelVersion));
+    const std::uint32_t version = r.U32();
+    if (version < 2 || version > kModelVersion)
+        throw std::runtime_error(std::format("cooked model version {} (expected 2 to {})", version, kModelVersion));
     const bool match = r.U64() == SettingsHash(settings);
     if (settingsMatch)
         *settingsMatch = match;
@@ -385,6 +426,8 @@ ModelData DeserializeModelData(std::span<const std::byte> bytes, const fs::path&
     d.name     = r.String();
     d.vertices = r.Array<Vertex>();
     d.indices  = r.Array<std::uint32_t>();
+    if (version >= 3)
+        d.clusters = r.Array<MeshCluster>();
     d.textures.resize(r.Count(kMinTextureBytes));
     for (TextureData& t : d.textures) {
         t.name                   = r.String();
@@ -415,7 +458,11 @@ ModelData DeserializeModelData(std::span<const std::byte> bytes, const fs::path&
     d.meshes.resize(r.Count(kMinMeshBytes));
     for (Mesh& m : d.meshes) {
         m.name      = r.String();
-        m.submeshes = r.Array<Submesh>();
+        if (version >= 3)
+            m.submeshes = r.Array<Submesh>();
+        else
+            for (const SubmeshV2& old : r.Array<SubmeshV2>())
+                m.submeshes.push_back(old.Current());
         m.morph.targetNames.resize(r.Count(kCountBytes));
         for (std::string& name : m.morph.targetNames)
             name = r.String();
@@ -466,6 +513,8 @@ ModelData DeserializeModelData(std::span<const std::byte> bytes, const fs::path&
         throw std::runtime_error("cooked model: trailing data");
     ValidateGeometry(d);
     ValidateStructure(d);
+    if (version < 3 && settings.optimize && settings.clusters)
+        BuildMeshClusters(d);
     d.optimized = true;
     return d;
 }
