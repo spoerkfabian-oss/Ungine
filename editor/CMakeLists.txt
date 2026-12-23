@@ -1,5 +1,15 @@
 # ImGui editor on top of the engine. The engine itself stays free of ImGui.
+set(editor_fonts "${CMAKE_SOURCE_DIR}/resources/fonts")
+set(editor_font_source "${CMAKE_CURRENT_BINARY_DIR}/EditorFonts.cpp")
+add_custom_command(OUTPUT "${editor_font_source}"
+    COMMAND ${CMAKE_COMMAND} "-DOUT=${editor_font_source}" "-DNAMESPACE=Engine::EditorFonts"
+            "-DFILES=RobotoRegular=${editor_fonts}/Roboto-Regular.ttf|RobotoBold=${editor_fonts}/Roboto-Bold.ttf|Icons=${editor_fonts}/MaterialIcons-Subset.ttf"
+            -P "${CMAKE_SOURCE_DIR}/cmake/EmbedFiles.cmake"
+    DEPENDS "${editor_fonts}/Roboto-Regular.ttf" "${editor_fonts}/Roboto-Bold.ttf" "${editor_fonts}/MaterialIcons-Subset.ttf"
+            "${CMAKE_SOURCE_DIR}/cmake/EmbedFiles.cmake"
+    COMMENT "Embedding the editor fonts" VERBATIM)
 add_library(Editor STATIC
+    "${editor_font_source}"
     src/ContentBrowser.cpp
     src/Editor.cpp
     src/EditorCommands.cpp
@@ -13,6 +23,7 @@ add_library(Editor STATIC
     src/AnimGraphEditor.cpp
     src/Navigation.cpp
     src/TerrainTools.cpp
+    src/UiTheme.cpp
     src/ProjectLauncher.cpp
     src/ScriptGraphEditor.cpp)
 target_include_directories(Editor PUBLIC include PRIVATE src)

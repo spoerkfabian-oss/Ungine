@@ -10,10 +10,10 @@ and keeps the raw data byte for byte.
 - Splat map `splatResolution`² × 8 weights (interleaved).
 - Hole mask (per cell, +x/+z of the sample).
 - Up to 8 `TerrainLayer`s (albedo/normal/ORM textures, tint, tiling in meters, roughness/metallic/
-  normal strength) and `triplanarSlope`.
+  normal strength) and `triplanarSlope`; `material` (optional `.umat`/`.uminst`).
 - Up to 8 `FoliageLayer`s (Grass or Mesh, texture or mesh + index, density per m², width/height, scale
   range, base/tip color, wind, view distance, max slope, align to normal, shadows, seed, density map
-  at splat resolution).
+  at splat resolution, optional `material`).
 - Helpers: `MakeFlatTerrain`, `SanitizeTerrain`, `TerrainHeight / Normal / Hole` (terrain space =
   meters from the −X/−Z corner), `RaycastTerrain` (half-cell steps + bisection, holes skipped),
   `Save/LoadTerrain` (VFS), `Import/ExportHeightmap` (8/16-bit PNG via stb and an own 16-bit PNG
@@ -46,8 +46,19 @@ rect)` (heights/splat/holes/foliage/settings; kinds 0 = only "edited" for live v
   detail normals), then the shared `ShadeSurface`. Layer textures come from the texture table and are
   released after 300 unused frames.
 
+- **Custom material** (`TerrainData::material`): the graph replaces the look of the whole terrain. The node
+  *Terrain Layers* gives the painted mix, *Terrain Layer Weight* one layer (0–7); UV = world x/z in meters,
+  Object Position = the terrain's center. Prepass, picking and lighting pipelines per shader set
+  (`MaterialPipelineCache`, freed after 240 unused frames); the prepass evaluates the layers without their
+  textures (roughness for SSR). The built-in look shows while the material loads or when it is broken.
+  Masked materials cut holes, but not into the terrain's shadow; no world position offset; translucent and
+  additive ones are drawn opaque.
+
 ## Foliage (`include/foliage.glsl`)
 
+- `FoliageLayer::material` replaces the texture / glTF materials (also the mask in the shadow pass). The
+  layer's color multiplies the base color unless the graph reads *Particle Color*; blades get UVs across and
+  along the blade; Object Position = where the plant stands. Same limits as for the terrain.
 - Scattered per 16 m chunk on the CPU (jittered grid, spacing 1/√density, density map as probability,
   hash RNG per seed/chunk/cell → deterministic); the list is shuffled so every prefix is a uniform
   thinning. Cached until the density-map rectangle or scatter settings change.
@@ -81,8 +92,8 @@ rect)` (heights/splat/holes/foliage/settings; kinds 0 = only "edited" for live v
   undo step per stroke** (`CaptureTerrainRegion` before/after in the touched rectangle); field edits
   commit one step when no widget is active.
 - Saving the scene (or Save all) saves changed terrains; New/Open discard unsaved terrain edits.
-  Hierarchy "+ Add → Terrain" (`CreateTerrain`: `Content/Terrains/Terrain*.uterrain`, 128 m, 257²,
-  one layer + an empty grass layer), content type TER (+ New → Terrain, double-click/drag & drop
+  Hierarchy "Add → Terrain" (`CreateTerrain`: `Content/Terrains/Terrain*.uterrain`, 128 m, 257²,
+  one layer + an empty grass layer), content type TER (Add → Terrain, double-click/drag & drop
   places it). Terrain editing is disabled while playing.
 - API: `CreateTerrain`, `PlaceTerrain`, `TerrainBrushSettings`, `SetTerrainToolEnabled`,
   `TerrainToolActive`, `ApplyTerrainStroke`, `SaveTerrains`.

@@ -45,7 +45,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 41 | Rendering: contact-hardening soft shadows (PCSS), TAA upscaling (render scale), temporal AO | Merged (PR #27) |
 | 42 | Hardening: findings of the 3x3 review (package A, runtime, renderer, editor), shared refactors, Windows GPU CI | Merged (PRs #27, #28) |
 | 43 | Hardening: findings of the second review (content moves, audio streaming, upload failures, frame buffers, pinned CI), sun shadows default to 2048 | On `branch` |
-| 44 | iGPU performance (cached far cascades, quality levels, dynamic resolution), editor tools, content, shadow Hi-Z + meshlets | In progress on `branch` (44a, 44b done) |
+| 44 | iGPU performance (cached far cascades, quality levels, dynamic resolution), editor tools, content, shadow Hi-Z + meshlets, modern editor look (Roboto, icons, toolbar) | In progress on `branch` (44a, 44b, editor look done; 44c mostly) |
 
 ## Candidates for future phases
 
@@ -56,7 +56,5 @@ Not scheduled; to be discussed with the owner:
 - Rendering: Hi-Z for shadow views (two-phase occlusion per cascade: early pass, Hi-Z per cascade,
   late pass; ~90 MB at 4096² cascades, GpuCulling rework; deferred from phase 41 by the owner),
   meshlets/cluster culling, mip streaming, a deferred path, area lights.
-- Content: material functions and static switches, custom materials on terrain/foliage/particles,
-  GPU particles, manual bone maps and pose correction for retargeting, LODs for non-indexed meshes.
 - Paks: key rotation, an update client, DLC version checks.
 - Known limitations per system are listed in [docs/limitations.md](docs/limitations.md).

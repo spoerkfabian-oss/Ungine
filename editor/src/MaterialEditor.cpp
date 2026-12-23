@@ -1,4 +1,5 @@
 #include "Editor/MaterialEditor.h"
+#include "Editor/UiTheme.h"
 #include "Editor/FileDialog.h"
 #include "Editor/ImGuiLayer.h"
 #include "Engine/Assets/AssetManager.h"
@@ -32,28 +33,28 @@ constexpr float       kHeaderHeight   = 24.0f;
 ImU32 CategoryColor(const std::string& category)
 {
     if (category == "Parameters")
-        return IM_COL32(40, 110, 60, 255);
+        return Ui::Rgb(40, 110, 60, 255);
     if (category == "Textures")
-        return IM_COL32(120, 60, 40, 255);
+        return Ui::Rgb(120, 60, 40, 255);
     if (category == "Inputs")
-        return IM_COL32(90, 60, 120, 255);
+        return Ui::Rgb(90, 60, 120, 255);
     if (category == "Constants")
-        return IM_COL32(60, 80, 110, 255);
+        return Ui::Rgb(60, 80, 110, 255);
     if (category == "Functions")
-        return IM_COL32(30, 110, 120, 255);
+        return Ui::Rgb(30, 110, 120, 255);
     if (category == "Output")
-        return IM_COL32(130, 100, 30, 255);
-    return IM_COL32(55, 55, 65, 255);
+        return Ui::Rgb(130, 100, 30, 255);
+    return Ui::Rgb(55, 55, 65, 255);
 }
 
 ImU32 PinColor(std::uint32_t width)
 {
     switch (width) {
-    case 1: return IM_COL32(170, 170, 170, 255);
-    case 2: return IM_COL32(120, 200, 120, 255);
-    case 3: return IM_COL32(230, 200, 80, 255);
-    case 4: return IM_COL32(230, 120, 200, 255);
-    default: return IM_COL32(120, 170, 230, 255); // generic
+    case 1: return Ui::Rgb(170, 170, 170, 255);
+    case 2: return Ui::Rgb(120, 200, 120, 255);
+    case 3: return Ui::Rgb(230, 200, 80, 255);
+    case 4: return Ui::Rgb(230, 120, 200, 255);
+    default: return Ui::Rgb(120, 170, 230, 255); // generic
     }
 }
 
@@ -554,14 +555,14 @@ void MaterialEditor::DrawToolbar()
 
 void MaterialEditor::DrawSidebar()
 {
-    if (ImGui::CollapsingHeader(m_IsFunction ? "Preview material" : "Material",
+    if (Ui::Header(m_IsFunction ? "Preview material" : "Material",
                                 m_IsFunction ? ImGuiTreeNodeFlags_None : ImGuiTreeNodeFlags_DefaultOpen))
         DrawSettings();
-    if (!m_IsFunction && ImGui::CollapsingHeader("Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!m_IsFunction && Ui::Header("Parameters", ImGuiTreeNodeFlags_DefaultOpen))
         DrawParameters();
-    if (ImGui::CollapsingHeader("Details", ImGuiTreeNodeFlags_DefaultOpen))
+    if (Ui::Header("Details", ImGuiTreeNodeFlags_DefaultOpen))
         DrawDetails();
-    if (ImGui::CollapsingHeader("Problems", ImGuiTreeNodeFlags_DefaultOpen))
+    if (Ui::Header("Problems", ImGuiTreeNodeFlags_DefaultOpen))
         DrawProblems();
 }
 
@@ -872,12 +873,12 @@ void MaterialEditor::DrawCanvas()
     }
 
     dl->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
-    dl->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(28, 28, 32, 255));
+    dl->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), Ui::Rgb(28, 28, 32, 255));
     const float grid = 32.0f * m_Zoom;
     for (float x = std::fmod(m_Pan.x, grid); x < size.x; x += grid)
-        dl->AddLine(ImVec2(origin.x + x, origin.y), ImVec2(origin.x + x, origin.y + size.y), IM_COL32(40, 40, 46, 255));
+        dl->AddLine(ImVec2(origin.x + x, origin.y), ImVec2(origin.x + x, origin.y + size.y), Ui::Rgb(40, 40, 46, 255));
     for (float y = std::fmod(m_Pan.y, grid); y < size.y; y += grid)
-        dl->AddLine(ImVec2(origin.x, origin.y + y), ImVec2(origin.x + size.x, origin.y + y), IM_COL32(40, 40, 46, 255));
+        dl->AddLine(ImVec2(origin.x, origin.y + y), ImVec2(origin.x + size.x, origin.y + y), Ui::Rgb(40, 40, 46, 255));
 
     // Pin positions (screen) for links and hit tests.
     struct PinHit {
@@ -934,24 +935,24 @@ void MaterialEditor::DrawCanvas()
     }
 
     // Nodes.
-    const ImU32 problemNodes = IM_COL32(230, 80, 60, 255);
+    const ImU32 problemNodes = Ui::Rgb(230, 80, 60, 255);
     for (const MaterialNode& node : m_Graph.nodes) {
         const MaterialNodeDesc* desc     = Describe(node);
         const auto&             rect     = nodeRects[node.id];
         const bool              selected = m_Selected.contains(node.id);
         const bool              problem  = std::any_of(m_Problems.begin(), m_Problems.end(),
                                                        [&](const MaterialProblem& p) { return p.error && p.node == node.id; });
-        dl->AddRectFilled(ImVec2(rect.first.x, rect.first.y), ImVec2(rect.second.x, rect.second.y), IM_COL32(45, 45, 52, 235), 5.0f);
+        dl->AddRectFilled(ImVec2(rect.first.x, rect.first.y), ImVec2(rect.second.x, rect.second.y), Ui::Rgb(45, 45, 52, 235), 5.0f);
         dl->AddRectFilled(ImVec2(rect.first.x, rect.first.y), ImVec2(rect.second.x, rect.first.y + kHeaderHeight * m_Zoom),
                           desc ? CategoryColor(desc->category) : problemNodes, 5.0f, ImDrawFlags_RoundCornersTop);
         dl->AddRect(ImVec2(rect.first.x, rect.first.y), ImVec2(rect.second.x, rect.second.y),
-                    problem ? problemNodes : selected ? IM_COL32(255, 200, 80, 255) : IM_COL32(20, 20, 24, 255), 5.0f,
+                    problem ? problemNodes : selected ? Ui::Rgb(255, 200, 80, 255) : Ui::Rgb(20, 20, 24, 255), 5.0f,
                     selected || problem ? 2.0f : 1.0f);
         if (m_Zoom < 0.45f)
             continue; // too small for text
         const std::string title = desc ? NodeTitle(node, *desc) : "? " + node.type;
         dl->AddText(nullptr, 13.0f * m_Zoom, ImVec2(rect.first.x + 6.0f * m_Zoom, rect.first.y + 5.0f * m_Zoom),
-                    IM_COL32(240, 240, 240, 255), title.c_str());
+                    Ui::Rgb(240, 240, 240, 255), title.c_str());
         if (!desc)
             continue;
         for (const PinHit& p : pins) {
@@ -969,7 +970,7 @@ void MaterialEditor::DrawCanvas()
             const float  scale    = 12.0f / ImGui::GetFontSize() * m_Zoom;
             const ImVec2 at       = p.output ? ImVec2(p.at.x - textSize.x * scale - 9.0f * m_Zoom, p.at.y - 6.5f * m_Zoom)
                                              : ImVec2(p.at.x + 9.0f * m_Zoom, p.at.y - 6.5f * m_Zoom);
-            dl->AddText(nullptr, 12.0f * m_Zoom, at, IM_COL32(200, 200, 205, 255), p.pin.c_str());
+            dl->AddText(nullptr, 12.0f * m_Zoom, at, Ui::Rgb(200, 200, 205, 255), p.pin.c_str());
         }
     }
 
@@ -1028,7 +1029,7 @@ void MaterialEditor::DrawCanvas()
     if (m_LinkDrag) {
         const PinHit* from = findPin(m_LinkDrag->node, m_LinkDrag->pin, m_LinkDrag->output);
         if (from)
-            m_LinkDrag->output ? bezier(from->at, mouse, IM_COL32(255, 255, 255, 200)) : bezier(mouse, from->at, IM_COL32(255, 255, 255, 200));
+            m_LinkDrag->output ? bezier(from->at, mouse, Ui::Rgb(255, 255, 255, 200)) : bezier(mouse, from->at, Ui::Rgb(255, 255, 255, 200));
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             if (const PinHit* target = pinAt(mouse); target && target->output != m_LinkDrag->output) {
                 if (m_LinkDrag->output)

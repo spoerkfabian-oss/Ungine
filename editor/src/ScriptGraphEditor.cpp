@@ -1,4 +1,5 @@
 #include "Editor/ScriptGraphEditor.h"
+#include "Editor/UiTheme.h"
 #include "Editor/FileDialog.h"
 #include "Engine/Core/Platform.h"
 
@@ -38,7 +39,7 @@ constexpr std::size_t kMaxUndo = 200;
 
 ImU32 PinColor(PinType type, float alpha = 1.0f)
 {
-    const auto c = [&](int r, int g, int b) { return IM_COL32(r, g, b, static_cast<int>(alpha * 255.0f)); };
+    const auto c = [&](int r, int g, int b) { return Ui::Rgb(r, g, b, static_cast<int>(alpha * 255.0f)); };
     switch (type.kind) { // containers: the element's color (drawn as a square / diamond pin)
     case PinKind::Exec: return c(235, 235, 235);
     case PinKind::Bool: return c(210, 50, 50);
@@ -173,21 +174,21 @@ bool TypeCombo(const char* id, PinType& type, float width)
 ImU32 HeaderColor(const NodeDesc* desc, const ScriptGraph& graph, const ScriptNode& node)
 {
     if (!desc)
-        return IM_COL32(120, 30, 30, 255);
+        return Ui::Rgb(120, 30, 30, 255);
     if (desc->kind == NodeKind::Event)
-        return IM_COL32(140, 30, 30, 255);
+        return Ui::Rgb(140, 30, 30, 255);
     if (desc->category == "Flow")
-        return IM_COL32(75, 75, 80, 255);
+        return Ui::Rgb(75, 75, 80, 255);
     if (desc->category == "Functions")
-        return desc->kind == NodeKind::Pure ? IM_COL32(60, 95, 60, 255) : IM_COL32(95, 55, 140, 255);
+        return desc->kind == NodeKind::Pure ? Ui::Rgb(60, 95, 60, 255) : Ui::Rgb(95, 55, 140, 255);
     if (desc->category == "Variables") {
         const ScriptVariable* v = graph.FindVariableInScope(node.function, node.param);
         const ImVec4          c = ImGui::ColorConvertU32ToFloat4(PinColor(v ? v->type : PinType::Float));
         return ImGui::GetColorU32(ImVec4(c.x * 0.45f, c.y * 0.45f, c.z * 0.45f, 1.0f));
     }
     if (desc->kind == NodeKind::Pure)
-        return IM_COL32(40, 95, 55, 255);
-    return IM_COL32(35, 75, 130, 255);
+        return Ui::Rgb(40, 95, 55, 255);
+    return Ui::Rgb(35, 75, 130, 255);
 }
 
 std::string Lower(std::string s)
@@ -1606,7 +1607,7 @@ void ScriptGraphEditor::DrawToolbar(ScriptSystem* debug, Scene* scene)
     const std::size_t errors = ActiveDoc() ? static_cast<std::size_t>(std::ranges::count_if(
                                                  Diagnostics(), [](const ScriptDiagnostic& d) { return d.error; }))
                                            : 0;
-    ImGui::PushStyleColor(ImGuiCol_Button, errors ? ImVec4(0.6f, 0.15f, 0.15f, 1.0f) : ImVec4(0.15f, 0.45f, 0.2f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Button, errors ? Ui::Rgb(153, 38, 38) : Ui::Rgb(38, 115, 51));
     if (ImGui::Button(errors ? "Compile (errors)" : "Compile (ok)") && ActiveDoc())
         ActiveDoc()->diagnosed = ~std::uint64_t{0}; // validate again now
     ImGui::PopStyleColor();
@@ -2520,7 +2521,7 @@ void ScriptGraphEditor::DrawDetails(Document& doc)
 void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
 {
     constexpr float kResultsHeight = 110.0f;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(28, 28, 32, 255));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Rgb(28, 28, 32, 255));
     const bool shown = ImGui::BeginChild("canvas", ImVec2(0.0f, -kResultsHeight), ImGuiChildFlags_Borders,
                                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
                                              ImGuiWindowFlags_NoMove);
@@ -2564,9 +2565,9 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
     if (grid > 6.0f) {
         const float ox = std::fmod(doc.scroll.x * zoom, grid), oy = std::fmod(doc.scroll.y * zoom, grid);
         for (float x = ox; x < size.x; x += grid)
-            draw->AddLine(ImVec2(origin.x + x, origin.y), ImVec2(origin.x + x, origin.y + size.y), IM_COL32(45, 45, 52, 255));
+            draw->AddLine(ImVec2(origin.x + x, origin.y), ImVec2(origin.x + x, origin.y + size.y), Ui::Rgb(45, 45, 52, 255));
         for (float y = oy; y < size.y; y += grid)
-            draw->AddLine(ImVec2(origin.x, origin.y + y), ImVec2(origin.x + size.x, origin.y + y), IM_COL32(45, 45, 52, 255));
+            draw->AddLine(ImVec2(origin.x, origin.y + y), ImVec2(origin.x + size.x, origin.y + y), Ui::Rgb(45, 45, 52, 255));
     }
 
     ImFont*     font     = ImGui::GetFont();
@@ -2585,11 +2586,11 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
         const ImU32  head = ImGui::GetColorU32(ImVec4(c.color.r, c.color.g, c.color.b, 0.7f));
         draw->AddRectFilled(a, b, fill, 4.0f * zoom);
         draw->AddRectFilled(a, ImVec2(b.x, a.y + kHeader * zoom), head, 4.0f * zoom, ImDrawFlags_RoundCornersTop);
-        draw->AddRect(a, b, doc.selectedComment == c.id ? IM_COL32(255, 200, 60, 255) : head, 4.0f * zoom,
+        draw->AddRect(a, b, doc.selectedComment == c.id ? Ui::Rgb(255, 200, 60, 255) : head, 4.0f * zoom,
                       doc.selectedComment == c.id ? 2.0f : 1.0f);
         draw->AddTriangleFilled(ImVec2(b.x - 12.0f * zoom, b.y), b, ImVec2(b.x, b.y - 12.0f * zoom), head);
         if (text)
-            draw->AddText(font, fontSize * 1.1f, ImVec2(a.x + 6.0f * zoom, a.y + 3.0f * zoom), IM_COL32(255, 255, 255, 230),
+            draw->AddText(font, fontSize * 1.1f, ImVec2(a.x + 6.0f * zoom, a.y + 3.0f * zoom), Ui::Rgb(255, 255, 255, 230),
                           c.text.c_str());
     }
 
@@ -2689,7 +2690,7 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
             if (const auto t = info->nodeTimes.find(n.id); t != info->nodeTimes.end())
                 lit = glow(t->second);
         if (pausedHere == n.id) // the debugger stopped before this node
-            draw->AddRect(ImVec2(a.x - 5.0f, a.y - 5.0f), ImVec2(b.x + 5.0f, b.y + 5.0f), IM_COL32(255, 220, 40, 255),
+            draw->AddRect(ImVec2(a.x - 5.0f, a.y - 5.0f), ImVec2(b.x + 5.0f, b.y + 5.0f), Ui::Rgb(255, 220, 40, 255),
                           rounding + 4.0f, 5.0f);
         else if (lit > 0.0)
             draw->AddRect(ImVec2(a.x - 4.0f, a.y - 4.0f), ImVec2(b.x + 4.0f, b.y + 4.0f),
@@ -2702,23 +2703,23 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
             for (const glm::vec2& pinPos : l.pinPos) // grab points
                 draw->AddCircle(toScreen(pinPos), 3.0f * zoom, PinColor(type, 0.7f));
             if (selected.contains(n.id))
-                draw->AddCircle(c, 8.0f * zoom, IM_COL32(255, 200, 60, 255), 0, 2.0f);
+                draw->AddCircle(c, 8.0f * zoom, Ui::Rgb(255, 200, 60, 255), 0, 2.0f);
             continue;
         }
-        draw->AddRectFilled(a, b, IM_COL32(22, 22, 26, 235), rounding);
+        draw->AddRectFilled(a, b, Ui::Rgb(22, 22, 26, 235), rounding);
         draw->AddRectFilled(a, ImVec2(b.x, a.y + kHeader * zoom), HeaderColor(l.desc, g, n), rounding, ImDrawFlags_RoundCornersTop);
         const bool isSelected = selected.contains(n.id);
         const bool isError    = errorNodes.contains(n.id);
         draw->AddRect(a, b,
-                      isError      ? IM_COL32(255, 60, 60, 255)
-                      : isSelected ? IM_COL32(255, 200, 60, 255)
-                                   : IM_COL32(70, 70, 80, 255),
+                      isError      ? Ui::Rgb(255, 60, 60, 255)
+                      : isSelected ? Ui::Rgb(255, 200, 60, 255)
+                                   : Ui::Rgb(70, 70, 80, 255),
                       rounding, isSelected || isError ? 2.5f : 1.0f);
         if (text)
-            draw->AddText(font, fontSize, ImVec2(a.x + kPad * zoom, a.y + 4.0f * zoom), IM_COL32(255, 255, 255, 255),
+            draw->AddText(font, fontSize, ImVec2(a.x + kPad * zoom, a.y + 4.0f * zoom), Ui::Rgb(255, 255, 255, 255),
                           l.title.c_str());
         if (g.HasBreakpoint(n.id)) // red dot on the header's left edge
-            draw->AddCircleFilled(ImVec2(a.x, a.y), 6.0f * std::max(zoom, 0.6f), IM_COL32(230, 40, 40, 255));
+            draw->AddCircleFilled(ImVec2(a.x, a.y), 6.0f * std::max(zoom, 0.6f), Ui::Rgb(230, 40, 40, 255));
 
         for (std::size_t p = 0; p < l.pins.size(); ++p) {
             const PinInfo& pin   = l.pins[p];
@@ -2749,9 +2750,9 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
             const float ty = c.y - fontSize * 0.5f;
             if (pin.output)
                 draw->AddText(font, fontSize, ImVec2(c.x - (kPad + 6.0f + l.labelWidth[p]) * zoom, ty),
-                              IM_COL32(220, 220, 220, 255), pin.name.c_str());
+                              Ui::Rgb(220, 220, 220, 255), pin.name.c_str());
             else
-                draw->AddText(font, fontSize, ImVec2(c.x + (kPad + 6.0f) * zoom, ty), IM_COL32(220, 220, 220, 255),
+                draw->AddText(font, fontSize, ImVec2(c.x + (kPad + 6.0f) * zoom, ty), Ui::Rgb(220, 220, 220, 255),
                               pin.name.c_str());
         }
 
@@ -2811,12 +2812,12 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
         const float     scale  = std::min(mapSize.x / (hi.x - lo.x), mapSize.y / (hi.y - lo.y));
         const glm::vec2 offset = mapMin + (mapSize - (hi - lo) * scale) * 0.5f;
         const auto      toMap  = [&](glm::vec2 p) { const glm::vec2 m = offset + (p - lo) * scale; return ImVec2(m.x, m.y); };
-        draw->AddRectFilled(ImVec2(mapMin.x, mapMin.y), ImVec2(mapMin.x + mapSize.x, mapMin.y + mapSize.y), IM_COL32(15, 15, 18, 220), 4.0f);
+        draw->AddRectFilled(ImVec2(mapMin.x, mapMin.y), ImVec2(mapMin.x + mapSize.x, mapMin.y + mapSize.y), Ui::Rgb(15, 15, 18, 220), 4.0f);
         for (const NodeLayout& l : layouts)
             draw->AddRectFilled(toMap(l.pos), toMap(l.pos + l.size),
-                                selected.contains(l.node->id) ? IM_COL32(255, 200, 60, 255) : HeaderColor(l.desc, g, *l.node));
-        draw->AddRect(toMap(viewLo), toMap(viewHi), IM_COL32(255, 255, 255, 200), 0.0f, 1.5f);
-        draw->AddRect(ImVec2(mapMin.x, mapMin.y), ImVec2(mapMin.x + mapSize.x, mapMin.y + mapSize.y), IM_COL32(80, 80, 90, 255), 4.0f);
+                                selected.contains(l.node->id) ? Ui::Rgb(255, 200, 60, 255) : HeaderColor(l.desc, g, *l.node));
+        draw->AddRect(toMap(viewLo), toMap(viewHi), Ui::Rgb(255, 255, 255, 200), 0.0f, 1.5f);
+        draw->AddRect(ImVec2(mapMin.x, mapMin.y), ImVec2(mapMin.x + mapSize.x, mapMin.y + mapSize.y), Ui::Rgb(80, 80, 90, 255), 4.0f);
         const glm::vec2 m(io.MousePos.x, io.MousePos.y);
         inMinimap = m.x >= mapMin.x && m.y >= mapMin.y && m.x <= mapMin.x + mapSize.x && m.y <= mapMin.y + mapSize.y;
         if (hovered && inMinimap && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && m_Drag->kind == DragState::Kind::None)
@@ -3015,7 +3016,7 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
                 const PinInfo& target = layouts[layoutOf[pinHit.node]].pins[static_cast<std::size_t>(pinHit.pin)];
                 const bool ok = target.output != drag.output &&
                                 (drag.output ? CanConvert(drag.type, target.type) : CanConvert(target.type, drag.type));
-                color = ok ? IM_COL32(120, 255, 120, 255) : IM_COL32(255, 80, 80, 255);
+                color = ok ? Ui::Rgb(120, 255, 120, 255) : Ui::Rgb(255, 80, 80, 255);
             }
             if (drag.output)
                 bezier(p, io.MousePos, color, 2.5f * std::max(zoom, 0.5f));
@@ -3046,8 +3047,8 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
     case DragState::Kind::Box: {
         const glm::vec2 lo = glm::min(drag.start, mouse), hi = glm::max(drag.start, mouse);
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            draw->AddRectFilled(toScreen(lo), toScreen(hi), IM_COL32(90, 150, 255, 40));
-            draw->AddRect(toScreen(lo), toScreen(hi), IM_COL32(90, 150, 255, 200));
+            draw->AddRectFilled(toScreen(lo), toScreen(hi), Ui::Rgb(90, 150, 255, 40));
+            draw->AddRect(toScreen(lo), toScreen(hi), Ui::Rgb(90, 150, 255, 200));
         } else {
             for (const NodeLayout& l : layouts)
                 if (l.pos.x <= hi.x && l.pos.y <= hi.y && l.pos.x + l.size.x >= lo.x && l.pos.y + l.size.y >= lo.y &&
@@ -3503,7 +3504,7 @@ void ScriptGraphEditor::DrawMembers(Document& doc)
     // Custom events with parameters and event dispatchers: same editor.
     for (const bool dispatchers : {false, true}) {
         std::vector<ScriptEventDecl>& list = dispatchers ? g.dispatchers : g.events;
-        if (!ImGui::CollapsingHeader(dispatchers ? "Event Dispatchers" : "Custom Events"))
+        if (!Ui::Header(dispatchers ? "Event Dispatchers" : "Custom Events"))
             continue;
         std::optional<std::size_t> remove;
         for (std::size_t i = 0; i < list.size(); ++i) {
@@ -3586,7 +3587,7 @@ void ScriptGraphEditor::DrawMembers(Document& doc)
     }
 
     // Interfaces: adding one creates its missing functions.
-    if (ImGui::CollapsingHeader("Interfaces")) {
+    if (Ui::Header("Interfaces")) {
         std::optional<std::string> remove;
         for (const std::string& name : g.interfaces) {
             ImGui::PushID(name.c_str());
@@ -3625,7 +3626,7 @@ void ScriptGraphEditor::DrawMembers(Document& doc)
     }
 
     // Timelines.
-    if (ImGui::CollapsingHeader("Timelines")) {
+    if (Ui::Header("Timelines")) {
         std::optional<std::string> remove;
         for (const ScriptTimeline& t : g.timelines) {
             ImGui::PushID(("tl:" + t.name).c_str());
@@ -3809,7 +3810,7 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
     ImGui::InvisibleButton("##curve", size);
     const bool  hovered = ImGui::IsItemHovered();
     ImDrawList* dl      = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(28, 28, 32, 255));
+    dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), Ui::Rgb(28, 28, 32, 255));
     float lo = 0.0f, hi = 1.0f;
     for (const ScriptTimelineKey& k : track.keys)
         for (int c = 0; c < (track.kind == ScriptTrackKind::Vector ? 3 : 1); ++c) {
@@ -3827,17 +3828,17 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
         return glm::vec2(std::clamp((p.x - p0.x) / size.x, 0.0f, 1.0f) * length, lo + (1.0f - (p.y - p0.y) / size.y) * (hi - lo));
     };
     for (int sec = 0; sec <= static_cast<int>(length); ++sec) // second marks
-        dl->AddLine(toScreen(static_cast<float>(sec), lo), toScreen(static_cast<float>(sec), hi), IM_COL32(60, 60, 68, 255));
+        dl->AddLine(toScreen(static_cast<float>(sec), lo), toScreen(static_cast<float>(sec), hi), Ui::Rgb(60, 60, 68, 255));
     if (lo < 0.0f && hi > 0.0f)
-        dl->AddLine(toScreen(0.0f, 0.0f), toScreen(length, 0.0f), IM_COL32(80, 80, 90, 255));
-    static constexpr ImU32 kColors[] = {IM_COL32(240, 90, 80, 255), IM_COL32(110, 220, 100, 255), IM_COL32(90, 150, 250, 255)};
+        dl->AddLine(toScreen(0.0f, 0.0f), toScreen(length, 0.0f), Ui::Rgb(80, 80, 90, 255));
+    const ImU32 kColors[] = {Ui::Rgb(240, 90, 80, 255), Ui::Rgb(110, 220, 100, 255), Ui::Rgb(90, 150, 250, 255)};
     if (!events)
         for (int c = 0; c < (track.kind == ScriptTrackKind::Vector ? 3 : 1); ++c) {
             ImVec2 prev = toScreen(0.0f, EvaluateTrack(track, 0.0f)[c]);
             for (int i = 1; i <= 96; ++i) {
                 const float  time = length * static_cast<float>(i) / 96.0f;
                 const ImVec2 cur  = toScreen(time, EvaluateTrack(track, time)[c]);
-                dl->AddLine(prev, cur, track.kind == ScriptTrackKind::Vector ? kColors[c] : IM_COL32(240, 200, 80, 255), 2.0f);
+                dl->AddLine(prev, cur, track.kind == ScriptTrackKind::Vector ? kColors[c] : Ui::Rgb(240, 200, 80, 255), 2.0f);
                 prev = cur;
             }
         }
@@ -3847,12 +3848,12 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
         const ScriptTimelineKey& k = track.keys[i];
         const ImVec2 at = events ? ImVec2(toScreen(k.time, 0.0f).x, p0.y + size.y * 0.5f) : toScreen(k.time, k.value[component]);
         if (events)
-            dl->AddLine(ImVec2(at.x, p0.y), ImVec2(at.x, p0.y + size.y), IM_COL32(230, 160, 60, 255), 2.0f);
+            dl->AddLine(ImVec2(at.x, p0.y), ImVec2(at.x, p0.y + size.y), Ui::Rgb(230, 160, 60, 255), 2.0f);
         const bool near = hovered && std::abs(ImGui::GetMousePos().x - at.x) < 6.0f && std::abs(ImGui::GetMousePos().y - at.y) < 6.0f;
         if (near)
             hoveredKey = static_cast<int>(i);
         dl->AddCircleFilled(at, static_cast<int>(i) == m_TimelineKey ? 6.0f : 4.5f,
-                            near || static_cast<int>(i) == m_TimelineKey ? IM_COL32(255, 255, 255, 255) : IM_COL32(200, 200, 200, 255));
+                            near || static_cast<int>(i) == m_TimelineKey ? Ui::Rgb(255, 255, 255, 255) : Ui::Rgb(200, 200, 200, 255));
     }
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         m_TimelineKey      = hoveredKey;

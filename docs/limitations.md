@@ -197,9 +197,9 @@ physics (no effect in the preview); IK target gizmo only while playing (no undo)
 look-at limits; FABRIK without joint limits; two-bone without stretching; root motion translation
 only (horizontal through characters); ≤ 8 notifies per update, sounds/effects only in Play; graph hot
 reload by polling (1 s).
-- Retargeting maps bones by name only (no manual map), assumes the same bone axes in both rigs (no
-  T-pose / A-pose correction), translates only mapped root bones, ignores morph weights of the source
-  and does not reload a changed source file until the editor restarts.
+- Retargeting: automatic mapping by bone name (single bones can be overridden), translates only mapped root
+  bones, no IK correction of hands and feet, ignores morph weights of the source and does not reload a changed
+  source file until the editor restarts.
 - Morph targets: at most 64 per mesh, position and normal deltas (no tangents), bounds assume weights
   in [0, 1], evaluated in the vertex shader per draw (no compute pre-pass), not applied to the CPU
   collision data; animated weights override Blueprint values on the same target.
@@ -219,10 +219,11 @@ stores full copies; no terrain editing in Play.
 
 Shaders compile at runtime (first use per material and engine shader state ~0.5 s in Debug on a
 worker, then cached on disk); games ship GLSL sources; pipelines are created synchronously on first
-use (hitch) and per SceneRenderer; no material functions/macros/static switches, no per-node preview,
+use (hitch) and per SceneRenderer; no per-node preview,
 type checks only during code generation (no automatic padding for generic pins); entity parameters
 only scalar/vector (textures only via instances), instance overrides only for graph parameters; custom
-materials only on mesh renderers (not terrain, foliage, particles, decals); translucent/additive
+materials not on decals; on terrain and foliage without world position offset and blending, the terrain's
+shadow ignores the mask; translucent/additive
 without shadows, SSR, AO or decals; WPO velocity uses current-frame parameters, WPO does not move
 normals or physics/navmesh geometry, culling relies on `maxDisplacement`; masked/translucent graphs run
 fully in prepass and shadows; hot reload by polling; the material window's undo is separate; the canvas

@@ -1,4 +1,5 @@
 #include "Editor/ImGuiLayer.h"
+#include "Editor/UiTheme.h"
 #include "Engine/Core/Window.h"
 
 #include <ImGuizmo.h>
@@ -6,7 +7,6 @@
 #include <imgui_impl_vulkan.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 
@@ -17,22 +17,6 @@ void CheckVk(VkResult result)
 {
     if (result != VK_SUCCESS)
         ENGINE_ERROR("ImGui Vulkan backend: VkResult {}", static_cast<int>(result));
-}
-
-float SrgbToLinear(float c)
-{
-    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-}
-
-// ImGui's colors are authored for a UNORM target; ours is sRGB (the hardware encodes on
-// write). Linearize the style once so the UI looks as designed.
-void LinearizeStyle(ImGuiStyle& style)
-{
-    for (ImVec4& c : style.Colors) {
-        c.x = SrgbToLinear(c.x);
-        c.y = SrgbToLinear(c.y);
-        c.z = SrgbToLinear(c.z);
-    }
 }
 } // namespace
 
@@ -46,12 +30,7 @@ ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, std::string iniFile)
     io.IniFilename = m_IniFile.empty() ? nullptr : m_IniFile.c_str(); // layout
     io.ConfigWindowsMoveFromTitleBarOnly = true; // dragging in the viewport must not move the window
 
-    ImGui::StyleColorsDark();
-    ImGuiStyle& style      = ImGui::GetStyle();
-    style.WindowRounding   = 3.0f;
-    style.FrameRounding    = 2.0f;
-    style.WindowBorderSize = 1.0f;
-    LinearizeStyle(style);
+    Ui::ApplyTheme();
 
     // Chains the Window's own GLFW callbacks (engine input keeps working).
     if (!ImGui_ImplGlfw_InitForVulkan(window.Native(), true))
@@ -127,7 +106,7 @@ void ImGuiLayer::Render(VkCommandBuffer cmd, VkImageView target, VkExtent2D exte
     color.imageLayout      = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     color.loadOp           = VK_ATTACHMENT_LOAD_OP_CLEAR;
     color.storeOp          = VK_ATTACHMENT_STORE_OP_STORE;
-    color.clearValue.color = {{0.01f, 0.01f, 0.012f, 1.0f}};
+    color.clearValue.color = {{0.008f, 0.008f, 0.008f, 1.0f}};
 
     VkRenderingInfo info{};
     info.sType                = VK_STRUCTURE_TYPE_RENDERING_INFO;

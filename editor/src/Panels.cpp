@@ -1,5 +1,6 @@
 // Editor panels: Hierarchy, Inspector, Renderer settings, Stats, Assets.
 #include "Editor/Editor.h"
+#include "Editor/UiTheme.h"
 #include "Editor/MaterialEditor.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Editor/AnimGraphEditor.h"
@@ -89,7 +90,7 @@ bool PropertyRow(const char* label)
 
 bool BeginProperties(const char* id)
 {
-    if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp))
+    if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_BordersInnerV))
         return false;
     ImGui::TableSetupColumn("label", ImGuiTableColumnFlags_WidthStretch, 0.4f);
     ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 0.6f);
@@ -231,9 +232,9 @@ bool Vec3Row(const char* label, glm::vec3* v, float speed, float resetValue, con
     bool        changed = false;
     const float button  = ImGui::GetFrameHeight();
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - button - ImGui::GetStyle().ItemInnerSpacing.x);
-    changed |= ImGui::DragFloat3("##v", &v->x, speed, 0.0f, 0.0f, fmt);
+    changed |= ImGui::DragFloat3("##v", &v->x, speed, 0.0f, 0.0f, fmt, ImGuiSliderFlags_ColorMarkers);
     ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
-    if (ImGui::Button("R", ImVec2(button, button))) {
+    if (Ui::IconButton(Ui::Icon::Reset, "reset", nullptr)) {
         *v      = glm::vec3(resetValue);
         changed = true;
     }
@@ -257,7 +258,7 @@ void Editor::DrawHierarchy()
     }
     Registry& registry = m_Ctx.scene.GetRegistry();
 
-    if (ImGui::Button("+ Add"))
+    if (ImGui::Button(UNGINE_ICON_TEXT(Ui::Icon::Add, "Add").c_str()))
         ImGui::OpenPopup("add");
     if (ImGui::BeginPopup("add")) {
         if (ImGui::MenuItem("Entity"))
@@ -395,7 +396,15 @@ void Editor::DrawHierarchyNode(Entity entity)
     else if (tinted)
         ImGui::PushStyleColor(ImGuiCol_Text, registry.Has<Light>(entity) ? ImVec4(1.0f, 0.85f, 0.4f, 1.0f)
                                                                         : ImVec4(0.65f, 0.85f, 1.0f, 1.0f));
-    const bool open = ImGui::TreeNodeEx(EntityId(entity), flags, "%s", name.empty() ? "(unnamed)" : name.c_str());
+    const char* icon = registry.Has<Light>(entity)            ? Ui::Icon::Light
+                       : registry.Has<CameraComponent>(entity) ? Ui::Icon::Camera
+                       : registry.Has<Terrain>(entity)        ? Ui::Icon::Terrain
+                       : registry.Has<ParticleSystem>(entity) ? Ui::Icon::Particles
+                       : registry.Has<AudioSource>(entity)    ? Ui::Icon::Sound
+                       : prefabRoot == entity                 ? Ui::Icon::Prefab
+                       : registry.Has<MeshRenderer>(entity)   ? Ui::Icon::Model
+                                                              : Ui::Icon::Entity;
+    const bool open = ImGui::TreeNodeEx(EntityId(entity), flags, "%s  %s", icon, name.empty() ? "(unnamed)" : name.c_str());
     if (tinted)
         ImGui::PopStyleColor();
 
@@ -517,7 +526,7 @@ void Editor::DrawInspector()
     if (PrefabInstanceRoot(m_Ctx.scene, e) != NullEntity)
         DrawPrefabHeader(e);
 
-    if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("transform")) {
+    if (Ui::Header("Transform", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("transform")) {
         // Edited as a copy: writing back only on change keeps the entity (and its shadow caches) clean.
         const Transform original = m_Ctx.scene.GetTransform(e);
         Transform       t        = original;
@@ -545,7 +554,7 @@ void Editor::DrawInspector()
     }
 
     if (MeshRenderer* mesh = registry.TryGet<MeshRenderer>(e);
-        mesh && ImGui::CollapsingHeader("Mesh Renderer", ImGuiTreeNodeFlags_DefaultOpen) &&
+        mesh && Ui::Header("Mesh Renderer", ImGuiTreeNodeFlags_DefaultOpen) &&
         BeginProperties("mesh")) {
         const AssetState state = m_Ctx.assets.State(mesh->model);
         PropertyRow("Model");
@@ -590,7 +599,7 @@ void Editor::DrawInspector()
     }
 
     if (ModelInstance* instance = registry.TryGet<ModelInstance>(e);
-        instance && registry.Has<Animator>(e) && ImGui::CollapsingHeader("Animator", ImGuiTreeNodeFlags_DefaultOpen)) {
+        instance && registry.Has<Animator>(e) && Ui::Header("Animator", ImGuiTreeNodeFlags_DefaultOpen)) {
         Animator& animator = registry.Get<Animator>(e);
         if (const Model* model = m_Ctx.assets.Get(instance->model); model && !model->animations.empty()) {
             const std::string& current = model->animations[std::min<std::size_t>(animator.clipIndex, model->animations.size() - 1)].name;
@@ -667,7 +676,7 @@ void Editor::DrawInspector()
     }
 
     if (UiCanvas* canvas = registry.TryGet<UiCanvas>(e);
-        canvas && ImGui::CollapsingHeader("UI Canvas", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("ui-canvas")) {
+        canvas && Ui::Header("UI Canvas", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("ui-canvas")) {
         PropertyRow("Design size");
         ImGui::DragFloat2("##v", &canvas->designSize.x, 1.0f, 1.0f, 16384.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::PopID();
@@ -682,7 +691,7 @@ void Editor::DrawInspector()
     }
 
     if (UiWidget* widget = registry.TryGet<UiWidget>(e);
-        widget && ImGui::CollapsingHeader("UI Widget", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("ui-widget")) {
+        widget && Ui::Header("UI Widget", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("ui-widget")) {
         static constexpr const char* kUiWidgetNames[] = {"Text", "Image", "Panel", "Button", "Checkbox", "Slider", "Progress bar"};
         ComboRow("Type", &widget->type, kUiWidgetNames);
         const auto vec2Row = [](const char* label, glm::vec2& value, float speed, float minimum, float maximum) {
@@ -732,7 +741,7 @@ void Editor::DrawInspector()
     }
 
     if (Light* light = registry.TryGet<Light>(e);
-        light && ImGui::CollapsingHeader("Light", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("light")) {
+        light && Ui::Header("Light", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("light")) {
         PropertyRow("Type");
         int type = static_cast<int>(light->type);
         if (ImGui::Combo("##v", &type, "Point\0Spot\0"))
@@ -772,7 +781,7 @@ void Editor::DrawInspector()
     }
 
     if (RigidBody* body = registry.TryGet<RigidBody>(e);
-        body && ImGui::CollapsingHeader("Rigid Body", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("body")) {
+        body && Ui::Header("Rigid Body", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("body")) {
         ComboRow("Type", &body->type, kBodyTypeNames);
         if (body->type == BodyType::Dynamic) {
             DragFloatRow("Mass", &body->mass, 0.05f, 0.001f, 1e6f, "%.3f kg");
@@ -802,7 +811,7 @@ void Editor::DrawInspector()
     }
 
     if (Collider* collider = registry.TryGet<Collider>(e);
-        collider && ImGui::CollapsingHeader("Collider", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("collider")) {
+        collider && Ui::Header("Collider", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("collider")) {
         ComboRow("Shape", &collider->shape, kColliderShapeNames);
         switch (collider->shape) {
         case ColliderShape::Box: Vec3Row("Half extents", &collider->halfExtents, 0.005f, 0.5f); break;
@@ -895,7 +904,7 @@ void Editor::DrawInspector()
     }
 
     if (CharacterController* character = registry.TryGet<CharacterController>(e);
-        character && ImGui::CollapsingHeader("Character Controller", ImGuiTreeNodeFlags_DefaultOpen) &&
+        character && Ui::Header("Character Controller", ImGuiTreeNodeFlags_DefaultOpen) &&
         BeginProperties("character")) {
         DragFloatRow("Radius", &character->radius, 0.005f, 0.01f, 10.0f);
         DragFloatRow("Height", &character->height, 0.005f, 0.05f, 20.0f);
@@ -927,7 +936,7 @@ void Editor::DrawInspector()
     }
 
     if (Joint* joint = registry.TryGet<Joint>(e);
-        joint && ImGui::CollapsingHeader("Joint", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("joint")) {
+        joint && Ui::Header("Joint", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("joint")) {
         // Bodies by UUID: B = connected body (none: the world), A = this entity unless set.
         const auto bodyRow = [&](const char* label, std::uint64_t& uuid, const char* none) {
             PropertyRow(label);
@@ -1068,7 +1077,7 @@ void Editor::DrawInspector()
     }
 
     if (Ragdoll* ragdoll = registry.TryGet<Ragdoll>(e);
-        ragdoll && ImGui::CollapsingHeader("Ragdoll", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("ragdoll")) {
+        ragdoll && Ui::Header("Ragdoll", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("ragdoll")) {
         CheckboxRow("Simulate", &ragdoll->simulate);
         DragFloatRow("Mass", &ragdoll->mass, 0.5f, 0.01f, 1e5f, "%.1f kg");
         PropertyRow("Bones");
@@ -1085,7 +1094,7 @@ void Editor::DrawInspector()
     }
 
     if (CameraComponent* cam = registry.TryGet<CameraComponent>(e);
-        cam && ImGui::CollapsingHeader("Camera", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("camera component")) {
+        cam && Ui::Header("Camera", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("camera component")) {
         PropertyRow("Field of view");
         ImGui::SliderAngle("##v", &cam->fovY, 10.0f, 150.0f);
         ImGui::PopID();
@@ -1098,7 +1107,7 @@ void Editor::DrawInspector()
     }
 
     if (ScriptComponent* script = registry.TryGet<ScriptComponent>(e);
-        script && ImGui::CollapsingHeader("Script (Blueprint)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        script && Ui::Header("Script (Blueprint)", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##graph", "path/to/script.ugraph", &script->graph);
         std::error_code             ec;
@@ -1138,7 +1147,7 @@ void Editor::DrawInspector()
             registry.Remove<ScriptComponent>(e);
     }
 
-    if (Tags* tags = registry.TryGet<Tags>(e); tags && ImGui::CollapsingHeader("Tags", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (Tags* tags = registry.TryGet<Tags>(e); tags && Ui::Header("Tags", ImGuiTreeNodeFlags_DefaultOpen)) {
         std::optional<std::size_t> remove;
         for (std::size_t i = 0; i < tags->values.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
@@ -1164,7 +1173,7 @@ void Editor::DrawInspector()
     }
 
     if (AudioSource* audio = registry.TryGet<AudioSource>(e);
-        audio && ImGui::CollapsingHeader("Audio Source", ImGuiTreeNodeFlags_DefaultOpen)) {
+        audio && Ui::Header("Audio Source", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##sound", "path/to/sound.wav", &audio->sound);
         const std::filesystem::path dir = !audio->sound.empty() ? PathFromUtf8(audio->sound).parent_path()
@@ -1234,7 +1243,7 @@ void Editor::DrawInspector()
     }
 
     if (ParticleSystem* particles = registry.TryGet<ParticleSystem>(e);
-        particles && ImGui::CollapsingHeader("Particle System", ImGuiTreeNodeFlags_DefaultOpen)) {
+        particles && Ui::Header("Particle System", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##effect", "path/to/effect.uparticle", &particles->effect);
         if (ImGui::Button("Browse...##effect")) {
@@ -1281,7 +1290,7 @@ void Editor::DrawInspector()
             registry.Remove<ParticleSystem>(e);
     }
 
-    if (Decal* decal = registry.TryGet<Decal>(e); decal && ImGui::CollapsingHeader("Decal", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (Decal* decal = registry.TryGet<Decal>(e); decal && Ui::Header("Decal", ImGuiTreeNodeFlags_DefaultOpen)) {
         // Texture paths: typed, or dropped from the content browser (absolute in memory).
         const auto isImage = [](const std::filesystem::path& file) {
             std::string ext = PathToUtf8(file.extension());
@@ -1331,7 +1340,7 @@ void Editor::DrawInspector()
             registry.Remove<Decal>(e);
     }
 
-    if (FogVolume* fog = registry.TryGet<FogVolume>(e); fog && ImGui::CollapsingHeader("Fog Volume", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (FogVolume* fog = registry.TryGet<FogVolume>(e); fog && Ui::Header("Fog Volume", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (BeginProperties("fogvolume")) {
             Vec3Row("Half extents", &fog->halfExtents, 0.01f, 5.0f);
             SliderFloatRow("Density", &fog->density, 0.0f, 10.0f, "%.3f /m", ImGuiSliderFlags_Logarithmic);
@@ -1351,7 +1360,7 @@ void Editor::DrawInspector()
     }
 
     if (AnimationController* controller = registry.TryGet<AnimationController>(e);
-        controller && ImGui::CollapsingHeader("Animation Controller", ImGuiTreeNodeFlags_DefaultOpen)) {
+        controller && Ui::Header("Animation Controller", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##animgraph", "path/to/graph.uanim", &controller->graph);
         if (ImGui::Button("Browse...##animgraph")) {
@@ -1422,14 +1431,14 @@ void Editor::DrawInspector()
             registry.Remove<AnimationController>(e);
     }
 
-    if (registry.Has<AudioListener>(e) && ImGui::CollapsingHeader("Audio Listener", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (registry.Has<AudioListener>(e) && Ui::Header("Audio Listener", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::TextDisabled("The scene is heard from here (else from the primary camera).");
         if (ImGui::Button("Remove listener"))
             registry.Remove<AudioListener>(e);
     }
 
     if (ReverbZone* zone = registry.TryGet<ReverbZone>(e);
-        zone && ImGui::CollapsingHeader("Reverb Zone", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("reverb")) {
+        zone && Ui::Header("Reverb Zone", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("reverb")) {
         Vec3Row("Half extents", &zone->halfExtents, 0.01f, 5.0f);
         zone->halfExtents = glm::max(zone->halfExtents, glm::vec3(0.0f));
         DragFloatRow("Blend distance", &zone->blendDistance, 0.01f, 0.0f, 100.0f);
@@ -1441,7 +1450,7 @@ void Editor::DrawInspector()
     }
 
     if (LevelStreamingVolume* volume = registry.TryGet<LevelStreamingVolume>(e);
-        volume && ImGui::CollapsingHeader("Level Streaming Volume", ImGuiTreeNodeFlags_DefaultOpen)) {
+        volume && Ui::Header("Level Streaming Volume", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##level", "path/to/level.scene.json", &volume->level);
         if (ImGui::Button("Browse...##level")) {
@@ -1479,7 +1488,7 @@ void Editor::DrawInspector()
             registry.Remove<LevelStreamingVolume>(e);
     }
 
-    if (registry.Has<StreamingSource>(e) && ImGui::CollapsingHeader("Streaming Source", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (registry.Has<StreamingSource>(e) && Ui::Header("Streaming Source", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::TextDisabled("Streaming volumes load around this entity (else around the camera).");
         if (ImGui::Button("Remove streaming source"))
             registry.Remove<StreamingSource>(e);
@@ -1873,7 +1882,7 @@ void Editor::DrawRendererSettings()
     }
     SceneRenderer& sr = m_Ctx.sceneRenderer;
 
-    if (ImGui::CollapsingHeader("Lighting", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("lighting")) {
+    if (Ui::Header("Lighting", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("lighting")) {
         SkySettings& sky = sr.lighting.sky;
         // sunDirection is where the light travels; the UI edits where the sun is.
         const glm::vec3 toSun     = -glm::normalize(sky.sunDirection);
@@ -1901,7 +1910,7 @@ void Editor::DrawRendererSettings()
     }
 
     // Not part of the scene: how this editor draws it (kept in the layout file, see Editor::Editor).
-    if (ImGui::CollapsingHeader("Performance (this editor)", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("performance")) {
+    if (Ui::Header("Performance (this editor)", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("performance")) {
         bool changed = false;
         PropertyRow("Quality");
         if (ImGui::BeginCombo("##v", ToString(sr.quality))) {
@@ -1937,7 +1946,7 @@ void Editor::DrawRendererSettings()
             ImGui::MarkIniSettingsDirty();
     }
 
-    if (ImGui::CollapsingHeader("Post processing", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("post")) {
+    if (Ui::Header("Post processing", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("post")) {
         PostSettings& post = sr.post;
         EnumComboRow("Tonemapper", &post.tonemapper);
         CheckboxRow("Auto exposure", &post.autoExposure);
@@ -1958,7 +1967,7 @@ void Editor::DrawRendererSettings()
         ImGui::EndTable();
     }
 
-    if (ImGui::CollapsingHeader("Culling (GPU-driven)") && BeginProperties("culling")) {
+    if (Ui::Header("Culling (GPU-driven)") && BeginProperties("culling")) {
         CullingSettings& c = m_Ctx.sceneRenderer.culling;
         CheckboxRow("GPU-driven", &c.gpuDriven);
         if (ImGui::IsItemHovered())
@@ -1984,7 +1993,7 @@ void Editor::DrawRendererSettings()
         ImGui::EndTable();
     }
 
-    if (ImGui::CollapsingHeader("Lights (clustered)") && BeginProperties("lights")) {
+    if (Ui::Header("Lights (clustered)") && BeginProperties("lights")) {
         CheckboxRow("Enabled", &sr.lights.enabled);
         DragFloatRow("Cluster far", &sr.lights.clusterFar, 1.0f, 1.0f, 100000.0f, "%.0f");
         PropertyRow("Visible");
@@ -1995,7 +2004,7 @@ void Editor::DrawRendererSettings()
                             kClusterGridY, kClusterGridZ, kClusterMaxLights);
     }
 
-    if (ImGui::CollapsingHeader("Local light shadows") && BeginProperties("localShadows")) {
+    if (Ui::Header("Local light shadows") && BeginProperties("localShadows")) {
         LocalShadowSettings& s = sr.localShadows;
         CheckboxRow("Enabled", &s.enabled);
         const auto powerOfTwoCombo = [](const char* label, std::uint32_t* value, std::initializer_list<std::uint32_t> options) {
@@ -2030,7 +2039,7 @@ void Editor::DrawRendererSettings()
         ImGui::TextDisabled("Point light = 6 tiles. Debug view: Shadow atlas.");
     }
 
-    if (ImGui::CollapsingHeader("Sun shadows") && BeginProperties("shadows")) {
+    if (Ui::Header("Sun shadows") && BeginProperties("shadows")) {
         ShadowSettings& s = sr.shadows;
         CheckboxRow("Enabled", &s.enabled);
         SliderUintRow("Cascades", &s.cascadeCount, 1, kMaxCascades);
@@ -2066,7 +2075,7 @@ void Editor::DrawRendererSettings()
         ImGui::EndTable();
     }
 
-    if (ImGui::CollapsingHeader("Ambient occlusion") && BeginProperties("ao")) {
+    if (Ui::Header("Ambient occlusion") && BeginProperties("ao")) {
         AoSettings& ao = sr.ao;
         CheckboxRow("Enabled", &ao.enabled);
         SliderFloatRow("Radius", &ao.radius, 0.05f, 5.0f, "%.2f");
@@ -2087,7 +2096,7 @@ void Editor::DrawRendererSettings()
             ImGui::SetNextItemOpen(true);
     };
     openRendering();
-    if (ImGui::CollapsingHeader("Anti-aliasing (TAA)") && BeginProperties("taa")) {
+    if (Ui::Header("Anti-aliasing (TAA)") && BeginProperties("taa")) {
         CheckboxRow("Enabled", &sr.taa.enabled);
         ImGui::BeginDisabled(!sr.taa.enabled);
         SliderFloatRow("History weight", &sr.taa.feedback, 0.5f, 0.98f, "%.2f");
@@ -2101,7 +2110,7 @@ void Editor::DrawRendererSettings()
     }
 
     openRendering();
-    if (ImGui::CollapsingHeader("Reflections (SSR)") && BeginProperties("ssr")) {
+    if (Ui::Header("Reflections (SSR)") && BeginProperties("ssr")) {
         SsrSettings& r = sr.ssr;
         CheckboxRow("Enabled", &r.enabled);
         ImGui::BeginDisabled(!r.enabled);
@@ -2117,7 +2126,7 @@ void Editor::DrawRendererSettings()
     }
 
     openRendering();
-    if (ImGui::CollapsingHeader("Decals") && BeginProperties("decals")) {
+    if (Ui::Header("Decals") && BeginProperties("decals")) {
         CheckboxRow("Enabled", &sr.decals.enabled);
         PropertyRow("Visible");
         ImGui::Text("%u (max %u, %u per cluster)", sr.Stats().decals, kMaxVisibleDecals, kClusterMaxDecals);
@@ -2126,7 +2135,7 @@ void Editor::DrawRendererSettings()
     }
 
     openRendering();
-    if (ImGui::CollapsingHeader("Fog") && BeginProperties("fog")) {
+    if (Ui::Header("Fog") && BeginProperties("fog")) {
         FogSettings& f = sr.fog;
         CheckboxRow("Enabled", &f.enabled);
         ImGui::BeginDisabled(!f.enabled);
@@ -2158,7 +2167,7 @@ void Editor::DrawRendererSettings()
 
     DrawAudioSettings();
 
-    if (m_Ctx.physics && ImGui::CollapsingHeader("Physics") && BeginProperties("physics")) {
+    if (m_Ctx.physics && Ui::Header("Physics") && BeginProperties("physics")) {
         PhysicsSettings& ps = m_Ctx.physics->settings;
         Vec3Row("Gravity", &ps.gravity, 0.05f, 0.0f);
         PropertyRow("Collision steps");
@@ -2202,7 +2211,7 @@ void Editor::DrawRendererSettings()
         }
     }
 
-    if (ImGui::CollapsingHeader("Camera") && BeginProperties("camera")) {
+    if (Ui::Header("Camera") && BeginProperties("camera")) {
         FlyCamera&         cam    = m_Ctx.camera;
         const CameraFields before = CaptureCameraFields(); // each edit: one undo step of the editor view
         PropertyRow("Field of view");
@@ -2560,7 +2569,7 @@ void Editor::DrawAudioSettings()
             ImGui::SetNextItemOpen(true);
     };
     open();
-    if (!m_Ctx.audio || !ImGui::CollapsingHeader("Audio"))
+    if (!m_Ctx.audio || !Ui::Header("Audio"))
         return;
     AudioSettings settings = m_Ctx.audio->Settings();
     bool          changed  = false;
@@ -2929,7 +2938,7 @@ void Editor::DrawNavigationInspector(Entity e)
     for (const NavAgentProfile& p : settings.profiles)
         profileNames.push_back(p.name);
 
-    if (NavAgent* agent = registry.TryGet<NavAgent>(e); agent && ImGui::CollapsingHeader("Nav Agent", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (NavAgent* agent = registry.TryGet<NavAgent>(e); agent && Ui::Header("Nav Agent", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (BeginProperties("navagent")) {
             nameCombo("Profile", &agent->profile, profileNames);
             DragFloatRow("Max speed", &agent->maxSpeed, 0.05f, 0.0f, 100.0f, "%.2f m/s");
@@ -2956,7 +2965,7 @@ void Editor::DrawNavigationInspector(Entity e)
             registry.Remove<NavAgent>(e);
     }
     if (NavMeshBounds* bounds = registry.TryGet<NavMeshBounds>(e);
-        bounds && ImGui::CollapsingHeader("Nav Mesh Bounds", ImGuiTreeNodeFlags_DefaultOpen)) {
+        bounds && Ui::Header("Nav Mesh Bounds", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (BeginProperties("navbounds")) {
             Vec3Row("Half extents", &bounds->halfExtents, 0.05f, 20.0f);
             bounds->halfExtents = glm::max(bounds->halfExtents, glm::vec3(0.0f));
@@ -2968,7 +2977,7 @@ void Editor::DrawNavigationInspector(Entity e)
         if (ImGui::Button("Remove nav mesh bounds"))
             registry.Remove<NavMeshBounds>(e);
     }
-    if (NavArea* area = registry.TryGet<NavArea>(e); area && ImGui::CollapsingHeader("Nav Area", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (NavArea* area = registry.TryGet<NavArea>(e); area && Ui::Header("Nav Area", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (BeginProperties("navarea")) {
             std::vector<std::string> names = areaNames;
             names.emplace_back(kNavAreaBlocked);
@@ -2981,7 +2990,7 @@ void Editor::DrawNavigationInspector(Entity e)
         if (ImGui::Button("Remove nav area"))
             registry.Remove<NavArea>(e);
     }
-    if (NavLink* link = registry.TryGet<NavLink>(e); link && ImGui::CollapsingHeader("Nav Link", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (NavLink* link = registry.TryGet<NavLink>(e); link && Ui::Header("Nav Link", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (BeginProperties("navlink")) {
             Vec3Row("Start", &link->start, 0.02f, 0.0f);
             Vec3Row("End", &link->end, 0.02f, 0.0f);
@@ -2996,7 +3005,7 @@ void Editor::DrawNavigationInspector(Entity e)
             registry.Remove<NavLink>(e);
     }
     if (NavObstacle* obstacle = registry.TryGet<NavObstacle>(e);
-        obstacle && ImGui::CollapsingHeader("Nav Obstacle", ImGuiTreeNodeFlags_DefaultOpen)) {
+        obstacle && Ui::Header("Nav Obstacle", ImGuiTreeNodeFlags_DefaultOpen)) {
         if (BeginProperties("navobstacle")) {
             static constexpr const char* kShapes[] = {"Box", "Cylinder"};
             ComboRow("Shape", &obstacle->shape, kShapes);

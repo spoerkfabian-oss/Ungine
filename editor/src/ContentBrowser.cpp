@@ -1,4 +1,5 @@
 #include "Editor/Editor.h"
+#include "Editor/UiTheme.h"
 #include "Engine/Terrain/TerrainData.h"
 #include "Editor/AnimGraphEditor.h"
 #include "Engine/Animation/AnimationSystem.h"
@@ -79,27 +80,78 @@ fs::path UniquePath(const fs::path& dir, const std::string& stem, const std::str
     return path;
 }
 
-ImVec4 KindColor(int kind)
+ImU32 KindColor(int kind)
 {
     switch (kind) {
-    case 0: return {0.95f, 0.80f, 0.35f, 1.0f}; // folder
-    case 1: return {0.45f, 0.85f, 0.45f, 1.0f}; // scene
-    case 2: return {0.40f, 0.65f, 1.00f, 1.0f}; // blueprint
-    case 3: return {0.35f, 0.75f, 1.00f, 1.0f}; // prefab
-    case 4: return {0.95f, 0.55f, 0.30f, 1.0f}; // model
-    case 5: return {0.85f, 0.45f, 0.85f, 1.0f}; // texture
-    case 6: return {0.35f, 0.85f, 0.85f, 1.0f}; // sound
-    case 7: return {0.55f, 0.85f, 0.55f, 1.0f}; // enum / struct / interface
-    case 8: return {0.80f, 0.70f, 0.50f, 1.0f}; // physics material
-    case 9: return {0.30f, 0.95f, 0.70f, 1.0f}; // sound cue
-    case 10: return {1.00f, 0.55f, 0.25f, 1.0f}; // particle effect
-    case 11: return {0.95f, 0.45f, 0.60f, 1.0f}; // animation graph
-    case 12: return {0.55f, 0.75f, 0.35f, 1.0f}; // terrain
-    default: return {0.65f, 0.65f, 0.65f, 1.0f};
+    case 0: return Ui::Rgb(214, 168, 86); // folder
+    case 1: return Ui::Rgb(115, 217, 115); // scene
+    case 2: return Ui::Rgb(102, 166, 255); // blueprint
+    case 3: return Ui::Rgb(89, 191, 255); // prefab
+    case 4: return Ui::Rgb(242, 140, 76); // model
+    case 5: return Ui::Rgb(217, 115, 217); // texture
+    case 6: return Ui::Rgb(89, 217, 217); // sound
+    case 7: return Ui::Rgb(140, 217, 140); // enum / struct / interface
+    case 8: return Ui::Rgb(204, 178, 128); // physics material
+    case 9: return Ui::Rgb(76, 242, 178); // sound cue
+    case 10: return Ui::Rgb(255, 140, 64); // particle effect
+    case 11: return Ui::Rgb(242, 115, 153); // animation graph
+    case 12: return Ui::Rgb(140, 191, 89); // terrain
+    case 13: return Ui::Rgb(102, 217, 102); // material
+    case 14: return Ui::Rgb(64, 166, 89); // material instance
+    case 15: return Ui::Rgb(153, 153, 242); // material function
+    default: return Ui::Rgb(166, 166, 166);
     }
 }
 
-constexpr const char* kKindTags[] = {"DIR", "SCENE", "BP", "PFB", "MODEL", "TEX", "SND", "TYPE", "PHYS", "CUE", "PFX", "ANIM", "TER", "MAT", "MINST", "MATFN", "FILE"};
+// By ContentItem::Kind.
+constexpr const char* kKindIcons[] = {Ui::Icon::Folder, Ui::Icon::Scene, Ui::Icon::Blueprint, Ui::Icon::Prefab, Ui::Icon::Model, Ui::Icon::Texture,
+                                      Ui::Icon::Sound, Ui::Icon::Type, Ui::Icon::Physics, Ui::Icon::SoundCue, Ui::Icon::Particles,
+                                      Ui::Icon::AnimGraph, Ui::Icon::Terrain, Ui::Icon::Material, Ui::Icon::MaterialInstance,
+                                      Ui::Icon::MaterialFunction, Ui::Icon::File};
+constexpr const char* kKindNames[] = {"Folder", "Scene", "Blueprint", "Prefab", "Model", "Texture", "Sound", "Blueprint type", "Physics material",
+                                      "Sound cue", "Particle effect", "Animation graph", "Terrain", "Material", "Material instance",
+                                      "Material function", "File"};
+static_assert(std::size(kKindIcons) == std::size(kKindNames));
+
+constexpr float kTileWidth = 96.0f, kTileCard = 74.0f, kTileHeight = 112.0f;
+
+// The label in at most two centered lines, cut with an ellipsis.
+void DrawTileLabel(ImDrawList* draw, ImVec2 min, float width, const std::string& label, ImU32 color)
+{
+    const float line = ImGui::GetTextLineHeight();
+    const auto  fits = [&](std::size_t first, std::size_t last) { return ImGui::CalcTextSize(label.data() + first, label.data() + last).x <= width; };
+    // Whole UTF-8 characters only.
+    const auto longest = [&](std::size_t first) {
+        std::size_t end = first;
+        for (std::size_t i = first; i < label.size();) {
+            do
+                ++i;
+            while (i < label.size() && (static_cast<unsigned char>(label[i]) & 0xC0u) == 0x80u);
+            if (!fits(first, i))
+                break;
+            end = i;
+        }
+        return std::max(end, std::min(first + 1, label.size()));
+    };
+    const auto text = [&](float y, const std::string& s) {
+        draw->AddText(ImVec2(min.x + std::max((width - ImGui::CalcTextSize(s.c_str()).x) * 0.5f, 0.0f), y), color, s.c_str());
+    };
+    const std::size_t first = longest(0);
+    text(min.y, label.substr(0, first));
+    if (first == label.size())
+        return;
+    const std::size_t second = longest(first);
+    std::string       rest   = label.substr(first, second - first);
+    if (second < label.size()) {
+        std::size_t cut = rest.size();
+        while (cut > 0 && ImGui::CalcTextSize((rest.substr(0, cut) + "...").c_str()).x > width)
+            do
+                --cut;
+            while (cut > 0 && (static_cast<unsigned char>(rest[cut]) & 0xC0u) == 0x80u);
+        rest = rest.substr(0, cut) + "...";
+    }
+    text(min.y + line, rest);
+}
 
 bool IsTypeFile(const std::string& lowerName)
 {
@@ -683,14 +735,14 @@ void Editor::DrawPackageReport()
     if (r.Ok() && ImGui::Button("Show folder"))
         OpenInFileBrowser(m_PackageOutput);
     const auto list = [](const char* title, const std::vector<std::string>& lines, const ImVec4& color) {
-        if (lines.empty() || !ImGui::CollapsingHeader(std::format("{} ({})", title, lines.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+        if (lines.empty() || !Ui::Header(std::format("{} ({})", title, lines.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen))
             return;
         for (const std::string& line : lines)
             ImGui::TextColored(color, "%s", line.c_str());
     };
     list("Errors", r.errors, ImVec4(1.0f, 0.4f, 0.3f, 1.0f));
     list("Warnings", r.warnings, ImVec4(1.0f, 0.8f, 0.3f, 1.0f));
-    if (!r.entries.empty() && ImGui::CollapsingHeader(std::format("Pak entries ({})", r.entries.size()).c_str()) &&
+    if (!r.entries.empty() && Ui::Header(std::format("Pak entries ({})", r.entries.size()).c_str()) &&
         ImGui::BeginTable("##pak", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable, ImVec2(0.0f, 240.0f))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Entry");
@@ -1718,7 +1770,7 @@ void Editor::DrawContentBrowser()
 
     // Toolbar: up, breadcrumb, new, filter.
     ImGui::BeginDisabled(m_ContentDir == root);
-    if (ImGui::Button("Up")) {
+    if (Ui::IconButton(Ui::Icon::Up, "up", "Parent folder")) {
         ReleaseContentPreview();
         m_ContentSelected.clear();
         m_ContentDir = m_ContentDir.parent_path();
@@ -1726,11 +1778,11 @@ void Editor::DrawContentBrowser()
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("+ New"))
+    if (ImGui::Button(UNGINE_ICON_TEXT(Ui::Icon::Add, "Add").c_str()))
         ImGui::OpenPopup("content new");
     ImGui::SameLine();
     ImGui::BeginDisabled(m_ImportWorker.joinable() || m_DialogPurpose != DialogPurpose::None || m_FileDialog->IsOpen());
-    if (ImGui::Button("Import file...")) {
+    if (ImGui::Button(UNGINE_ICON_TEXT(Ui::Icon::Import, "Import").c_str())) {
         m_ImportTargetDir = m_ContentDir;
         m_DialogPurpose = DialogPurpose::ImportContent;
         m_FileDialog->Open("Import into Content", FileDialog::Mode::Open, fs::current_path(),
@@ -1900,26 +1952,50 @@ void Editor::DrawContentBrowser()
         ImGui::EndPopup();
     }
     ImGui::SameLine();
-    if (ImGui::Button("Refresh"))
+    if (Ui::IconButton(Ui::Icon::Refresh, "refresh", "Refresh"))
         RefreshContent();
     ImGui::SameLine();
-    if (ImGui::Button("Show in folder"))
+    if (Ui::IconButton(Ui::Icon::FolderOpen, "show", "Show in folder"))
         (void)OpenInFileBrowser(m_ContentDir);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(160.0f);
-    ImGui::InputTextWithHint("##filter", "Filter", &m_ContentFilter);
+    ImGui::SetNextItemWidth(180.0f);
+    ImGui::InputTextWithHint("##filter", UNGINE_ICON_TEXT(Ui::Icon::Search, "Search").c_str(), &m_ContentFilter);
     ImGui::SameLine();
     const fs::path relative = m_ContentDir.lexically_relative(root.parent_path());
-    ImGui::TextDisabled("%s", PathToUtf8(relative.empty() ? m_ContentDir : relative).c_str());
-
     // Items.
     const std::string filter = Lower(m_ContentFilter);
     std::optional<fs::path> enter;
-    if (ImGui::BeginChild("items", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders)) {
+    if (relative.empty() || *relative.begin() == "..") {
+        ImGui::TextDisabled("%s", PathToUtf8(m_ContentDir).c_str());
+    } else { // breadcrumb: every parent is a button
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+        fs::path at = root.parent_path();
+        int      i  = 0;
+        for (const fs::path& part : relative) {
+            at /= part;
+            if (i++ > 0) {
+                ImGui::SameLine(0.0f, 0.0f);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextDisabled("%s", Ui::Icon::ChevronRight);
+                ImGui::SameLine(0.0f, 0.0f);
+            }
+            ImGui::PushID(i);
+            if (ImGui::Button(PathToUtf8(part).c_str()) && at != m_ContentDir)
+                enter = at;
+            ImGui::PopID();
+        }
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+    }
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Rgb(28, 28, 28));
+    const bool itemsVisible = ImGui::BeginChild("items", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
+    ImGui::PopStyleColor();
+    if (itemsVisible) {
         const float width   = ImGui::GetContentRegionAvail().x;
-        const float cell    = 150.0f;
-        const int   columns = std::max(1, static_cast<int>(width / cell));
-        if (ImGui::BeginTable("grid", columns)) {
+        const float cell    = kTileWidth + 2.0f * ImGui::GetStyle().CellPadding.x;
+        const int   columns = std::clamp(static_cast<int>(width / cell), 1, 64);
+        if (ImGui::BeginTable("grid", columns, ImGuiTableFlags_SizingFixedSame | ImGuiTableFlags_NoHostExtendX)) {
             for (const ContentItem& item : m_ContentItems) {
                 if (!filter.empty() && Lower(item.label).find(filter) == std::string::npos)
                     continue;
@@ -1927,11 +2003,25 @@ void Editor::DrawContentBrowser()
                 ImGui::PushID(item.label.c_str());
                 const int  kind     = static_cast<int>(item.kind);
                 const bool selected = m_ContentSelected == item.path;
-                ImGui::PushStyleColor(ImGuiCol_Text, KindColor(kind));
-                ImGui::TextUnformatted(kKindTags[kind]);
-                ImGui::PopStyleColor();
-                ImGui::SameLine();
-                if (ImGui::Selectable(item.label.c_str(), selected, ImGuiSelectableFlags_AllowDoubleClick)) {
+                const ImVec2 tile    = ImGui::GetCursorScreenPos();
+                const bool   clicked = ImGui::Selectable("##tile", selected, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(kTileWidth, kTileHeight));
+                { // the card: the type's icon over a stripe in its color (folders without a card)
+                    ImDrawList*  draw     = ImGui::GetWindowDrawList();
+                    const bool   folder   = item.kind == ContentItem::Kind::Folder;
+                    const ImU32  color    = KindColor(kind);
+                    const float  iconSize = folder ? 60.0f : 38.0f;
+                    const ImVec2 lo(tile.x + 5.0f, tile.y + 4.0f), hi(tile.x + kTileWidth - 5.0f, tile.y + 4.0f + kTileCard - 6.0f);
+                    if (!folder) {
+                        draw->AddRectFilled(lo, hi, Ui::Rgb(46, 46, 46), 5.0f);
+                        draw->AddRectFilled(ImVec2(lo.x, hi.y - 3.0f), hi, color, 5.0f, ImDrawFlags_RoundCornersBottom);
+                    }
+                    ImGui::PushFont(nullptr, iconSize);
+                    const ImVec2 glyph = ImGui::CalcTextSize(kKindIcons[kind]);
+                    draw->AddText(ImVec2((lo.x + hi.x - glyph.x) * 0.5f, (lo.y + hi.y - glyph.y) * 0.5f - iconSize * 0.1f), color, kKindIcons[kind]);
+                    ImGui::PopFont();
+                    DrawTileLabel(draw, ImVec2(tile.x + 3.0f, tile.y + kTileCard + 2.0f), kTileWidth - 6.0f, item.label, ImGui::GetColorU32(ImGuiCol_Text));
+                }
+                if (clicked) {
                     SelectContentFile(item.path);
                     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                         if (item.kind == ContentItem::Kind::Folder)
@@ -1943,14 +2033,14 @@ void Editor::DrawContentBrowser()
                 if (ImGui::IsItemHovered()) {
                     const std::string base = item.kind == ContentItem::Kind::Prefab ? PrefabBase(item.path) : std::string();
                     if (base.empty())
-                        ImGui::SetTooltip("%s", PathToUtf8(item.path).c_str());
+                        ImGui::SetTooltip("%s\n%s", kKindNames[kind], PathToUtf8(item.path).c_str());
                     else
                         ImGui::SetTooltip("%s\nVariant of %s", PathToUtf8(item.path).c_str(), PathToUtf8(PathFromUtf8(base).filename()).c_str());
                 }
                 if (item.kind != ContentItem::Kind::Folder && ImGui::BeginDragDropSource()) {
                     const std::string payload = PathToUtf8(item.path);
                     ImGui::SetDragDropPayload(kContentPayload, payload.c_str(), payload.size() + 1);
-                    ImGui::Text("%s %s", kKindTags[kind], item.label.c_str());
+                    ImGui::Text("%s  %s", kKindIcons[kind], item.label.c_str());
                     ImGui::EndDragDropSource();
                 }
                 if (ImGui::BeginPopupContextItem("item")) {
@@ -2025,7 +2115,7 @@ void Editor::DrawContentBrowser()
             ImGui::EndTable();
         }
         if (m_ContentItems.empty())
-            ImGui::TextDisabled("Empty folder. Use + New, or put models / textures here.");
+            ImGui::TextDisabled("Empty folder. Use Add, or put models / textures here.");
         if (m_ContentSelected.empty() || !fs::exists(m_ContentSelected, ec)) {
             if (!m_ContentSelected.empty())
                 ReleaseContentPreview();
@@ -2039,7 +2129,7 @@ void Editor::DrawContentBrowser()
                     const ImVec2 avail = ImGui::GetContentRegionAvail();
                     const ImVec2 size(std::min(avail.x, 320.0f), 180.0f);
                     ImDrawList* draw = ImGui::GetWindowDrawList();
-                    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(25, 29, 36, 255), 4.0f);
+                    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), Ui::Rgb(25, 29, 36, 255), 4.0f);
                     const glm::vec3 extent = glm::max(model->boundsMax - model->boundsMin, glm::vec3(0.001f));
                     constexpr float yawCos = 0.819152f, yawSin = 0.573576f;
                     const float projectedWidth = extent.x * yawCos + extent.z * yawSin;
@@ -2062,7 +2152,7 @@ void Editor::DrawContentBrowser()
                                                     screenCenter.y - projectedY * scale);
                         }
                         if (valid)
-                            draw->AddPolyline(points, 3, IM_COL32(115, 190, 245, 180), 1.0f, ImDrawFlags_Closed);
+                            draw->AddPolyline(points, 3, Ui::Rgb(115, 190, 245, 180), 1.0f, ImDrawFlags_Closed);
                     }
                     ImGui::Dummy(size);
                     ImGui::Text("%zu mesh(es), %zu material(s)", model->meshes.size(), model->previewMaterials.size());
@@ -2089,7 +2179,7 @@ void Editor::DrawContentBrowser()
                     const ImVec2 avail = ImGui::GetContentRegionAvail();
                     const ImVec2 size(std::min(avail.x, 320.0f), 72.0f);
                     ImDrawList* draw = ImGui::GetWindowDrawList();
-                    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(25, 29, 36, 255), 4.0f);
+                    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), Ui::Rgb(25, 29, 36, 255), 4.0f);
                     const std::size_t buckets = std::max<std::size_t>(1, static_cast<std::size_t>(size.x / 3.0f));
                     if (!m_ContentPreviewWaveformReady) {
                         m_ContentPreviewWaveform.assign(buckets, 0.0f);
@@ -2113,10 +2203,10 @@ void Editor::DrawContentBrowser()
                             const float halfHeight = std::clamp(m_ContentPreviewWaveform[bucket], 0.025f, 1.0f) * (size.y * 0.43f);
                             const float x = origin.x + (static_cast<float>(bucket) + 0.5f) * size.x / static_cast<float>(buckets);
                             draw->AddLine(ImVec2(x, origin.y + size.y * 0.5f - halfHeight),
-                                          ImVec2(x, origin.y + size.y * 0.5f + halfHeight), IM_COL32(95, 205, 165, 255), 2.0f);
+                                          ImVec2(x, origin.y + size.y * 0.5f + halfHeight), Ui::Rgb(95, 205, 165, 255), 2.0f);
                         }
                     } else {
-                        draw->AddText(ImVec2(origin.x + 10.0f, origin.y + 27.0f), IM_COL32(175, 185, 200, 255),
+                        draw->AddText(ImVec2(origin.x + 10.0f, origin.y + 27.0f), Ui::Rgb(175, 185, 200, 255),
                                       sound->Streamed() ? "Streamed audio" : "No waveform data");
                     }
                     ImGui::Dummy(size);
@@ -2280,7 +2370,7 @@ void Editor::DrawProjectSettings()
     ImGui::Checkbox("VSync", &s.vsync);
     ImGui::TextDisabled("Audio mixer: Renderer panel > Audio (stored here too).");
     // Input actions / axes for blueprints (key names as in Is Key Down, plus MouseLeft / Right / Middle).
-    if (ImGui::CollapsingHeader("Input")) {
+    if (Ui::Header("Input")) {
         InputMap& input = s.input;
         const auto keyCombo = [&](const char* id, std::string& key) {
             bool changed = false;
@@ -2383,7 +2473,7 @@ void Editor::DrawProjectSettings()
         m_ProjectDirty |= changed;
     }
     // Navigation: voxel / tile settings, agent profiles (one navmesh each), area types.
-    if (ImGui::CollapsingHeader("Navigation")) {
+    if (Ui::Header("Navigation")) {
         NavSettings& nav     = s.navigation;
         bool         changed = false;
         ImGui::PushID("navigation");
@@ -2487,7 +2577,7 @@ void Editor::DrawProjectSettings()
         }
         ImGui::PopID();
     }
-    if (ImGui::CollapsingHeader("Pak signing")) {
+    if (Ui::Header("Pak signing")) {
         ImGui::PushID("signing");
         if (const std::optional<PakPublicKey> key = ParsePakKeyHex(s.pakPublicKey)) {
             std::error_code ec;

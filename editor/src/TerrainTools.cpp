@@ -1,6 +1,7 @@
 // Terrain window: sculpt / paint / hole / foliage brushes with undo, layers, foliage layers,
 // size settings, heightmap import / export; the Terrain inspector section; terrain creation.
 #include "Editor/Editor.h"
+#include "Editor/UiTheme.h"
 #include "Editor/FileDialog.h"
 #include "Editor/History.h"
 
@@ -316,7 +317,7 @@ bool Editor::UpdateTerrainBrush(float x, float y, float width, float height, boo
             list->AddPolyline(points, count, color, 2.0f, ImDrawFlags_Closed);
         };
         const bool  inverse = io.KeyCtrl;
-        const ImU32 color   = inverse ? IM_COL32(255, 110, 90, 230) : IM_COL32(120, 220, 255, 230);
+        const ImU32 color   = inverse ? Ui::Rgb(255, 110, 90, 230) : Ui::Rgb(120, 220, 255, 230);
         ring(m_TerrainBrush.radius, color);
         if (m_TerrainBrush.falloff > 0.02f && m_TerrainBrush.falloff < 0.98f)
             ring(m_TerrainBrush.radius * (1.0f - m_TerrainBrush.falloff), (color & 0x00FFFFFFu) | 0x70000000u);
@@ -695,7 +696,7 @@ void Editor::DrawTerrainInspector(Entity e)
 {
     Registry& registry = m_Ctx.scene.GetRegistry();
     Terrain*  terrain  = registry.TryGet<Terrain>(e);
-    if (!terrain || !ImGui::CollapsingHeader("Terrain", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!terrain || !Ui::Header("Terrain", ImGuiTreeNodeFlags_DefaultOpen))
         return;
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputTextWithHint("##terraindata", "path/to/terrain.uterrain", &terrain->data);

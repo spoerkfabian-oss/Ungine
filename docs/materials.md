@@ -14,7 +14,11 @@ glTF materials stay the default; `.umat` graphs and `.uminst` instances override
   position/vector, time, screen position and pixel depth — pixel stage only); math (Add … Modulo,
   Power, Lerp, Clamp, Step, SmoothStep, Saturate, OneMinus, Abs, Floor, Ceil, Frac, Sin, Cos, Sqrt,
   Negate, Sign); vector (Dot, Cross, Normalize, Length, Distance, Append, Component Mask, Split);
-  utility (Fresnel, Panner, Rotator, Desaturate, Noise, Normal Strength, Sphere Mask, If).
+  utility (Fresnel, Panner, Rotator, Desaturate, Noise, Normal Strength, Sphere Mask, If); particle and
+  foliage color / particle age; terrain layers (the painted mix) and one layer's weight (pixel stage only).
+- **Where** a material runs decides which shaders are compiled (`MaterialUses`): meshes, sprites, ribbons,
+  mesh particles ([particles.md](particles.md)), terrain and foliage ([terrain.md](terrain.md)). A material
+  used in a new place is reloaded with the additional shaders; the old ones stay until then.
 - Widths 1–4 per pin; generic pins follow their widest input (scalars widen; different vector widths
   are an error); implicit defaults (UV0, time, normal, world position).
 - **Instances** `.uminst` `{parent (.umat or .uminst), overrides}` → `ResolveMaterialParameters` (the
@@ -75,7 +79,7 @@ offset, textures sampled at LOD 0) and `EvaluateMaterial` (pixel).
   (or `AssetManagerDesc::shaderCacheDirectory`) → glslang. Cache files start with a 16-byte header
   (magic `USPV`, word count, FNV-1a 64 of the words); truncated or mixed files are rejected and
   recompiled. Writers use unique temporaries (`WriteFileAtomicShared`), so workers and processes can
-  write the same key at once (version `umat-shaders-3`: older raw files are never read).
+  write the same key at once (version `umat-shaders-4`: older raw files are never read).
 - Main thread: acquire the slot textures (table entry as float bits in the block; empty = White or
   FlatNormal); Ready only when they are loaded (no flicker). Revision + `MaterialVersion()` (also on
   failure/release). Hot reload by mtime of the whole chain, `Reload`, `ProvideMaterial /
@@ -125,7 +129,7 @@ runtime.
   active; Save all and the quit prompt include it.
 - Inspector (Mesh Renderer): **Materials** (slot per submesh with the glTF material name, drop target,
   "x", click opens) and **Material parameters** (override checkbox per scalar/vector parameter).
-- Content browser: types MAT/MINST/MATFN, "+ New → Material / Material function / Material instance", context menu *Create
+- Content browser: types MAT/MINST/MATFN, "Add → Material / Material function / Material instance", context menu *Create
   instance* / *Assign to selection*, drag & drop onto a mesh in the viewport (`Editor::AssignMaterial`,
   undo). Reference repair covers `.uminst` parents, texture paths in `.umat` and `materialOverrides`.
 - Example: `Content/Materials/Pulse.umat` + `Pulse_Warm.uminst` in the Basic template.

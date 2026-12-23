@@ -4,7 +4,7 @@ Leading handover file: current state, decisions, lessons and priorities. Technic
 [docs/](docs/README.md); working rules in [CLAUDE.md](CLAUDE.md). Update this file whenever the
 project state materially changes.
 
-- Last updated: 2026-12-20
+- Last updated: 2026-12-23
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
 - Version: 0.37.0 (`CMakeLists.txt`)
 
@@ -32,7 +32,9 @@ project state materially changes.
 - **Phase 44** (owner request 2026-12-22, "1+2+3+4", on `branch`, same PR #29 as phase 43), in parts:
   44a performance on integrated GPUs (cached far cascades, quality levels, dynamic resolution; done);
   44b editor tools (`AssetDocument` undo for the small asset windows, moves keep unsaved terrain edits,
-  bone overlay in the anim-graph preview, DLC paks; done); 44c content; 44d shadow Hi-Z + meshlets.
+  bone overlay in the anim-graph preview, DLC paks; done); 44c content (retargeting maps, material functions + switches, GPU particles, custom
+  materials on particles, terrain and foliage done; LODs for non-indexed meshes open); 44d shadow Hi-Z +
+  meshlets (open); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done).
 - No GitHub release published yet; the one-click release workflow replaces pushing tags by hand.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.
 
@@ -51,6 +53,11 @@ project state materially changes.
 
 - Cloud containers can be reset between turns: push every local commit right away (at least to the
   session branch). Phase 41 existed only locally once and had to be replayed from the session transcript.
+
+Rendering and shaders
+- lavapipe: in compute shaders a `buffer_reference` read inside a branch that no invocation takes still reads
+  (null pointer, crash). Mask arithmetic, and `if` instead of `?:` for reads that may be invalid.
+- ImGui draws into an sRGB target: colors for panels go through `Ui::Rgb` / the linearized style.
 
 Build and CI
 - Windows threads have 1 MB of stack (Linux 8 MB): no large buffers on the stack of worker threads.

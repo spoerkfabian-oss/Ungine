@@ -56,8 +56,8 @@ options: [docs/build-and-test.md](docs/build-and-test.md).
    sounds, …) and `Saved/` (caches and layout; not part of the game).
 3. **Content browser:** double-click opens scenes/Blueprints/assets or places models; drag files into
    the viewport (models, prefabs, sounds, effects, terrains, materials onto meshes) or onto the
-   selection (Blueprints). *+ New* creates folders, Blueprints, scenes and every asset type.
-   *Import file…* copies models (`.glb`, `.gltf` with local files), textures and sounds into the
+   selection (Blueprints). *Add* creates folders, Blueprints, scenes and every asset type.
+   *Import* copies models (`.glb`, `.gltf` with local files), textures and sounds into the
    current folder. The selection shows a texture, model/material or audio preview. Right-click offers
    *Move to folder…*, *Rename…* (references in scenes, Blueprints, prefabs and other assets are
    repaired) and *Delete* (asks first; cannot be undone).
@@ -75,7 +75,7 @@ options: [docs/build-and-test.md](docs/build-and-test.md).
    signing key: the paks are then signed and the game refuses others (the private key stays in your
    user folder; copy it to build machines or pass it with `--key`).
 6. The player renders through the primary **Camera** component of the start scene (*File → Project
-   settings…*). In the editor, *Game cam* shows that view.
+   settings…*). In the editor, *Game* (top right of the viewport) shows that view.
 
 ### Blueprints (visual scripting)
 
@@ -90,7 +90,7 @@ options: [docs/build-and-test.md](docs/build-and-test.md).
   under *Inherited variables*, call the parent version with *Call Parent*. *Is A* / *Cast To* check
   classes. Renaming a variable or function updates child classes; *Move to parent class* moves it up.
   Functions may call themselves (recursion).
-- **More building blocks:** *+ New* → *Enum*, *Struct*, *Interface* (edited in the *Blueprint types*
+- **More building blocks:** *Add* → *Enum*, *Struct*, *Interface* (edited in the *Blueprint types*
   window) and *Blueprint library* (functions/macros for every Blueprint, called as
   `Library.Function`). In the side bar: *+ Macro* (several exec pins, delays allowed), *Custom Events*
   with parameters, *Event Dispatchers* (Call/Bind; parameters must match), *Interfaces*, *Timelines*
@@ -119,7 +119,7 @@ instance) take every change of their base except their own overrides. Blueprints
 
 ### Physics
 
-Add *Rigid Body*, *Collider* and *Character Controller* components in the inspector. *+ New → Physics
+Add *Rigid Body*, *Collider* and *Character Controller* components in the inspector. *Add → Physics
 material* creates a `.uphysmat` (friction, bounciness, surface name, sound absorption) for colliders,
 or per glTF material on mesh colliders. Raycasts and collision events report surface, contact point,
 normal and impulse (*On Hit* with a minimum impulse, *On Collision Stay* every step). *Add component →
@@ -133,7 +133,7 @@ crouching, moving platforms and sliding on steep slopes.
 
 Copy sounds (WAV/OGG/MP3/FLAC) into `Content/`. Double-click previews them; dragging one into the
 viewport creates an **Audio Source** (3D, loop, bus, range, occlusion). **Reverb Zone** and **Audio
-Listener** via *Add component*. *+ New → Sound cue* creates a `.ucue` with weighted variants, random
+Listener** via *Add component*. *Add → Sound cue* creates a `.ucue` with weighted variants, random
 volume/pitch, no direct repeats, priority and an instance limit; a cue works wherever a sound does.
 Renderer panel → *Audio*: mixer (Master/World/Music/UI/Ambient), occlusion (several rays; walls damp by
 their physics material), voice limits, **snapshots** (named bus mixes, blended by Blueprint) and
@@ -142,7 +142,7 @@ relative to the project folder, e.g. `Content/Sounds/impact.wav`.
 
 ### Particles
 
-*+ New → Particle effect* creates a `.uparticle` and opens the particle editor: emitters with module
+*Add → Particle effect* creates a `.uparticle` and opens the particle editor: emitters with module
 stacks (Spawn, Initialize, Update, Events — e.g. spawn rate, shape, velocity, gravity, curl noise,
 color/size over life, collision, sub-emitters) and render settings (sprites with sprite sheets and soft
 edges, meshes, ribbons for trails; alpha or additive). The preview and the scene update live; *Save*
@@ -152,7 +152,7 @@ Examples: campfire (Basic), spark fountain with collision and trails (Physics).
 
 ### Navigation (AI)
 
-Hierarchy → *+ Add* → *Nav Mesh Bounds* around the walkable area: the navmesh is built from the static
+Hierarchy → *Add* → *Nav Mesh Bounds* around the walkable area: the navmesh is built from the static
 colliders (and terrains) inside and follows every change (*Navigation* window: overlay, *Bake*, test
 path via *Pick start/end* + click). It is saved as `.unav` next to the scene. *Nav Area* marks surfaces
 (cost, *Blocked*), *Nav Link* connects points (jumps, ladders), *Nav Obstacle* cuts out moving objects.
@@ -163,7 +163,7 @@ Navigation*. Example: the wanderer in the Physics template.
 ### Animation
 
 Imported animated models play their first clip automatically; the **Animator** inspector selects
-clip, speed, looping, blend target and root motion. *+ New → Animation graph* (`.uanim`) opens the
+clip, speed, looping, blend target and root motion. *Add → Animation graph* (`.uanim`) opens the
 *Animation Graph* window: parameters (Float/Int/Bool/Trigger), layers (bone mask, override or
 additive), states (a clip or a 1D/2D blend space; right-click the canvas), transitions (right-click a
 state; conditions, blend time, exit time), notifies (sound/effect at a bone) and IK targets (feet on
@@ -180,7 +180,7 @@ player opens its pause menu with Escape (keyboard, mouse and gamepad navigation)
 
 ### Levels and streaming
 
-Hierarchy → *+ Add* → *Streaming Volume*, choose the level file in the inspector. In the game the
+Hierarchy → *Add* → *Streaming Volume*, choose the level file in the inspector. In the game the
 sub-level loads additively when the camera (or an entity with *Streaming Source*) enters the box and
 unloads after leaving the box plus the *Unload margin*. Blueprints: *Load/Unload Stream Level*, *Is
 Level Loaded*, *Level Loaded/Unloaded* events; references to entities in an unloaded level are empty
@@ -200,15 +200,15 @@ version are refused (not read, not overwritten).
 ### Rendering features
 
 The renderer panel holds lighting, post processing, shadows, AO, *Anti-aliasing (TAA)* and
-*Reflections (SSR)* (both on by default) and *Fog*. *+ Add → Decal* projects textures (albedo,
+*Reflections (SSR)* (both on by default) and *Fog*. *Add → Decal* projects textures (albedo,
 normal, mask, emissive) along −Z onto surfaces in its box (*Sort order*, *Lifetime*; Blueprint *Spawn
 Decal at Location*). *Fog* enables height fog; *Volumetric* adds light shafts from the sun and lamps
-(with shadows); *+ Add → Fog Volume* places local (optionally glowing) fog boxes. All settings are saved
-with the scene; the *Volumes* toolbar toggle shows decal and fog boxes.
+(with shadows); *Add → Fog Volume* places local (optionally glowing) fog boxes. All settings are saved
+with the scene; *Show → Volumes* in the viewport shows decal and fog boxes.
 
 ### Terrain
 
-*+ Add → Terrain* (or *+ New → Terrain*; place the `.uterrain` by double-click or drag & drop) creates
+*Add → Terrain* (or *Add → Terrain*; place the `.uterrain` by double-click or drag & drop) creates
 a 128 m terrain. The *Terrain* window (with a terrain selected) has brushes *Raise/Lower/Smooth/
 Flatten* (Shift+click picks the flatten height), *Paint* (choose the layer in the list), *Holes* and
 *Foliage*; Ctrl inverts; every stroke is one undo step. Layers have albedo/normal/ORM textures, tint and
@@ -219,7 +219,7 @@ height and normal.
 
 ### Materials
 
-*+ New → Material* creates a node graph (`.umat`), *Create instance* (or *+ New → Material instance*)
+*Add → Material* creates a node graph (`.umat`), *Create instance* (or *Add → Material instance*)
 an instance (`.uminst`) that overrides parameters. In the *Material* window: right-click the canvas
 for the node palette (type, Enter), drag pins to connect, Alt-click disconnects, Delete removes; on the
 left blend mode (Opaque/Masked/Translucent/Additive), Lit/Unlit, two-sided, parameters
@@ -240,4 +240,5 @@ and [CLAUDE.md](CLAUDE.md).
 
 Sample models are Khronos glTF sample assets under CC0 or CC-BY 4.0 (see
 [assets/models/LICENSE.md](assets/models/LICENSE.md)); sample sounds are synthesized and CC0 (see
-[assets/sounds/LICENSE.md](assets/sounds/LICENSE.md)).
+[assets/sounds/LICENSE.md](assets/sounds/LICENSE.md)). The editor embeds Roboto and Material Icons
+(Apache License 2.0, see [resources/fonts/](resources/fonts/)).

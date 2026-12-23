@@ -308,6 +308,9 @@ private:
     // Layout and panels
     void BuildDefaultLayout(unsigned int dockspace);
     void DrawMenuBar();
+    void DrawToolbar();   // save, undo, play controls
+    void DrawStatusBar(); // last message, frame rate
+    void SaveSceneOrAsk();
     void DrawViewport();
     void DrawGizmo(float x, float y, float width, float height);
     // Light icons (click selects), range sphere / spot cone of the selected light. True: an icon was hit.

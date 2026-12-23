@@ -102,7 +102,7 @@ mesh entity.
   a bone overlay ("Bones": bones outside the selected layer's mask dim, IK chain ends orange, name on hover).
 - Changes go live to the scene via `Provide`; one undo step per commit. Inspector "Animation
   Controller" (live layer states and parameters while playing), Add component, content type ANIM
-  (+ New → Animation graph, double-click, Assign to selection), stats section.
+  (Add → Animation graph, double-click, Assign to selection), stats section.
 - Edit mode does not animate (only Play and the graph window preview).
 - Example: the fox in the Physics template (`Animations/Fox.uanim`: locomotion blend space
   Survey/Walk/Run by `Speed`, step notifies, foot IK; `Wander.ugraph` sets `Speed`).

@@ -7,6 +7,7 @@ script to `bin/`).
 |---|---|
 | `ungine.png` | 256 × 256 application icon (Linux menu entry and file-type icon) |
 | `ungine.ico` | Windows icon (executables, installer, `.ungineproj` files) |
+| `fonts/` | Editor fonts, embedded into the Editor library: Roboto Regular/Bold (Latin, Greek, Cyrillic) and the used Material Icons, cut with fonttools' `pyftsubset`; both Apache 2.0 (license files next to them). A new icon needs a new subset and its constant in `Editor/UiTheme.h` |
 | `windows/ungine.rc` | Resource script that embeds `ungine.ico` into UngineEditor, UnginePlayer and Sandbox |
 | `linux/ungine-editor.desktop.in` | Desktop entry template; `@BIN@` is replaced with the install's `bin/` path |
 | `linux/ungine-mime.xml` | MIME type `application/x-ungine-project` for `*.ungineproj` |

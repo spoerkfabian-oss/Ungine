@@ -34,17 +34,24 @@ The engine core does not depend on ImGui; everything editor-related lives in the
 
 ## Editor layout and panels
 
+- **Look** (`Ui::ApplyTheme`, `Editor/UiTheme.h`): Roboto Regular 16 px (bold for section headers), Material
+  Icons merged into both fonts, neutral dark grays with one blue accent. The fonts are subsets in
+  `resources/fonts/`, embedded into the binary by `cmake/EmbedFiles.cmake`. Style colors are linearized for
+  the sRGB swapchain; draw-list colors of panels go through `Ui::Rgb` (a plain `IM_COL32` comes out brighter;
+  viewport overlays use it on purpose). Use `Ui::Header` for sections and `Ui::IconButton` for icon buttons.
+- **Toolbar** under the menu bar: save, undo, play controls in the middle, scene name (`*` = unsaved changes).
+  **Status bar** at the bottom: last message, frame rate.
 - `ImGuiLayer` (private): ImGui 1.92.9 docking, GLFW backend chained with the engine callbacks, Vulkan
-  backend with dynamic rendering and its own descriptor pool, style linearized for the sRGB swapchain,
+  backend with dynamic rendering and its own descriptor pool,
   no keyboard navigation (keys stay engine hotkeys). Viewport textures are freed after
   `kFramesInFlight + 1` rendered frames (own list; they must not outlive the backend).
 - `Editor` (`EditorContext`: window, renderer, scene, assets, scene renderer, camera + optional
   physics, scripts, audio, particles, navigation, animation, streaming, project, layout file,
   model references): dock space with a default layout (DockBuilder).
-- **Viewport:** scene rendered into a texture sized to the panel, only when visible; toolbar with
-  gizmo modes (W/E/R, local/world), overlays (Lights, BVH with depth, Colliders, Audio, Bones, FX,
-  Volumes, Nav), Anchor (joint frame), Link start / Link end (the gizmo moves a selected Nav Link's
-  point, one undo step per drag), Game cam (view through the primary camera, gizmo off), debug views.
+- **Viewport:** scene rendered into a texture sized to the panel, only when visible; left bar with
+  gizmo modes (W/E/R, local/world), Anchor (joint frame), Link start / Link end (the gizmo moves a selected Nav Link's
+  point, one undo step per drag); right bar with Game (view through the primary camera, gizmo off) and the
+  Show menu (Lights, Audio, Effects, Volumes, Colliders, Bones, Navigation, BVH).
   **Bones** draws the skin joints of the selected model instances (or of the instance a selected node
   belongs to); a click on a joint selects its node entity. While playing, the Animation Controller
   inspector lists the graph's IK goals: **Drag** puts the gizmo on the goal's end bone and moves its
@@ -54,7 +61,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   selection's world bounds, Delete deletes. Hotkeys only when the viewport is hovered/focused.
   `FlyCamera::moveRequiresLook` (WASD only with the right mouse button).
 - **Hierarchy:** tree, selection, drag & drop reparenting (world pose kept), context menu (create
-  child, focus, delete, lights, prefab operations), "+ Add" menu (entities, lights, audio, particles,
+  child, focus, delete, lights, prefab operations), "Add" menu (entities, lights, audio, particles,
   volumes, decals, fog, navigation, terrain). Changes are applied after drawing. Colors: prefab
   instances blue, streamed entities turquoise, constructed entities grey.
 - **Inspector:** name, TRS with an Euler cache (no flips), a section per component, "Add component",
@@ -69,7 +76,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
 - **Content browser** (with a project): folders and typed files (Scene, BP, Model, Tex, SND, CUE, PFB,
   PFX, PHYS, ANIM, TER, MAT, MINST, TYPE); double-click opens or places, drag & drop into the viewport
   (models, prefabs, sounds/cues, effects, terrains, materials onto meshes) or onto the selection
-  (Blueprints); "+ New" (folder, Blueprint, scene, library, enum, struct, interface, physics material,
+  (Blueprints); "Add" (folder, Blueprint, scene, library, enum, struct, interface, physics material,
   sound cue, particle effect, animation graph, terrain, material, material instance); import, move,
   rename (with reference repair), delete (confirmation; with a project the file or folder, a scene
   with its baked navmesh, moves to `Saved/Trash/<time>-<n>/` and Ctrl+Z restores it and the start
@@ -121,7 +128,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
 ## Scenes in the editor
 
 File menu New/Open/Save/Save As (Ctrl+N/O/S/Shift+S), unsaved-changes prompt, Open checks the file in
-a scratch scene first, status line in the menu bar. Save all saves scene, project, open asset windows
+a scratch scene first, messages in the status bar. Save all saves scene, project, open asset windows
 and terrains. `EditorContext::modelRefs` owns all models the editor acquired (released on New/Open).
 
 ## Play mode

@@ -1,4 +1,5 @@
 #include "Editor/ParticleEditor.h"
+#include "Editor/UiTheme.h"
 #include "Editor/FileDialog.h"
 #include "Editor/ImGuiLayer.h"
 #include "Engine/Assets/AssetManager.h"
@@ -72,7 +73,7 @@ bool CurveWidget(const char* label, ParticleCurve& curve)
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("plot", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(30, 32, 38, 255));
+    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), Ui::Rgb(30, 32, 38, 255));
     float lo = 0.0f, hi = 1.0f;
     for (const auto& k : curve.keys) {
         lo = std::min(lo, k.value);
@@ -93,7 +94,7 @@ bool CurveWidget(const char* label, ParticleCurve& curve)
     for (int i = 1; i <= 64; ++i) {
         const float  t    = static_cast<float>(i) / 64.0f;
         const ImVec2 next = toScreen(t, curve.Evaluate(t));
-        draw->AddLine(last, next, IM_COL32(120, 200, 255, 255), 1.5f);
+        draw->AddLine(last, next, Ui::Rgb(120, 200, 255, 255), 1.5f);
         last = next;
     }
     // Key under the mouse.
@@ -103,7 +104,7 @@ bool CurveWidget(const char* label, ParticleCurve& curve)
         const ImVec2 p = toScreen(curve.keys[i].time, curve.keys[i].value);
         if (std::abs(p.x - mouse.x) < 6.0f && std::abs(p.y - mouse.y) < 6.0f)
             hot = static_cast<int>(i);
-        draw->AddCircleFilled(p, 4.0f, IM_COL32(255, 200, 80, 255));
+        draw->AddCircleFilled(p, 4.0f, Ui::Rgb(255, 200, 80, 255));
     }
     static int dragging = -1;
     static ImGuiID dragOwner = 0;
@@ -185,7 +186,7 @@ bool GradientWidget(const char* label, ParticleGradient& gradient)
     for (int i = 0; i < 24; ++i)
         draw->AddRectFilled(ImVec2(origin.x + size.x * static_cast<float>(i) / 24.0f, origin.y),
                             ImVec2(origin.x + size.x * static_cast<float>(i + 1) / 24.0f, origin.y + size.y),
-                            (i % 2) ? IM_COL32(90, 90, 90, 255) : IM_COL32(150, 150, 150, 255));
+                            (i % 2) ? Ui::Rgb(90, 90, 90, 255) : Ui::Rgb(150, 150, 150, 255));
     for (int i = 0; i < 48; ++i) {
         const float     t0 = static_cast<float>(i) / 48.0f, t1 = static_cast<float>(i + 1) / 48.0f;
         const glm::vec4 a = glm::clamp(gradient.Evaluate(t0), 0.0f, 1.0f);
@@ -683,7 +684,7 @@ void ParticleEditor::DrawEmitter(ParticleEmitter& emitter)
 void ParticleEditor::DrawStage(ParticleEmitter& emitter, ParticleStage stage)
 {
     ImGui::PushID(static_cast<int>(stage));
-    const bool open = ImGui::CollapsingHeader(ToString(stage), ImGuiTreeNodeFlags_DefaultOpen);
+    const bool open = Ui::Header(ToString(stage), ImGuiTreeNodeFlags_DefaultOpen);
     // Add a module of this stage.
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 40.0f);
     if (ImGui::SmallButton("+"))
@@ -753,7 +754,7 @@ void ParticleEditor::DrawStage(ParticleEmitter& emitter, ParticleStage stage)
 
 void ParticleEditor::DrawRender(ParticleEmitter& emitter)
 {
-    if (!ImGui::CollapsingHeader("Render", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!Ui::Header("Render", ImGuiTreeNodeFlags_DefaultOpen))
         return;
     ParticleRender& r = emitter.render;
     constexpr std::array types{ParticleRenderType::Sprite, ParticleRenderType::Mesh, ParticleRenderType::Ribbon, ParticleRenderType::None};

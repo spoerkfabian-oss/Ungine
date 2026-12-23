@@ -1,4 +1,5 @@
 #include "Editor/AnimGraphEditor.h"
+#include "Editor/UiTheme.h"
 #include "ViewportProjector.h"
 #include "Editor/FileDialog.h"
 #include "Editor/ImGuiLayer.h"
@@ -521,15 +522,15 @@ void AnimGraphEditor::DrawToolbar()
 
 void AnimGraphEditor::DrawSidebar()
 {
-    if (ImGui::CollapsingHeader("Graph", ImGuiTreeNodeFlags_DefaultOpen))
+    if (Ui::Header("Graph", ImGuiTreeNodeFlags_DefaultOpen))
         DrawGraphSettings();
-    if (ImGui::CollapsingHeader("Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+    if (Ui::Header("Parameters", ImGuiTreeNodeFlags_DefaultOpen))
         DrawParameters();
-    if (ImGui::CollapsingHeader("Layers", ImGuiTreeNodeFlags_DefaultOpen))
+    if (Ui::Header("Layers", ImGuiTreeNodeFlags_DefaultOpen))
         DrawLayers();
-    if (ImGui::CollapsingHeader("IK", ImGuiTreeNodeFlags_DefaultOpen))
+    if (Ui::Header("IK", ImGuiTreeNodeFlags_DefaultOpen))
         DrawIk();
-    if (!m_Problems.empty() && ImGui::CollapsingHeader("Problems", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!m_Problems.empty() && Ui::Header("Problems", ImGuiTreeNodeFlags_DefaultOpen))
         for (const std::string& p : m_Problems)
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "%s", p.c_str());
 }
@@ -901,11 +902,11 @@ void AnimGraphEditor::DrawCanvas()
     const glm::vec2 base    = G(origin) + m_Pan;
     const glm::vec2 mouse   = G(ImGui::GetIO().MousePos);
     draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
-    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(28, 30, 36, 255));
+    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), Ui::Rgb(28, 30, 36, 255));
     for (float x = std::fmod(m_Pan.x, 32.0f); x < size.x; x += 32.0f)
-        draw->AddLine(ImVec2(origin.x + x, origin.y), ImVec2(origin.x + x, origin.y + size.y), IM_COL32(40, 42, 50, 255));
+        draw->AddLine(ImVec2(origin.x + x, origin.y), ImVec2(origin.x + x, origin.y + size.y), Ui::Rgb(40, 42, 50, 255));
     for (float y = std::fmod(m_Pan.y, 32.0f); y < size.y; y += 32.0f)
-        draw->AddLine(ImVec2(origin.x, origin.y + y), ImVec2(origin.x + size.x, origin.y + y), IM_COL32(40, 42, 50, 255));
+        draw->AddLine(ImVec2(origin.x, origin.y + y), ImVec2(origin.x + size.x, origin.y + y), Ui::Rgb(40, 42, 50, 255));
 
     const auto stateRect = [&](int index) {
         const glm::vec2 p = index < 0 ? kAnyPosition : layer.states[static_cast<std::size_t>(index)].position;
@@ -958,14 +959,14 @@ void AnimGraphEditor::DrawCanvas()
         const bool hot      = hovered && SegmentDistance(mouse, a, b) < 5.0f;
         if (hot)
             hotTransition = static_cast<int>(i);
-        const ImU32 color = selected ? IM_COL32(255, 210, 90, 255) : hot ? IM_COL32(220, 220, 255, 255) : IM_COL32(170, 175, 190, 255);
+        const ImU32 color = selected ? Ui::Rgb(255, 210, 90, 255) : hot ? Ui::Rgb(220, 220, 255, 255) : Ui::Rgb(170, 175, 190, 255);
         draw->AddLine(V(a), V(b), color, selected ? 3.0f : 2.0f);
         const glm::vec2 mid = (a + b) * 0.5f, dir = glm::normalize(d), side(-dir.y, dir.x);
         draw->AddTriangleFilled(V(mid + dir * 7.0f), V(mid - dir * 5.0f + side * 6.0f), V(mid - dir * 5.0f - side * 6.0f), color);
     }
     // Pending transition (from the context menu): a line to the mouse.
     if (m_LinkFrom != -2)
-        draw->AddLine(V(center(m_LinkFrom)), V(mouse), IM_COL32(255, 210, 90, 200), 2.0f);
+        draw->AddLine(V(center(m_LinkFrom)), V(mouse), Ui::Rgb(255, 210, 90, 200), 2.0f);
 
     // States.
     for (int i = -1; i < static_cast<int>(layer.states.size()); ++i) {
@@ -975,24 +976,24 @@ void AnimGraphEditor::DrawCanvas()
         const bool  selected = i == m_State && !any;
         const bool  entry    = s && s->name == layer.entryState;
         const bool  active   = s && s->name == current;
-        ImU32 fill = any ? IM_COL32(60, 45, 70, 255) : IM_COL32(52, 58, 72, 255);
+        ImU32 fill = any ? Ui::Rgb(60, 45, 70, 255) : Ui::Rgb(52, 58, 72, 255);
         if (active)
-            fill = IM_COL32(40, 90, 60, 255);
+            fill = Ui::Rgb(40, 90, 60, 255);
         else if (s && s->name == fading)
-            fill = IM_COL32(40, 70, 55, 255);
+            fill = Ui::Rgb(40, 70, 55, 255);
         draw->AddRectFilled(V(a), V(b), fill, 6.0f);
-        draw->AddRect(V(a), V(b), selected ? IM_COL32(255, 210, 90, 255) : entry ? IM_COL32(255, 150, 50, 255) : IM_COL32(110, 115, 130, 255),
+        draw->AddRect(V(a), V(b), selected ? Ui::Rgb(255, 210, 90, 255) : entry ? Ui::Rgb(255, 150, 50, 255) : Ui::Rgb(110, 115, 130, 255),
                       6.0f, selected || entry ? 2.5f : 1.0f);
         const std::string label = any ? std::string("Any State")
                                       : s->name + (s->kind == AnimStateKind::Clip ? "" : s->kind == AnimStateKind::BlendSpace1D ? "  [1D]" : "  [2D]");
-        draw->AddText(ImVec2(a.x + 8.0f, a.y + 6.0f), IM_COL32(235, 235, 240, 255), label.c_str());
+        draw->AddText(ImVec2(a.x + 8.0f, a.y + 6.0f), Ui::Rgb(235, 235, 240, 255), label.c_str());
         if (s) {
             const std::string sub = s->kind == AnimStateKind::Clip ? s->clip : std::to_string(s->samples.size()) + " samples";
-            draw->AddText(ImVec2(a.x + 8.0f, a.y + 24.0f), IM_COL32(160, 165, 180, 255), sub.c_str());
+            draw->AddText(ImVec2(a.x + 8.0f, a.y + 24.0f), Ui::Rgb(160, 165, 180, 255), sub.c_str());
         }
         if (active)
             draw->AddRectFilled(ImVec2(a.x + 4.0f, b.y - 5.0f), ImVec2(a.x + 4.0f + (b.x - a.x - 8.0f) * progress, b.y - 2.0f),
-                                IM_COL32(120, 230, 140, 255));
+                                Ui::Rgb(120, 230, 140, 255));
     }
     draw->PopClipRect();
 
@@ -1196,15 +1197,15 @@ void AnimGraphEditor::DrawBlendSpace(AnimState& state)
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("plot", ImVec2(width, height));
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height), IM_COL32(30, 32, 38, 255));
+    draw->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height), Ui::Rgb(30, 32, 38, 255));
     const auto toScreen = [&](glm::vec2 p) {
         const glm::vec2 t = (p - lo) / (hi - lo);
         return ImVec2(origin.x + t.x * width, twoD ? origin.y + (1.0f - t.y) * height : origin.y + height * 0.5f);
     };
     for (const AnimBlendSample& s : state.samples) {
         const ImVec2 p = toScreen(s.position);
-        draw->AddCircleFilled(p, 4.0f, IM_COL32(255, 200, 80, 255));
-        draw->AddText(ImVec2(p.x + 5.0f, p.y - 14.0f), IM_COL32(200, 200, 210, 255), s.clip.c_str());
+        draw->AddCircleFilled(p, 4.0f, Ui::Rgb(255, 200, 80, 255));
+        draw->AddText(ImVec2(p.x + 5.0f, p.y - 14.0f), Ui::Rgb(200, 200, 210, 255), s.clip.c_str());
     }
     float& x = m_PreviewValues[state.xParameter];
     float  dummy = 0.0f;
@@ -1216,7 +1217,7 @@ void AnimGraphEditor::DrawBlendSpace(AnimState& state)
             y = lo.y + std::clamp(1.0f - (m.y - origin.y) / height, 0.0f, 1.0f) * (hi.y - lo.y);
     }
     const ImVec2 point = toScreen({x, y});
-    draw->AddCircle(point, 6.0f, IM_COL32(255, 90, 90, 255), 0, 2.0f);
+    draw->AddCircle(point, 6.0f, Ui::Rgb(255, 90, 90, 255), 0, 2.0f);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Drag to set the preview parameter%s", twoD ? "s" : "");
 }
@@ -1372,10 +1373,10 @@ void AnimGraphEditor::DrawPreviewBones(glm::vec2 origin, glm::vec2 size)
     list->PushClipRect(V(origin), V(origin + size), true);
     const auto color = [&](Entity, std::size_t node) {
         if (isEnd(node))
-            return IM_COL32(255, 160, 60, 255);
+            return Ui::Rgb(255, 160, 60, 255);
         if (node < weights.size() && weights[node] <= 0.0f)
-            return IM_COL32(120, 130, 140, 110);
-        return IM_COL32(120, 220, 255, 230);
+            return Ui::Rgb(120, 130, 140, 110);
+        return Ui::Rgb(120, 220, 255, 230);
     };
     const ImVec2      mouse    = ImGui::GetIO().MousePos;
     const DrawnJoint* nearest  = nullptr;
@@ -1390,7 +1391,7 @@ void AnimGraphEditor::DrawPreviewBones(glm::vec2 origin, glm::vec2 size)
     }
     m_DrawnBones = joints.size();
     if (nearest)
-        list->AddText(ImVec2(nearest->at.x + kRadius + 4.0f, nearest->at.y - kRadius - 6.0f), IM_COL32(240, 240, 240, 240),
+        list->AddText(ImVec2(nearest->at.x + kRadius + 4.0f, nearest->at.y - kRadius - 6.0f), Ui::Rgb(240, 240, 240, 240),
                       model.nodes[nearest->node].name.c_str());
     list->PopClipRect();
 }

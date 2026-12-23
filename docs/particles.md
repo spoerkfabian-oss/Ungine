@@ -118,8 +118,8 @@ validation problems.
 - Changes go live to the preview and, via `Provide`, to the scene (unsaved); an undo step is recorded
   when no widget is active. Saving does not restart running instances. Opening another effect with
   unsaved changes is refused. Save all and the quit prompt include it.
-- Inspector "Particle System", Add component, Hierarchy "+ Add → Particle System", content type PFX
-  (+ New → Particle effect, double-click opens, place/assign, drag & drop into the viewport), viewport
+- Inspector "Particle System", Add component, Hierarchy "Add → Particle System", content type PFX
+  (Add → Particle effect, double-click opens, place/assign, drag & drop into the viewport), viewport
   overlay "FX", stats section.
 - Template effects: `Campfire.uparticle` (Basic), `SparkFountain.uparticle` with collision and trails
   (Physics).
