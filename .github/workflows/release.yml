@@ -139,7 +139,7 @@ jobs:
           PACKAGE_VERSION: ${{ needs.version.outputs.version }}
         run: >
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGLFW_BUILD_WAYLAND=OFF -DENGINE_GPU_TESTS=OFF
-          -DENGINE_PACKAGE_VERSION="$PACKAGE_VERSION" -DENGINE_BUILD_NUMBER="$GITHUB_RUN_NUMBER"
+          -DENGINE_PACKAGE_VERSION="$PACKAGE_VERSION" -DENGINE_BUILD_NUMBER="$GITHUB_RUN_NUMBER" -DENGINE_TIMESAVER=ON
           -DFETCHCONTENT_BASE_DIR="$GITHUB_WORKSPACE/.deps"
 
       - name: Build
@@ -264,7 +264,7 @@ jobs:
         run: |
           $deps = ($env:GITHUB_WORKSPACE -replace '\\', '/') + '/.deps'
           cmake -B build -G "Visual Studio 17 2022" -A x64 -DENGINE_GPU_TESTS=OFF `
-            "-DENGINE_PACKAGE_VERSION=$env:PACKAGE_VERSION" "-DENGINE_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" `
+            "-DENGINE_PACKAGE_VERSION=$env:PACKAGE_VERSION" "-DENGINE_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" -DENGINE_TIMESAVER=ON `
             "-DFETCHCONTENT_BASE_DIR=$deps"
 
       - name: Build

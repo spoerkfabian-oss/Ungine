@@ -46,8 +46,8 @@ project state materially changes.
   real GPU yet: ask the owner for the GPU table (Iris Xe) with "Mesh clusters" on and off.
 - **44h simpler Blueprint editor** (owner request 2026-12-23: fewer buttons, easier node search, clearer
   nodes, beginner mode): simple mode on by default, see [docs/scripting.md](docs/scripting.md).
-- **Phase 45 profiling** (owner request 2026-12-23): Timesaver client, off by default, see
-  [docs/profiling.md](docs/profiling.md). Fix the vendored header in the Timesaver repository, then copy it.
+- **Phase 45 profiling** (owner request 2026-12-23): Timesaver client, off by default in own
+  builds, on in the releases (owner decision), see [docs/profiling.md](docs/profiling.md). Fix the vendored header in the Timesaver repository, then copy it.
 - **Phase 45b moving around** (owner request 2026-12-23, "Beides" + "Alle fünf"; one PR with phase 45):
   moving around in the editor and playing as a figure ([docs/editor.md](docs/editor.md)), plus an external bug
   list (static analysis, U-xx). Verdicts: U-08 (presents at exit) and U-09 (failed swapchain) were real but
