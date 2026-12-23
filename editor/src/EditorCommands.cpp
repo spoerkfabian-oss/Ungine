@@ -11,6 +11,7 @@
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Project.h"
+#include "Engine/Core/SelfUpdate.h"
 #include "Engine/Core/Window.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Navigation/NavigationWorld.h"
@@ -763,8 +764,11 @@ void Editor::DrawDialogs()
         if (ImGui::Button("Quit without saving", ImVec2(150.0f, 0.0f)))
             quit();
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f)))
+        if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f))) {
+            if (m_Ctx.updater)
+                m_Ctx.updater->ClearInstallRequest(); // "Restart and update" asked to quit: they stay
             ImGui::CloseCurrentPopup();
+        }
         ImGui::EndPopup();
     }
 

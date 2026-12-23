@@ -10,10 +10,16 @@ finished games.
 
 ## Install
 
-Download the files from the repository's **Releases** page. Every push to `main` also builds the
-packages; they stay as workflow artifacts of that *Release* run for 14 days.
+Download the newest build from the repository's **Releases** page. Every change merged to `main` is
+published there automatically as "Ungine <version>-build.<number>" (the newest five are kept).
 
-**Making a release (one click):** *Actions → Release → Run workflow*, keep "Use workflow from" on
+**Updates:** an installed Ungine updates itself. When it starts it looks for a newer build and offers
+it; *Download*, then *Restart and update* closes the editor (it asks about unsaved work), replaces the
+program and opens your project again. The Windows setup asks for permission as usual. *Help → Check
+for updates…* does the same at any time, *Help → Check when the editor starts* turns the automatic check
+off. Projects and settings are never touched. Copies built from source do not update themselves.
+
+**Publishing a named version (one click):** *Actions → Release → Run workflow*, keep "Use workflow from" on
 `main`, enter the version (e.g. `0.40.0`; empty uses the one in `CMakeLists.txt`) and press *Run
 workflow*. It builds and tests the Windows setup (`.exe`), the ZIP and the Linux package, then
 creates the tag `v<version>` and the GitHub release with all files (about 30 minutes). Turn
@@ -27,7 +33,9 @@ already released is refused before anything is built.
 | `Ungine-<version>-linux-x64.tar.gz` | Unpack and run `bin/UngineEditor`; `bin/install-desktop-integration.sh` registers the menu entry, icon and file type |
 | `SHA256SUMS.txt` | Checksums |
 
-Running Ungine needs a Vulkan 1.3 driver (a current GPU driver). Before publishing, every package is
+Running Ungine needs a Vulkan 1.3 driver (a current GPU driver); without one it says so and closes. The
+packages bring everything else, also the Microsoft C++ runtime. The setup is not code-signed: Windows
+SmartScreen may ask once (*More info → Run anyway*). Before publishing, every package is
 tested: Release CPU tests, then a project from the Basic template is cooked with the packaged
 `UngineCook` (on Linux the cooked game is also started).
 
@@ -235,6 +243,11 @@ Basic template shows a pulsing example material.
 `Sandbox` is the engine's demo and test application. Tests: `EngineTests` (CPU), `EngineGpuTests` and
 smoke tests via CTest with `-DENGINE_GPU_TESTS=ON`. See [docs/build-and-test.md](docs/build-and-test.md)
 and [CLAUDE.md](CLAUDE.md).
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Contributions are
+taken under the same terms. The licenses of the libraries used are installed in `licenses/`.
 
 ## Licenses of bundled content
 

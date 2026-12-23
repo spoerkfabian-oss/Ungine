@@ -51,7 +51,8 @@ Sanitizer runs (debug pass, 2026-11-17; repeat after threading or lifetime chang
 
 `cpack -C Release` in the build directory: Windows NSIS setup (if `makensis` is found) + ZIP, Linux
 TGZ. Names: `Ungine-<version>-windows-x64.{exe,zip}`, `Ungine-<version>-linux-x64.tar.gz`. Everything
-is installed below `bin/`: the executables, `shaders/` (SPIR-V + `source/`), `templates/`, `samples/`
+is installed below `bin/` (the license texts next to it: `LICENSE-MIT`, `LICENSE-APACHE`, `licenses/`):
+the executables, on Windows the Microsoft C++ runtime DLLs (also copied into packaged games), `shaders/` (SPIR-V + `source/`), `templates/`, `samples/`
 (models, scripts, sounds), `resources/` and on Linux `install-desktop-integration.sh`. Details in
 [folders/cmake.md](folders/cmake.md).
 
@@ -113,17 +114,23 @@ frame (hold end positions for two frames). See [folders/tests.md](folders/tests.
   (LunarG's hashes are in the winget-pkgs manifests `KhronosGroup.VulkanSDK` / `KhronosGroup.VulkanRT`;
   Mesa: `sha256sum` of the release asset). Values reach scripts through `env`, never through `${{ }}`
   inside `run`.
-- **`.github/workflows/release.yml`**: one-click releases — *Run workflow* on `main` with `version`
+- **`.github/workflows/release.yml`**, automatic builds: every push to `main` builds and tests both
+  platforms and publishes the release `build-<run number>` (version `<CMakeLists>-build.<n>`, notes = title
+  of the merged PR). The number is compiled in (`-DENGINE_BUILD_NUMBER`), the self-updater compares it
+  with GitHub's "latest" release. Only the highest number is "latest" (re-runs of old runs are not), the
+  newest five builds are kept. The Windows job also runs the setup silently twice (install, update) and
+  uninstalls it.
+- The same workflow, named versions (never "latest", kept): *Run workflow* on `main` with `version`
   (empty: `CMakeLists.txt`), `publish` (default on) and `prerelease` builds and tests both platforms,
   then creates the tag `v<version>` on the tested commit and the GitHub release (packages,
   `SHA256SUMS.txt`, a download table plus generated notes; prerelease when asked or when the version
   contains `-`; published with the runner's `gh` CLI, no third-party action with write access).
   Publishing refuses other branches and versions that are tagged already. A pushed tag `v<version>`
-  publishes the same way when it points at a commit on `main`; pushes to main, runs with `publish` off and PRs touching
-  packaging files (workflow, `cmake/Package.cmake`, `CMakeLists.txt`, `apps/CMakeLists.txt`, package
+  publishes the same way when it points at a commit on `main`; runs with `publish` off and PRs touching
+  packaging files (workflow, the updater, `cmake/Package.cmake`, `CMakeLists.txt`, `apps/CMakeLists.txt`, package
   smoke scripts, packaged content: `resources/`, `templates/`, `assets/`, `engine/shaders/`) keep
   workflow artifacts (14 days). Version: tag > input > `CMakeLists.txt` (+
-  `-dev.<run>` when not publishing). It only names the packages and the installer. Linux: Release build,
+  `-dev.<run>` when not publishing). Linux: Release build,
   `EngineTests`, `cpack -G TGZ`, unpack, `tests/PackageSmoke.cmake` with `RUN_PLAYER=ON` under Xvfb.
   Windows: VS 2022 Release, glslc from the pinned SDK, NSIS (installed via choco if missing), `EngineTests`,
   `cpack -G "NSIS;ZIP"` (prints the NSIS log on failure), unzip + package smoke without the player (no

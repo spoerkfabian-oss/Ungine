@@ -2,9 +2,11 @@
 #include "Editor/FileDialog.h"
 #include "Editor/ImGuiLayer.h"
 #include "Editor/UiTheme.h"
+#include "Editor/UpdateWindow.h"
 
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/SelfUpdate.h"
 #include "Engine/Core/Window.h"
 
 #include <imgui.h>
@@ -45,8 +47,9 @@ std::string FormatTime(std::int64_t seconds)
 }
 } // namespace
 
-ProjectLauncher::ProjectLauncher(Window& window, Renderer& renderer)
+ProjectLauncher::ProjectLauncher(Window& window, Renderer& renderer, SelfUpdater* updater)
     : m_Window(window),
+      m_Updater(updater),
       m_ImGui(std::make_unique<ImGuiLayer>(window, renderer, std::string())), // no layout file
       m_Dialog(std::make_unique<FileDialog>()),
       m_Recent(LoadRecentProjects()),
@@ -106,7 +109,7 @@ void ProjectLauncher::Update()
     ImGui::PopFont();
     ImGui::SameLine();
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImGui::GetStyle().FontSizeBase * 0.55f); // on the title's baseline
-    ImGui::TextDisabled("  Project Browser");
+    ImGui::TextDisabled("  Project Browser    %s", std::string(EngineVersion()).c_str());
     ImGui::Separator();
 
     const float column = ImGui::GetContentRegionAvail().x * 0.5f - 8.0f;
@@ -196,11 +199,20 @@ void ProjectLauncher::Update()
     ImGui::SameLine();
     if (ImGui::Button("Quit", ImVec2(100.0f, 0.0f)))
         m_Window.RequestClose();
+    if (m_Updater) {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(m_Updater->GetState() == SelfUpdater::State::Checking);
+        if (ImGui::Button("Check for updates", ImVec2(160.0f, 0.0f)))
+            Ui::CheckForUpdates(*m_Updater);
+        ImGui::EndDisabled();
+    }
     if (!m_Error.empty()) {
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", m_Error.c_str());
     }
     ImGui::End();
+    if (m_Updater)
+        Ui::DrawUpdateWindow(*m_Updater, m_Window);
 
     if (const std::optional<fs::path> path = m_Dialog->Draw()) {
         if (m_DialogPurpose == DialogPurpose::Open)

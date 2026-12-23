@@ -20,6 +20,8 @@ add_library(Engine STATIC
     src/Core/Input.cpp
     src/Core/Platform.cpp
     src/Core/Project.cpp
+    src/Core/SelfUpdate.cpp
+    src/Core/Sha256.cpp
     src/Core/ThreadPool.cpp
     src/Core/Window.cpp
     src/Events/EventBus.cpp
@@ -119,6 +121,12 @@ target_compile_definitions(Engine PRIVATE
     ENGINE_SHADER_INCLUDE_DIR="${ENGINE_SHADER_INCLUDE_DIR}"
     ENGINE_SHADER_SOURCE_DIR="${CMAKE_SOURCE_DIR}/engine/shaders"
     ENGINE_SHADER_OPTIMIZE=$<IF:$<CONFIG:Debug>,0,1>)
+
+# Version and build number of this copy (SelfUpdate.h); only this file changes with them.
+set_property(SOURCE src/Core/SelfUpdate.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "ENGINE_BUILD_NUMBER=${ENGINE_BUILD_NUMBER}"
+    "ENGINE_VERSION_STRING=\"${ENGINE_PACKAGE_VERSION}\""
+    "ENGINE_UPDATE_REPOSITORY=\"${ENGINE_UPDATE_REPOSITORY}\"")
 
 engine_set_warnings(Engine)
 engine_copy_shader_sources(Engine)

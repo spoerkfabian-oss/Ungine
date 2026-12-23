@@ -70,6 +70,13 @@ or a material displaces vertices; and every 32 frames otherwise. Shading uses th
 drawn with. Cached cascades are not culled against the camera Hi-Z (they outlive that camera).
 `Stats().cascadesDrawn`.
 
+**Cascade occlusion** (`CullingSettings::shadowHiZ`, default on, GPU path): casters hidden from the sun
+behind others are skipped, with the two passes of the camera: what was visible in this cascade last time
+is drawn first, its depth becomes a Hi-Z per cascade (from 1/4 of the map's size), the rest is tested
+against it and drawn in a second pass. The image does not change (tested). Used when a frame has at least
+`shadowHiZMinDraws` (1024) shadow draws, below that the extra passes cost more than they save.
+`Stats().shadowHidden`.
+
 ### Local light shadows
 
 - `Light::castShadows` (default on). `LocalShadowSettings`: atlas 4096² D32 (power of two; recreated
@@ -141,7 +148,8 @@ texels. glTF lights have no source size (cooked model lights keep 0).
   changed entries via `scatter.comp`; buffers grow by reallocation + full re-upload.
 - **GpuCulling** (private): views per frame = camera early, camera late, cascades, local shadow tiles
   to re-render. `gpu_cull.comp` phase 0 (frustum, Arvo world AABB), phase 1 (camera late: frustum +
-  Hi-Z, writes visibility), phase 2 (one `VkDrawIndexedIndirectCommand` per batch × view with atomic
+  Hi-Z, writes visibility; also the casters outside the camera's view), phase 3 (cascades late: against
+  the cascade's Hi-Z), phase 2 (one `VkDrawIndexedIndirectCommand` per batch × view with atomic
   counters per bucket). Drawing uses `vkCmdDrawIndexedIndirectCount` per bucket. Records and batches
   are dispatched over x and y (`DispatchGrid`: x ≤ 65535 groups), the view in z.
 - **Two-phase occlusion:** prepass early (records visible last frame) → Hi-Z (`hiz.comp`, min

@@ -7,11 +7,17 @@
 # itself is unpacked, a project is made from its Basic template and cooked with its UngineCook (Linux
 # also runs the packaged game on lavapipe).
 #
-# Making a release (one click): Actions -> Release -> Run workflow on main, enter the version (empty:
+# Automatic builds: every push to main (a merged PR) publishes the release "build-<run number>". The
+# number is compiled in; installed copies compare it with the newest release and update themselves
+# (Engine/Core/SelfUpdate.h). Only the highest build number is marked "latest", the newest five stay.
+#
+# A named version (one click): Actions -> Release -> Run workflow on main, enter the version (empty:
 # the one in CMakeLists.txt) and leave "Publish" on. The workflow builds and tests both platforms,
 # then creates the tag v<version> on that commit and the GitHub release with the packages and
-# SHA256SUMS.txt. Pushing a tag v<version> by hand does the same. Pushes to main, runs with
-# "Publish" off and PRs that touch the packaging keep the packages as workflow artifacts (14 days).
+# SHA256SUMS.txt. Pushing a tag v<version> by hand does the same. It stays until it is deleted and is
+# never "latest" (the updater reads that one); installed copies of it update to newer builds.
+#
+# Runs with "Publish" off and PRs that touch the packaging keep the packages as workflow artifacts (14 days).
 #
 # Actions are pinned by commit SHA (tag in the comment) and the Vulkan SDK by version and SHA-256,
 # the same pins as in ci.yml: update both workflows together.
@@ -29,6 +35,8 @@ on:
       - tests/PackageSmoke.cmake
       - tests/MakeProject.cmake
       - apps/CMakeLists.txt
+      - engine/include/Engine/Core/SelfUpdate.h
+      - engine/src/Core/SelfUpdate.cpp
       - CMakeLists.txt
       - resources/**
       - templates/**
@@ -63,6 +71,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       publish: ${{ steps.v.outputs.publish }}
+      tag: ${{ steps.v.outputs.tag }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -75,6 +84,7 @@ jobs:
         run: |
           base=$(sed -n 's/^project(Engine VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           publish=false
+          tag=""
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version="${GITHUB_REF_NAME#v}"; publish=true
             if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
@@ -88,6 +98,8 @@ jobs:
             if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
               echo "::error::v$version is released already: enter a new version"; exit 1
             fi
+          elif [[ "$EVENT" == push ]]; then # main: the build the updater finds
+            version="$base-build.$GITHUB_RUN_NUMBER"; publish=true; tag="build-$GITHUB_RUN_NUMBER"
           elif [[ -n "$INPUT_VERSION" ]]; then
             version="$INPUT_VERSION"
           else
@@ -98,6 +110,7 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag:-v$version}" >> "$GITHUB_OUTPUT"
           echo "Package version: $version (publish: $publish)" | tee -a "$GITHUB_STEP_SUMMARY"
 
   linux:
@@ -126,7 +139,7 @@ jobs:
           PACKAGE_VERSION: ${{ needs.version.outputs.version }}
         run: >
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DGLFW_BUILD_WAYLAND=OFF -DENGINE_GPU_TESTS=OFF
-          -DENGINE_PACKAGE_VERSION="$PACKAGE_VERSION"
+          -DENGINE_PACKAGE_VERSION="$PACKAGE_VERSION" -DENGINE_BUILD_NUMBER="$GITHUB_RUN_NUMBER"
           -DFETCHCONTENT_BASE_DIR="$GITHUB_WORKSPACE/.deps"
 
       - name: Build
@@ -218,7 +231,8 @@ jobs:
         run: |
           $deps = ($env:GITHUB_WORKSPACE -replace '\\', '/') + '/.deps'
           cmake -B build -G "Visual Studio 17 2022" -A x64 -DENGINE_GPU_TESTS=OFF `
-            "-DENGINE_PACKAGE_VERSION=$env:PACKAGE_VERSION" "-DFETCHCONTENT_BASE_DIR=$deps"
+            "-DENGINE_PACKAGE_VERSION=$env:PACKAGE_VERSION" "-DENGINE_BUILD_NUMBER=$env:GITHUB_RUN_NUMBER" `
+            "-DFETCHCONTENT_BASE_DIR=$deps"
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -245,6 +259,30 @@ jobs:
           $root = (Get-ChildItem "$env:RUNNER_TEMP\unpacked" -Directory | Select-Object -First 1).FullName
           cmake "-DINSTALL=$root" "-DWORK=$env:RUNNER_TEMP\smoke" -P tests/PackageSmoke.cmake
           if ($LASTEXITCODE -ne 0) { throw 'Package smoke test failed' }
+
+      # What the self-update does: the installer silently into the folder in use, twice (the second run
+      # removes the first version), then the uninstaller.
+      - name: Test the installer (silent install, update, uninstall)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $setup = (Get-ChildItem build\Ungine-*-windows-x64.exe | Select-Object -First 1).FullName
+          $root = "$env:RUNNER_TEMP\Program Files\Ungine"
+          foreach ($run in 'install', 'update') {
+            if ($run -eq 'update') { Set-Content "$root\bin\shaders\mesh.vert.spv" 'old' }
+            $p = Start-Process -FilePath $setup -ArgumentList '/S', "/D=$root" -Verb RunAs -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "$run failed ($($p.ExitCode))" }
+            foreach ($file in 'bin\UngineEditor.exe', 'bin\vcruntime140.dll', 'bin\templates\Basic', 'Uninstall.exe', 'LICENSE-MIT') {
+              if (-not (Test-Path "$root\$file")) { throw "${run}: $file is missing" }
+            }
+            if ((Get-Item "$root\bin\shaders\mesh.vert.spv").Length -lt 100) { throw 'The update kept an old file' }
+          }
+          $command = (Get-ItemProperty 'Registry::HKEY_CLASSES_ROOT\Ungine.Project\shell\open\command').'(default)'
+          if ($command -notlike "*$root\bin\UngineEditor.exe*") { throw "Wrong file association: $command" }
+          Start-Process -FilePath "$root\Uninstall.exe" -ArgumentList '/S' -Verb RunAs -Wait
+          # The uninstaller goes on in a copy of itself.
+          for ($i = 0; $i -lt 60 -and (Test-Path "$root\bin\UngineEditor.exe"); $i++) { Start-Sleep -Seconds 1 }
+          if (Test-Path "$root\bin\UngineEditor.exe") { throw 'Uninstall left the editor behind' }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -276,8 +314,14 @@ jobs:
       - name: Release notes
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          MESSAGE: ${{ github.event.head_commit.message }}
         run: |
+          # The update window shows what stands above "## Downloads": the title of the merged PR (the
+          # third line of GitHub's merge commit), else the commit's first line.
+          title=$(printf '%s\n' "$MESSAGE" | sed -e '/^Merge pull request /d' -e '/^[[:space:]]*$/d' | head -n 1)
           cat > notes.md <<EOF
+          $title
+
           ## Downloads
 
           | System | File |
@@ -286,22 +330,40 @@ jobs:
           | Windows (portable, unzip and run \`bin/UngineEditor.exe\`) | \`Ungine-$VERSION-windows-x64.zip\` |
           | Linux x64 (unpack, run \`bin/UngineEditor\`; \`bin/install-desktop-integration.sh\` adds the menu entry) | \`Ungine-$VERSION-linux-x64.tar.gz\` |
 
-          Needs a Vulkan 1.3 driver. \`SHA256SUMS.txt\` lists the checksums.
+          Needs a Vulkan 1.3 driver. An installed Ungine updates itself (Help > Check for updates). \`SHA256SUMS.txt\` lists the checksums.
           EOF
-      # Creates the tag v<version> on the tested commit when it does not exist yet (one-click runs).
+      # Creates the tag on the tested commit when it does not exist yet.
       # The GitHub CLI of the runner image: no third-party action runs with write access.
       - name: Publish
+        shell: bash # with pipefail: without the list of releases nothing is published
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
           PRERELEASE: ${{ inputs.prerelease || contains(needs.version.outputs.version, '-') }}
         run: |
-          flags=()
-          if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
-          gh release create "v$VERSION" packages/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Ungine $VERSION" --notes-file notes.md --generate-notes "${flags[@]}"
+          if [[ "$TAG" != build-* ]]; then # a named version
+            flags=(--latest=false)
+            if [[ "$PRERELEASE" == true ]]; then flags=(--prerelease); fi
+            gh release create "$TAG" packages/* --target "$GITHUB_SHA" --title "Ungine $VERSION" --notes-file notes.md \
+              --generate-notes "${flags[@]}"
+            exit 0
+          fi
+          n="${TAG#build-}"
+          builds() { gh release list --limit 200 --json tagName --jq '.[].tagName' | { grep -xE 'build-[0-9]+' || true; } | sed 's/^build-//' | sort -rn; }
+          # A re-run of an older run must not offer an older build than the one people already have.
+          newest=$(builds | head -n 1)
+          latest=true
+          if [[ -n "$newest" && "$newest" -gt "$n" ]]; then latest=false; fi
+          gh release delete "$TAG" --yes --cleanup-tag 2> /dev/null || true # a re-run replaces its release
+          gh release create "$TAG" packages/* --target "$GITHUB_SHA" --title "Ungine $VERSION" --notes-file notes.md --latest="$latest"
+          builds | tail -n +6 | while read -r old; do
+            gh release delete "build-$old" --yes --cleanup-tag || echo "::warning::could not delete build-$old"
+          done
       - name: Summary
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
-          echo "Released [Ungine $VERSION](https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Released [Ungine $VERSION](https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"

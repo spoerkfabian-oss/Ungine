@@ -1,5 +1,8 @@
 #pragma once
+#include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,9 +22,28 @@ namespace Engine {
 [[nodiscard]] std::filesystem::path UserConfigDirectory();
 
 // Starts a program without waiting for it (arguments passed as they are, no shell).
-// workingDirectory empty: inherited. Returns false if it could not be started.
+// workingDirectory empty: inherited. hidden: a console program gets no window (Windows). Returns
+// false if it could not be started.
 bool LaunchProcess(const std::filesystem::path& executable, const std::vector<std::string>& arguments,
-                   const std::filesystem::path& workingDirectory = {});
+                   const std::filesystem::path& workingDirectory = {}, bool hidden = false);
+
+// Runs a console program without a window, its output discarded, and waits for it. nullopt when it
+// could not be started, crashed, or was stopped because `cancelled` answered true (asked while waiting).
+[[nodiscard]] std::optional<int> RunProcess(const std::filesystem::path& executable, const std::vector<std::string>& arguments,
+                                            const std::filesystem::path& workingDirectory = {},
+                                            const std::function<bool()>& cancelled = {});
+
+[[nodiscard]] std::uint64_t CurrentProcessId();
+
+// A program of the PATH, empty if there is none (not used on Windows: see SystemDirectory).
+[[nodiscard]] std::filesystem::path FindProgram(const std::string& name);
+#ifdef _WIN32
+[[nodiscard]] std::filesystem::path SystemDirectory(); // C:/Windows/System32
+#endif
+
+// Tells the user why the program cannot go on: a message box (Linux: zenity or kdialog when there
+// is one) that waits for OK. Also goes to the log.
+void ShowErrorMessage(const std::string& title, const std::string& text);
 
 // Shows a directory in the system file browser (Explorer / xdg-open).
 bool OpenInFileBrowser(const std::filesystem::path& directory);

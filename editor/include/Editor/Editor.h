@@ -59,6 +59,7 @@ class Scene;
 class SceneRenderer;
 class ScriptGraphEditor;
 class ScriptSystem;
+class SelfUpdater;
 class TextOverlay;
 class Window;
 struct ScriptComponent;
@@ -97,6 +98,8 @@ struct EditorContext {
     // Optional: animation graphs (AnimationController). Run while playing (Reset on Play / Stop);
     // the animation graph window edits them live.
     AnimationSystem* animation = nullptr;
+    // Optional: self-update (Help > Check for updates). Owned by main(), which installs after the exit.
+    SelfUpdater* updater = nullptr;
     // ImGui layout file (empty: not saved).
     std::filesystem::path layoutFile = "editor.ini";
 };
@@ -550,7 +553,7 @@ private:
 
     // Panels
     bool m_ShowHierarchy = true, m_ShowInspector = true, m_ShowRenderer = true, m_ShowStats = true;
-    bool m_ShowAssets = true, m_ShowDemo = false, m_ShowBlueprint = true, m_ShowContent = true;
+    bool m_ShowAssets = true, m_ShowDemo = false, m_ShowAbout = false, m_ShowBlueprint = true, m_ShowContent = true;
     bool m_ShowProjectSettings = false;
     bool m_ShowPackageReport   = false;
     bool m_ShowTypes           = false; // Blueprint Types window

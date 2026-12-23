@@ -616,7 +616,12 @@ int main(int argc, char** argv)
         app.Run();
         failed = app.Failed();
     } catch (const std::exception& e) {
-        ENGINE_ERROR("Fatal: {}", e.what());
+        const std::string message = std::string("Fatal: ") + e.what();
+        if (frames == 0) // not in smoke tests
+            ShowErrorMessage(project->settings.name, message + "\n\nThe game needs a graphics card and driver with Vulkan 1.3; installing the "
+                                                               "newest graphics driver often helps.");
+        else
+            ENGINE_ERROR("{}", message);
         Log::CloseFile();
         return 1;
     }

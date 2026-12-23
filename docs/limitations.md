@@ -6,8 +6,12 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 ## Platform
 
 - No macOS. Without `VK_EXT_swapchain_maintenance1` resizing and VSync changes wait for device idle.
-- Windows: CI runs the tests and smokes on a software Vulkan driver; real GPUs, audio devices and the
-  installer are not covered (see verification).
+- Windows: CI runs the tests and smokes on a software Vulkan driver; real GPUs and audio devices
+  are not covered (see verification).
+- Self-update: packages are not code-signed; the download is checked against the SHA-256 GitHub publishes
+  for it (guards against damage, not against a taken-over GitHub account). ZIP and `.tar.gz` updates copy
+  over the old files: files a new version no longer has stay. Needs `curl` and `tar` (part of Windows 10
+  1803 and later). Only the editor updates itself, packaged games do not.
 
 ## Core, uploads and assets
 
@@ -46,7 +50,7 @@ These are known, accepted limitations — not regressions. Unverified platforms 
   importance, spots > 85° only partly covered, cube faces not culled against the camera frustum.
 - GPU-driven: fixed-size geometry pool (full = load error), full-size visible lists per view, local
   shadow tiles only frustum-culled, no material/depth sorting in opaque buckets, culling dispatch
-  ≤ 4 M records, statistics two frames old, occlusion for the camera (and cascade casters) only;
+  ≤ 4 M records, statistics two frames old, occlusion for the camera and the sun cascades only;
   `RenderOutput` and swapchain share visibility. LODs are chosen by camera distance only (also for
   shadows); shadows do not cross-fade LODs; LOD errors of skinned meshes are measured in the bind pose;
   flat-shaded meshes (one normal per face, so no shared vertices) get no LODs (every edge is an open border).
@@ -161,7 +165,7 @@ These are known, accepted limitations — not regressions. Unverified platforms 
   images are cooked as Color. Signing needs the private key on the build machine (no key rotation or
   revocation; losing it means a new key and a full re-release). DLC paks have no
   patches (a new version replaces the file) and no version check against the base game. Patches cover `Content/` and the
-  project file, not the player or shaders; no download/update client.
+  project file, not the player or shaders; games have no download/update client.
 - Save versions: migration only via the Blueprint event, the version is raised by hand.
 - Options: the menu shows/remaps only an action's first key; no resolution/monitor/texture quality; axis remap changes keys only; no gamepad bindings; graphics options cap the level settings
   and apply only in the player.

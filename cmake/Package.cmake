@@ -4,8 +4,6 @@
 set(CPACK_PACKAGE_NAME "Ungine")
 set(CPACK_PACKAGE_VENDOR "Ungine")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Ungine game engine: editor, visual scripting and player")
-# Release builds (CI) pass the tag's version, e.g. -DENGINE_PACKAGE_VERSION=0.37.0.
-set(ENGINE_PACKAGE_VERSION "${PROJECT_VERSION}" CACHE STRING "Version in the package names and the installer")
 set(CPACK_PACKAGE_VERSION "${ENGINE_PACKAGE_VERSION}")
 if(WIN32)
     set(CPACK_SYSTEM_NAME "windows-x64")
@@ -15,6 +13,14 @@ endif()
 set(CPACK_PACKAGE_INSTALL_DIRECTORY "Ungine")
 set(CPACK_PACKAGE_EXECUTABLES "UngineEditor" "Ungine Editor") # Start menu shortcut
 set(CPACK_STRIP_FILES ON)
+# The installer's license page (NSIS wants CRLF).
+file(READ "${CMAKE_SOURCE_DIR}/LICENSE-MIT" license_text)
+file(WRITE "${CMAKE_BINARY_DIR}/InstallerLicense.in" "Ungine is licensed under MIT or Apache-2.0, at your option.
+Both texts, and the licenses of the libraries used, are in the installed folder.
+
+${license_text}")
+configure_file("${CMAKE_BINARY_DIR}/InstallerLicense.in" "${CMAKE_BINARY_DIR}/InstallerLicense.txt" @ONLY NEWLINE_STYLE CRLF)
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_BINARY_DIR}/InstallerLicense.txt")
 # Values reach CPackConfig.cmake escaped as written (the NSIS commands below hold backslashes and quotes).
 set(CPACK_VERBATIM_VARIABLES ON)
 

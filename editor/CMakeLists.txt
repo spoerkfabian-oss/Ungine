@@ -24,6 +24,7 @@ add_library(Editor STATIC
     src/Navigation.cpp
     src/TerrainTools.cpp
     src/UiTheme.cpp
+    src/UpdateWindow.cpp
     src/ProjectLauncher.cpp
     src/ScriptGraphEditor.cpp)
 target_include_directories(Editor PUBLIC include PRIVATE src)

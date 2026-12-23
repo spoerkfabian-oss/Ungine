@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2026-12-23
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.37.0 (`CMakeLists.txt`)
+- Version: 0.44.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -33,9 +33,12 @@ project state materially changes.
   44a performance on integrated GPUs (cached far cascades, quality levels, dynamic resolution; done);
   44b editor tools (`AssetDocument` undo for the small asset windows, moves keep unsaved terrain edits,
   bone overlay in the anim-graph preview, DLC paks; done); 44c content (retargeting maps, material functions + switches, GPU particles, custom
-  materials on particles, terrain and foliage, LODs for non-indexed meshes; done); 44d shadow Hi-Z +
-  meshlets (open); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done).
-- No GitHub release published yet; the one-click release workflow replaces pushing tags by hand.
+  materials on particles, terrain and foliage, LODs for non-indexed meshes; done); 44d shadow Hi-Z
+  (done) + meshlets (open); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done);
+  44f real app with self-update like the owner's Musiton (owner request 2026-12-23; done, see
+  [docs/editor.md](docs/editor.md)): the first release appears when PR #29 is merged, check it then.
+- Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
+  owner's two old releases (`Alpha`, `v1.0.1-alpha`) are empty prereleases, left alone.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.
 
 ## 3. Git and delivery rules
@@ -66,6 +69,9 @@ Build and CI
   older than the Windows SDK's: SPIR-V differences (e.g. demote for `discard`) only show on Windows.
 - Compile the real targets with production warning flags; `-fsyntax-only` misses
   `-Wunused-function` (ValidPhysicsScale incident).
+- `Editor_AnimationGraphWindowAndPlay` failed once on CI (97e3700, Linux gcc: pose after Stop differs from the
+  rest pose) and in none of ~25 local runs, 80 Play/Stop rounds and 16 000 snapshot/restore rounds. Cause
+  unknown; the test now names the bones that differ, also right before Play.
 - MSVC-only failures seen repeatedly: C4458/C4456 shadowing (also a local in a nested `Impl` hiding a
   member of the outer class, e.g. never name a local `settings` in `PhysicsWorld.cpp`), C4505 unused
   functions, `fs::path` has no implicit conversion to `std::string` (use UTF-8 strings + `PathFromUtf8`),
@@ -262,6 +268,9 @@ and targeted tests. Still open:
   window size); scenes that store 4096 keep it.
 - 2026-12-22: phase 44 = all four candidate areas (iGPU performance, content, editor tools, shadow Hi-Z
   + meshlets), delivered into PR #29 instead of a new PR.
+- 2026-12-23: "mit+apache" = Ungine itself is dual-licensed MIT OR Apache-2.0, as Musiton is (the owner can
+  still object before PR #29 is merged). Self-update of the installed editor only; curl and tar of the system
+  instead of an HTTP library.
 
 ## 7. Merge log
 

@@ -207,6 +207,17 @@ bool PackageProject(const Project& project, const fs::path& playerExecutable, co
     fs::copy_file(playerExecutable, game, fs::copy_options::overwrite_existing, ec);
     if (ec)
         return fail("copying the player");
+    // The Microsoft C++ runtime an installed Ungine has next to the player.
+    for (const fs::directory_entry& e : fs::directory_iterator(playerExecutable.parent_path(), ec)) {
+        std::string name = PathToUtf8(e.path().filename());
+        std::ranges::transform(name, name.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
+        if (name.ends_with(".dll") && (name.starts_with("msvcp") || name.starts_with("vcruntime") || name.starts_with("concrt")))
+            fs::copy_file(e.path(), outputDirectory / e.path().filename(), fs::copy_options::overwrite_existing, ec);
+        if (ec)
+            break;
+    }
+    if (ec)
+        return fail("copying the C++ runtime");
     step(0.01f, "Copying the shaders");
     if (Cancelled(packaging))
         return cancel();

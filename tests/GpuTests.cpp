@@ -5263,6 +5263,19 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
             most = std::max(most, 1.0f - std::abs(glm::dot(a[i], b[i])));
         return most;
     };
+    // This check failed once on CI and never again: say which bones differ.
+    const auto atRest = [&](const std::vector<glm::quat>& rest) {
+        const std::vector<glm::quat> now = pose();
+        bool                         ok  = now.size() == rest.size();
+        if (!ok)
+            std::fprintf(stderr, "  %zu bones instead of %zu\n", now.size(), rest.size());
+        for (std::size_t i = 0; i < rest.size() && i < now.size(); ++i)
+            if (const float difference = 1.0f - std::abs(glm::dot(rest[i], now[i])); !(difference < 1e-5f)) {
+                std::fprintf(stderr, "  bone %zu '%s' is off by %g\n", i, r.Get<Name>(bones[i]).value.c_str(), static_cast<double>(difference));
+                ok = false;
+            }
+        return ok;
+    };
 
     // Assigned to a bone: lands on the model root; undoable.
     CHECK(!editor.AssignAnimGraph(scene.CreateEntity("Loose"), file));
@@ -5367,6 +5380,7 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
         steps += e.name == "Step" ? 1 : 0;
         return false;
     });
+    CHECK(atRest(rest)); // nothing above moved a bone of the scene
     editor.Play();
     CHECK(animation.SetFloat(root, "Speed", 2.5f));
     runFrames(90);
@@ -5403,7 +5417,7 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
         if (ref.instanceRoot == restored)
             bones.push_back(e);
     });
-    CHECK(poseDifference(rest, pose()) < 1e-5f);
+    CHECK(atRest(rest));
 
     // Save writes the edited graph.
     CHECK(ag.Save() && !ag.Dirty());

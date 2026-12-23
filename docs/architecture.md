@@ -135,6 +135,9 @@ it); `Enqueue` is fire-and-forget (exceptions are logged). The destructor drains
   materials, animation graphs, sound cues, particle effects): polled once per interval of an
   injectable clock (the systems' game time; physics the steady clock), a change is reported once it
   was stable for one poll (like `AssetManager::PollFiles`).
+- `RunProcess` / `LaunchProcess` (`Core/Platform.h`): a console program waited for (cancellable, no
+  window) / started and left alone. `Core/Sha256.h`: SHA-256 for downloads. `Core/SelfUpdate.h`:
+  [editor.md](editor.md).
 - `Core/MathUtil.h`: `Finite(value, fallback)` and `IsFinite(vec/quat)` for numbers from files and
   scripts.
 - `Core` keeps the project file I/O (`Project`); packaging, patches and pak signing live in

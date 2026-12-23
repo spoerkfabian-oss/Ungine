@@ -12,6 +12,7 @@
 #include "Editor/History.h"
 #include "Editor/ImGuiLayer.h"
 #include "Editor/UiTheme.h"
+#include "Editor/UpdateWindow.h"
 
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/ContentCooker.h"
@@ -302,6 +303,9 @@ void Editor::Update(float dt)
         DrawContentBrowser();
     if (m_ShowDemo)
         ImGui::ShowDemoWindow(&m_ShowDemo);
+    Ui::DrawAboutWindow(m_ShowAbout);
+    if (m_Ctx.updater)
+        Ui::DrawUpdateWindow(*m_Ctx.updater, m_Ctx.window);
     DrawDialogs();
 
     HandleHotkeys();
@@ -584,6 +588,15 @@ void Editor::DrawMenuBar()
         }
         ImGui::Separator();
         ImGui::MenuItem("ImGui demo", nullptr, &m_ShowDemo);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Help")) {
+        if (m_Ctx.updater) {
+            Ui::UpdateMenuItems(*m_Ctx.updater);
+            ImGui::Separator();
+        }
+        if (ImGui::MenuItem("About Ungine"))
+            m_ShowAbout = true;
         ImGui::EndMenu();
     }
     ImGui::EndMainMenuBar();

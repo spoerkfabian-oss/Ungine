@@ -30,7 +30,26 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   "Project – Scene* – Ungine Editor". Closing with unsaved changes asks (`Editor::ConfirmQuit` + modal
   Save all / Discard / Cancel).
 - On Windows the GUI apps link with `/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup` (no console) and embed
-  the icon resource (`resources/windows/ungine.rc`).
+  the icon (`resources/windows/ungine.rc`; the editor also its name and version, `editor.rc.in`).
+- An error that ends the program (no Vulkan 1.3 driver, a broken project) shows a message box
+  (`ShowErrorMessage`; Linux: zenity or kdialog when installed), not in `--frames` runs.
+
+### Self-update (`Core/SelfUpdate.h`, `Editor/UpdateWindow.h`)
+
+- `SelfUpdater` is owned by `main()` and passed to the project browser and the editor
+  (`EditorContext::updater`, null in tests). States: Checking → Available → Downloading → Ready; the work
+  runs on its thread, `Poll` takes results once per frame. Copies without a build number never go online.
+- Check: GitHub's latest release (`build-<n>`) against `EngineBuildNumber()`. `DetectInstall` picks the
+  package: Windows setup (`Uninstall.exe` present), Windows ZIP, Linux `.tar.gz` in a writable folder.
+  Only assets below the repository's download address with a SHA-256 digest are taken.
+- Download with the system's `curl` (https only, cancellable), SHA-256 check, unpacking with the system's
+  `tar` into `<user settings>/update/build-<n>`. Paths go to these tools relative to their working folder:
+  the Windows ones read arguments in the ANSI code page.
+- *Restart and update* closes the window through the normal quit dialog; then `LaunchInstall` starts a
+  script (PowerShell / sh) that waits for the process, runs the setup silently and elevated (`/S /D=`) or
+  copies the files, and starts the editor with the same project. A failure is written to
+  `update/failed.txt` and shown at the next start.
+- `update/settings.json`: `checkAtStart`.
 
 ## Editor layout and panels
 
