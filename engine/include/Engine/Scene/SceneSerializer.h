@@ -31,9 +31,13 @@ struct SceneFileOptions {
 // Throws std::runtime_error on I/O errors.
 void SaveSceneFile(const std::filesystem::path& file, const Scene& scene, const AssetManager& assets,
                    const SceneFileOptions& options = {});
-// Without an asset manager (tools, tests): mesh renderers are skipped.
+// Without an asset manager (tools, tests): models loaded without one keep their reference, others are skipped.
 void SaveSceneFile(const std::filesystem::path& file, const Scene& scene, const AssetManager* assets,
                    const SceneFileOptions& options = {});
+
+// The text SaveSceneFile writes into `file` (paths are relative to its folder).
+[[nodiscard]] std::string SceneFileText(const std::filesystem::path& file, const Scene& scene, const AssetManager* assets,
+                                        const SceneFileOptions& options = {});
 
 // Adds the file's entities to `scene` (Clear() it first to replace). Each distinct model is
 // acquired once (LoadModel / CreatePrimitive, loads asynchronously): the caller owns the returned
@@ -41,7 +45,7 @@ void SaveSceneFile(const std::filesystem::path& file, const Scene& scene, const 
 // errors (the scene is left unchanged then).
 [[nodiscard]] std::vector<ModelHandle> LoadSceneFile(const std::filesystem::path& file, Scene& scene,
                                                      AssetManager& assets, const SceneFileOptions& options = {});
-// Without an asset manager (tools, tests): no models are loaded.
+// Without an asset manager (tools, tests): no models are loaded, only their references kept for saving.
 [[nodiscard]] std::vector<ModelHandle> LoadSceneFile(const std::filesystem::path& file, Scene& scene,
                                                      AssetManager* assets, const SceneFileOptions& options = {});
 
@@ -89,6 +93,19 @@ void                      ApplyEntityState(Scene& scene, Entity entity, const st
 // `target`: changed values (vectors per element), added and removed components. Values the edit
 // did not touch keep the target's; name and identity stay. Returns true if the target changed.
 bool ApplyEntityStateDiff(Scene& scene, Entity target, const std::string& before, const std::string& after);
+
+// --- One entity for tools (command line, remote control) ---
+// The entity as scene files store it (JSON: uuid, name, transform, components), paths relative to `baseDir`.
+[[nodiscard]] std::string EntityFileText(const Scene& scene, const AssetManager* assets, Entity entity,
+                                         const std::filesystem::path& baseDir);
+// Applies a JSON merge patch (RFC 7396) of that form; null removes a component. Unlike loading a file it
+// is strict: unknown components and fields or values of the wrong kind throw std::runtime_error and
+// change nothing. Returns notes (numbers brought into their range, files that do not exist yet). Newly
+// acquired models are appended to `models`: the caller owns those references.
+std::vector<std::string> PatchEntityFile(Scene& scene, AssetManager* assets, Entity entity, const std::string& patch,
+                                         const std::filesystem::path& baseDir, std::vector<ModelHandle>& models);
+// Every component with its fields and defaults ("components") and the names enum fields accept ("choices"), JSON.
+[[nodiscard]] std::string ComponentReferenceText();
 
 // Renderer / physics settings as scene files store them (JSON text, no debug flags): editor undo.
 [[nodiscard]] std::string RendererSettingsText(const SceneRenderer& renderer);

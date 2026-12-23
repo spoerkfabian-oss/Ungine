@@ -19,6 +19,12 @@
 #include <stdexcept>
 #include <unordered_set>
 
+#ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace Engine {
 
 namespace fs = std::filesystem;
@@ -99,6 +105,68 @@ bool WriteFileAtomic(const fs::path& file, std::span<const std::byte> bytes, std
 bool WriteFileAtomic(const fs::path& file, std::string_view text, std::string* error)
 {
     return WriteFileAtomic(file, std::as_bytes(std::span(text.data(), text.size())), error);
+}
+
+// --- Files only for the user ---------------------------------------------------------------------
+
+bool WritePrivateFile(const fs::path& file, const std::string& text, std::string* error)
+{
+    const auto fail = [&](std::string message) {
+        if (error)
+            *error = std::move(message);
+    };
+#ifdef _WIN32
+    std::error_code ec;
+    if (fs::exists(file, ec)) {
+        fail("'" + PathToUtf8(file) + "' already exists");
+        return false;
+    }
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << text;
+        out.close();
+        if (!out.fail())
+            return true;
+    }
+    fs::remove(file, ec);
+    fail("cannot write '" + PathToUtf8(file) + "'");
+    return false;
+#else
+    const int fd = ::open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        fail("cannot create '" + PathToUtf8(file) + "': " + std::strerror(errno));
+        return false;
+    }
+    bool        ok      = true;
+    std::size_t written = 0;
+    while (ok && written < text.size()) {
+        const ssize_t n = ::write(fd, text.data() + written, text.size() - written);
+        if (n < 0 && errno == EINTR)
+            continue;
+        ok = n > 0;
+        if (ok)
+            written += static_cast<std::size_t>(n);
+    }
+    const int writeErrno = errno;
+    ok                   = ok && ::fsync(fd) == 0;
+    ok                   = ::close(fd) == 0 && ok;
+    if (!ok) {
+        ::unlink(file.c_str());
+        fail("cannot write '" + PathToUtf8(file) + "': " + std::strerror(written < text.size() ? writeErrno : errno));
+    }
+    return ok;
+#endif
+}
+
+std::string RandomToken()
+{
+    std::random_device           random; // the OS entropy source (getrandom / BCryptGenRandom)
+    std::array<std::uint8_t, 32> bytes{};
+    for (std::size_t i = 0; i < bytes.size(); i += 4) {
+        const std::uint32_t r = random();
+        std::memcpy(bytes.data() + i, &r, 4);
+    }
+    return HexString(bytes);
 }
 
 // --- Paths stored in asset files -------------------------------------------------------------------

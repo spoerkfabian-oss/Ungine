@@ -14,11 +14,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace Engine {
 
@@ -800,6 +803,20 @@ PrimitiveDesc PrimitiveFromJson(const json& j)
     return p;
 }
 
+// Without an asset manager (command line tools, tests) no model can be loaded: the reference itself
+// gets a handle that no manager knows (its generation), so the scene keeps it and saves it again.
+constexpr std::uint32_t kReferenceGeneration = ~std::uint32_t{0};
+struct ModelReferences {
+    std::mutex                                     mutex;
+    std::vector<json>                              refs; // canonical, absolute; index = the handle's
+    std::unordered_map<std::string, std::uint32_t> byKey;
+};
+ModelReferences& References()
+{
+    static ModelReferences references;
+    return references;
+}
+
 } // namespace
 
 namespace SceneJson {
@@ -842,6 +859,16 @@ json ModelRefs::Write(ModelHandle handle)
 {
     if (Memory())
         return {{"handle", {handle.index, handle.generation}}};
+    if (handle.generation == kReferenceGeneration) { // loaded without an asset manager
+        ModelReferences&  references = References();
+        const std::scoped_lock lock(references.mutex);
+        if (handle.index < references.refs.size()) {
+            json ref = references.refs[handle.index];
+            if (const auto it = ref.find("file"); it != ref.end() && mode == PathMode::File)
+                *it = RelativeFile(it->get<std::string>(), baseDir);
+            return ref;
+        }
+    }
     if (constAssets) {
         const ModelSource source = constAssets->Source(handle);
         if (source.primitive)
@@ -883,8 +910,23 @@ ModelHandle ModelRefs::Read(const json& j)
         const json& h = j.at("handle");
         return {h.at(0).get<std::uint32_t>(), h.at(1).get<std::uint32_t>()};
     }
-    if (!assets)
-        return {};
+    if (!assets) {
+        json       ref  = j;
+        const auto path = ref.is_object() ? ref.find("file") : ref.end();
+        if (ref.is_object() && path != ref.end() && path->is_string()) {
+            const std::filesystem::path file = FromUtf8(path->get<std::string>());
+            *path = ToUtf8(file.is_relative() && mode == PathMode::File ? baseDir / file : file);
+        } else if (!ref.is_object() || !ref.contains("primitive")) {
+            return {};
+        }
+        ref = CanonicalModelRef(ref);
+        ModelReferences&       references = References();
+        const std::scoped_lock lock(references.mutex);
+        const auto [it, added] = references.byKey.try_emplace(ref.dump(), static_cast<std::uint32_t>(references.refs.size()));
+        if (added)
+            references.refs.push_back(std::move(ref));
+        return {it->second, kReferenceGeneration};
+    }
     if (const auto it = j.find("primitive"); it != j.end()) {
         const PrimitiveDesc desc = PrimitiveFromJson(*it);
         auto [slot, added]       = acquired->try_emplace(PrimitiveKey(desc));
@@ -1534,6 +1576,14 @@ void SaveSceneFile(const std::filesystem::path& file, const Scene& scene, const 
 void SaveSceneFile(const std::filesystem::path& file, const Scene& scene, const AssetManager* assets,
                    const SceneFileOptions& options)
 {
+    // Write next to the target, then replace it: a failed save never truncates the old file.
+    if (std::string error; !WriteFileAtomic(file, SceneFileText(file, scene, assets, options), &error))
+        throw std::runtime_error(error);
+}
+
+std::string SceneFileText(const std::filesystem::path& file, const Scene& scene, const AssetManager* assets,
+                          const SceneFileOptions& options)
+{
     const Registry& r = scene.GetRegistry();
     ModelRefs       models;
     models.mode        = PathMode::File;
@@ -1584,10 +1634,7 @@ void SaveSceneFile(const std::filesystem::path& file, const Scene& scene, const 
         root["camera"] = CameraToJson(*options.camera);
     if (options.physics)
         root["physics"] = PhysicsSettingsToJson(*options.physics);
-
-    // Write next to the target, then replace it: a failed save never truncates the old file.
-    if (std::string error; !WriteFileAtomic(file, root.dump(2) + '\n', &error))
-        throw std::runtime_error(error);
+    return root.dump(2) + '\n';
 }
 
 std::vector<ModelHandle> LoadSceneFile(const std::filesystem::path& file, Scene& scene, AssetManager& assets,
@@ -1940,6 +1987,217 @@ void ApplyPhysicsSettingsText(PhysicsSettings& settings, const std::string& text
     const json j = json::parse(text, nullptr, false);
     if (j.is_object())
         PhysicsSettingsFromJson(j, settings);
+}
+
+
+// --- One entity for tools ----------------------------------------------------------------------
+
+namespace {
+
+std::string TypeNameOf(const json& j)
+{
+    return j.is_array() ? std::format("a list of {}", j.size()) : j.is_number() ? "a number" : j.is_boolean() ? "true or false"
+           : j.is_string() ? "a text" : "an object";
+}
+
+std::string FieldNames(const json& object)
+{
+    std::string names;
+    for (auto it = object.begin(); it != object.end(); ++it)
+        names += (names.empty() ? "" : ", ") + it.key();
+    return names;
+}
+
+// Did reading keep what the patch asked for? Unknown fields and values of the wrong kind are skipped
+// by the readers (old files must load), but a tool has to hear of them. Throws std::runtime_error;
+// numbers brought into their range are only noted.
+void CheckPatch(const json& patch, const json& result, const std::string& path, const std::filesystem::path& baseDir,
+                std::vector<std::string>& notes)
+{
+    const auto fail = [&](const std::string& message) { throw std::runtime_error("'" + path + "' " + message); };
+    if (patch.is_object()) {
+        if (!result.is_object())
+            fail("must be " + TypeNameOf(result));
+        for (auto it = patch.begin(); it != patch.end(); ++it) {
+            const std::string name  = path.empty() ? it.key() : path + "." + it.key();
+            const auto        found = result.find(it.key());
+            if (it->is_null()) {
+                if (found != result.end())
+                    throw std::runtime_error("'" + name + "' cannot be removed");
+            } else if (found != result.end()) {
+                CheckPatch(*it, *found, name, baseDir, notes);
+            } else if (path.empty() || !(it->is_string() ? it->get_ref<const std::string&>().empty() : it->is_structured() && it->empty())) {
+                // (an empty text or list of a field that is only written when set is fine)
+                throw std::runtime_error("unknown " + std::string(path.empty() ? "component" : "field") + " '" + name + "'" +
+                                         (path.empty() ? std::string(" (component_list names them all)")
+                                                       : " (there are: " + FieldNames(result) + ")"));
+            }
+        }
+        return;
+    }
+    if (patch.is_array()) {
+        if (!result.is_array())
+            fail("must be " + TypeNameOf(result));
+        if (patch.size() != result.size())
+            fail(std::format("must be {}, not {}", TypeNameOf(result), patch.size()));
+        for (std::size_t i = 0; i < patch.size(); ++i)
+            CheckPatch(patch[i], result[i], std::format("{}[{}]", path, i), baseDir, notes);
+        return;
+    }
+    if (patch.is_number() && result.is_number()) {
+        const double wanted = patch.get<double>(), got = result.get<double>();
+        const bool   whole  = patch.is_number_integer() && result.is_number_integer(); // UUIDs do not fit into a double
+        if (whole ? patch != result : std::abs(wanted - got) > 1e-4 * std::max(1.0, std::abs(wanted)))
+            notes.push_back(std::format("'{}' is {} (given: {})", path, result.dump(), patch.dump()));
+        return;
+    }
+    if (patch == result)
+        return;
+    if (patch.is_string() && result.is_string()) { // the same file, written differently?
+        const auto absolute = [&](const json& value) {
+            const std::filesystem::path file = FromUtf8(value.get<std::string>());
+            return SceneJson::NormalizedFile(file.is_relative() ? baseDir / file : file);
+        };
+        if (absolute(patch) == absolute(result))
+            return;
+        fail("cannot be '" + patch.get<std::string>() + "' (it stays '" + result.get<std::string>() + "')");
+    }
+    fail("must be " + TypeNameOf(result));
+}
+
+} // namespace
+
+std::string EntityFileText(const Scene& scene, const AssetManager* assets, Entity entity, const std::filesystem::path& baseDir)
+{
+    ModelRefs refs;
+    refs.mode        = PathMode::File;
+    refs.constAssets = assets;
+    refs.baseDir     = baseDir;
+    return EntityToJson(scene.GetRegistry(), entity, refs).dump();
+}
+
+std::vector<std::string> PatchEntityFile(Scene& scene, AssetManager* assets, Entity entity, const std::string& patchText,
+                                         const std::filesystem::path& baseDir, std::vector<ModelHandle>& models)
+{
+    std::vector<std::string> notes;
+    json                     patch;
+    try {
+        patch = json::parse(patchText);
+    } catch (const json::exception& e) {
+        throw std::runtime_error(std::string("not valid JSON: ") + e.what());
+    }
+    if (!patch.is_object())
+        throw std::runtime_error("the components must be a JSON object");
+    if (patch.contains("uuid"))
+        throw std::runtime_error("the uuid cannot be changed");
+    VisitEntityPaths(std::as_const(patch), [&](const json& value, const StoredPathInfo& info) {
+        const bool  model = info.kind == StoredPathKind::Model;
+        const json* path  = &value;
+        if (model)
+            path = value.is_object() && value.contains("file") ? &value.at("file") : nullptr;
+        if (!path || !path->is_string() || path->get_ref<const std::string&>().empty())
+            return;
+        std::filesystem::path file = FromUtf8(path->get<std::string>());
+        if (file.is_relative())
+            file = baseDir / file;
+        if (std::error_code ec; std::filesystem::is_regular_file(file, ec))
+            return;
+        if (model)
+            throw std::runtime_error("there is no model file '" + path->get<std::string>() + "'");
+        notes.push_back("there is no file '" + path->get<std::string>() + "' yet");
+    });
+
+    Registry&         registry = scene.GetRegistry();
+    const std::string before   = SnapshotEntityState(scene, entity);
+    ModelRefs         refs;
+    refs.mode        = PathMode::File;
+    refs.assets      = assets;
+    refs.constAssets = assets;
+    refs.baseDir     = baseDir;
+    json state       = EntityToJson(registry, entity, refs);
+    // Untouched models keep their handle: one made by code has no reference that could be read again.
+    const auto keep = [&]<class T>(const char* key, const T*) {
+        std::optional<T> value;
+        if (const T* current = registry.TryGet<T>(entity); current && !patch.contains(key)) {
+            value = *current;
+            state.erase(key);
+        }
+        return value;
+    };
+    const std::optional<MeshRenderer>  mesh     = keep("mesh", static_cast<const MeshRenderer*>(nullptr));
+    const std::optional<ModelInstance> instance = keep("modelInstance", static_cast<const ModelInstance*>(nullptr));
+    state.merge_patch(patch);
+    try {
+        SceneJson::ApplyComponents(scene, entity, state, refs);
+        if (mesh)
+            registry.EmplaceOrReplace<MeshRenderer>(entity, *mesh);
+        if (instance)
+            registry.EmplaceOrReplace<ModelInstance>(entity, *instance);
+        CheckPatch(patch, EntityToJson(registry, entity, refs), {}, baseDir, notes);
+    } catch (const std::exception& e) {
+        ApplyEntityState(scene, entity, before);
+        if (assets)
+            for (const auto& [key, handle] : refs.ownAcquired)
+                assets->Release(handle);
+        throw std::runtime_error(e.what());
+    }
+    for (const auto& [key, handle] : refs.ownAcquired)
+        if (assets)
+            models.push_back(handle);
+    BindModelNodeRefsToInstances(scene);
+    scene.MarkChanged(entity);
+    return notes;
+}
+
+std::string ComponentReferenceText()
+{
+    json all = {{"mesh", {{"model", {{"primitive", json::object()}}}}}, {"tags", json::array()}, {"morphWeights", json::array()}};
+    for (const char* key : {"light", "animator", "uiCanvas", "uiWidget", "rigidBody", "collider", "character", "player", "joint", "ragdoll",
+                            "cameraComponent", "script", "audioSource", "audioListener", "decal", "fogVolume", "materialOverrides",
+                            "terrain", "particleSystem", "animationController", "reverbZone", "navMeshBounds", "navArea", "navLink",
+                            "navObstacle", "navAgent", "levelStreamingVolume", "streamingSource"})
+        all[key] = json::object();
+    Scene        scene;
+    const Entity e = scene.CreateEntity("Entity");
+    ModelRefs    refs;
+    refs.mode = PathMode::File;
+    SceneJson::ApplyComponents(scene, e, all, refs);
+    json components = EntityToJson(scene.GetRegistry(), e, refs);
+    components.erase("uuid");
+    components["collider"]["material"]      = ""; // written only when set
+    components["collider"]["meshMaterials"] = json::object();
+    components["script"]["variables"]       = json::object();
+
+    const auto names = [](const auto& list) {
+        json out = json::array();
+        for (const char* name : list)
+            out.push_back(name);
+        return out;
+    };
+    const auto count = []<class E>(E, std::size_t n) {
+        json out = json::array();
+        for (std::size_t i = 0; i < n; ++i)
+            out.push_back(ToString(static_cast<E>(i)));
+        return out;
+    };
+    json widgets = json::array();
+    for (const UiWidgetType type : {UiWidgetType::Text, UiWidgetType::Image, UiWidgetType::Panel, UiWidgetType::Button,
+                                    UiWidgetType::Checkbox, UiWidgetType::Slider, UiWidgetType::ProgressBar})
+        widgets.push_back(UiWidgetTypeName(type));
+    json choices{{"light.type", {"point", "spot"}},
+                 {"rigidBody.type", names(kBodyTypes)},
+                 {"collider.shape", names(kColliderShapes)},
+                 {"character.rotation", names(kCharacterRotations)},
+                 {"joint.type", names(kJointTypes)},
+                 {"joint.motor.mode", names(kJointMotorModes)},
+                 {"joint.axes", names(kJointAxisModes)},
+                 {"navObstacle.shape", names(kNavObstacleShapes)},
+                 {"navAgent.avoidance", names(kNavAvoidance)},
+                 {"uiWidget.type", std::move(widgets)},
+                 {"audioSource.bus", count(AudioBus{}, kAudioBusCount)},
+                 {"audioSource.attenuation", count(Attenuation{}, 3)},
+                 {"mesh.model.primitive.shape", count(PrimitiveShape{}, 4)}};
+    return json{{"components", std::move(components)}, {"choices", std::move(choices)}}.dump();
 }
 
 } // namespace Engine
