@@ -33,6 +33,9 @@
 #include "Engine/Assets/Animation.h"
 #include "Engine/UI/UiSystem.h"
 
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+
 #include <array>
 #include <algorithm>
 #include <cstdlib>
@@ -49,12 +52,25 @@ namespace {
 namespace fs = std::filesystem;
 using namespace Engine;
 
+void SavePng(const fs::path& file, const CapturedFrame& frame)
+{
+    std::string png;
+    const auto  append = [](void* context, void* data, int size) {
+        static_cast<std::string*>(context)->append(static_cast<const char*>(data), static_cast<std::size_t>(size));
+    };
+    std::string error = "cannot encode it";
+    if (!stbi_write_png_to_func(append, &png, static_cast<int>(frame.width), static_cast<int>(frame.height), 4,
+                                frame.rgba.data(), static_cast<int>(frame.width) * 4) ||
+        !WriteFileAtomic(file, png, &error))
+        ENGINE_ERROR("Screenshot: {}", error);
+}
+
 class PlayerApp final : public Application {
 public:
     PlayerApp(const ApplicationDesc& desc, Project project, fs::path saveDirectory, std::uint32_t exitAfterFrames,
-              GameOptions options)
+              fs::path screenshot, GameOptions options)
         : Application(desc), m_Project(std::move(project)), m_SaveDirectory(std::move(saveDirectory)),
-          m_ExitAfterFrames(exitAfterFrames), m_Options(std::move(options))
+          m_ExitAfterFrames(exitAfterFrames), m_Screenshot(std::move(screenshot)), m_Options(std::move(options))
     {
         m_KeySub = GetEvents().Subscribe<KeyEvent>([this](const KeyEvent& e) {
             if (e.action != InputAction::Press)
@@ -313,6 +329,8 @@ protected:
     {
         if (m_Failed)
             return;
+        if (!m_Screenshot.empty() && m_Frames >= m_ExitAfterFrames) // the last frame
+            GetRenderer().CaptureFrame([file = std::exchange(m_Screenshot, {})](CapturedFrame captured) { SavePng(file, captured); });
         if (LoadingLevel()) {
             DrawLoadingScreen(frame);
             return;
@@ -501,6 +519,7 @@ private:
     fs::path                       m_SaveDirectory;
     std::uint32_t                  m_ExitAfterFrames = 0;
     std::uint32_t                  m_Frames          = 0;
+    fs::path                       m_Screenshot; // empty: none (or taken)
     bool                           m_Failed          = false;
     Subscription                   m_KeySub;
     Scene                          m_Scene;
@@ -546,15 +565,23 @@ fs::path FindProjectNextToExecutable()
 
 int main(int argc, char** argv)
 {
-    // Usage: UnginePlayer [project.ungineproj] [--frames N] [--profile | --profile=FILE.trace] [--profile-port N]
+    // Usage: UnginePlayer [project.ungineproj] [--frames N] [--scene FILE] [--screenshot FILE.png]
+    //                     [--profile | --profile=FILE.trace] [--profile-port N]
+    // --scene: instead of the start scene (relative to the project). --screenshot: the last of the N frames.
     fs::path                 projectFile;
     std::uint32_t            frames = 0;
+    std::string              scene;
+    fs::path                 screenshot;
     std::vector<std::string> args   = CommandLineUtf8(argc, argv);
     ProfileOptions           profile;
     const std::string        profileError = TakeProfileOptions(args, profile);
     for (std::size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--frames" && i + 1 < args.size())
             frames = static_cast<std::uint32_t>(std::strtoul(args[++i].c_str(), nullptr, 10));
+        else if (args[i] == "--scene" && i + 1 < args.size())
+            scene = args[++i];
+        else if (args[i] == "--screenshot" && i + 1 < args.size())
+            screenshot = fs::absolute(PathFromUtf8(args[++i]));
         else
             projectFile = PathFromUtf8(args[i]);
     }
@@ -564,12 +591,18 @@ int main(int argc, char** argv)
         ENGINE_ERROR("No project: UnginePlayer <project.ungineproj> (or a .ungineproj next to the executable)");
         return 1;
     }
-    std::string                  error;
-    const std::optional<Project> project = Project::Load(projectFile, &error);
+    if (!screenshot.empty() && frames == 0) {
+        ENGINE_ERROR("--screenshot needs --frames");
+        return 1;
+    }
+    std::string            error;
+    std::optional<Project> project = Project::Load(projectFile, &error);
     if (!project) {
         ENGINE_ERROR("Cannot open project: {}", error);
         return 1;
     }
+    if (!scene.empty())
+        project->settings.startScene = scene;
     if (project->settings.startScene.empty()) {
         ENGINE_ERROR("Project '{}' has no start scene (Project Settings in the editor)", project->settings.name);
         return 1;
@@ -617,7 +650,7 @@ int main(int argc, char** argv)
         desc.pipelineCache = saved / "pipelines.bin";
         desc.assets.textures.cacheDirectory = saved / "Cache" / "Textures";
         desc.profile       = profile;
-        PlayerApp app(desc, *project, saved / "SaveGames", frames, std::move(options));
+        PlayerApp app(desc, *project, saved / "SaveGames", frames, std::move(screenshot), std::move(options));
         app.Run();
         failed = app.Failed();
     } catch (const std::exception& e) {

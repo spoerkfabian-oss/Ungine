@@ -299,6 +299,9 @@ and targeted tests. Still open:
   still object before PR #29 is merged). Self-update of the installed editor only; curl and tar of the system
   instead of an HTTP library.
 
+- 2026-12-23: "add full cli/mcp support" = phase 47, `UngineCli` (docs/cli.md): works on the files, not on an
+  open editor. A new component key needs an entry in `kComponents` (`Cli_ComponentListIsComplete`).
+
 ## 7. Merge log
 
 | PR | Content | Merge |

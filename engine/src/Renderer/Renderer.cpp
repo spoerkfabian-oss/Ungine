@@ -172,10 +172,70 @@ std::optional<FrameContext> Renderer::BeginFrame()
                         .imageIndex = imageIndex};
 }
 
+void Renderer::RecordCapture(const FrameContext& frame)
+{
+    if (!m_Swapchain->CanCopyFrom()) {
+        m_Capture = nullptr;
+        ENGINE_WARN("This graphics driver cannot copy frames of the window: no capture");
+        return;
+    }
+    const VkExtent2D   extent = frame.extent;
+    const VkDeviceSize bytes  = VkDeviceSize{extent.width} * extent.height * 4; // both swapchain formats
+    auto buffer = std::make_shared<Buffer>(m_Ctx, BufferDesc{.size      = bytes,
+                                                             .usage     = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                                             .memory    = MemoryUsage::Readback,
+                                                             .debugName = "FrameCapture"});
+    CmdImageBarrier(frame.cmd, {.image     = frame.image,
+                                .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                .srcStage  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                .srcAccess = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                                .dstStage  = VK_PIPELINE_STAGE_2_COPY_BIT,
+                                .dstAccess = VK_ACCESS_2_TRANSFER_READ_BIT});
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent      = {extent.width, extent.height, 1};
+    vkCmdCopyImageToBuffer(frame.cmd, frame.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer->Handle(), 1, &region);
+
+    VkMemoryBarrier2 toHost{};
+    toHost.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    toHost.srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+    toHost.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    toHost.dstStageMask  = VK_PIPELINE_STAGE_2_HOST_BIT;
+    toHost.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    VkDependencyInfo dependency{};
+    dependency.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers    = &toHost;
+    vkCmdPipelineBarrier2(frame.cmd, &dependency);
+    CmdImageBarrier(frame.cmd, {.image     = frame.image,
+                                .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                .srcStage  = VK_PIPELINE_STAGE_2_COPY_BIT,
+                                .srcAccess = VK_ACCESS_2_NONE,
+                                .dstStage  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                .dstAccess = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT});
+
+    const bool bgra = frame.format == VK_FORMAT_B8G8R8A8_SRGB || frame.format == VK_FORMAT_B8G8R8A8_UNORM;
+    DeferCall([buffer, extent, bytes, bgra, done = std::exchange(m_Capture, nullptr)] {
+        buffer->Invalidate(0, VK_WHOLE_SIZE);
+        const auto*   from = static_cast<const std::uint8_t*>(buffer->Mapped());
+        CapturedFrame captured{.width = extent.width, .height = extent.height, .rgba = {from, from + bytes}};
+        for (std::size_t i = 0; i < captured.rgba.size(); i += 4) {
+            if (bgra)
+                std::swap(captured.rgba[i], captured.rgba[i + 2]);
+            captured.rgba[i + 3] = 255;
+        }
+        done(std::move(captured));
+    });
+}
+
 void Renderer::EndFrame(const FrameContext& frame)
 {
     assert(m_FrameActive && "EndFrame without BeginFrame");
     FrameData& f = m_Frames[frame.frameIndex];
+    if (m_Capture)
+        RecordCapture(frame);
 
     CmdImageBarrier(f.cmd, {.image     = frame.image,
                             .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

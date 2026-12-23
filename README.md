@@ -86,6 +86,12 @@ options: [docs/build-and-test.md](docs/build-and-test.md).
 6. The player renders through the primary **Camera** component of the start scene (*File → Project
    settings…*). In the editor, *Game* (top right of the viewport) shows that view.
 
+### With an AI assistant or scripts
+
+`ungine-cli` creates and edits projects, scenes and Blueprints, runs the game with a screenshot and packages it.
+Claude Code gets the same as tools with `claude mcp add --scope user ungine -- ungine-cli mcp`; details in
+[docs/cli.md](docs/cli.md).
+
 ### Blueprints (visual scripting)
 
 - **Basics:** in the *Blueprint* tab, right-click searches nodes (*Common* and *Recent* at the top;

@@ -11,7 +11,7 @@ script to `bin/`).
 | `windows/editor.rc.in` | The editor's resources: icon, name and version (filled in by CMake) |
 | `windows/ungine.rc` | Resource script that embeds `ungine.ico` into UnginePlayer and Sandbox |
 | `linux/ungine-editor.desktop.in` | Desktop entry template; `@BIN@` is replaced with the install's `bin/` path. `StartupWMClass=Ungine` matches `WindowDesc::appId`: the dock shows this icon for the running window |
-| `linux/make-deb.sh` | Turns an unpacked TGZ into the `.deb`: `/opt/ungine`, command `ungine`, menu entry, icons, file type, and the marker `/opt/ungine/package` for the self-updater |
+| `linux/make-deb.sh` | Turns an unpacked TGZ into the `.deb`: `/opt/ungine`, commands `ungine` and `ungine-cli`, menu entry, icons, file type, and the marker `/opt/ungine/package` for the self-updater |
 | `linux/ungine.metainfo.xml` | AppStream description of the `.deb` (software centres) |
 | `linux/ungine-mime.xml` | MIME type `application/x-ungine-project` for `*.ungineproj` |
 | `linux/install-desktop-integration.sh` | Registers the menu entry, icons and file type for the current user (XDG data directory) and makes UngineEditor the default handler |

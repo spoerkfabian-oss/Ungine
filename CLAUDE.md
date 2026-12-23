@@ -1,8 +1,9 @@
 # Ungine — contributor and agent guide
 
 Ungine is a C++20 / Vulkan 1.3 game engine with an integrated editor (UngineEditor), a standalone
-player (UnginePlayer), a cook tool (UngineCook) and a developer sandbox. This file holds the working
-rules and the map of the documentation; read it first.
+player (UnginePlayer), a cook tool (UngineCook), a command line with MCP server
+(UngineCli) and a developer sandbox. This file holds the working rules and the map of the documentation;
+read it first.
 
 ## Documentation map
 

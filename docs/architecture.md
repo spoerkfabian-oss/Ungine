@@ -75,6 +75,7 @@ editor/src/               editor library `Editor` (panels, content browser, tool
 apps/editor/              UngineEditor (project browser + editor)
 apps/player/              UnginePlayer (runs a project or a packaged game; OptionsMenu.h)
 apps/cook/                UngineCook (command-line packaging)
+apps/cli/                 UngineCli (projects on the command line, MCP server; see docs/cli.md)
 apps/sandbox/             Sandbox (developer demo)
 templates/                project templates (see docs/folders/templates.md)
 assets/                   sample models, scripts and sounds (see docs/folders/assets.md)

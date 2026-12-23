@@ -51,6 +51,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 44g | Linux app package: `.deb` with menu entry, icon and self-update | Merged (PR #30) |
 | 45 | Live profiling with Timesaver (`ENGINE_TIMESAVER`, `--profile`) | In review |
 | 46 | Terrain generator in the editor: noise, thermal and hydraulic erosion, layer rules by height / slope / moisture, heightmap and splat map export | Next (owner decision 2026-12-23) |
+| 47 | Command line and MCP server (`UngineCli`): projects, scenes, prefabs, Blueprints, checks, test runs with screenshots, packaging | In review |
 
 ## Candidates for future phases
 

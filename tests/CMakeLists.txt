@@ -1,6 +1,6 @@
-add_executable(EngineTests AllocationProbe.cpp AllocationProbe.h CoreTests.cpp MalformedInputTests.cpp ScriptTests.cpp LifecycleTests.cpp StreamingTests.cpp CookTests.cpp PhysicsToolsTests.cpp AudioMixTests.cpp ParticleTests.cpp NavigationTests.cpp AnimationTests.cpp RenderingTests.cpp TerrainTests.cpp MaterialTests.cpp MorphTests.cpp MorphTestUtil.h ProjectTests.cpp SelfUpdateTests.cpp AudioTests.cpp BlueprintTests.cpp Blueprint2Tests.cpp Blueprint3Tests.cpp BlueprintTestUtil.h Test.h CrashReport.cpp)
+add_executable(EngineTests CliTests.cpp AllocationProbe.cpp AllocationProbe.h CoreTests.cpp MalformedInputTests.cpp ScriptTests.cpp LifecycleTests.cpp StreamingTests.cpp CookTests.cpp PhysicsToolsTests.cpp AudioMixTests.cpp ParticleTests.cpp NavigationTests.cpp AnimationTests.cpp RenderingTests.cpp TerrainTests.cpp MaterialTests.cpp MorphTests.cpp MorphTestUtil.h ProjectTests.cpp SelfUpdateTests.cpp AudioTests.cpp BlueprintTests.cpp Blueprint2Tests.cpp Blueprint3Tests.cpp BlueprintTestUtil.h Test.h CrashReport.cpp)
 target_compile_definitions(EngineTests PRIVATE ENGINE_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-target_link_libraries(EngineTests PRIVATE Engine stb nlohmann_json::nlohmann_json)
+target_link_libraries(EngineTests PRIVATE Engine UngineCommands stb nlohmann_json::nlohmann_json)
 target_compile_definitions(EngineTests PRIVATE ENGINE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
 engine_set_warnings(EngineTests)
 set_target_properties(EngineTests PROPERTIES FOLDER "Tests")
@@ -44,6 +44,10 @@ if(ENGINE_GPU_TESTS)
     # The exit code alone misses logged errors (a start scene that does not load, a failed asset): any fails.
     set_tests_properties(UngineEditorSmoke UnginePlayerSmoke PROPERTIES FIXTURES_REQUIRED smoke_project RESOURCE_LOCK smoke_project
                          FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
+    # The command line starts the player, reads its log and gets a picture of the last frame.
+    add_test(NAME UngineCliRunSmoke COMMAND UngineCli run_project --project ${smoke_project}/SmokeGame.ungineproj --frames 30)
+    set_tests_properties(UngineCliRunSmoke PROPERTIES FIXTURES_REQUIRED smoke_project RESOURCE_LOCK smoke_project
+                         PASS_REGULAR_EXPRESSION "\"ok\": true.*\"screenshot\": " FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
     # Basic template: streamed music + a 3D looping source (audio through the AssetManager).
     set(smoke_basic "${CMAKE_BINARY_DIR}/smoke_basic")
     add_test(NAME SmokeBasicProjectSetup COMMAND ${CMAKE_COMMAND} -DTEMPLATE=${CMAKE_SOURCE_DIR}/templates/Basic
