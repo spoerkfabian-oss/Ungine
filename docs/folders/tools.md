@@ -1,7 +1,8 @@
 # Folder `tools/`
 
 Developer-only utilities. Nothing here is built by default (`EXCLUDE_FROM_ALL` in
-`tools/CMakeLists.txt`) or installed.
+`tools/CMakeLists.txt`) or installed; CI builds every tool explicitly (step "Build tools") so they
+keep compiling with the warning flags.
 
 ## MakeSounds
 
@@ -20,4 +21,5 @@ list changes.
 ## Adding a tool
 
 Add an `EXCLUDE_FROM_ALL` executable to `tools/CMakeLists.txt`, link `Engine`, call
-`engine_set_warnings(<target>)` and put it in the `Tools` IDE folder, then document it here.
+`engine_set_warnings(<target>)` and put it in the `Tools` IDE folder, add its target to the "Build
+tools" steps in `.github/workflows/ci.yml`, then document it here.

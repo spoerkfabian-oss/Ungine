@@ -35,6 +35,10 @@ struct AnimLayerStatus {
     float       weight = 0.0f;      // effective layer weight
 };
 
+// Weight per model node of a layer's bone mask: 1 inside (every node for an empty mask), else 0.
+// Unknown bones are ignored.
+[[nodiscard]] std::vector<float> BoneMaskWeights(const Model& model, std::span<const AnimBoneMask> mask);
+
 // Runs an AnimGraph on one model: parameters, a state machine per layer, crossfades, blend
 // spaces (phase-synchronized), layer masks / additive layers, notifies and root motion. The
 // output is a local pose (one Transform per model node) before IK. Main thread, no ECS.

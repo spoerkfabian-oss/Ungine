@@ -1,4 +1,5 @@
 #include "Editor/ParticleEditor.h"
+#include "Editor/UiTheme.h"
 #include "Editor/FileDialog.h"
 #include "Editor/ImGuiLayer.h"
 #include "Engine/Assets/AssetManager.h"
@@ -68,11 +69,11 @@ bool CurveWidget(const char* label, ParticleCurve& curve)
     bool changed = false;
     ImGui::PushID(label);
     ImGui::TextUnformatted(label);
-    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, 120.0f), 70.0f);
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, 120.0f), Ui::Px(70.0f));
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("plot", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(30, 32, 38, 255));
+    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), Ui::Rgb(30, 32, 38, 255));
     float lo = 0.0f, hi = 1.0f;
     for (const auto& k : curve.keys) {
         lo = std::min(lo, k.value);
@@ -93,7 +94,7 @@ bool CurveWidget(const char* label, ParticleCurve& curve)
     for (int i = 1; i <= 64; ++i) {
         const float  t    = static_cast<float>(i) / 64.0f;
         const ImVec2 next = toScreen(t, curve.Evaluate(t));
-        draw->AddLine(last, next, IM_COL32(120, 200, 255, 255), 1.5f);
+        draw->AddLine(last, next, Ui::Rgb(120, 200, 255, 255), 1.5f);
         last = next;
     }
     // Key under the mouse.
@@ -103,7 +104,7 @@ bool CurveWidget(const char* label, ParticleCurve& curve)
         const ImVec2 p = toScreen(curve.keys[i].time, curve.keys[i].value);
         if (std::abs(p.x - mouse.x) < 6.0f && std::abs(p.y - mouse.y) < 6.0f)
             hot = static_cast<int>(i);
-        draw->AddCircleFilled(p, 4.0f, IM_COL32(255, 200, 80, 255));
+        draw->AddCircleFilled(p, 4.0f, Ui::Rgb(255, 200, 80, 255));
     }
     static int dragging = -1;
     static ImGuiID dragOwner = 0;
@@ -137,7 +138,7 @@ bool CurveWidget(const char* label, ParticleCurve& curve)
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Drag keys, double-click adds one, right-click removes it\n%.2f .. %.2f", lo, hi);
     int interp = static_cast<int>(curve.interp);
-    ImGui::SetNextItemWidth(110.0f);
+    ImGui::SetNextItemWidth(Ui::Px(110.0f));
     if (ImGui::Combo("##interp", &interp, "Linear\0Smooth\0Constant\0")) {
         curve.interp = static_cast<ParticleCurve::Interp>(interp);
         changed      = true;
@@ -146,10 +147,10 @@ bool CurveWidget(const char* label, ParticleCurve& curve)
     if (ImGui::TreeNode("Keys")) {
         for (std::size_t i = 0; i < curve.keys.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
-            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SetNextItemWidth(Ui::Px(90.0f));
             changed |= ImGui::DragFloat("##t", &curve.keys[i].time, 0.005f, 0.0f, 1.0f, "t %.2f");
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SetNextItemWidth(Ui::Px(90.0f));
             changed |= ImGui::DragFloat("##v", &curve.keys[i].value, 0.01f);
             ImGui::SameLine();
             if (ImGui::SmallButton("x")) {
@@ -177,7 +178,7 @@ bool GradientWidget(const char* label, ParticleGradient& gradient)
     bool changed = false;
     ImGui::PushID(label);
     ImGui::TextUnformatted(label);
-    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, 120.0f), 18.0f);
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, 120.0f), Ui::Px(18.0f));
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::Dummy(size);
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -185,7 +186,7 @@ bool GradientWidget(const char* label, ParticleGradient& gradient)
     for (int i = 0; i < 24; ++i)
         draw->AddRectFilled(ImVec2(origin.x + size.x * static_cast<float>(i) / 24.0f, origin.y),
                             ImVec2(origin.x + size.x * static_cast<float>(i + 1) / 24.0f, origin.y + size.y),
-                            (i % 2) ? IM_COL32(90, 90, 90, 255) : IM_COL32(150, 150, 150, 255));
+                            (i % 2) ? Ui::Rgb(90, 90, 90, 255) : Ui::Rgb(150, 150, 150, 255));
     for (int i = 0; i < 48; ++i) {
         const float     t0 = static_cast<float>(i) / 48.0f, t1 = static_cast<float>(i + 1) / 48.0f;
         const glm::vec4 a = glm::clamp(gradient.Evaluate(t0), 0.0f, 1.0f);
@@ -196,7 +197,7 @@ bool GradientWidget(const char* label, ParticleGradient& gradient)
     }
     for (std::size_t i = 0; i < gradient.keys.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
-        ImGui::SetNextItemWidth(80.0f);
+        ImGui::SetNextItemWidth(Ui::Px(80.0f));
         changed |= ImGui::DragFloat("##t", &gradient.keys[i].time, 0.005f, 0.0f, 1.0f, "t %.2f");
         ImGui::SameLine();
         changed |= ImGui::ColorEdit4("##c", &gradient.keys[i].color.x,
@@ -375,9 +376,7 @@ void ParticleEditor::Relocate(const std::filesystem::path& file, const DocumentR
     const std::filesystem::path target    = std::filesystem::absolute(file).lexically_normal();
     const std::filesystem::path oldFolder = m_File.parent_path(), newFolder = target.parent_path();
     const auto                  map       = [&](ParticleEffect& effect) {
-        if (const auto text = rewrite(ParticleEffectToJson(effect, oldFolder), oldFolder, newFolder))
-            if (auto parsed = ParseParticleEffect(*text, newFolder))
-                effect = std::move(*parsed);
+        RewriteDocumentState(effect, rewrite, oldFolder, newFolder, &ParticleEffectToJson, &ParseParticleEffect);
     };
     for (ParticleEffect* effect : {&m_Effect, &m_Committed, &m_Saved})
         map(*effect);
@@ -511,7 +510,7 @@ void ParticleEditor::Draw(float dt)
     m_Focused        = false;
     if (!m_Open)
         return;
-    ImGui::SetNextWindowSize(ImVec2(980.0f, 640.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(980.0f, 640.0f), ImGuiCond_FirstUseEver);
     const std::string title = "Particle Effect - " + PathToUtf8(m_File.filename()) + (Dirty() ? " *" : "") + "###particleeditor";
     bool open = true;
     if (!ImGui::Begin(title.c_str(), &open)) {
@@ -550,7 +549,7 @@ void ParticleEditor::Draw(float dt)
     ImGui::End();
     if (const auto chosen = m_Dialog->Draw(); chosen && m_Emitter < m_Effect.emitters.size()) {
         ParticleRender& r = m_Effect.emitters[m_Emitter].render;
-        (m_DialogPurpose == 2 ? r.mesh : r.texture) = PathToUtf8(chosen->lexically_normal());
+        (m_DialogPurpose == 3 ? r.material : m_DialogPurpose == 2 ? r.mesh : r.texture) = PathToUtf8(chosen->lexically_normal());
         Commit();
     }
     if (!open)
@@ -582,7 +581,7 @@ void ParticleEditor::DrawToolbar()
     ImGui::SameLine();
     ImGui::Checkbox("Pause", &m_Paused);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(Ui::Px(90.0f));
     ImGui::SliderFloat("Speed", &m_Speed, 0.0f, 3.0f, "%.2fx");
     ImGui::SameLine();
     ImGui::Checkbox("Ground", &m_ShowGround);
@@ -594,7 +593,7 @@ void ParticleEditor::DrawToolbar()
 
 void ParticleEditor::DrawEmitters()
 {
-    ImGui::SetNextItemWidth(120.0f);
+    ImGui::SetNextItemWidth(Ui::Px(120.0f));
     ImGui::DragFloat("Warmup (s)", &m_Effect.warmup, 0.05f, 0.0f, 30.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SeparatorText("Emitters");
     std::optional<std::size_t> remove, duplicate, up, down;
@@ -665,9 +664,13 @@ void ParticleEditor::DrawEmitter(ParticleEmitter& emitter)
         emitter.name = name;
     }
     std::uint32_t maxParticles = emitter.maxParticles;
-    const std::uint32_t lo = 1, hi = kMaxParticlesPerEmitter;
+    const std::uint32_t lo = 1, hi = emitter.MaxParticles();
     if (ImGui::DragScalar("Max particles", ImGuiDataType_U32, &maxParticles, 5.0f, &lo, &hi))
         emitter.maxParticles = std::clamp(maxParticles, lo, hi);
+    if (ImGui::Checkbox("Simulate on GPU", &emitter.gpu))
+        emitter.maxParticles = std::min(emitter.maxParticles, emitter.MaxParticles());
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("For many particles (up to %u). Ribbons, collision and sub emitters on\nDeath, Collision or Trail need the CPU.", kMaxGpuParticlesPerEmitter);
     ImGui::Checkbox("Local space", &emitter.localSpace);
     ImGui::SameLine();
     ImGui::Checkbox("Loop", &emitter.loop);
@@ -681,7 +684,7 @@ void ParticleEditor::DrawEmitter(ParticleEmitter& emitter)
 void ParticleEditor::DrawStage(ParticleEmitter& emitter, ParticleStage stage)
 {
     ImGui::PushID(static_cast<int>(stage));
-    const bool open = ImGui::CollapsingHeader(ToString(stage), ImGuiTreeNodeFlags_DefaultOpen);
+    const bool open = Ui::Header(ToString(stage), ImGuiTreeNodeFlags_DefaultOpen);
     // Add a module of this stage.
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 40.0f);
     if (ImGui::SmallButton("+"))
@@ -751,16 +754,23 @@ void ParticleEditor::DrawStage(ParticleEmitter& emitter, ParticleStage stage)
 
 void ParticleEditor::DrawRender(ParticleEmitter& emitter)
 {
-    if (!ImGui::CollapsingHeader("Render", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!Ui::Header("Render", ImGuiTreeNodeFlags_DefaultOpen))
         return;
     ParticleRender& r = emitter.render;
     constexpr std::array types{ParticleRenderType::Sprite, ParticleRenderType::Mesh, ParticleRenderType::Ribbon, ParticleRenderType::None};
     EnumCombo("Type", r.type, types);
+    if (r.type != ParticleRenderType::None) {
+        PathField("Material", r.material, {".umat", ".uminst"}, 3);
+        if (!r.material.empty())
+            ImGui::TextDisabled("Color, opacity, blending and shading come from the material");
+    }
+    const bool custom = r.type != ParticleRenderType::None && !r.material.empty();
     constexpr std::array blends{ParticleBlend::Alpha, ParticleBlend::Additive};
-    EnumCombo("Blend", r.blend, blends);
+    if (!custom)
+        EnumCombo("Blend", r.blend, blends);
     if (r.type == ParticleRenderType::None)
         return;
-    if (r.type != ParticleRenderType::Mesh) {
+    if (r.type != ParticleRenderType::Mesh && !custom) {
         PathField("Texture", r.texture, {".png", ".jpg", ".jpeg", ".ktx2"}, 1);
         if (r.texture.empty())
             ImGui::TextDisabled("No texture: a soft round sprite");
@@ -786,8 +796,10 @@ void ParticleEditor::DrawRender(ParticleEmitter& emitter)
         if (ImGui::DragInt("Mesh index", &meshIndex, 0.1f, 0, 1024))
             r.meshIndex = static_cast<std::uint32_t>(std::max(meshIndex, 0));
         ImGui::Checkbox("Align to velocity", &r.alignToVelocity);
-        ImGui::SameLine();
-        ImGui::Checkbox("Shade", &r.shade);
+        if (!custom) {
+            ImGui::SameLine();
+            ImGui::Checkbox("Shade", &r.shade);
+        }
         ImGui::Checkbox("Sort back to front", &r.sort);
     }
     if (r.type == ParticleRenderType::Ribbon) {

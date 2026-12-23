@@ -651,15 +651,18 @@ TEST_CASE(Physics_StepsWhilePoolIsBusy)
 }
 
 // Engineering rule 7: NaN / infinity from scripts (Pow(-1, 0.5), Exp(100)), transforms or
-// components never reach Jolt. Inputs are ignored, invalid transforms drop the body until valid,
+// components never reach Jolt. Inputs (impulses, velocities, character input, query arguments) are
+// ignored, bodies with a non-finite pose are not created / dropped until the transform is valid,
 // and a pose write whose local transform is not finite leaves the transform untouched.
 TEST_CASE(Physics_RejectsNonFiniteInput)
 {
     const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
     World       w;
     w.Body("Ground", {0, -0.5f, 0}, BodyType::Static, World::Box({20, 0.5f, 20}));
-    const Entity ball = w.Body("Ball", {0, 2, 0}, BodyType::Dynamic, World::Sphere(0.5f));
+    const Entity ball  = w.Body("Ball", {0, 2, 0}, BodyType::Dynamic, World::Sphere(0.5f));
+    const Entity stray = w.Body("Stray", {nan, 3, 0}, BodyType::Dynamic, World::Sphere(0.5f));
     w.Run(0.1f);
+    CHECK(w.physics.HasBody(ball) && !w.physics.HasBody(stray)); // never created at a non-finite pose
     w.physics.AddImpulse(ball, {nan, 0, 0});
     w.physics.AddImpulseAt(ball, {0, inf, 0}, {0, 2, 0});
     w.physics.AddImpulseAt(ball, {0, 1, 0}, {nan, 2, 0});
@@ -668,6 +671,8 @@ TEST_CASE(Physics_RejectsNonFiniteInput)
     CHECK(IsFinite(w.physics.LinearVelocity(ball)) && IsFinite(w.Position(ball)) && w.Position(ball).y > 1.0f);
     CHECK(!w.physics.Raycast({nan, 5, 0}, {0, -1, 0}, 10.0f).has_value());
     CHECK(!w.physics.Raycast({0, 5, 0}, {0, -inf, 0}, 10.0f).has_value());
+    CHECK(!w.physics.Raycast({0, 5, 0}, {0, -1, 0}, inf).has_value());
+    CHECK(!w.physics.SphereCast({0, 5, 0}, inf, {0, -1, 0}, 10.0f).has_value());
     CHECK(w.physics.Raycast({0, 5, 0}, {0, -1, 0}, 10.0f).has_value());
 
     // A non-finite translation drops the body until the transform is valid again.
@@ -677,6 +682,9 @@ TEST_CASE(Physics_RejectsNonFiniteInput)
     w.scene.EditTransform(ball).position = {0, 2, 0};
     w.Run(0.05f);
     CHECK(w.physics.HasBody(ball));
+    w.scene.EditTransform(stray).position = {0, 3, 6}; // a valid position brings the refused body in
+    w.Run(0.05f);
+    CHECK(w.physics.HasBody(stray));
 
     // Characters: no character at a non-finite position, non-finite input ignored.
     const Entity character = w.scene.CreateEntity("Character");

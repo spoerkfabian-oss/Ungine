@@ -6,6 +6,7 @@
 #include "Engine/Animation/AnimGraph.h"
 #include "Engine/Particles/ParticleEffect.h"
 #include "Engine/Assets/GltfLoader.h"
+#include "Engine/Core/BinaryReader.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
@@ -91,6 +92,7 @@ public:
     }
 };
 
+// The cooked-model reader: BinaryReader's bounds checks, failures as exceptions.
 class Reader {
 public:
     explicit Reader(std::span<const std::byte> bytes) : m_In(bytes) {}
@@ -98,11 +100,9 @@ public:
     template <class T>
     T Pod()
     {
-        static_assert(std::is_trivially_copyable_v<T>);
-        Need(sizeof(T));
-        T value;
-        std::memcpy(&value, m_In.data() + m_At, sizeof(T));
-        m_At += sizeof(T);
+        T value{};
+        if (!m_In.Read(value))
+            throw std::runtime_error("cooked model: truncated");
         return value;
     }
     std::uint8_t  U8() { return Pod<std::uint8_t>(); }
@@ -113,26 +113,24 @@ public:
     bool          Bool() { return U8() != 0; }
     std::size_t   Count(std::size_t elementSize)
     {
-        const std::uint64_t n = U64();
-        if (elementSize > 0 && n > (m_In.size() - m_At) / elementSize)
-            throw std::runtime_error("cooked model: bad element count");
-        return static_cast<std::size_t>(n);
+        std::size_t n = 0;
+        if (!m_In.Count(elementSize, n))
+            Fail();
+        return n;
     }
     std::string String()
     {
-        const std::size_t n = Count(1);
-        std::string       s(reinterpret_cast<const char*>(m_In.data() + m_At), n);
-        m_At += n;
+        std::string s;
+        if (!m_In.String(s))
+            Fail();
         return s;
     }
     template <class T>
     std::vector<T> Array()
     {
-        const std::size_t n = Count(sizeof(T));
-        std::vector<T>    values(n);
-        if (n > 0) // memcpy from / to null is undefined even for 0 bytes
-            std::memcpy(values.data(), m_In.data() + m_At, n * sizeof(T));
-        m_At += n * sizeof(T);
+        std::vector<T> values;
+        if (!m_In.Array(values))
+            Fail();
         return values;
     }
     Engine::Transform Transform()
@@ -143,16 +141,16 @@ public:
         t.scale    = Pod<glm::vec3>();
         return t;
     }
-    [[nodiscard]] bool AtEnd() const { return m_At == m_In.size(); }
+    [[nodiscard]] bool AtEnd() const { return m_In.AtEnd(); }
 
 private:
-    void Need(std::size_t n) const
+    // A count prefix that is missing is truncation; one that is there claims too much.
+    [[noreturn]] void Fail() const
     {
-        if (n > m_In.size() - m_At)
-            throw std::runtime_error("cooked model: truncated");
+        throw std::runtime_error(m_In.Remaining() < sizeof(std::uint64_t) ? "cooked model: truncated"
+                                                                          : "cooked model: bad element count");
     }
-    std::span<const std::byte> m_In;
-    std::size_t                m_At = 0;
+    BinaryReader m_In;
 };
 
 // Layouts written as raw arrays must not contain padding (uninitialized bytes would make the
@@ -540,6 +538,20 @@ bool IsSceneLike(const fs::path& p)
 
 } // namespace
 
+namespace {
+
+// The DLC a file belongs to (its path relative to Content/: "DLC/<name>/..."); empty: the base game.
+std::string DlcOf(const fs::path& relative)
+{
+    auto it = relative.begin();
+    if (it == relative.end() || *it != fs::path(kDlcFolder) || ++it == relative.end())
+        return {};
+    const std::string name = PathToUtf8(*it);
+    return ++it == relative.end() ? std::string() : name; // a loose file in DLC/ is base content
+}
+
+} // namespace
+
 CookReport CookProjectContent(const Project& project, const fs::path& pakFile, const CookOptions& options)
 {
     const auto  start = std::chrono::steady_clock::now();
@@ -557,9 +569,14 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
     const fs::path root    = fs::absolute(project.Root()).lexically_normal();
     const fs::path content = fs::absolute(project.ContentDirectory()).lexically_normal();
     const auto     entryPath = [&](const fs::path& file) { return GenericUtf8(file.lexically_relative(root)); };
-    const auto     inContent = [&](const fs::path& file) {
+    // Whether a referenced file is there in the game: below Content/ and not part of a DLC other
+    // than the one being cooked. The player has base files without a DLC, never the other way round.
+    const auto inContent = [&](const fs::path& file) {
         const fs::path relative = file.lexically_relative(content);
-        return !relative.empty() && !GenericUtf8(relative).starts_with("..");
+        if (relative.empty() || *relative.begin() == "..")
+            return false;
+        const std::string dlc = DlcOf(relative);
+        return dlc.empty() || dlc == options.dlc;
     };
 
     // Every regular file below Content/ (sorted: the pak does not depend on directory order). Symlinks
@@ -585,7 +602,9 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                                           "' links to a file outside Content/ and was not packaged");
                 continue;
             }
-            files.push_back(it->path().lexically_normal());
+            const fs::path file = it->path().lexically_normal();
+            if (DlcOf(file.lexically_relative(content)) == options.dlc)
+                files.push_back(file);
         }
         if (ec)
             report.errors.push_back("cannot list '" + PathToUtf8(content) + "': " + ec.message());
@@ -633,7 +652,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                         addTexture(bytes, t.kind, PathToUtf8(image.filename()));
                         // The game finds the cooked texture by its source bytes: the image must ship too.
                         if (!inContent(image))
-                            report.warnings.push_back(std::format("'{}': texture '{}' is outside Content/ and not packaged",
+                            report.warnings.push_back(std::format("'{}': texture '{}' is outside Content/ or in another DLC and not packaged",
                                                                   entryPath(file), PathToUtf8(image)));
                     } else {
                         report.warnings.push_back(std::format("'{}': texture '{}' is missing", entryPath(file), PathToUtf8(image)));
@@ -671,7 +690,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             if (!fs::is_regular_file(target, ec))
                 report.warnings.push_back(std::format("'{}': missing sound '{}'", entryPath(file), variant.sound));
             else if (!inContent(target))
-                report.warnings.push_back(std::format("'{}': '{}' is outside Content/ and not packaged", entryPath(file), variant.sound));
+                report.warnings.push_back(std::format("'{}': '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), variant.sound));
         }
     }
 
@@ -696,7 +715,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                     return false;
                 }
                 if (!inContent(target))
-                    report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ and not packaged", entryPath(file), what, path));
+                    report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), what, path));
                 return true;
             };
             if (check(emitter.render.texture, "texture")) {
@@ -708,6 +727,8 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             }
             if (emitter.render.type == ParticleRenderType::Mesh)
                 check(emitter.render.mesh, "mesh");
+            if (!emitter.render.material.empty())
+                check(emitter.render.material, "material");
         }
         for (const std::string& problem : ValidateParticleEffect(*effect))
             report.warnings.push_back(std::format("'{}': {}", entryPath(file), problem));
@@ -731,7 +752,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             if (!fs::is_regular_file(target, ec))
                 report.warnings.push_back(std::format("'{}': missing {} '{}'", entryPath(file), what, path));
             else if (!inContent(target))
-                report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ and not packaged", entryPath(file), what, path));
+                report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), what, path));
         };
         for (const AnimLayer& layer : graph->layers)
             for (const AnimState& state : layer.states)
@@ -763,7 +784,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                 return;
             }
             if (!inContent(target)) {
-                report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ and not packaged", entryPath(file), what, path));
+                report.warnings.push_back(std::format("'{}': {} '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), what, path));
                 return;
             }
             if (kind)
@@ -777,7 +798,11 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             use(layer.normal, "layer normal map", TextureKind::Normal);
             use(layer.orm, "layer ORM texture", TextureKind::Linear);
         }
+        if (!terrain->material.empty())
+            use(terrain->material, "material", std::nullopt);
         for (const FoliageLayer& foliage : terrain->foliage) {
+            if (!foliage.material.empty())
+                use(foliage.material, "foliage material", std::nullopt);
             if (foliage.kind == FoliageKind::Mesh)
                 use(foliage.mesh, "foliage mesh", std::nullopt);
             else
@@ -788,7 +813,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
     // Materials: textures with their kinds (parameters, texture nodes, instance overrides); graph
     // problems and broken instance chains are reported. Shaders compile at runtime (sources ship).
     for (const fs::path& file : files) {
-        const bool graphFile = IsMaterialFile(file), instanceFile = IsMaterialInstanceFile(file);
+        const bool graphFile = IsMaterialFile(file) || IsMaterialFunctionFile(file), instanceFile = IsMaterialInstanceFile(file);
         if (!graphFile && !instanceFile)
             continue;
         const auto use = [&](const std::string& path, TextureKind kind) {
@@ -799,7 +824,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             if (!fs::is_regular_file(target, ec))
                 report.warnings.push_back(std::format("'{}': missing texture '{}'", entryPath(file), path));
             else if (!inContent(target))
-                report.warnings.push_back(std::format("'{}': texture '{}' is outside Content/ and not packaged", entryPath(file), path));
+                report.warnings.push_back(std::format("'{}': texture '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), path));
             else if (const auto bytes = readShared(target)) {
                 usedImages.insert(PathToUtf8(target));
                 addTexture(bytes, kind, PathToUtf8(target.filename()));
@@ -818,6 +843,9 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             for (const MaterialNode& n : graph->nodes)
                 if (n.type == "Texture.Sample")
                     use(n.param, n.textureKind);
+                else if (n.type == kMaterialFunctionCallNode && !n.param.empty() && !inContent(PathFromUtf8(n.param).lexically_normal()))
+                    report.warnings.push_back(std::format("'{}': material function '{}' is outside Content/ or in another DLC and not packaged",
+                                                          entryPath(file), n.param));
             for (const MaterialProblem& p : GenerateMaterialCode(*graph).problems)
                 if (p.error)
                     report.warnings.push_back(std::format("'{}': {}{}", entryPath(file),
@@ -839,7 +867,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                 break;
             }
             if (!inContent(parent))
-                report.warnings.push_back(std::format("'{}': parent '{}' is outside Content/ and not packaged", entryPath(file),
+                report.warnings.push_back(std::format("'{}': parent '{}' is outside Content/ or in another DLC and not packaged", entryPath(file),
                                                       PathToUtf8(parent)));
             if (IsMaterialFile(parent)) {
                 graph = LoadMaterialGraph(parent, &error);
@@ -880,7 +908,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             if (!fs::is_regular_file(target, ec))
                 report.warnings.push_back(std::format("'{}': missing file '{}'", entryPath(file), reference));
             else if (!inside)
-                report.warnings.push_back(std::format("'{}': '{}' is outside Content/ and not packaged", entryPath(file), reference));
+                report.warnings.push_back(std::format("'{}': '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), reference));
             else if (image) {
                 usedImages.insert(PathToUtf8(target));
                 addTexture(readShared(target), *image, PathToUtf8(target.filename()));

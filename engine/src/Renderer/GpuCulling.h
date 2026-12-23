@@ -33,12 +33,18 @@ inline constexpr std::uint32_t kCullViewSphere      = ENGINE_CULL_VIEW_SPHERE;
 // Sun cascade culled after the Hi-Z: sphere = (light direction, extrusion length). Must follow the
 // camera late view directly (views 2, 3, ...).
 inline constexpr std::uint32_t kCullViewShadowOcclusion = ENGINE_CULL_VIEW_SHADOW_OCCLUSION;
+// Sun cascade culled in two phases from the light: one early view (casters visible last time) and one
+// late view (the rest against the Hi-Z of the early pass) per cascade; flags | CascadeFlag(index).
+inline constexpr std::uint32_t kCullViewCascadeEarly = ENGINE_CULL_VIEW_CASCADE_EARLY;
+inline constexpr std::uint32_t kCullViewCascadeLate  = ENGINE_CULL_VIEW_CASCADE_LATE;
+[[nodiscard]] constexpr std::uint32_t CascadeFlag(std::uint32_t cascade) { return cascade << ENGINE_CULL_VIEW_CASCADE_SHIFT; }
 
 // View slots of a frame: camera early + late first, then the shadow views.
 inline constexpr std::uint32_t kCameraEarlyView = 0;
 inline constexpr std::uint32_t kCameraLateView  = 1;
 
-// Counters of one frame, read back kFramesInFlight frames later (mirrors STAT_* in gpu_cull.comp).
+// Counters of one frame, read back kFramesInFlight frames later (field order: ENGINE_CULL_STAT_*,
+// engine_shared.h).
 struct GpuCullStats {
     std::uint32_t tested    = 0; // camera: draw records (instance x submesh) tested
     std::uint32_t frustum   = 0; // camera: outside the frustum
@@ -50,6 +56,7 @@ struct GpuCullStats {
     std::uint32_t triangles = 0; // camera
     std::uint32_t lodDraws  = 0; // camera: draws with a LOD > 0
     std::uint32_t shadowOccluded = 0; // cascades: casters skipped, their shadow is behind the camera Hi-Z
+    std::uint32_t cascadeHidden  = 0; // cascades: casters skipped, behind other casters seen from the light
 };
 
 // Per-frame culling parameters.
@@ -87,6 +94,10 @@ public:
     // rebuilt) while `keep` is set: frozen culling.
     void BuildHiZ(VkCommandBuffer cmd, std::uint32_t depthSlot, VkExtent2D extent, bool keep);
     void CullLate(VkCommandBuffer cmd);
+    // Two-phase cascades: Hi-Z pyramids of the early passes (bindless slot per cascade in `mask`,
+    // SHADER_READ_ONLY_OPTIMAL), then the late cascade views (consecutive in CullEarly's views).
+    void CullCascadesLate(VkCommandBuffer cmd, std::span<const std::uint32_t> depthSlots, std::uint32_t mask,
+                          std::uint32_t resolution);
     void CopyStats(VkCommandBuffer cmd, std::uint32_t frameIndex);
 
     // One indirect multi-draw per non-empty bucket of the view (camera or shadow buckets of the
@@ -115,8 +126,16 @@ private:
         glm::vec4     shadowRegionMax{0.0f};
         VkDeviceAddress bucketOffsets = 0;
         std::uint32_t   shadowBucketBase = 0, pad = 0;
+        VkDeviceAddress cascadeHiz = 0, cascadeVisibility = 0;
+        glm::uvec4      cascadeHizInfo{0};
+        glm::uvec4      cascadeSize{0};
     };
-    static_assert(sizeof(CullData) == 224);
+    static_assert(sizeof(CullData) == 272);
+
+    // Records one pyramid: level 0 from the depth texture (`footprint` 1: 2 x 2, 2: 4 x 4 pixels per
+    // texel), then halved down to 1 x 1.
+    void BuildPyramid(VkCommandBuffer cmd, VkDeviceAddress dst, std::span<const glm::uvec2> sizes, std::uint32_t depthSlot,
+                      glm::uvec2 depthSize, std::uint32_t footprint);
 
     void RecordDraw(VkCommandBuffer cmd, std::uint32_t view, bool shadow, std::uint32_t bucket);
     void Dispatch(VkCommandBuffer cmd, std::uint32_t phase, std::uint32_t firstView, std::uint32_t viewCount,
@@ -125,7 +144,7 @@ private:
     Renderer& m_Renderer;
     Pipeline  m_Cull, m_HiZBuild;
 
-    Buffer m_Visible, m_Counters, m_Commands, m_DrawCounts, m_StatsBuffer, m_HiZ;
+    Buffer m_Visible, m_Counters, m_Commands, m_DrawCounts, m_StatsBuffer, m_HiZ, m_CascadeHiZ, m_CascadeVisibility;
     std::array<Buffer, kFramesInFlight> m_Readback;
     std::array<bool, kFramesInFlight>   m_ReadbackValid{};
     GpuCullStats                        m_Stats;
@@ -136,6 +155,8 @@ private:
     std::vector<GpuCullView>   m_Views;
     std::uint32_t              m_ViewCount     = 0;
     std::uint32_t              m_LateViews     = 1; // camera late + following kCullViewShadowOcclusion views
+    std::uint32_t              m_CascadeLateFirst = 0; // kCullViewCascadeLate views
+    std::uint32_t              m_CascadeLateCount = 0;
     std::uint32_t              m_BatchCapacity = 0;
     std::uint32_t              m_DrawCapacity  = 0;
     std::uint32_t              m_IndirectCalls = 0;

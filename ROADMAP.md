@@ -41,8 +41,11 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | H2 | Hardening after an external audit (paks, cooks, malformed inputs, navmesh signatures) | Merged (PR #26) |
 | 38 | Tools: undoable content delete (project trash), nav-link and IK-target gizmos, bone overlay, background packaging with progress and cancel | Merged (PR #26) |
 | 39 | Paks: zstd per entry, Ed25519 signatures with a key per project, delta patch paks | Merged (PR #26) |
-| 40 | Content: skinned-mesh LODs, morph targets, retargeting from animation sources; debug pass (sanitizers) and one-click releases | PR #27 |
-| 41 | Rendering: contact-hardening soft shadows (PCSS), TAA upscaling (render scale), temporal AO | local `phase-41`, PR after #27 |
+| 40 | Content: skinned-mesh LODs, morph targets, retargeting from animation sources; debug pass (sanitizers) and one-click releases | Merged (PR #27) |
+| 41 | Rendering: contact-hardening soft shadows (PCSS), TAA upscaling (render scale), temporal AO | Merged (PR #27) |
+| 42 | Hardening: findings of the 3x3 review (package A, runtime, renderer, editor), shared refactors, Windows GPU CI | Merged (PRs #27, #28) |
+| 43 | Hardening: findings of the second review (content moves, audio streaming, upload failures, frame buffers, pinned CI), sun shadows default to 2048 | On `branch` |
+| 44 | iGPU performance (cached far cascades, quality levels, dynamic resolution), editor tools, content, shadow Hi-Z + meshlets, modern editor look (Roboto, icons, toolbar), self-updating app (MIT / Apache-2.0) | In progress on `branch` (all done but meshlets) |
 
 ## Candidates for future phases
 
@@ -53,8 +56,5 @@ Not scheduled; to be discussed with the owner:
 - Rendering: Hi-Z for shadow views (two-phase occlusion per cascade: early pass, Hi-Z per cascade,
   late pass; ~90 MB at 4096² cascades, GpuCulling rework; deferred from phase 41 by the owner),
   meshlets/cluster culling, mip streaming, a deferred path, area lights.
-- Content: material functions and static switches, custom materials on terrain/foliage/particles,
-  GPU particles, manual bone maps and pose correction for retargeting, LODs for non-indexed meshes.
-- Tools: undo for asset-window deletes, a bone overlay in the animation graph preview; paks: key
-  rotation, DLC paks, an update client.
+- Paks: key rotation, an update client, DLC version checks.
 - Known limitations per system are listed in [docs/limitations.md](docs/limitations.md).

@@ -44,9 +44,13 @@ struct CookOptions {
     // kCookCancelled in the report's errors and no pak file.
     std::function<bool()> cancelled;
     std::optional<PakKeyPair> signingKey; // signs the pak (ProjectSettings::pakPublicKey)
+    // Empty: the base game, everything except the DLC folders (Content/DLC/<name>/). A name: only
+    // that DLC folder; it may use files of the base game, the base game none of a DLC (reported).
+    std::string dlc;
 };
 
 inline constexpr std::string_view kCookCancelled = "cancelled";
+inline constexpr std::string_view kDlcFolder     = "DLC"; // Content/DLC/<name>/: one optional pak per folder
 
 struct CookReport {
     struct Entry {
@@ -65,7 +69,7 @@ struct CookReport {
     [[nodiscard]] std::string Text() const; // human-readable build report
 };
 
-// Everything below the project's Content/ into one pak (entry paths relative to the project root):
+// Everything below the project's Content/ (CookOptions::dlc) into one pak (entry paths relative to the project root):
 // scenes, prefabs, blueprints, types and sounds as they are; glTF / GLB models cooked (their
 // .gltf / .glb / external .bin files are left out); every texture they use and every other image
 // (as color) also as a cooked KTX2. References in scenes and prefabs to missing files are reported.

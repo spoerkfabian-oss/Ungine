@@ -10,8 +10,10 @@
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Physics/Ragdoll.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/GameOptions.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Project.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/LevelStreaming.h"
@@ -3043,6 +3045,12 @@ std::vector<NodeDesc> BuildRegistry()
                [](ScriptContext& c, UserSettings& u) { u.fullscreen = c.InBool(2); }, "Fullscreen or windowed");
         setter("Options.SetVSync", "Set VSync", In("VSync", P::Bool),
                [](ScriptContext& c, UserSettings& u) { u.vsync = c.InBool(2); }, "Wait for the display (no tearing)");
+        setter("Options.SetGraphicsQuality", "Set Graphics Quality", In("Quality", P::Int),
+               [](ScriptContext& c, UserSettings& u) { u.graphicsQuality = static_cast<std::uint32_t>(std::clamp(c.InInt(2), 0, 2)); },
+               "0 low (integrated GPUs), 1 medium, 2 high (the level's settings)");
+        setter("Options.SetDynamicResolution", "Set Dynamic Resolution", In("Target FPS", P::Int),
+               [](ScriptContext& c, UserSettings& u) { u.dynamicFps = static_cast<std::uint32_t>(std::clamp(c.InInt(2), 0, 1000)); },
+               "Lowers the render resolution when the GPU cannot keep this frame rate (needs TAA); 0 turns it off");
         setter("Options.SetShadowQuality", "Set Shadow Quality", In("Quality", P::Int),
                [](ScriptContext& c, UserSettings& u) { u.shadowQuality = static_cast<std::uint32_t>(std::clamp(c.InInt(2), 0, 3)); },
                "0 off, 1 low, 2 medium, 3 high");
@@ -3052,7 +3060,7 @@ std::vector<NodeDesc> BuildRegistry()
                [](ScriptContext& c, UserSettings& u) { u.bloom = c.InBool(2); }, "Glow around bright areas");
         add(Pure("Options.GetGraphics", "Get Graphics Options", "Options",
                  {Out("Fullscreen", P::Bool), Out("VSync", P::Bool), Out("Shadow Quality", P::Int), Out("Ambient Occlusion", P::Bool),
-                  Out("Bloom", P::Bool)},
+                  Out("Bloom", P::Bool), Out("Quality", P::Int), Out("Dynamic Resolution FPS", P::Int)},
                  [options](ScriptContext& c) {
                      const UserSettings u = options(c) ? c.Options()->Values() : UserSettings{};
                      c.Out(0, u.fullscreen);
@@ -3060,6 +3068,8 @@ std::vector<NodeDesc> BuildRegistry()
                      c.Out(2, static_cast<std::int32_t>(u.shadowQuality));
                      c.Out(3, u.ambientOcclusion);
                      c.Out(4, u.bloom);
+                     c.Out(5, static_cast<std::int32_t>(u.graphicsQuality));
+                     c.Out(6, static_cast<std::int32_t>(u.dynamicFps));
                  }, "The current graphics options"));
         add(busParam(WithDefaults(Action("Options.SetVolume", "Set Volume Option", "Options", {In("Volume", P::Float)},
                                          [options, bus](ScriptContext& c) {
@@ -3150,6 +3160,15 @@ std::vector<NodeDesc> BuildRegistry()
                "Ends the game after this frame (in the editor: stops playing)"));
     add(Pure("Game.CurrentLevel", "Get Current Level", "Game", {Out("Scene", P::String)},
              [](ScriptContext& c) { c.Out(0, c.CurrentLevel()); }, "The scene file being played"));
+    add(Pure("Game.IsDlcInstalled", "Is DLC Installed", "Game", {In("Name", P::String), Out("Installed", P::Bool)},
+             [](ScriptContext& c) {
+                 // Content/DLC/<name>/ holds files: from its pak, or the folder itself during development.
+                 const std::string name = c.InString(0);
+                 c.Out(0, IsValidProjectName(name) &&
+                              !Vfs::ListFiles(std::filesystem::path("Content/DLC") / PathFromUtf8(name), true).empty());
+             },
+             "Whether the player has the DLC (Content/DLC/<name>, packaged as DLC_<name>.upak). Ask before opening its levels; "
+             "keep the answer in a variable instead of asking every frame"));
 
     // Level streaming: sub-levels added to / removed from the running scene (LevelStreamer).
     // Latent: they wait (re-checked every update) until the level is in / out of the scene.

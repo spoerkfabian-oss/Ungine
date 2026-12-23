@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <utility>
 
 namespace Engine {
 
@@ -52,6 +53,10 @@ std::vector<MaterialNodeDesc> BuildNodeTypes()
     add({"Param.Texture", "Texture Parameter", "Parameters", "Samples a texture instances can replace.",
          {Pin("UV", 2, glm::vec4(0.0f), "UV0")}, ColorOutputs(), MaterialNodeParam::Parameter});
 
+    add({"Param.Switch", "Static Switch", "Parameters",
+         "Takes True or False by a switch parameter. Decided when the material compiles: the other branch costs nothing.",
+         {Pin("True", 0, S(1.0f)), Pin("False", 0, S(0.0f))}, {Pin("Result", 0)}, MaterialNodeParam::Parameter});
+
     // Textures
     add({"Texture.Sample", "Texture Sample", "Textures", "Samples a texture file (normal maps: decoded normal in RGB).",
          {Pin("UV", 2, glm::vec4(0.0f), "UV0")}, ColorOutputs(), MaterialNodeParam::Texture});
@@ -71,6 +76,18 @@ std::vector<MaterialNodeDesc> BuildNodeTypes()
          {Pin("UV", 2)}, MaterialNodeParam::None, MaterialNodeValue::None, true});
     add({"Input.PixelDepth", "Pixel Depth", "Inputs", "Distance from the camera plane (pixel stage only).", {},
          {Pin("Depth", 1)}, MaterialNodeParam::None, MaterialNodeValue::None, true});
+
+    add({"Particle.Color", "Particle Color", "Particles",
+         "Color and opacity of the particle or foliage instance (elsewhere white). Without this node they multiply the material's.", {},
+         ColorOutputs()});
+    add({"Particle.Age", "Particle Age", "Particles", "0 at birth to 1 at the end of the particle's life (elsewhere 0).", {},
+         {Pin("Age", 1)}});
+    add({"Terrain.Layers", "Terrain Layers", "Terrain", "The painted layers of the terrain, mixed (elsewhere a gray surface).", {},
+         {Pin("BaseColor", 3), Pin("Normal", 3), Pin("Metallic", 1), Pin("Roughness", 1), Pin("AmbientOcclusion", 1)},
+         MaterialNodeParam::None, MaterialNodeValue::None, true});
+    add({"Terrain.LayerWeight", "Terrain Layer Weight", "Terrain",
+         "How much of layer Value (0 = the first) is painted here, 0..1 (elsewhere 0).", {}, {Pin("Weight", 1)},
+         MaterialNodeParam::None, MaterialNodeValue::Float, true});
 
     // Math: generic width (0) follows the widest input; scalars broadcast.
     const auto binary = [&](const char* type, const char* title, const char* text, glm::vec4 a, glm::vec4 b) {
@@ -143,6 +160,22 @@ std::vector<MaterialNodeDesc> BuildNodeTypes()
     add({"Utility.If", "If", "Utility", "Greater / Equal / Less by comparing A with B",
          {Pin("A", 1), Pin("B", 1), Pin("Greater", 0, S(1.0f)), Pin("Equal", 0, S(0.0f)), Pin("Less", 0, S(0.0f))},
          {Pin("Result", 0)}});
+
+    // Material functions: the pins of a call come from the function (MaterialFunctionDesc).
+    add({kMaterialFunctionCallNode, "Material Function", "Functions", "The nodes of a material function (.umatfn) as one node.",
+         {}, {}, MaterialNodeParam::Function});
+    const auto input = [&](const char* type, const char* title, std::uint32_t width) {
+        add({type, title, "Functions", "An input of this function. Default is used when the caller connects nothing.",
+             {Pin(kMaterialFunctionDefaultPin, width)}, {Pin("Value", width)}, MaterialNodeParam::Name});
+    };
+    input("Function.InputScalar", "Input", 1);
+    input("Function.InputVector2", "Input 2", 2);
+    input("Function.InputVector3", "Input 3", 3);
+    input("Function.InputVector4", "Input 4", 4);
+    add({kMaterialFunctionOutputNode, "Output", "Functions", "An output of this function.", {Pin("Value", 0)}, {},
+         MaterialNodeParam::Name});
+    add({kMaterialFunctionResultNode, "Output", "Functions", "", {Pin("Value", 0)}, {Pin("Value", 0)}, MaterialNodeParam::Name,
+         MaterialNodeValue::None, false, true});
     return t;
 }
 
@@ -257,7 +290,7 @@ public:
             Error(node.id, "unknown node type '" + node.type + "'");
             return nullptr;
         }
-        if (desc->hidden) {
+        if (desc->outputs.empty()) {
             Error(node.id, "the output node has no outputs");
             return nullptr;
         }
@@ -268,8 +301,14 @@ public:
         m_Visiting.insert(node.id);
         std::vector<Value> inputs;
         inputs.reserve(desc->inputs.size());
-        for (const MaterialPinDesc& pin : desc->inputs)
-            inputs.push_back(Input(node, pin));
+        if (node.type == "Param.Switch") { // only the branch taken becomes code
+            const MaterialParameter* p  = m_Graph.FindParameter(node.param);
+            const bool               on = p && p->type == MaterialParameterType::Switch && p->value.x != 0.0f;
+            inputs.push_back(Input(node, desc->inputs[on ? 0 : 1]));
+        } else {
+            for (const MaterialPinDesc& pin : desc->inputs)
+                inputs.push_back(Input(node, pin));
+        }
         std::vector<Value> outputs = Generate(node, *desc, inputs);
         m_Visiting.erase(node.id);
         if (outputs.size() != desc->outputs.size())
@@ -384,11 +423,14 @@ private:
             }
             const MaterialParameterType expected = type == "Param.Scalar"   ? MaterialParameterType::Scalar
                                                    : type == "Param.Vector" ? MaterialParameterType::Vector
+                                                   : type == "Param.Switch" ? MaterialParameterType::Switch
                                                                             : MaterialParameterType::Texture;
             if (p->type != expected) {
                 Error(node.id, "parameter '" + p->name + "' is a " + ToString(p->type) + " parameter");
                 return {};
             }
+            if (expected == MaterialParameterType::Switch)
+                return {in[0]};
             const std::uint32_t slot = ParameterSlot(p->name);
             const std::string   read = "MaterialParam(ctx.params, " + std::to_string(slot) + "u)";
             if (type == "Param.Scalar")
@@ -400,6 +442,12 @@ private:
             }
             return SampleOutputs(node, slot, p->textureKind, in[0]);
         }
+        if (IsMaterialFunctionInput(type)) {
+            const std::uint32_t w = desc.outputs.front().width;
+            return one(Coerce(in[0], w), w);
+        }
+        if (type == kMaterialFunctionResultNode)
+            return {in[0]};
         if (type == "Texture.Sample") {
             if (node.param.empty())
                 Warning(node.id, "no texture selected (samples white)");
@@ -424,6 +472,20 @@ private:
             return one("ctx.screenUV", 2);
         if (type == "Input.PixelDepth")
             return one("ctx.pixelDepth", 1);
+
+        if (type == "Particle.Color") {
+            const std::string c = "ctx.particleColor";
+            return {{c + ".rgb", 3}, {c + ".r", 1}, {c + ".g", 1}, {c + ".b", 1}, {c + ".a", 1}, {c, 4}};
+        }
+        if (type == "Particle.Age")
+            return one("ctx.particleAge", 1);
+        if (type == "Terrain.Layers")
+            return {{"ctx.terrain.baseColor", 3}, {"ctx.terrain.normal", 3}, {"ctx.terrain.metallic", 1}, {"ctx.terrain.roughness", 1},
+                    {"ctx.terrain.occlusion", 1}};
+        if (type == "Terrain.LayerWeight") {
+            const float layer = std::isfinite(node.value.x) ? std::clamp(node.value.x, 0.0f, 7.0f) : 0.0f;
+            return one("ctx.terrainWeights[" + std::to_string(static_cast<int>(layer + 0.5f)) + "]", 1);
+        }
 
         static const std::map<std::string, std::string, std::less<>> binaryOps = {
             {"Math.Add", "+"}, {"Math.Subtract", "-"}, {"Math.Multiply", "*"}, {"Math.Divide", "/"}};
@@ -587,12 +649,44 @@ bool MaterialCode::Ok() const
     return !glsl.empty() && std::none_of(problems.begin(), problems.end(), [](const MaterialProblem& p) { return p.error; });
 }
 
-MaterialCode GenerateMaterialCode(const MaterialGraph& graph)
+namespace {
+
+// A function's pins need names of their own (checked in the function itself).
+void CheckFunctionPins(const MaterialGraph& graph, std::vector<MaterialProblem>& problems)
+{
+    std::set<std::string> inputs, outputs;
+    for (const MaterialNode& node : graph.nodes) {
+        const bool input = IsMaterialFunctionInput(node.type);
+        if (!input && node.type != kMaterialFunctionOutputNode)
+            continue;
+        if (node.param.empty())
+            problems.push_back({node.id, "needs a name", true});
+        else if (!(input ? inputs : outputs).insert(node.param).second)
+            problems.push_back({node.id, "the name '" + node.param + "' is taken", true});
+    }
+}
+
+} // namespace
+
+MaterialCode GenerateMaterialCode(const MaterialGraph& source, const MaterialFunctionLoader& functions)
 {
     MaterialCode code;
+    CheckFunctionPins(source, code.problems);
+    std::map<std::uint32_t, MaterialNodeOrigin> origins;
+    MaterialGraph graph = ExpandMaterialFunctions(source, functions, code.problems, origins);
+    // A function without anything on its preview shows its first output.
+    if (const MaterialNode* out = graph.OutputNode();
+        out && std::ranges::none_of(graph.links, [&](const MaterialLink& l) { return l.toNode == out->id; }))
+        for (const MaterialNode& node : graph.nodes)
+            if (const MaterialLink* l = node.type == kMaterialFunctionOutputNode ? graph.LinkInto(node.id, "Value") : nullptr) {
+                graph.links.push_back({l->fromNode, l->fromPin, out->id, "BaseColor"});
+                break;
+            }
     // Parameters first (instances / per-entity overrides address them by name), then textures of
     // Texture.Sample nodes, then the alpha cutoff.
     for (const MaterialParameter& p : graph.parameters) {
+        if (p.type == MaterialParameterType::Switch) // compiled in
+            continue;
         MaterialSlot slot;
         slot.kind        = MaterialSlotKind::Parameter;
         slot.name        = p.name;
@@ -624,6 +718,10 @@ MaterialCode GenerateMaterialCode(const MaterialGraph& graph)
             code.normal = true;
     }
 
+    for (const MaterialNode& node : graph.nodes) // a function's outputs: checked with it
+        if (node.type == kMaterialFunctionOutputNode)
+            (void)pixel.Input(node, FindMaterialNodeType(node.type)->inputs.front());
+
     Emitter vertex(graph, Stage::Vertex, code.slots, code.problems);
     std::string vertexOut = "vec3(0.0)";
     if (graph.LinkInto(output->id, "WorldPositionOffset")) {
@@ -637,19 +735,31 @@ MaterialCode GenerateMaterialCode(const MaterialGraph& graph)
     cutoff.kind = MaterialSlotKind::AlphaCutoff;
     code.slots.push_back(cutoff);
 
+    // Problems inside a function show at its call.
+    for (MaterialProblem& p : code.problems)
+        if (const auto it = origins.find(p.node); it != origins.end()) {
+            const MaterialNode*     node = graph.FindNode(p.node);
+            const MaterialNodeDesc* desc = node ? FindMaterialNodeType(node->type) : nullptr;
+            p.message = "in '" + it->second.function + "': " + (desc ? desc->title + ": " : std::string()) + p.message;
+            p.node    = it->second.node;
+        }
+
     // Warnings for unused nodes (not reached from the output).
     std::set<std::uint32_t> reached;
     std::vector<std::uint32_t> stack{output->id};
+    for (const MaterialNode& node : source.nodes)
+        if (node.type == kMaterialFunctionOutputNode)
+            stack.push_back(node.id);
     while (!stack.empty()) {
         const std::uint32_t id = stack.back();
         stack.pop_back();
         if (!reached.insert(id).second)
             continue;
-        for (const MaterialLink& l : graph.links)
+        for (const MaterialLink& l : source.links)
             if (l.toNode == id)
                 stack.push_back(l.fromNode);
     }
-    for (const MaterialNode& node : graph.nodes)
+    for (const MaterialNode& node : source.nodes)
         if (!reached.contains(node.id))
             code.problems.push_back({node.id, "is not connected to the output", false});
     if (graph.settings.blendMode != MaterialBlendMode::Masked && graph.LinkInto(output->id, "OpacityMask"))
@@ -672,6 +782,11 @@ MaterialCode GenerateMaterialCode(const MaterialGraph& graph)
         glsl << "#define MATERIAL_HAS_WPO 1\n";
     if (code.normal)
         glsl << "#define MATERIAL_HAS_NORMAL 1\n";
+    const std::string pixelCode = pixel.Body() + pixelOut.str();
+    if (pixelCode.find("ctx.terrain") != std::string::npos)
+        glsl << "#define MATERIAL_READS_TERRAIN 1\n";
+    if (pixelCode.find("ctx.particleColor") != std::string::npos)
+        glsl << "#define MATERIAL_READS_PARTICLE_COLOR 1\n";
     glsl << "\nvec3 EvaluateMaterialOffset(MaterialContext ctx)\n{\n" << vertex.Body() << "    return " << vertexOut
          << ";\n}\n\n";
     glsl << "MaterialResult EvaluateMaterial(MaterialContext ctx)\n{\n    MaterialResult r;\n" << pixel.Body()
@@ -692,22 +807,49 @@ const char* ToString(MaterialShader shader)
     case MaterialShader::Blend: return "Blend";
     case MaterialShader::ShadowVertex: return "ShadowVertex";
     case MaterialShader::ShadowMask: return "ShadowMask";
+    case MaterialShader::ParticleSprite: return "ParticleSprite";
+    case MaterialShader::ParticleRibbon: return "ParticleRibbon";
+    case MaterialShader::ParticleMesh: return "ParticleMesh";
+    case MaterialShader::ParticlePixel: return "ParticlePixel";
+    case MaterialShader::TerrainPrepass: return "TerrainPrepass";
+    case MaterialShader::TerrainPrepassPicking: return "TerrainPrepassPicking";
+    case MaterialShader::TerrainLit: return "TerrainLit";
+    case MaterialShader::FoliagePrepass: return "FoliagePrepass";
+    case MaterialShader::FoliagePrepassPicking: return "FoliagePrepassPicking";
+    case MaterialShader::FoliageLit: return "FoliageLit";
+    case MaterialShader::FoliageShadow: return "FoliageShadow";
     case MaterialShader::Count: break;
     }
     return "?";
 }
 
-std::vector<MaterialShader> MaterialShaderVariants(const MaterialSettings& settings)
+std::vector<MaterialShader> MaterialShaderVariants(const MaterialSettings& settings, MaterialUses uses)
 {
-    if (settings.blendMode == MaterialBlendMode::Translucent || settings.blendMode == MaterialBlendMode::Additive)
-        return {MaterialShader::Vertex, MaterialShader::Blend};
-    std::vector<MaterialShader> variants{MaterialShader::Vertex, MaterialShader::Prepass, MaterialShader::PrepassPicking,
-                                         MaterialShader::Lit};
-    if (settings.castShadows) {
-        variants.push_back(MaterialShader::ShadowVertex);
-        if (settings.blendMode == MaterialBlendMode::Masked)
-            variants.push_back(MaterialShader::ShadowMask);
+    std::vector<MaterialShader> variants;
+    const bool blended = settings.blendMode == MaterialBlendMode::Translucent || settings.blendMode == MaterialBlendMode::Additive;
+    if ((uses & kMaterialOnMeshes) && blended)
+        variants = {MaterialShader::Vertex, MaterialShader::Blend};
+    else if (uses & kMaterialOnMeshes) {
+        variants = {MaterialShader::Vertex, MaterialShader::Prepass, MaterialShader::PrepassPicking, MaterialShader::Lit};
+        if (settings.castShadows) {
+            variants.push_back(MaterialShader::ShadowVertex);
+            if (settings.blendMode == MaterialBlendMode::Masked)
+                variants.push_back(MaterialShader::ShadowMask);
+        }
     }
+    if (uses & kMaterialOnSprites)
+        variants.push_back(MaterialShader::ParticleSprite);
+    if (uses & kMaterialOnRibbons)
+        variants.push_back(MaterialShader::ParticleRibbon);
+    if (uses & kMaterialOnMeshParticles)
+        variants.push_back(MaterialShader::ParticleMesh);
+    if (uses & (kMaterialOnSprites | kMaterialOnRibbons | kMaterialOnMeshParticles))
+        variants.push_back(MaterialShader::ParticlePixel);
+    if (uses & kMaterialOnTerrain)
+        variants.insert(variants.end(), {MaterialShader::TerrainPrepass, MaterialShader::TerrainPrepassPicking, MaterialShader::TerrainLit});
+    if (uses & kMaterialOnFoliage)
+        variants.insert(variants.end(), {MaterialShader::FoliagePrepass, MaterialShader::FoliagePrepassPicking, MaterialShader::FoliageLit,
+                                         MaterialShader::FoliageShadow});
     return variants;
 }
 
@@ -721,6 +863,17 @@ const char* MaterialShaderTemplate(MaterialShader shader)
     case MaterialShader::Blend: return "mesh_blend.frag";
     case MaterialShader::ShadowVertex: return "shadow.vert";
     case MaterialShader::ShadowMask: return "shadow_mask.frag";
+    case MaterialShader::ParticleSprite: return "particle.vert";
+    case MaterialShader::ParticleRibbon: return "particle_ribbon.vert";
+    case MaterialShader::ParticleMesh: return "particle_mesh.vert";
+    case MaterialShader::ParticlePixel: return "particle_material.frag";
+    case MaterialShader::TerrainPrepass: return "terrain_depth.frag";
+    case MaterialShader::TerrainPrepassPicking: return "terrain_depth_id.frag";
+    case MaterialShader::TerrainLit: return "terrain.frag";
+    case MaterialShader::FoliagePrepass: return "foliage_depth.frag";
+    case MaterialShader::FoliagePrepassPicking: return "foliage_depth_id.frag";
+    case MaterialShader::FoliageLit: return "foliage.frag";
+    case MaterialShader::FoliageShadow: return "foliage_shadow.frag";
     case MaterialShader::Count: break;
     }
     return "";
@@ -728,7 +881,8 @@ const char* MaterialShaderTemplate(MaterialShader shader)
 
 bool MaterialShaderIsVertex(MaterialShader shader)
 {
-    return shader == MaterialShader::Vertex || shader == MaterialShader::ShadowVertex;
+    return shader == MaterialShader::Vertex || shader == MaterialShader::ShadowVertex || shader == MaterialShader::ParticleSprite ||
+           shader == MaterialShader::ParticleRibbon || shader == MaterialShader::ParticleMesh;
 }
 
 std::vector<std::pair<std::string, std::string>> MaterialShaderDefines(const MaterialSettings& settings, const MaterialCode&)

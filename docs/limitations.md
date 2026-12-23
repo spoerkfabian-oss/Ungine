@@ -6,7 +6,12 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 ## Platform
 
 - No macOS. Without `VK_EXT_swapchain_maintenance1` resizing and VSync changes wait for device idle.
-- Windows runtime paths and the installer behavior are built in CI but not run (see verification).
+- Windows: CI runs the tests and smokes on a software Vulkan driver; real GPUs and audio devices
+  are not covered (see verification).
+- Self-update: packages are not code-signed; the download is checked against the SHA-256 GitHub publishes
+  for it (guards against damage, not against a taken-over GitHub account). ZIP and `.tar.gz` updates copy
+  over the old files: files a new version no longer has stay. Needs `curl` and `tar` (part of Windows 10
+  1803 and later). Only the editor updates itself, packaged games do not.
 
 ## Core, uploads and assets
 
@@ -26,29 +31,30 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 - Shader hot reload blocks the main thread and needs glslc + the build tree; ImGui pipelines are
   excluded. The validation warning "OutputNotConsumed" (mesh.vert locations 5/6 in the prepass) is
   harmless.
-- glTF: no COLOR_0, samplers, UV sets > 0, morph targets, basisu/webp, specular/clearcoat/
+- glTF: no COLOR_0, samplers, UV sets > 0, basisu/webp, specular/clearcoat/
   transmission. Blending sorts per object (no OIT, no sorting within a mesh).
 
 ## Rendering
 
-- No mesh shaders/meshlets, no deferred path, no PCSS, no area/IES lights, simple analytic sky; IBL
+- No mesh shaders/meshlets, no deferred path, no area/IES lights, simple analytic sky; IBL
   regenerates completely on every sun change.
-- AO is screen-space only (no temporal filter, no depth mip chain); auto exposure has no center
+- AO is screen-space only (temporal filter only with TAA, no depth mip chain); auto exposure has no center
   weighting; bloom has no lens dirt and is dominated by the sun disc.
-- CSM: cascades every frame (casters culled against the camera Hi-Z); cascade 0 can get very small
-  with a wide camera.
+- CSM: the near half of the cascades is drawn every frame (casters culled against the camera Hi-Z),
+  the far half is cached: shadows of moving casters there update every 2nd / 4th frame, and streamed-in
+  mask textures reach them within 32 frames. Cascade 0 can get very small with a wide camera.
 - Lights: fixed 16 × 9 × 24 cluster grid, 256 lights per cluster, no depth min/max culling;
   intensities relative to the sun.
 - Local shadows: invalidation by range sphere, moving lights re-render every frame, cache lost outside
-  the view/budget, simple eviction, material changes do not invalidate, tile sizes jump with
+  the view/budget, simple eviction, material changes and animated materials do not invalidate, tile sizes jump with
   importance, spots > 85° only partly covered, cube faces not culled against the camera frustum.
 - GPU-driven: fixed-size geometry pool (full = load error), full-size visible lists per view, local
   shadow tiles only frustum-culled, no material/depth sorting in opaque buckets, culling dispatch
-  ≤ 4 M records, statistics two frames old, occlusion for the camera (and cascade casters) only;
+  ≤ 4 M records, statistics two frames old, occlusion for the camera and the sun cascades only;
   `RenderOutput` and swapchain share visibility. LODs are chosen by camera distance only (also for
   shadows); shadows do not cross-fade LODs; LOD errors of skinned meshes are measured in the bind pose;
-non-indexed glTF meshes (e.g. the Fox) get no LODs (every edge is an open border).
-- TAA: no upscaling, no reactive mask (fast particles/transparents may smear), fixed 8 Halton
+  flat-shaded meshes (one normal per face, so no shared vertices) get no LODs (every edge is an open border).
+- TAA: no reactive mask (fast particles/transparents may smear), fixed 8 Halton
   positions; pixel-exact comparisons need TAA off.
 - Decals only on opaque surfaces, 32 per cluster, normal decals replace the normal proportionally, no
   atlases/mip bias.
@@ -57,7 +63,9 @@ non-indexed glTF meshes (e.g. the Fox) get no LODs (every edge is an open border
 - Fog: froxels fixed at 16 px × 64 slices, one shadow tap per froxel (noise averaged by jitter +
   history; light leaks at thin walls), fog volumes only boxes (max 64), no noise/wind, isotropic sky
   ambient, reprojection assumes perspective cameras, ~10 frames history lag for volume changes,
-  transparents/particles use fog up to their own depth. No player options for TAA/SSR/fog.
+  transparents/particles use fog up to their own depth.
+- Dynamic resolution recreates the scene targets on every step (AO, SSR and fog histories restart);
+  it cannot shrink costs that do not depend on the resolution (shadow maps, CPU).
 - The picking result is two frames late; the outline covers visible pixels only.
 
 ## Scenes, prefabs and streaming
@@ -142,8 +150,8 @@ non-indexed glTF meshes (e.g. the Fox) get no LODs (every edge is an open border
 - Box selection by bounds centers (no lasso, no partial overlap); the multi-object inspector shows the
   primary's values (no mixed state); no reference prefabs/sub-scenes.
 - Import: GLB, glTF with local URIs, PNG/JPEG/KTX2, WAV/OGG/MP3/FLAC; no remote URIs. Streamed audio has
-  no waveform. Move/rename repair recognized saved formats and the open scene, not arbitrary path
-  strings or unsaved open Blueprints. Deleting asks but cannot be undone and does not check dependents.
+  no waveform. Move/rename repair recognized saved formats, open documents and the open scene, not arbitrary path
+  strings. Deleting asks and can be undone (project trash, 7 days) but does not check dependents.
 - Build & Run and packaging need UnginePlayer next to the editor. Linux desktop integration is a script
   (no .deb/.rpm).
 - Settings undo: compared per frame, committed only when no widget is active; project-settings undo
@@ -155,11 +163,11 @@ non-indexed glTF meshes (e.g. the Fox) get no LODs (every edge is an open border
   GLSL sources for materials); models are re-optimized on every cook; cooked models need identical
   `MeshOptimizeSettings` in cooker and player; reference checks only for known formats; unreferenced
   images are cooked as Color. Signing needs the private key on the build machine (no key rotation or
-  revocation; losing it means a new key and a full re-release). Patches cover `Content/` and the
-  project file, not the player or shaders; no DLC or download/update client.
+  revocation; losing it means a new key and a full re-release). DLC paks have no
+  patches (a new version replaces the file) and no version check against the base game. Patches cover `Content/` and the
+  project file, not the player or shaders; games have no download/update client.
 - Save versions: migration only via the Blueprint event, the version is raised by hand.
-- Options: the menu shows/remaps only an action's first key; no resolution/monitor/LOD/texture
-  quality; axis remap changes keys only; no gamepad bindings; graphics options cap the level settings
+- Options: the menu shows/remaps only an action's first key; no resolution/monitor/texture quality; axis remap changes keys only; no gamepad bindings; graphics options cap the level settings
   and apply only in the player.
 
 ## Particles
@@ -193,9 +201,9 @@ physics (no effect in the preview); IK target gizmo only while playing (no undo)
 look-at limits; FABRIK without joint limits; two-bone without stretching; root motion translation
 only (horizontal through characters); ≤ 8 notifies per update, sounds/effects only in Play; graph hot
 reload by polling (1 s).
-- Retargeting maps bones by name only (no manual map), assumes the same bone axes in both rigs (no
-  T-pose / A-pose correction), translates only mapped root bones, ignores morph weights of the source
-  and does not reload a changed source file until the editor restarts.
+- Retargeting: automatic mapping by bone name (single bones can be overridden), translates only mapped root
+  bones, no IK correction of hands and feet, ignores morph weights of the source and does not reload a changed
+  source file until the editor restarts.
 - Morph targets: at most 64 per mesh, position and normal deltas (no tangents), bounds assume weights
   in [0, 1], evaluated in the vertex shader per draw (no compute pre-pass), not applied to the CPU
   collision data; animated weights override Blueprint values on the same target.
@@ -209,17 +217,17 @@ per-node min/max scans, holes per cell (single-cell holes are solid in physics),
 morph motion; CPU foliage scatter (rescatter on density/seed changes), mesh foliage without LOD/
 impostors/collision, no grass interaction or translucency, global wind, thinning by the LOD camera;
 brushes without noise/erosion/stamps, undo stores the touched rectangle per stroke, removing a layer
-stores full copies; layer/foliage paths in `.uterrain` are not repaired on move; no terrain editing
-in Play.
+stores full copies; no terrain editing in Play.
 
 ## Materials
 
 Shaders compile at runtime (first use per material and engine shader state ~0.5 s in Debug on a
 worker, then cached on disk); games ship GLSL sources; pipelines are created synchronously on first
-use (hitch) and per SceneRenderer; no material functions/macros/static switches, no per-node preview,
+use (hitch) and per SceneRenderer; no per-node preview,
 type checks only during code generation (no automatic padding for generic pins); entity parameters
 only scalar/vector (textures only via instances), instance overrides only for graph parameters; custom
-materials only on mesh renderers (not terrain, foliage, particles, decals); translucent/additive
+materials not on decals; on terrain and foliage without world position offset and blending, the terrain's
+shadow ignores the mask; translucent/additive
 without shadows, SSR, AO or decals; WPO velocity uses current-frame parameters, WPO does not move
 normals or physics/navmesh geometry, culling relies on `maxDisplacement`; masked/translucent graphs run
 fully in prepass and shadows; hot reload by polling; the material window's undo is separate; the canvas

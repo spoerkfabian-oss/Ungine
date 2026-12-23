@@ -1,5 +1,6 @@
 #include "Engine/Audio/Sound.h"
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 
 #include "SoundFile.h"
@@ -230,37 +231,86 @@ struct SoundStream::Decoder {
 };
 
 std::shared_ptr<SoundStream> SoundStream::Open(const fs::path& file, std::uint64_t startFrame, std::uint32_t bufferFrames,
-                                               std::uint32_t prefillFrames, std::string* error)
+                                               std::uint32_t prefillFrames, std::string* error, bool loop)
 {
     std::shared_ptr<SoundStream> stream(new SoundStream());
-    stream->m_Decoder              = std::make_unique<Decoder>();
-    const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0); // native channels / rate
-    const ma_result         result = InitFileDecoder(file, config, stream->m_Decoder->decoder);
-    if (result != MA_SUCCESS) {
+    stream->m_File       = file;
+    stream->m_StartFrame = startFrame;
+    stream->m_Capacity   = std::max<std::uint64_t>(bufferFrames, 256);
+    stream->m_Looping.store(loop, std::memory_order_relaxed);
+    std::string message;
+    if (!stream->OpenDecoder(message)) {
         if (error)
-            *error = ResultText(result);
+            *error = message;
         return nullptr;
     }
-    stream->m_Decoder->open = true;
-    ma_decoder& decoder     = stream->m_Decoder->decoder;
-    ma_format   format      = ma_format_f32;
-    ma_decoder_get_data_format(&decoder, &format, &stream->m_Channels, &stream->m_SampleRate, nullptr, 0);
-    if (stream->m_Channels == 0 || stream->m_SampleRate == 0) {
-        if (error)
-            *error = "unsupported audio format";
-        return nullptr;
-    }
-    ma_uint64 length = 0;
-    if (ma_decoder_get_length_in_pcm_frames(&decoder, &length) == MA_SUCCESS)
-        stream->m_Length = length;
-    if (startFrame > 0 && ma_decoder_seek_to_pcm_frame(&decoder, startFrame) != MA_SUCCESS)
-        startFrame = 0;
-    stream->m_CursorBase = startFrame;
-    stream->m_Cursor.store(startFrame, std::memory_order_relaxed);
-    stream->m_Capacity = std::max<std::uint64_t>(bufferFrames, 256);
+    stream->m_Length = stream->m_DecoderLength;
     stream->m_Ring.assign(static_cast<std::size_t>(stream->m_Capacity * stream->m_Channels), 0.0f);
+    stream->m_Opened.store(true, std::memory_order_release);
     stream->Fill(prefillFrames);
     return stream;
+}
+
+std::shared_ptr<SoundStream> SoundStream::OpenDeferred(const fs::path& file, std::uint64_t startFrame, std::uint32_t bufferFrames,
+                                                       std::uint32_t prefillFrames, std::uint32_t channels,
+                                                       std::uint32_t sampleRate, std::uint64_t length, bool loop)
+{
+    std::shared_ptr<SoundStream> stream(new SoundStream());
+    stream->m_File       = file;
+    stream->m_StartFrame = startFrame;
+    stream->m_Prefill    = prefillFrames;
+    stream->m_Channels   = channels;
+    stream->m_SampleRate = sampleRate;
+    stream->m_Length     = length;
+    stream->m_Capacity   = std::max<std::uint64_t>(bufferFrames, 256);
+    stream->m_CursorBase = startFrame;
+    stream->m_Cursor.store(startFrame, std::memory_order_relaxed);
+    stream->m_Looping.store(loop, std::memory_order_relaxed);
+    if (channels == 0 || sampleRate == 0) {
+        stream->m_Failed.store(true, std::memory_order_release);
+        stream->m_Ended.store(true, std::memory_order_release);
+        return stream;
+    }
+    stream->m_Ring.assign(static_cast<std::size_t>(stream->m_Capacity * channels), 0.0f);
+    return stream;
+}
+
+// Producer (or Open): the decoder at the start frame. A deferred stream keeps the format it was
+// created with; the consumer does not read the cursor fields before m_Opened is published.
+bool SoundStream::OpenDecoder(std::string& error)
+{
+    m_Decoder                      = std::make_unique<Decoder>();
+    const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0); // native channels / rate
+    const ma_result         result = InitFileDecoder(m_File, config, m_Decoder->decoder);
+    if (result != MA_SUCCESS) {
+        error = ResultText(result);
+        m_Decoder.reset();
+        return false;
+    }
+    m_Decoder->open     = true;
+    ma_decoder& decoder = m_Decoder->decoder;
+    ma_format   format  = ma_format_f32;
+    ma_uint32   channels = 0, sampleRate = 0;
+    ma_decoder_get_data_format(&decoder, &format, &channels, &sampleRate, nullptr, 0);
+    if (channels == 0 || sampleRate == 0) {
+        error = "unsupported audio format";
+        return false;
+    }
+    if (m_Channels == 0) { // Open: the format comes from here
+        m_Channels   = channels;
+        m_SampleRate = sampleRate;
+    } else if (channels != m_Channels || sampleRate != m_SampleRate) {
+        error = "the file changed its format";
+        return false;
+    }
+    ma_uint64 length = 0;
+    m_DecoderLength  = ma_decoder_get_length_in_pcm_frames(&decoder, &length) == MA_SUCCESS ? length : 0;
+    std::uint64_t start = m_StartFrame;
+    if (start > 0 && ma_decoder_seek_to_pcm_frame(&decoder, start) != MA_SUCCESS)
+        start = 0;
+    m_CursorBase = start;
+    m_Cursor.store(start, std::memory_order_relaxed);
+    return true;
 }
 
 SoundStream::~SoundStream() = default;
@@ -269,12 +319,31 @@ bool SoundStream::Saturated() const
 {
     if (m_SeekEpoch.load(std::memory_order_acquire) != m_AckEpoch.load(std::memory_order_acquire))
         return false;
-    return m_Ended.load(std::memory_order_acquire) ||
-           m_Write.load(std::memory_order_relaxed) - m_Read.load(std::memory_order_acquire) >= m_Capacity;
+    if (m_Failed.load(std::memory_order_acquire))
+        return true;
+    if (!m_Opened.load(std::memory_order_acquire))
+        return false;
+    if (m_Ended.load(std::memory_order_acquire))
+        return !m_Looping.load(std::memory_order_acquire); // looping switched on after the end: rewind
+    return m_Write.load(std::memory_order_relaxed) - m_Read.load(std::memory_order_acquire) >= m_Capacity;
 }
 
 std::uint64_t SoundStream::Fill(std::uint64_t maxFrames)
 {
+    m_WakePending.store(false, std::memory_order_relaxed);
+    if (m_Failed.load(std::memory_order_relaxed))
+        return 0;
+    const bool opening = !m_Opened.load(std::memory_order_relaxed);
+    if (opening) { // deferred: the decoder opens here, off the caller's thread
+        std::string error;
+        if (!OpenDecoder(error)) {
+            ENGINE_WARN("Audio: cannot stream '{}' ({})", PathToUtf8(m_File), error);
+            m_Ended.store(true, std::memory_order_relaxed);
+            m_Failed.store(true, std::memory_order_release);
+            return 0;
+        }
+        maxFrames = std::max(maxFrames, m_Prefill);
+    }
     ma_decoder& decoder = m_Decoder->decoder;
     if (const std::uint32_t epoch = m_SeekEpoch.load(std::memory_order_acquire); epoch != m_HandledEpoch) {
         const std::uint64_t target = m_SeekTarget.load(std::memory_order_relaxed);
@@ -284,6 +353,14 @@ std::uint64_t SoundStream::Fill(std::uint64_t maxFrames)
         m_AckTarget.store(target, std::memory_order_relaxed);
         m_AckWritten.store(m_Write.load(std::memory_order_relaxed), std::memory_order_relaxed); // stale from here back
         m_AckEpoch.store(epoch, std::memory_order_release);
+    }
+    // Looping switched on after the end was reached (e.g. a clip shorter than the prefill): go on
+    // at the start instead of ending.
+    if (m_Ended.load(std::memory_order_relaxed) && m_Looping.load(std::memory_order_relaxed)) {
+        if (ma_decoder_seek_to_pcm_frame(&decoder, 0) == MA_SUCCESS)
+            m_Ended.store(false, std::memory_order_relaxed);
+        else
+            m_Failed.store(true, std::memory_order_release);
     }
     std::uint64_t decoded = 0;
     bool          rewound = false; // looping: one rewind without new frames means an empty stream
@@ -302,15 +379,19 @@ std::uint64_t SoundStream::Fill(std::uint64_t maxFrames)
             rewound = false;
         }
         if (got < want || (result != MA_SUCCESS && result != MA_AT_END)) {
-            const bool failed = result != MA_SUCCESS && result != MA_AT_END;
-            if (!failed && !rewound && m_Looping.load(std::memory_order_relaxed) &&
-                ma_decoder_seek_to_pcm_frame(&decoder, 0) == MA_SUCCESS) {
+            const bool failed  = result != MA_SUCCESS && result != MA_AT_END;
+            const bool looping = m_Looping.load(std::memory_order_relaxed);
+            if (!failed && !rewound && looping && ma_decoder_seek_to_pcm_frame(&decoder, 0) == MA_SUCCESS) {
                 rewound = true; // seamless loop: the next frames continue at the start
                 continue;
             }
+            if (failed || looping) // a decode error, or a looping stream without frames: final
+                m_Failed.store(true, std::memory_order_release);
             m_Ended.store(true, std::memory_order_release);
         }
     }
+    if (opening)
+        m_Opened.store(true, std::memory_order_release); // the consumer starts with the prefilled frames
     return decoded;
 }
 
@@ -323,12 +404,26 @@ void SoundStream::Copy(float* out, std::uint64_t from, std::uint64_t frames) con
         std::memcpy(out + first * m_Channels, m_Ring.data(), static_cast<std::size_t>((frames - first) * m_Channels) * sizeof(float));
 }
 
+void SoundStream::Wake()
+{
+    if (std::atomic<std::uint32_t>* signal = m_Waker.load(std::memory_order_acquire)) {
+        signal->fetch_add(1, std::memory_order_release);
+        signal->notify_one();
+    }
+}
+
 std::uint64_t SoundStream::Read(float* out, std::uint64_t frames)
 {
     const auto silence = [&](std::uint64_t from) {
         if (out && frames > from)
             std::fill(out + from * m_Channels, out + frames * m_Channels, 0.0f);
     };
+    if (!m_Opened.load(std::memory_order_acquire)) { // deferred and not open yet: not started
+        if (m_Failed.load(std::memory_order_acquire))
+            return 0; // it never will: the end
+        silence(0);
+        return frames;
+    }
     const std::uint32_t requested = m_SeekEpoch.load(std::memory_order_acquire);
     const std::uint32_t acked     = m_AckEpoch.load(std::memory_order_acquire);
     if (requested != acked) { // the producer has not seeked yet: everything buffered is stale
@@ -347,19 +442,24 @@ std::uint64_t SoundStream::Read(float* out, std::uint64_t frames)
         m_CursorBase    = m_AckTarget.load(std::memory_order_relaxed);
         m_Played        = 0;
     }
-    const bool          ended     = m_Ended.load(std::memory_order_acquire); // before the write count
-    const std::uint64_t available = m_Write.load(std::memory_order_acquire) - read;
+    // Before the write count: the frames written up to the end are all visible then.
+    const bool          looping   = m_Looping.load(std::memory_order_relaxed);
+    const bool          finished  = m_Failed.load(std::memory_order_acquire) || (m_Ended.load(std::memory_order_acquire) && !looping);
+    const std::uint64_t written   = m_Write.load(std::memory_order_acquire);
+    const std::uint64_t available = written - read;
     const std::uint64_t n         = std::min(available, frames);
     if (out && n > 0)
         Copy(out, read, n);
     m_Read.store(read + n, std::memory_order_release);
     m_Played += n;
     const std::uint64_t position = m_CursorBase + m_Played;
-    m_Cursor.store(m_Looping.load(std::memory_order_relaxed) && m_Length > 0 ? position % m_Length : position,
-                   std::memory_order_relaxed);
+    m_Cursor.store(looping && m_Length > 0 ? position % m_Length : position, std::memory_order_relaxed);
+    // Half empty: wake the producer (once until it starts filling).
+    if (!finished && (written - (read + n)) * 2 <= m_Capacity && !m_WakePending.exchange(true, std::memory_order_relaxed))
+        Wake();
     if (n == frames)
         return frames;
-    if (ended && n == available)
+    if (finished && n == available)
         return n; // the end of the stream
     m_Underruns.fetch_add(1, std::memory_order_relaxed);
     silence(n);
@@ -370,6 +470,14 @@ void SoundStream::RequestSeek(std::uint64_t frame)
 {
     m_SeekTarget.store(frame, std::memory_order_relaxed);
     m_SeekEpoch.fetch_add(1, std::memory_order_release);
+    Wake();
+}
+
+void SoundStream::SetLooping(bool loop)
+{
+    m_Looping.store(loop, std::memory_order_release);
+    if (loop)
+        Wake(); // an ended stream continues at the start
 }
 
 SoundStreamer::~SoundStreamer()
@@ -377,27 +485,41 @@ SoundStreamer::~SoundStreamer()
     {
         std::lock_guard lock(m_Mutex);
         m_Stop = true;
+        for (const std::shared_ptr<SoundStream>& stream : m_Streams)
+            stream->m_Waker.store(nullptr, std::memory_order_release);
     }
-    m_Wake.notify_all();
+    Signal();
     if (m_Thread.joinable())
         m_Thread.join();
+}
+
+void SoundStreamer::Signal()
+{
+    m_Signal.fetch_add(1, std::memory_order_release);
+    m_Signal.notify_one();
 }
 
 void SoundStreamer::Add(std::shared_ptr<SoundStream> stream)
 {
     {
         std::lock_guard lock(m_Mutex);
+        stream->m_Waker.store(&m_Signal, std::memory_order_release);
         m_Streams.push_back(std::move(stream));
         if (!m_Thread.joinable())
             m_Thread = std::thread([this] { Run(); });
     }
-    m_Wake.notify_all();
+    Signal();
 }
 
 void SoundStreamer::Remove(const SoundStream* stream)
 {
     std::lock_guard lock(m_Mutex);
-    std::erase_if(m_Streams, [&](const std::shared_ptr<SoundStream>& s) { return s.get() == stream; });
+    std::erase_if(m_Streams, [&](const std::shared_ptr<SoundStream>& s) {
+        if (s.get() != stream)
+            return false;
+        s->m_Waker.store(nullptr, std::memory_order_release);
+        return true;
+    });
 }
 
 bool SoundStreamer::Empty()
@@ -409,7 +531,7 @@ bool SoundStreamer::Empty()
 bool SoundStreamer::WaitSaturated(double timeoutSeconds)
 {
     std::unique_lock lock(m_Mutex);
-    m_Wake.notify_all();
+    Signal();
     return m_Filled.wait_for(lock, std::chrono::duration<double>(timeoutSeconds), [&] {
         return std::ranges::all_of(m_Streams, [](const std::shared_ptr<SoundStream>& s) { return s->Saturated(); });
     });
@@ -421,16 +543,22 @@ void SoundStreamer::Run()
     std::vector<std::shared_ptr<SoundStream>> streams;
     std::unique_lock lock(m_Mutex);
     while (!m_Stop) {
+        // Read before the pass: work signalled during it makes the wait below return at once.
+        const std::uint32_t signal = m_Signal.load(std::memory_order_acquire);
         streams = m_Streams;
         lock.unlock();
         bool worked = false;
         for (const std::shared_ptr<SoundStream>& stream : streams)
             worked = stream->Fill(kChunkFrames) > 0 || worked;
         streams.clear(); // a removed stream is destroyed here, off the audio thread
+        m_Passes.fetch_add(1, std::memory_order_relaxed);
         lock.lock();
         m_Filled.notify_all();
-        if (!worked && !m_Stop) // the audio thread does not signal: poll while buffers drain
-            m_Wake.wait_for(lock, std::chrono::milliseconds(5));
+        if (!worked && !m_Stop) { // full or finished: sleep until a stream, the audio thread or a caller signals
+            lock.unlock();
+            m_Signal.wait(signal, std::memory_order_acquire);
+            lock.lock();
+        }
     }
 }
 

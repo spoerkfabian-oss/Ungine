@@ -16,7 +16,7 @@ layout(push_constant) uniform HiZPush {
     uvec2 srcSize;
     uvec2 dstSize;
     uint  depthSlot; // level 0: bindless depth texture
-    uint  fromDepth;
+    uint  fromDepth; // 1: 2 x 2 depth pixels per texel, 2: 4 x 4 (shadow cascades)
 } pc;
 
 float Load(uvec2 p)
@@ -32,6 +32,16 @@ void main()
     const uvec2 p = gl_GlobalInvocationID.xy;
     if (any(greaterThanEqual(p, pc.dstSize)))
         return;
+    if (pc.fromDepth == 2u) {
+        float farthest = 1.0;
+        for (uint i = 0u; i < 4u; ++i) { // gathers between the pixels, clamped at the border
+            const vec2 uv = (vec2(p * 4u + uvec2(i & 1u, i >> 1u) * 2u) + 1.0) / vec2(pc.srcSize);
+            const vec4 d  = textureGather(sampler2D(uTextures[nonuniformEXT(pc.depthSlot)], uSamplers[SAMPLER_NEAREST_CLAMP]), uv);
+            farthest = min(farthest, min(min(d.x, d.y), min(d.z, d.w)));
+        }
+        pc.dst.d[p.y * pc.dstSize.x + p.x] = farthest;
+        return;
+    }
     const uvec2 a = min(p * 2u, pc.srcSize - 1u);
     const uvec2 b = min(p * 2u + 1u, pc.srcSize - 1u);
     pc.dst.d[p.y * pc.dstSize.x + p.x] = min(min(Load(a), Load(uvec2(b.x, a.y))), min(Load(uvec2(a.x, b.y)), Load(b)));

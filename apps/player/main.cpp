@@ -11,7 +11,7 @@
 #include "Engine/Scene/Decals.h"
 #include "Engine/Core/Application.h"
 #include "Engine/Core/FileSystem.h"
-#include "Engine/Core/GameSystems.h"
+#include "Engine/Game/GameSystems.h"
 #include "Engine/Core/GameOptions.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Assets/Packaging.h"
@@ -81,18 +81,11 @@ protected:
                                                                        .input         = &GetInput(),
                                                                        .sceneRenderer = m_SceneRenderer.get(),
                                                                        .settings      = &m_Project.settings});
-        m_Physics    = &m_Systems->Physics();
-        m_Audio      = &m_Systems->Audio();
-        m_Scripts    = &m_Systems->Scripts();
-        m_Streamer   = &m_Systems->Streamer();
-        m_Particles  = &m_Systems->Particles();
-        m_Navigation = &m_Systems->Navigation();
-        m_Animation  = &m_Systems->Animation();
-        m_Scripts->SetInputMap(m_Project.settings.input);
-        m_Scripts->SetSaveDirectory(m_SaveDirectory);
-        m_Scripts->SetSaveVersion(m_Project.settings.saveVersion);
+        Scripts().SetInputMap(m_Project.settings.input);
+        Scripts().SetSaveDirectory(m_SaveDirectory);
+        Scripts().SetSaveVersion(m_Project.settings.saveVersion);
         // The player's own options (Settings.json): window, graphics caps, mixer, key bindings.
-        m_Scripts->SetGameOptions(&m_Options);
+        Scripts().SetGameOptions(&m_Options);
         m_Options.SetApply([this](const GameOptions& options) { ApplyOptions(options); });
         ApplyOptions(m_Options);
         m_Loader = std::make_unique<LevelLoader>(GetJobs(), &GetAssets());
@@ -112,7 +105,7 @@ protected:
     {
         try {
             m_Models = LoadSceneFile(scene, m_Scene, GetAssets(),
-                                     {.renderer = m_SceneRenderer.get(), .camera = &m_FallbackCamera, .physics = &m_Physics->settings});
+                                     {.renderer = m_SceneRenderer.get(), .camera = &m_FallbackCamera, .physics = &Physics().settings});
         } catch (const std::exception& e) {
             ENGINE_ERROR("Cannot load the scene: {}", e.what());
             return false;
@@ -130,17 +123,17 @@ protected:
         m_LevelBloom        = m_SceneRenderer->post.bloom;
         ApplyGraphics();
         m_Scene.UpdateTransforms();
-        m_Physics->Sync(m_Scene);
+        Physics().Sync(m_Scene);
         // The level's baked navmesh (Main.unav next to Main.scene.json); tiles of what changed since,
         // or everything without a file, are built in the background.
         if (const fs::path baked = NavMeshFileFor(scene); Vfs::Exists(baked)) {
             std::string error;
-            if (!m_Navigation->LoadBaked(baked, &error))
+            if (!Navigation().LoadBaked(baked, &error))
                 ENGINE_WARN("Navigation: {} (rebuilding)", error);
         }
-        m_Audio->Begin(m_Scene);
-        m_Scripts->SetCurrentLevel(m_Project.Relative(scene));
-        m_Scripts->Begin(m_Scene);
+        Audio().Begin(m_Scene);
+        Scripts().SetCurrentLevel(m_Project.Relative(scene));
+        Scripts().Begin(m_Scene);
         CreatePauseMenu();
         ENGINE_INFO("Playing '{}' ({})", m_Project.settings.name, PathToUtf8(scene));
     }
@@ -158,7 +151,7 @@ protected:
             return;
         }
         m_LoadingName = scene;
-        m_Audio->SetPaused(true);
+        Audio().SetPaused(true);
     }
 
     [[nodiscard]] bool LoadingLevel() const { return m_Loader && m_Loader->State() != LevelState::Unloaded; }
@@ -169,27 +162,27 @@ protected:
         if (m_Loader->State() == LevelState::Failed) {
             ENGINE_ERROR("Open Level '{}' failed: {}", m_LoadingName, m_Loader->Error());
             m_Loader->Cancel();
-            m_Audio->SetPaused(false);
+            Audio().SetPaused(false);
             return;
         }
         if (m_Loader->State() != LevelState::Ready)
             return;
         const fs::path                     file   = m_Loader->File();
         std::optional<LevelLoader::Result> result = m_Loader->Take();
-        m_Scripts->End(m_Scene);
-        m_Audio->End(m_Scene);
-        m_Audio->SetPaused(false);
+        Scripts().End(m_Scene);
+        Audio().End(m_Scene);
+        Audio().SetPaused(false);
         m_Scene.Clear();
-        m_Streamer->Reset(); // the streamed levels went with the scene
-        m_Physics->Reset();
-        m_Particles->Reset();
-        m_Navigation->Reset();
-        m_Animation->Reset();
+        Streamer().Reset(); // the streamed levels went with the scene
+        Physics().Reset();
+        Particles().Reset();
+        Navigation().Reset();
+        Animation().Reset();
         m_SceneRenderer->ResetHistory(); // camera cut
         const std::vector<ModelHandle> previous = std::exchange(m_Models, {}); // released after the new level holds its models
         try {
             (void)InstantiatePreparedScene(*result->scene, m_Scene, &GetAssets(), result->models,
-                                           {.renderer = m_SceneRenderer.get(), .camera = &m_FallbackCamera, .physics = &m_Physics->settings});
+                                           {.renderer = m_SceneRenderer.get(), .camera = &m_FallbackCamera, .physics = &Physics().settings});
         } catch (const std::exception& e) {
             ENGINE_ERROR("Open Level '{}' failed: {}", m_LoadingName, e.what());
             m_Failed = true;
@@ -256,7 +249,7 @@ protected:
     void OnFixedUpdate(double dt) override
     {
         if (!m_Failed && !m_Paused && !LoadingLevel())
-            m_Physics->Step(m_Scene, static_cast<float>(dt));
+            Physics().Step(m_Scene, static_cast<float>(dt));
     }
 
     void OnUpdate(double dt) override
@@ -268,15 +261,15 @@ protected:
             return;
         }
         // Mouse / camera nodes work in window coordinates of the whole window.
-        m_Scripts->SetViewport({.origin = glm::vec2(0.0f), .size = GetWindow().WindowSize()});
+        Scripts().SetViewport({.origin = glm::vec2(0.0f), .size = GetWindow().WindowSize()});
         if (m_OptionsMenu.Capturing()) // "press a key": Escape cancels the capture, not the pause
             m_OptionsMenu.Update(m_Scene, m_Options, GetInput());
         else if (GetInput().WasKeyPressed(Key::Escape))
             SetPaused(!m_Paused);
         if (!m_Paused)
-            m_Scripts->Update(m_Scene, static_cast<float>(dt));
+            Scripts().Update(m_Scene, static_cast<float>(dt));
         if (!m_Paused) {
-            if (const auto request = m_Scripts->TakeLevelRequest()) {
+            if (const auto request = Scripts().TakeLevelRequest()) {
                 if (request->quit)
                     GetWindow().RequestClose();
                 else
@@ -289,29 +282,29 @@ protected:
         m_Ui.SyncAssets(m_Scene, GetAssets());
         for (const UiEvent& event : m_Ui.Events()) {
             HandleMenuEvent(event);
-            m_Scripts->DispatchUiEvent(m_Scene, event);
+            Scripts().DispatchUiEvent(m_Scene, event);
         }
         UpdateAnimations(m_Scene, GetAssets(), static_cast<float>(dt));
         // Animation graphs after the scripts set their parameters (paused menu: frozen pose).
-        m_Animation->SetPaused(m_Paused);
-        m_Animation->Update(m_Scene, static_cast<float>(dt));
+        Animation().SetPaused(m_Paused);
+        Animation().Update(m_Scene, static_cast<float>(dt));
         m_Scene.UpdateTransforms();
         // Sub-levels follow the streaming sources (else the camera).
         if (!m_Paused) {
-            m_Streamer->Update(m_Scene, CurrentCamera(1.0f).position);
+            Streamer().Update(m_Scene, CurrentCamera(1.0f).position);
             m_Scene.UpdateTransforms();
         }
         // Heard from an Audio Listener, else the primary camera, else the saved camera.
         const CameraData view = m_FallbackCamera.GetData(1.0f);
-        m_Audio->Update(m_Scene, static_cast<float>(dt), &view);
+        Audio().Update(m_Scene, static_cast<float>(dt), &view);
         // Agents after the scripts gave their orders (characters: input for the next physics steps).
         if (!m_Paused) {
-            m_Navigation->Update(m_Scene, static_cast<float>(dt));
+            Navigation().Update(m_Scene, static_cast<float>(dt));
             UpdateDecals(m_Scene, static_cast<float>(dt)); // lifetimes
         }
         // Particles after physics / scripts / animation moved things (paused menu: frozen).
-        m_Particles->SetPaused(m_Paused);
-        m_Particles->Update(m_Scene, static_cast<float>(dt));
+        Particles().SetPaused(m_Paused);
+        Particles().Update(m_Scene, static_cast<float>(dt));
         if (m_ExitAfterFrames > 0 && ++m_Frames >= m_ExitAfterFrames) // smoke tests
             GetWindow().RequestClose();
     }
@@ -324,7 +317,7 @@ protected:
             DrawLoadingScreen(frame);
             return;
         }
-        m_Physics->Interpolate(m_Scene, static_cast<float>(alpha));
+        Physics().Interpolate(m_Scene, static_cast<float>(alpha));
         const float aspect = static_cast<float>(frame.extent.width) / static_cast<float>(std::max(frame.extent.height, 1u));
         m_SceneRenderer->Render(frame, m_Scene, CurrentCamera(aspect));
         m_Ui.Draw(m_Scene, *m_Text);
@@ -338,7 +331,7 @@ protected:
         const float     dpi    = window.x > 0.0f ? static_cast<float>(frame.extent.width) / window.x : 1.0f;
         const float     scale  = 2.0f * dpi;
         float           y      = 8.0f * dpi;
-        const auto      prints = m_Scripts->Messages();
+        const auto      prints = Scripts().Messages();
         for (auto it = prints.rbegin(); it != prints.rend() && y < static_cast<float>(frame.extent.height); ++it) {
             m_Text->Add(it->text, {8.0f * dpi, y}, it->error ? glm::vec4(1.0f, 0.45f, 0.4f, 1.0f) : glm::vec4(0.35f, 0.8f, 1.0f, 1.0f),
                         scale);
@@ -349,24 +342,22 @@ protected:
 
     void OnShutdown() override
     {
-        m_Scripts->End(m_Scene);
-        m_Audio->End(m_Scene);
-        const AudioSystemStats& audio = m_Audio->Stats();
+        Scripts().End(m_Scene);
+        Audio().End(m_Scene);
+        const AudioSystemStats& audio = Audio().Stats();
         ENGINE_INFO("Audio: {} source(s), {} playing, {} voice(s) on '{}'", audio.sources, audio.playing,
-                    m_Audio->Engine().Stats().voices,
+                    Audio().Engine().Stats().voices,
                     GetAudio().HasDevice() ? GetAudio().DeviceName() : std::string("no device"));
-        const ParticleWorldStats& particles = m_Particles->Stats();
+        const ParticleWorldStats& particles = Particles().Stats();
         ENGINE_INFO("Particles: {} effect(s), {} particle(s)", particles.instances, particles.particles);
-        const AnimationStats& anim = m_Animation->Stats();
+        const AnimationStats& anim = Animation().Stats();
         ENGINE_INFO("Animation: {} graph instance(s), {} graph file(s)", anim.instances, anim.graphs);
-        const NavStats& nav = m_Navigation->Stats();
+        const NavStats& nav = Navigation().Stats();
         ENGINE_INFO("Navigation: {} tile(s), {} polygon(s), {} agent(s)", nav.tiles, nav.polygons, nav.agents);
         m_Scene.Clear();
-        m_Streamer->Reset();
+        Streamer().Reset();
         m_Loader->Cancel();
         // Reverse construction order (animation before the audio and particles it uses).
-        m_Physics = nullptr, m_Audio = nullptr, m_Scripts = nullptr, m_Streamer = nullptr;
-        m_Particles = nullptr, m_Navigation = nullptr, m_Animation = nullptr;
         m_Systems.reset();
         for (ModelHandle h : m_Models)
             GetAssets().Release(h);
@@ -376,6 +367,16 @@ protected:
     }
 
 private:
+    // The game systems, owned by m_Systems (valid from OnInit until OnShutdown resets it). Accessors
+    // instead of pointers into it, so nothing here can outlive it.
+    [[nodiscard]] PhysicsWorld&    Physics() { return m_Systems->Physics(); }
+    [[nodiscard]] AudioSystem&     Audio() { return m_Systems->Audio(); }
+    [[nodiscard]] ScriptSystem&    Scripts() { return m_Systems->Scripts(); }
+    [[nodiscard]] LevelStreamer&   Streamer() { return m_Systems->Streamer(); }
+    [[nodiscard]] ParticleWorld&   Particles() { return m_Systems->Particles(); }
+    [[nodiscard]] NavigationWorld& Navigation() { return m_Systems->Navigation(); }
+    [[nodiscard]] AnimationSystem& Animation() { return m_Systems->Animation(); }
+
     // Window, renderer, mixer and key bindings from the user's options.
     void ApplyOptions(const GameOptions& options)
     {
@@ -392,10 +393,10 @@ private:
         for (std::size_t i = 0; i < kAudioBusCount; ++i) {
             const auto bus    = static_cast<AudioBus>(i);
             const bool paused = m_Paused && std::ranges::find(kPausedBuses, bus) != kPausedBuses.end();
-            m_Audio->Engine().SetBusVolume(bus, u.audio.volume[i]);
-            m_Audio->Engine().SetBusMuted(bus, paused || u.audio.muted[i]);
+            Audio().Engine().SetBusVolume(bus, u.audio.volume[i]);
+            Audio().Engine().SetBusMuted(bus, paused || u.audio.muted[i]);
         }
-        m_Scripts->SetInputMap(options.Input());
+        Scripts().SetInputMap(options.Input());
     }
 
     // The level's shadow / AO / bloom settings, capped by the graphics options.
@@ -415,6 +416,10 @@ private:
         m_SceneRenderer->ao         = m_LevelAo;
         m_SceneRenderer->ao.enabled = m_LevelAo.enabled && u.ambientOcclusion;
         m_SceneRenderer->post.bloom = m_LevelBloom && u.bloom;
+        m_SceneRenderer->quality    = static_cast<GraphicsQuality>(std::min(u.graphicsQuality, kGraphicsQualityCount - 1));
+        m_SceneRenderer->dynamicResolution.enabled = u.dynamicFps > 0;
+        if (u.dynamicFps > 0)
+            m_SceneRenderer->dynamicResolution.targetFps = static_cast<float>(u.dynamicFps);
     }
 
     Entity AddUiEntity(std::string name, Entity parent, const UiWidget& widget)
@@ -471,7 +476,7 @@ private:
         // The game's buses are muted while paused (the menu's UI bus stays); unpausing restores the
         // options' mutes.
         for (const AudioBus bus : kPausedBuses)
-            m_Audio->Engine().SetBusMuted(bus, paused || m_Options.Values().audio.muted[static_cast<std::size_t>(bus)]);
+            Audio().Engine().SetBusMuted(bus, paused || m_Options.Values().audio.muted[static_cast<std::size_t>(bus)]);
     }
 
     void HandleMenuEvent(const UiEvent& event)
@@ -518,14 +523,7 @@ private:
     std::uint32_t                 m_AppliedWidth = 0, m_AppliedHeight = 0;
     static constexpr std::array<AudioBus, 3> kPausedBuses{AudioBus::World, AudioBus::Music, AudioBus::Ambient};
     bool                          m_Paused = false;
-    std::unique_ptr<GameSystems>   m_Systems; // owns the systems below (one wiring, reverse teardown)
-    PhysicsWorld*                  m_Physics    = nullptr;
-    AudioSystem*                   m_Audio      = nullptr;
-    ScriptSystem*                  m_Scripts    = nullptr;
-    LevelStreamer*                 m_Streamer   = nullptr;
-    ParticleWorld*                 m_Particles  = nullptr;
-    NavigationWorld*               m_Navigation = nullptr;
-    AnimationSystem*               m_Animation  = nullptr;
+    std::unique_ptr<GameSystems>   m_Systems; // OnInit .. OnShutdown; reached through the accessors
     std::unique_ptr<LevelLoader>   m_Loader;
     std::string                    m_LoadingName;
     Scene                          m_LoadingScene; // the project's loading screen (UI)
@@ -588,13 +586,16 @@ int main(int argc, char** argv)
 
     // Packaged game: the cooked content (Content.upak and its patches next to the project file) is
     // mounted at the project root; without it the loose Content/ is used (development, Build & Run).
-    if (std::string mountError; !MountPackagedContent(*project, &mountError)) {
+    std::vector<std::string> dlcProblems; // a DLC that cannot be used does not stop the game
+    if (std::string mountError; !MountPackagedContent(*project, &mountError, &dlcProblems)) {
         ENGINE_ERROR("Cannot use the game data: {}", mountError);
         return 1;
     }
+    for (const std::string& problem : dlcProblems)
+        ENGINE_WARN("{}", problem);
     if (Vfs::Mounted())
-        ENGINE_INFO("Mounted the packaged content ({} patch(es){})", PakPatches(project->Root()).size(),
-                    project->settings.pakPublicKey.empty() ? "" : ", signatures checked");
+        ENGINE_INFO("Mounted the packaged content ({} patch(es), {} DLC{})", PakPatches(project->Root()).size(),
+                    DlcPaks(project->Root()).size() - dlcProblems.size(), project->settings.pakPublicKey.empty() ? "" : ", signatures checked");
 
     // The player's options (window, graphics, mixer, keys), kept per user next to the saves.
     GameOptions options(project->settings, saved / "Settings.json");
@@ -615,7 +616,12 @@ int main(int argc, char** argv)
         app.Run();
         failed = app.Failed();
     } catch (const std::exception& e) {
-        ENGINE_ERROR("Fatal: {}", e.what());
+        const std::string message = std::string("Fatal: ") + e.what();
+        if (frames == 0) // not in smoke tests
+            ShowErrorMessage(project->settings.name, message + "\n\nThe game needs a graphics card and driver with Vulkan 1.3; installing the "
+                                                               "newest graphics driver often helps.");
+        else
+            ENGINE_ERROR("{}", message);
         Log::CloseFile();
         return 1;
     }

@@ -48,6 +48,8 @@ GameOptions::GameOptions(const ProjectSettings& project, fs::path file)
             m_Values.vsync            = g->value("vsync", m_Values.vsync);
             m_Values.windowWidth      = std::min(g->value("windowWidth", 0u), 16384u);
             m_Values.windowHeight     = std::min(g->value("windowHeight", 0u), 16384u);
+            m_Values.graphicsQuality  = std::min(g->value("quality", m_Values.graphicsQuality), 2u);
+            m_Values.dynamicFps       = std::min(g->value("dynamicFps", m_Values.dynamicFps), 1000u);
             m_Values.shadowQuality    = std::min(g->value("shadowQuality", m_Values.shadowQuality), 3u);
             m_Values.ambientOcclusion = g->value("ambientOcclusion", m_Values.ambientOcclusion);
             m_Values.bloom            = g->value("bloom", m_Values.bloom);
@@ -105,6 +107,8 @@ bool GameOptions::Save() const
                       {"vsync", m_Values.vsync},
                       {"windowWidth", m_Values.windowWidth},
                       {"windowHeight", m_Values.windowHeight},
+                      {"quality", m_Values.graphicsQuality},
+                      {"dynamicFps", m_Values.dynamicFps},
                       {"shadowQuality", m_Values.shadowQuality},
                       {"ambientOcclusion", m_Values.ambientOcclusion},
                       {"bloom", m_Values.bloom}}},

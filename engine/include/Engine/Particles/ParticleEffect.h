@@ -13,10 +13,12 @@
 namespace Engine {
 
 // Particle effects (.uparticle): emitters built from stacks of modules (spawn -> initialize ->
-// update -> events), simulated on the CPU by ParticleWorld and drawn as sprites, meshes or ribbons.
+// update -> events), simulated by ParticleWorld (CPU) or on the GPU (ParticleEmitter::gpu) and drawn
+// as sprites, meshes or ribbons.
 
 inline constexpr std::string_view kParticleEffectExtension = ".uparticle";
 inline constexpr std::uint32_t    kMaxParticlesPerEmitter  = 100000;
+inline constexpr std::uint32_t    kMaxGpuParticlesPerEmitter = 1000000;
 
 // A value over normalized time (0..1, e.g. particle age / lifetime). No keys: 1.
 struct ParticleCurve {
@@ -263,6 +265,7 @@ struct ParticleRender {
     ParticleRenderType type  = ParticleRenderType::Sprite;
     ParticleBlend      blend = ParticleBlend::Alpha;
     std::string        texture{}; // absolute in memory, relative to the effect file on disk; empty: white
+    std::string        material{}; // .umat / .uminst (absolute in memory) instead of texture, blend and shade
     std::uint32_t      columns = 1, rows = 1; // sprite sheet (flipbook)
     ParticleFacing     facing  = ParticleFacing::Camera;
     glm::vec3          axis{0.0f, 1.0f, 0.0f}; // Axis facing: sprite normal
@@ -284,12 +287,18 @@ struct ParticleEmitter {
     bool                        enabled = true;
     std::uint32_t               maxParticles = 1000;
     bool                        localSpace   = false; // particles move with the entity
+    bool                        gpu          = false; // simulate on the GPU where possible (SimulatesOnGpu)
     float                       duration = 0.0f; // seconds of spawning, 0 = forever
     bool                        loop     = true;  // restart after `duration`
     float                       delay    = 0.0f;
     std::vector<ParticleModule> modules{};        // any order; executed stage by stage
     ParticleRender              render;
     bool operator==(const ParticleEmitter&) const = default;
+
+    [[nodiscard]] std::uint32_t MaxParticles() const // the limit of where it is set to simulate
+    {
+        return gpu ? kMaxGpuParticlesPerEmitter : kMaxParticlesPerEmitter;
+    }
 };
 
 struct ParticleEffect {
@@ -315,8 +324,13 @@ struct ParticleEffect {
 // Atomic write; paths are stored relative to the effect's folder (absolute only without a relative path).
 bool SaveParticleEffect(const std::filesystem::path& file, const ParticleEffect& effect, std::string* error = nullptr);
 [[nodiscard]] std::string ParticleEffectToJson(const ParticleEffect& effect, const std::filesystem::path& folder);
+// What keeps an emitter from being simulated on the GPU: ribbons, collision (physics raycasts) and
+// sub emitters on Death / Collision / Trail (they need each particle's position on the CPU). Empty: nothing.
+[[nodiscard]] std::vector<std::string> GpuSimulationBlockers(const ParticleEmitter& emitter);
+[[nodiscard]] bool SimulatesOnGpu(const ParticleEmitter& emitter); // `gpu` set and nothing in the way
 // Problems an author should know about: sub-emitter targets that do not exist / cycles, mesh
-// renderers without a mesh, emitters without spawn or lifetime. One line each.
+// renderers without a mesh, emitters without spawn or lifetime, GPU emitters that stay on the CPU.
+// One line each.
 [[nodiscard]] std::vector<std::string> ValidateParticleEffect(const ParticleEffect& effect);
 
 } // namespace Engine

@@ -1313,7 +1313,8 @@ json RendererToJson(const SceneRenderer& sr)
          {{"enabled", s.enabled}, {"cascadeCount", s.cascadeCount}, {"resolution", s.resolution},
           {"maxDistance", s.maxDistance}, {"splitLambda", s.splitLambda}, {"depthBias", s.depthBias},
           {"slopeBias", s.slopeBias}, {"normalBias", s.normalBias}, {"filterRadius", s.filterRadius},
-          {"cascadeBlend", s.cascadeBlend}, {"sunAngle", s.sunAngle}, {"maxSoftness", s.maxSoftness}}},
+          {"cascadeBlend", s.cascadeBlend}, {"sunAngle", s.sunAngle}, {"maxSoftness", s.maxSoftness},
+          {"cacheFar", s.cacheFar}}},
         {"ao",
          {{"enabled", ao.enabled}, {"radius", ao.radius}, {"falloff", ao.falloff}, {"power", ao.power},
           {"sliceCount", ao.sliceCount}, {"stepsPerSide", ao.stepsPerSide}, {"sharpness", ao.sharpness},
@@ -1378,6 +1379,7 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
         Read(*it, "cascadeBlend", s.cascadeBlend);
         Read(*it, "sunAngle", s.sunAngle);
         Read(*it, "maxSoftness", s.maxSoftness);
+        Read(*it, "cacheFar", s.cacheFar);
     }
     if (const auto it = j.find("ao"); it != j.end()) {
         AoSettings& ao = sr.ao;

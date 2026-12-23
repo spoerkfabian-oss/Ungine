@@ -192,8 +192,9 @@ public:
 
     // --- Materials (.umat node graphs, .uminst instances): the instance chain is resolved, the
     // graph compiled to shaders (cached in memory and on disk) on a worker; Ready once its
-    // textures settled. Cached by path.
-    [[nodiscard]] MaterialHandle LoadMaterial(const std::filesystem::path& path);
+    // textures settled. Cached by path. `uses`: what it is drawn on (which shaders are compiled); new
+    // uses of a loaded material reload it, the old shaders stay until then (MaterialShaders::Has).
+    [[nodiscard]] MaterialHandle LoadMaterial(const std::filesystem::path& path, MaterialUses uses = kMaterialOnMeshes);
     void Release(MaterialHandle handle);
     [[nodiscard]] const MaterialAsset* Get(MaterialHandle handle) const; // nullptr unless Ready
     [[nodiscard]] AssetState    State(MaterialHandle handle) const;
@@ -278,6 +279,7 @@ private:
 
     struct MaterialEntry : EntryBase {
         bool                           instance = false;
+        MaterialUses                   uses     = 0;
         std::unique_ptr<MaterialAsset> material; // Ready content
         std::unique_ptr<MaterialAsset> pending;  // waits for its textures
     };

@@ -8,7 +8,9 @@
 #include "Engine/Renderer/Vulkan/Upload.h"
 #include "Engine/Renderer/Vulkan/VulkanContext.h"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <concepts>
 #include <cstdint>
 #include <cstring>
@@ -26,6 +28,7 @@ inline constexpr std::uint32_t kFramesInFlight      = 2;
 inline constexpr VkFormat      kDepthFormat         = VK_FORMAT_D32_SFLOAT; // reverse-Z: clear to 0 (scene targets)
 inline constexpr VkDeviceSize  kTransientBufferSize = 8ull << 20;          // per frame in flight, initially (grows)
 inline constexpr VkDeviceSize  kMaxTransientBytes   = 512ull << 20;        // per frame: more is a bug (throws)
+inline constexpr std::uint32_t kTextureTableMidFrameRoom = 1024;           // entries a frame's table copy keeps free
 
 // Textures used when a material slot is empty (1x1) or its texture failed to load (Error: checker).
 // Their texture table entries are fixed: table index == enum value.
@@ -34,6 +37,45 @@ enum class DefaultTexture : std::uint32_t { White, Black, FlatNormal, Error, Cou
 struct TransientAllocation {
     void*           cpu = nullptr;
     VkDeviceAddress gpu = 0;
+};
+
+// Size of a frame slot's transient buffer. Usage is counted as if the whole frame lived in one buffer
+// (exact alignment padding, buffers start 256-byte aligned); a frame that spilled grows the buffer to
+// fit, and a grown buffer shrinks again after kShrinkAfterFrames frames of the slot that used at most
+// a quarter of it.
+struct TransientSizing {
+    static constexpr std::uint32_t kShrinkAfterFrames = 64;
+
+    // Usage after an allocation of `size` bytes (alignment: power of two, at most 256).
+    [[nodiscard]] static constexpr VkDeviceSize Reserve(VkDeviceSize used, VkDeviceSize size, VkDeviceSize alignment)
+    {
+        return ((used + alignment - 1) & ~(alignment - 1)) + size;
+    }
+
+    // At the slot's BeginFrame, with the usage of its last frame: the capacity it should have now.
+    [[nodiscard]] constexpr VkDeviceSize Next(VkDeviceSize capacity, VkDeviceSize used)
+    {
+        if (used > capacity) { // spilled
+            lowFrames = 0;
+            lowPeak   = 0;
+            return std::bit_ceil(used);
+        }
+        if (capacity <= kTransientBufferSize || used > capacity / 4) {
+            lowFrames = 0;
+            lowPeak   = 0;
+            return capacity;
+        }
+        lowPeak = std::max(lowPeak, used);
+        if (++lowFrames < kShrinkAfterFrames)
+            return capacity;
+        const VkDeviceSize shrunk = std::max(kTransientBufferSize, std::bit_ceil(std::max<VkDeviceSize>(lowPeak, 1)) * 2);
+        lowFrames = 0;
+        lowPeak   = 0;
+        return std::min(shrunk, capacity);
+    }
+
+    std::uint32_t lowFrames = 0; // consecutive frames at most a quarter full
+    VkDeviceSize  lowPeak   = 0; // largest usage among them
 };
 
 struct RendererDesc {
@@ -119,7 +161,8 @@ public:
     [[nodiscard]] std::uint32_t TextureEntryCount() const { return static_cast<std::uint32_t>(m_TextureTable.size()); }
     // uint[] of this frame (BeginFrame .. EndFrame): FrameUniforms::textureTable.
     [[nodiscard]] VkDeviceAddress TextureTableAddress() const;
-    // This frame's copy of an entry (tests): entries allocated during the frame are in it too.
+    // This frame's copy of an entry (tests): entries allocated during the frame are in it too (the
+    // copy keeps room for kTextureTableMidFrameRoom of them and grows when they are more).
     [[nodiscard]] std::optional<std::uint32_t> FrameTextureEntry(std::uint32_t entry) const;
     [[nodiscard]] VkDeviceSize TransientCapacity() const { return m_Frames[m_FrameIndex].transient.Size(); } // this slot's
 
@@ -144,10 +187,12 @@ private:
         Buffer                               transient;
         VkDeviceSize                         transientOffset = 0;
         // A frame that outgrows `transient` continues in extra buffers; the next BeginFrame of the
-        // slot (its GPU work done) replaces `transient` with one large enough for all of it.
+        // slot (its GPU work done) replaces `transient` with one large enough for all of it, and a
+        // grown buffer shrinks again after a while of low use (TransientSizing).
         std::vector<Buffer>                  transientSpill;
         VkDeviceSize                         spillOffset = 0; // in transientSpill.back()
-        VkDeviceSize                         transientUsed = 0; // whole frame, alignment included
+        VkDeviceSize                         transientUsed = 0; // whole frame as one buffer (TransientSizing::Reserve)
+        TransientSizing                      transientSizing;
         std::uint64_t                        uploadWait      = 0; // upload timeline value to wait on
         std::uint32_t                        frameScope      = ~0u;
         Buffer                               textureTable;         // copy of m_TextureTable
@@ -162,6 +207,7 @@ private:
     void CreateDefaultTextures();
     void GrowRenderFinishedSemaphores();
     void UpdateTextureTable(FrameData& frame);
+    void GrowFrameTextureTable(FrameData& frame); // entries allocated mid-frame past the copy's room
 
     VulkanContext&             m_Ctx;
     Window&                    m_Window;

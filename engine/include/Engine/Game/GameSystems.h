@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <memory>
 
 namespace Engine {
@@ -22,8 +23,13 @@ struct ProjectSettings;
 // scripts, level streaming, particles, navigation and animation, wired to each other once (scripts
 // reach every system, animation plays sounds and effects, streamed sub-levels end their scripts,
 // the scene renderer draws the particles). Destruction runs in reverse order and unwires first, so
-// no system outlives one it points to (animation before audio and particles, scripts before audio,
-// physics last). Main thread; End the scripts / audio of a playing scene before destroying it.
+// no system outlives one it points to (animation before audio and particles, navigation before
+// physics (its character agents), scripts before audio, physics last). A constructor that throws
+// part-way tears down what it built the same way and leaves the scene renderer untouched.
+// Main thread; End the scripts / audio of a playing scene before destroying it.
+//
+// The accessors return references that stay valid for the lifetime of the GameSystems object;
+// owners keep the object (not pointers into it) and reach the systems through it.
 class GameSystems {
 public:
     struct Desc {
@@ -35,6 +41,8 @@ public:
         SceneRenderer* sceneRenderer = nullptr; // draws the particles (optional)
         // Audio mix and navigation settings of the project (optional: defaults).
         const ProjectSettings* settings = nullptr;
+        // Tests: the constructor throws after building this many systems (1..7; 0 = never).
+        std::uint32_t failAfterForTesting = 0;
     };
 
     explicit GameSystems(const Desc& desc);
@@ -52,6 +60,9 @@ public:
     [[nodiscard]] AnimationSystem& Animation() { return *m_Animation; }
 
 private:
+    void Build(const Desc& desc);
+    void Teardown() noexcept; // reverse order; also for a partially built object
+
     SceneRenderer*                   m_SceneRenderer = nullptr;
     // Construction order; destroyed in reverse (see ~GameSystems).
     std::unique_ptr<PhysicsWorld>    m_Physics;

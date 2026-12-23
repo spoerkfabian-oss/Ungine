@@ -54,12 +54,28 @@ Play/Stop/New/Open and level changes.
 
 ### Cascaded shadow maps
 
-`ShadowSettings` (default 4 × 4096², resolution clamped to 16..4096 by `ShadowMapResolution`, max distance 60, λ 0.8, constant/slope bias, normal offset in
+`ShadowSettings` (default 4 × 2048² = 64 MB; 4096² costs four times the fill and memory whatever the window size; resolution clamped to 16..4096 by `ShadowMapResolution`, max distance 60, λ 0.8, constant/slope bias, normal offset in
 texels, PCF radius, 10 % blend band, debug tint). `ComputeCascades`: practical split, bounding sphere
 per slice (rotation invariant, quantized radius), texel snapping in light space, Reverse-Z ortho.
 D32 array map, layer views as attachments. Pass: no culling, depth clamp (pancaking), negative depth
 bias, alpha-mask pipeline. Sampling: cascade by view depth, 16 Poisson taps × 2×2 hardware PCF, IGN
 rotation, cross-fade to the next cascade, geometric normal for the offset.
+
+**Cached far cascades** (`ShadowSettings::cacheFar`, default on; `CascadeCache`): the far half of the
+cascades (2 and 3 of 4) covers 12.5 % more than its slice and keeps its layer across frames. It is
+drawn again at once when the slice leaves the map, the settings change or the map is recreated; every
+2nd / 4th frame while a caster in it changes (`SpatialIndex::ChangedRegions`, `GpuScene::PoseRegions`
+for skinned and morphed meshes), the sun moves, terrain LODs follow the camera, foliage casts shadows
+or a material displaces vertices; and every 32 frames otherwise. Shading uses the matrices the map was
+drawn with. Cached cascades are not culled against the camera Hi-Z (they outlive that camera).
+`Stats().cascadesDrawn`.
+
+**Cascade occlusion** (`CullingSettings::shadowHiZ`, default on, GPU path): casters hidden from the sun
+behind others are skipped, with the two passes of the camera: what was visible in this cascade last time
+is drawn first, its depth becomes a Hi-Z per cascade (from 1/4 of the map's size), the rest is tested
+against it and drawn in a second pass. The image does not change (tested). Used when a frame has at least
+`shadowHiZMinDraws` (1024) shadow draws, below that the extra passes cost more than they save.
+`Stats().shadowHidden`.
 
 ### Local light shadows
 
@@ -132,7 +148,8 @@ texels. glTF lights have no source size (cooked model lights keep 0).
   changed entries via `scatter.comp`; buffers grow by reallocation + full re-upload.
 - **GpuCulling** (private): views per frame = camera early, camera late, cascades, local shadow tiles
   to re-render. `gpu_cull.comp` phase 0 (frustum, Arvo world AABB), phase 1 (camera late: frustum +
-  Hi-Z, writes visibility), phase 2 (one `VkDrawIndexedIndirectCommand` per batch × view with atomic
+  Hi-Z, writes visibility; also the casters outside the camera's view), phase 3 (cascades late: against
+  the cascade's Hi-Z), phase 2 (one `VkDrawIndexedIndirectCommand` per batch × view with atomic
   counters per bucket). Drawing uses `vkCmdDrawIndexedIndirectCount` per bucket. Records and batches
   are dispatched over x and y (`DispatchGrid`: x ≤ 65535 groups), the view in z.
 - **Two-phase occlusion:** prepass early (records visible last frame) → Hi-Z (`hiz.comp`, min
@@ -147,11 +164,14 @@ texels. glTF lights have no source size (cooked model lights keep 0).
   the CPU path the BVH (undisplaced bounds) is queried with `Frustum::Expanded` by the largest
   displacement × √3, displaced meshes are then tested per submesh with grown boxes and the others
   against the real frustum.
-- **Shared constants:** `engine/shaders/include/engine_shared.h` holds the constants both sides use
-  (cluster grid, cull group size, view flags, visible-entry bits, instance/material flags, buckets,
-  cascades, fog tile size) as plain `#define`s, included by the C++ headers and the GLSL includes
-  (also for runtime material and hot-reload compilation). Mirrored structs have exact-size
-  `static_assert`s.
+- **Shared constants:** `engine/shaders/include/engine_shared.h` holds every constant both sides use
+  (cluster grid, light-cull / cull / scatter group sizes, cull counter indices, view flags,
+  visible-entry bits, instance/material flags, buckets, cascades, fog tile size, default sampler
+  indices, particle flags and facing modes) as plain `#define`s, included by the C++ headers and the
+  GLSL includes (also for runtime material and hot-reload compilation). GLSL keeps its short names
+  (`SAMPLER_*`, `PARTICLE_*`, `FACING_*`, `STAT_*`, `VISIBLE_*`, …) only as aliases of the
+  `ENGINE_*` values; C++ enums and structs that mirror them (`DefaultSampler`, `ParticleFacing`,
+  `GpuCullStats` field order) and mirrored structs (exact size) are checked by `static_assert`s.
 - `CullingSettings`: gpuDriven (default on), occlusion, freeze (debug), Hi-Z debug level, LODs.
   Debug views `HiZ`, `Culling` (late draws tinted orange).
 
@@ -194,6 +214,18 @@ output pixel takes the scene sample nearest to it (jittered position), weighted 
 distance in output pixels; the 3×3 variance box comes from the texels under the pixel center (stable
 over the jitter) and the sky reprojection removes the jitter (output pixels are unjittered). The tone
 mapping pass reads IDs and debug textures at `gl_FragCoord × inputScale`; picking scales the request.
+
+**User performance settings** (`RenderQuality.h`; on the `SceneRenderer`, never stored in scenes):
+
+- `quality` (`GraphicsQuality` Low / Medium / High): `LimitQuality` lowers a copy of the scene's
+  settings for the frame and never raises one. Low: 1024² cascades without PCSS, 2 shadowed lights, no
+  AO, SSR or volumetric fog, 75 % render scale, LOD error 2 px. Medium: 2048² cascades, 4 shadowed
+  lights, 32 SSR steps, LOD error 1.5 px. High: the scene's settings.
+- `dynamicResolution` (target FPS, lowest scale; needs TAA and GPU timestamps):
+  `RenderScaleController` averages 12 GPU frame times and moves the scale in steps of 5 %: down when
+  the average exceeds 92 % of the budget, up when the next step is predicted to fit, no way up for 600
+  frames after a step up that did not. Changing the scale recreates the scene-sized targets only; the
+  TAA history and bloom stay.
 
 ## Decals
 

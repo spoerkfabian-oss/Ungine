@@ -1,11 +1,15 @@
 #pragma once
 #include <glm/glm.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Engine {
@@ -44,6 +48,7 @@ struct FoliageLayer {
     std::string  texture{};          // grass: blade card (sRGB + alpha); empty = procedural blades
     std::string  mesh{};             // mesh foliage: glTF file + mesh index
     std::uint32_t meshIndex   = 0;
+    std::string  material{};         // .umat / .uminst instead of the texture / glTF materials
     float        density      = 6.0f;   // instances per square meter where the map is full
     float        width        = 0.35f;  // grass card size (meters); meshes: scale 1
     float        height       = 0.5f;
@@ -73,6 +78,7 @@ struct TerrainData {
     std::vector<TerrainLayer> layers;    // <= kMaxTerrainLayers
     std::vector<FoliageLayer> foliage;   // <= kMaxFoliageLayers
     float triplanarSlope = 40.0f;        // degrees where triplanar mapping starts (90 = off)
+    std::string material{};              // .umat / .uminst instead of the layers' look (Terrain nodes read them)
 
     [[nodiscard]] float CellSize() const { return size / static_cast<float>(resolution - 1); }
     [[nodiscard]] float HeightAtSample(std::uint32_t x, std::uint32_t z) const
@@ -102,6 +108,12 @@ void SanitizeTerrain(TerrainData& terrain);
 // File I/O (.uterrain: "UTRN" header, JSON settings, raw arrays). Load reads through the VFS.
 [[nodiscard]] bool SaveTerrain(const std::filesystem::path& file, const TerrainData& terrain, std::string* error = nullptr);
 [[nodiscard]] std::optional<TerrainData> LoadTerrain(const std::filesystem::path& file, std::string* error = nullptr);
+// The JSON settings of a terrain file's bytes (they hold the stored paths, AssetPaths.h), and the
+// same file with other settings: the header is rewritten, the raw arrays after it stay byte for
+// byte. nullopt: not a terrain file this version reads.
+[[nodiscard]] std::optional<std::string>            TerrainFileSettings(std::span<const std::byte> file);
+[[nodiscard]] std::optional<std::vector<std::byte>> ReplaceTerrainFileSettings(std::span<const std::byte> file,
+                                                                               std::string_view settings);
 
 // Heightmap exchange: 8/16-bit grayscale PNG or square little-endian 16-bit RAW (.raw/.r16), resampled
 // to the terrain's resolution on import. Export writes 16-bit PNG or RAW at the terrain resolution.
@@ -144,6 +156,10 @@ public:
     [[nodiscard]] bool           Save(const std::string& path, std::string* error = nullptr);
     [[nodiscard]] bool           Dirty(const std::string& path) const; // edited since load / save
     void                         Reload(const std::string& path);     // drops edits
+    // Files moved: `moved` gives the new path of a stored one (nullopt: it stays). Loaded terrains
+    // go to their new path and their layer / foliage paths are mapped, unsaved edits included.
+    // Returns whether anything changed.
+    bool Relocate(const std::function<std::optional<std::string>(const std::string&)>& moved);
     void                         Clear();                              // tests, project switch
 
 private:

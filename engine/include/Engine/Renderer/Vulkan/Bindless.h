@@ -1,5 +1,6 @@
 #pragma once
 #include "Engine/Renderer/Vulkan/VulkanContext.h"
+#include "engine_shared.h" // constants shared with the shaders (engine/shaders/include)
 
 #include <array>
 #include <cstdint>
@@ -8,15 +9,17 @@
 
 namespace Engine {
 
-// Pre-registered samplers, fixed indices (mirrored in bindless.glsl).
+// Pre-registered samplers, fixed indices (engine_shared.h, SAMPLER_* in bindless.glsl).
 // ShadowCompare: linear depth comparison (GREATER_OR_EQUAL for reverse-Z), border = depth 0 (lit).
 enum class DefaultSampler : std::uint32_t {
-    LinearRepeat  = 0,
-    LinearClamp   = 1,
-    NearestClamp  = 2,
-    ShadowCompare = 3,
+    LinearRepeat  = ENGINE_SAMPLER_LINEAR_REPEAT,
+    LinearClamp   = ENGINE_SAMPLER_LINEAR_CLAMP,
+    NearestClamp  = ENGINE_SAMPLER_NEAREST_CLAMP,
+    ShadowCompare = ENGINE_SAMPLER_SHADOW,
     Count
 };
+static_assert(static_cast<std::uint32_t>(DefaultSampler::Count) == ENGINE_SAMPLER_COUNT,
+              "DefaultSampler vs engine_shared.h: the samplers are registered in enum order");
 
 inline constexpr std::uint32_t kPushConstantSize = 128; // guaranteed minimum on every device
 

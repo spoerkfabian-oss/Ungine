@@ -1,6 +1,10 @@
 #include "Editor/AnimGraphEditor.h"
+#include "Editor/UiTheme.h"
+#include "ViewportProjector.h"
 #include "Editor/FileDialog.h"
 #include "Editor/ImGuiLayer.h"
+#include "Engine/Animation/AnimGraphPlayer.h"
+#include "Engine/Animation/AnimRetarget.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Model.h"
@@ -19,6 +23,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <optional>
 
 namespace Engine {
 
@@ -160,9 +165,7 @@ void AnimGraphEditor::Relocate(const std::filesystem::path& file, const Document
     const std::filesystem::path target    = std::filesystem::absolute(file).lexically_normal();
     const std::filesystem::path oldFolder = m_File.parent_path(), newFolder = target.parent_path();
     const auto                  map       = [&](AnimGraph& graph) {
-        if (const auto text = rewrite(AnimGraphToJson(graph, oldFolder), oldFolder, newFolder))
-            if (auto parsed = ParseAnimGraph(*text, newFolder))
-                graph = std::move(*parsed);
+        RewriteDocumentState(graph, rewrite, oldFolder, newFolder, &AnimGraphToJson, &ParseAnimGraph);
     };
     for (AnimGraph* graph : {&m_Graph, &m_Committed, &m_Saved})
         map(*graph);
@@ -318,8 +321,8 @@ bool AnimGraphEditor::PathField(const char* label, std::string& path, const std:
 std::vector<std::shared_ptr<const Model>> AnimGraphEditor::LoadedSources()
 {
     std::vector<std::shared_ptr<const Model>> sources;
-    for (const std::string& path : m_Graph.animationSources)
-        sources.push_back(m_Preview->AnimationSource(path));
+    for (const AnimSource& source : m_Graph.animationSources)
+        sources.push_back(m_Preview->AnimationSource(source.path));
     return sources;
 }
 
@@ -330,7 +333,7 @@ bool AnimGraphEditor::ClipCombo(const char* label, std::string& clip)
     if (const Model* model = PreviewModel())
         for (const AnimationClip& c : model->animations)
             clips.emplace_back(c.name, std::string());
-    for (const std::string& path : m_Graph.animationSources)
+    for (const auto& [path, mode, bones] : m_Graph.animationSources)
         if (const std::shared_ptr<const Model> source = m_Preview->AnimationSource(path))
             for (const AnimationClip& c : source->animations)
                 clips.emplace_back(c.name, PathToUtf8(PathFromUtf8(path).filename()));
@@ -414,7 +417,7 @@ void AnimGraphEditor::Draw(float dt)
     m_Focused        = false;
     if (!m_Open)
         return;
-    ImGui::SetNextWindowSize(ImVec2(1200.0f, 700.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(1200.0f, 700.0f), ImGuiCond_FirstUseEver);
     const std::string title = "Animation Graph - " + PathToUtf8(m_File.filename()) + (Dirty() ? " *" : "") + "###animgrapheditor";
     bool open = true;
     if (!ImGui::Begin(title.c_str(), &open)) {
@@ -424,7 +427,7 @@ void AnimGraphEditor::Draw(float dt)
         return;
     }
     DrawToolbar();
-    const float sidebar = 300.0f, details = 320.0f;
+    const float sidebar = Ui::Px(300.0f), details = Ui::Px(320.0f);
     ImGui::BeginChild("sidebar", ImVec2(sidebar, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
     DrawSidebar();
     ImGui::EndChild();
@@ -465,9 +468,9 @@ void AnimGraphEditor::Draw(float dt)
             m_Graph.previewModel = path;
         else if (m_DialogPurpose == 4) {
             if (m_DialogIndex < m_Graph.animationSources.size())
-                m_Graph.animationSources[m_DialogIndex] = path;
-            else if (std::ranges::find(m_Graph.animationSources, path) == m_Graph.animationSources.end())
-                m_Graph.animationSources.push_back(path);
+                m_Graph.animationSources[m_DialogIndex].path = path;
+            else if (std::ranges::find(m_Graph.animationSources, path, &AnimSource::path) == m_Graph.animationSources.end())
+                m_Graph.animationSources.push_back({.path = path});
         } else if (m_Layer < m_Graph.layers.size() && m_State >= 0 &&
                  static_cast<std::size_t>(m_State) < m_Graph.layers[m_Layer].states.size()) {
             auto& notifies = m_Graph.layers[m_Layer].states[static_cast<std::size_t>(m_State)].notifies;
@@ -505,7 +508,11 @@ void AnimGraphEditor::DrawToolbar()
     ImGui::SameLine();
     ImGui::Checkbox("Pause", &m_Paused);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::Checkbox("Bones", &m_ShowBones);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Skeleton over the preview: bones outside the selected layer's mask are dim, IK ends orange");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(Ui::Px(90.0f));
     ImGui::SliderFloat("Speed", &m_Speed, 0.0f, 3.0f, "%.2fx");
     if (!m_Status.empty()) {
         ImGui::SameLine();
@@ -515,15 +522,15 @@ void AnimGraphEditor::DrawToolbar()
 
 void AnimGraphEditor::DrawSidebar()
 {
-    if (ImGui::CollapsingHeader("Graph", ImGuiTreeNodeFlags_DefaultOpen))
+    if (Ui::Header("Graph", ImGuiTreeNodeFlags_DefaultOpen))
         DrawGraphSettings();
-    if (ImGui::CollapsingHeader("Parameters", ImGuiTreeNodeFlags_DefaultOpen))
+    if (Ui::Header("Parameters", ImGuiTreeNodeFlags_DefaultOpen))
         DrawParameters();
-    if (ImGui::CollapsingHeader("Layers", ImGuiTreeNodeFlags_DefaultOpen))
+    if (Ui::Header("Layers", ImGuiTreeNodeFlags_DefaultOpen))
         DrawLayers();
-    if (ImGui::CollapsingHeader("IK", ImGuiTreeNodeFlags_DefaultOpen))
+    if (Ui::Header("IK", ImGuiTreeNodeFlags_DefaultOpen))
         DrawIk();
-    if (!m_Problems.empty() && ImGui::CollapsingHeader("Problems", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!m_Problems.empty() && Ui::Header("Problems", ImGuiTreeNodeFlags_DefaultOpen))
         for (const std::string& p : m_Problems)
             ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "%s", p.c_str());
 }
@@ -533,21 +540,22 @@ void AnimGraphEditor::DrawGraphSettings()
     PathField("Preview model", m_Graph.previewModel, {".glb", ".gltf"}, 1);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Model shown in the preview; its clips and bones fill the lists");
-    // Animation sources: clips of other models with the same bone names, played retargeted.
-    ImGui::TextDisabled("Animation sources (retargeted by bone name):");
+    // Animation sources: clips of other models, played retargeted.
+    ImGui::TextDisabled("Animation sources (retargeted):");
     for (std::size_t i = 0; i < m_Graph.animationSources.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
-        std::string path = m_Graph.animationSources[i];
+        std::string path = m_Graph.animationSources[i].path;
         PathField("Source", path, {".glb", ".gltf"}, 4, i);
-        if (path != m_Graph.animationSources[i]) {
+        if (path != m_Graph.animationSources[i].path) {
             if (path.empty())
                 m_Graph.animationSources.erase(m_Graph.animationSources.begin() + static_cast<std::ptrdiff_t>(i));
             else
-                m_Graph.animationSources[i] = path;
+                m_Graph.animationSources[i].path = path;
             Commit();
             ImGui::PopID();
             break;
         }
+        DrawRetarget(m_Graph.animationSources[i]);
         ImGui::PopID();
     }
     if (ImGui::SmallButton("+ Source")) {
@@ -556,10 +564,77 @@ void AnimGraphEditor::DrawGraphSettings()
         m_Dialog->Open("Choose an animation source", FileDialog::Mode::Open, m_File.parent_path(), {".glb", ".gltf"});
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("A model whose clips this graph may play on its own model (same bone names, same bone axes)");
+        ImGui::SetTooltip("A model whose clips this graph may play on its own model, matched by bone name");
     BoneCombo("Root motion bone", m_Graph.rootMotionBone);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Its movement moves the entity (or its character) when the controller applies root motion");
+}
+
+void AnimGraphEditor::DrawRetarget(AnimSource& source)
+{
+    constexpr std::array modes{AnimRetargetMode::BoneAxes, AnimRetargetMode::ModelSpace, AnimRetargetMode::MatchPose};
+    ImGui::Indent();
+    if (ImGui::BeginCombo("Rotations", AnimRetargetModeName(source.mode))) {
+        for (const AnimRetargetMode mode : modes)
+            if (ImGui::Selectable(AnimRetargetModeName(mode), mode == source.mode)) {
+                source.mode = mode;
+                Commit();
+            }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Same bone axes: rigs from the same tool.\nAny bone axes: limbs twist wrongly otherwise.\n"
+                          "Match rest pose: one model rests in a T-pose, the other in an A-pose.");
+    const Model*                       model  = PreviewModel();
+    const std::shared_ptr<const Model> loaded = m_Preview->AnimationSource(source.path);
+    if (model && loaded) {
+        const std::size_t mapped = BuildRetarget(*model, *loaded, source).Mapped();
+        if (ImGui::TreeNode("Bones", "Bones (%zu mapped, %zu set by hand)", mapped, source.bones.size())) {
+            const AnimRetarget named = BuildRetarget(*model, *loaded); // the mapping without overrides
+            for (std::size_t n = 0; n < model->nodes.size(); ++n) {
+                const ModelNode& node = model->nodes[n];
+                if (node.mesh >= 0 || node.name.empty())
+                    continue;
+                ImGui::PushID(static_cast<int>(n));
+                const auto        set  = std::ranges::find(source.bones, node.name, &AnimBonePair::target);
+                const int         byName = named.sourceOf[n];
+                const std::string automatic =
+                    "Automatic (" + (byName >= 0 ? loaded->nodes[static_cast<std::size_t>(byName)].name : std::string("none")) + ")";
+                const bool        manual = set != source.bones.end();
+                const std::string shown  = !manual ? automatic : set->source.empty() ? std::string("None (rest pose)") : set->source;
+                if (ImGui::BeginCombo(node.name.c_str(), shown.c_str(), ImGuiComboFlags_HeightLarge)) {
+                    // Applied after the list: `set` and the names stay valid while drawing.
+                    std::optional<AnimBonePair> chosen;
+                    bool                        reset = false;
+                    if (ImGui::Selectable(automatic.c_str(), !manual))
+                        reset = true;
+                    if (ImGui::Selectable("None (rest pose)", manual && set->source.empty()))
+                        chosen = AnimBonePair{.target = node.name, .source = {}};
+                    for (std::size_t s = 0; s < loaded->nodes.size(); ++s) {
+                        const ModelNode& bone = loaded->nodes[s];
+                        if (bone.mesh >= 0 || bone.name.empty())
+                            continue;
+                        ImGui::PushID(static_cast<int>(s));
+                        if (ImGui::Selectable(bone.name.c_str(), manual && set->source == bone.name))
+                            chosen = AnimBonePair{.target = node.name, .source = bone.name};
+                        ImGui::PopID();
+                    }
+                    ImGui::EndCombo();
+                    if (chosen && manual)
+                        *set = *chosen;
+                    else if (chosen)
+                        source.bones.push_back(*chosen);
+                    else if (reset && manual)
+                        source.bones.erase(set);
+                    if (chosen || (reset && manual))
+                        Commit();
+                }
+                ImGui::PopID();
+            }
+            ImGui::TreePop();
+        }
+    }
+    ImGui::Unindent();
 }
 
 void AnimGraphEditor::DrawParameters()
@@ -570,7 +645,7 @@ void AnimGraphEditor::DrawParameters()
         AnimParameter& p = m_Graph.parameters[i];
         ImGui::PushID(static_cast<int>(i));
         std::string name = p.name;
-        ImGui::SetNextItemWidth(100.0f);
+        ImGui::SetNextItemWidth(Ui::Px(100.0f));
         if (ImGui::InputText("##name", &name, ImGuiInputTextFlags_EnterReturnsTrue) && !name.empty() &&
             !m_Graph.FindParameter(name)) {
             // References follow the rename.
@@ -594,11 +669,11 @@ void AnimGraphEditor::DrawParameters()
             p.name                = name;
         }
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(70.0f);
+        ImGui::SetNextItemWidth(Ui::Px(70.0f));
         EnumCombo("##type", p.type, types, AnimParamTypeName);
         ImGui::SameLine();
         float& live = m_PreviewValues[p.name];
-        ImGui::SetNextItemWidth(70.0f);
+        ImGui::SetNextItemWidth(Ui::Px(70.0f));
         switch (p.type) {
         case AnimParamType::Float: ImGui::DragFloat("##value", &live, 0.02f); break;
         case AnimParamType::Int: {
@@ -646,7 +721,7 @@ void AnimGraphEditor::DrawLayers()
 {
     for (std::size_t i = 0; i < m_Graph.layers.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
-        if (ImGui::Selectable(m_Graph.layers[i].name.c_str(), i == m_Layer, 0, ImVec2(160.0f, 0.0f)))
+        if (ImGui::Selectable(m_Graph.layers[i].name.c_str(), i == m_Layer, 0, Ui::Px(ImVec2(160.0f, 0.0f))))
             m_Layer = i, m_State = -1, m_Transition = -1;
         ImGui::SameLine();
         if (ImGui::SmallButton("^") && i > 0)
@@ -691,7 +766,7 @@ void AnimGraphEditor::DrawLayers()
     int remove = -1;
     for (std::size_t i = 0; i < layer.mask.size(); ++i) {
         ImGui::PushID(static_cast<int>(1000 + i));
-        ImGui::SetNextItemWidth(150.0f);
+        ImGui::SetNextItemWidth(Ui::Px(150.0f));
         BoneCombo("##bone", layer.mask[i].bone);
         ImGui::SameLine();
         ImGui::Checkbox("children", &layer.mask[i].includeChildren);
@@ -735,7 +810,7 @@ void AnimGraphEditor::DrawIk()
                 int drop = -1;
                 for (std::size_t b = 0; b < goal.bones.size(); ++b) {
                     ImGui::PushID(static_cast<int>(b));
-                    ImGui::SetNextItemWidth(170.0f);
+                    ImGui::SetNextItemWidth(Ui::Px(170.0f));
                     BoneCombo("##bone", goal.bones[b]);
                     ImGui::SameLine();
                     if (ImGui::SmallButton("x"))
@@ -754,7 +829,7 @@ void AnimGraphEditor::DrawIk()
                 int drop = -1;
                 for (std::size_t b = 0; b < goal.feet.size(); ++b) {
                     ImGui::PushID(static_cast<int>(b));
-                    ImGui::SetNextItemWidth(170.0f);
+                    ImGui::SetNextItemWidth(Ui::Px(170.0f));
                     BoneCombo("##foot", goal.feet[b]);
                     ImGui::SameLine();
                     if (ImGui::SmallButton("x"))
@@ -824,18 +899,19 @@ void AnimGraphEditor::DrawCanvas()
     ImGui::InvisibleButton("canvas", ImVec2(std::max(size.x, 50.0f), std::max(size.y, 50.0f)),
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
     const bool      hovered = ImGui::IsItemHovered();
+    const float     unit    = Ui::Px(1.0f); // screen pixels per canvas unit
     const glm::vec2 base    = G(origin) + m_Pan;
     const glm::vec2 mouse   = G(ImGui::GetIO().MousePos);
     draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
-    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(28, 30, 36, 255));
-    for (float x = std::fmod(m_Pan.x, 32.0f); x < size.x; x += 32.0f)
-        draw->AddLine(ImVec2(origin.x + x, origin.y), ImVec2(origin.x + x, origin.y + size.y), IM_COL32(40, 42, 50, 255));
-    for (float y = std::fmod(m_Pan.y, 32.0f); y < size.y; y += 32.0f)
-        draw->AddLine(ImVec2(origin.x, origin.y + y), ImVec2(origin.x + size.x, origin.y + y), IM_COL32(40, 42, 50, 255));
+    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), Ui::Rgb(28, 30, 36, 255));
+    for (float x = std::fmod(m_Pan.x, 32.0f * unit); x < size.x; x += 32.0f * unit)
+        draw->AddLine(ImVec2(origin.x + x, origin.y), ImVec2(origin.x + x, origin.y + size.y), Ui::Rgb(40, 42, 50, 255));
+    for (float y = std::fmod(m_Pan.y, 32.0f * unit); y < size.y; y += 32.0f * unit)
+        draw->AddLine(ImVec2(origin.x, origin.y + y), ImVec2(origin.x + size.x, origin.y + y), Ui::Rgb(40, 42, 50, 255));
 
     const auto stateRect = [&](int index) {
         const glm::vec2 p = index < 0 ? kAnyPosition : layer.states[static_cast<std::size_t>(index)].position;
-        return std::pair{base + p, base + p + kStateSize};
+        return std::pair{base + p * unit, base + (p + kStateSize) * unit};
     };
     const auto center = [&](int index) {
         const auto [a, b] = stateRect(index);
@@ -878,20 +954,20 @@ void AnimGraphEditor::DrawCanvas()
         const glm::vec2 d = b - a;
         if (glm::length(d) < 1.0f)
             continue;
-        const glm::vec2 n = glm::normalize(glm::vec2(-d.y, d.x)) * 6.0f;
+        const glm::vec2 n = glm::normalize(glm::vec2(-d.y, d.x)) * 6.0f * unit;
         a += n, b += n;
         const bool selected = static_cast<int>(i) == m_Transition;
-        const bool hot      = hovered && SegmentDistance(mouse, a, b) < 5.0f;
+        const bool hot      = hovered && SegmentDistance(mouse, a, b) < 5.0f * unit;
         if (hot)
             hotTransition = static_cast<int>(i);
-        const ImU32 color = selected ? IM_COL32(255, 210, 90, 255) : hot ? IM_COL32(220, 220, 255, 255) : IM_COL32(170, 175, 190, 255);
+        const ImU32 color = selected ? Ui::Rgb(255, 210, 90, 255) : hot ? Ui::Rgb(220, 220, 255, 255) : Ui::Rgb(170, 175, 190, 255);
         draw->AddLine(V(a), V(b), color, selected ? 3.0f : 2.0f);
-        const glm::vec2 mid = (a + b) * 0.5f, dir = glm::normalize(d), side(-dir.y, dir.x);
+        const glm::vec2 mid = (a + b) * 0.5f, dir = glm::normalize(d) * unit, side(-dir.y, dir.x);
         draw->AddTriangleFilled(V(mid + dir * 7.0f), V(mid - dir * 5.0f + side * 6.0f), V(mid - dir * 5.0f - side * 6.0f), color);
     }
     // Pending transition (from the context menu): a line to the mouse.
     if (m_LinkFrom != -2)
-        draw->AddLine(V(center(m_LinkFrom)), V(mouse), IM_COL32(255, 210, 90, 200), 2.0f);
+        draw->AddLine(V(center(m_LinkFrom)), V(mouse), Ui::Rgb(255, 210, 90, 200), 2.0f);
 
     // States.
     for (int i = -1; i < static_cast<int>(layer.states.size()); ++i) {
@@ -901,24 +977,25 @@ void AnimGraphEditor::DrawCanvas()
         const bool  selected = i == m_State && !any;
         const bool  entry    = s && s->name == layer.entryState;
         const bool  active   = s && s->name == current;
-        ImU32 fill = any ? IM_COL32(60, 45, 70, 255) : IM_COL32(52, 58, 72, 255);
+        ImU32 fill = any ? Ui::Rgb(60, 45, 70, 255) : Ui::Rgb(52, 58, 72, 255);
         if (active)
-            fill = IM_COL32(40, 90, 60, 255);
+            fill = Ui::Rgb(40, 90, 60, 255);
         else if (s && s->name == fading)
-            fill = IM_COL32(40, 70, 55, 255);
+            fill = Ui::Rgb(40, 70, 55, 255);
         draw->AddRectFilled(V(a), V(b), fill, 6.0f);
-        draw->AddRect(V(a), V(b), selected ? IM_COL32(255, 210, 90, 255) : entry ? IM_COL32(255, 150, 50, 255) : IM_COL32(110, 115, 130, 255),
+        draw->AddRect(V(a), V(b), selected ? Ui::Rgb(255, 210, 90, 255) : entry ? Ui::Rgb(255, 150, 50, 255) : Ui::Rgb(110, 115, 130, 255),
                       6.0f, selected || entry ? 2.5f : 1.0f);
         const std::string label = any ? std::string("Any State")
                                       : s->name + (s->kind == AnimStateKind::Clip ? "" : s->kind == AnimStateKind::BlendSpace1D ? "  [1D]" : "  [2D]");
-        draw->AddText(ImVec2(a.x + 8.0f, a.y + 6.0f), IM_COL32(235, 235, 240, 255), label.c_str());
+        draw->AddText(ImVec2(a.x + 8.0f * unit, a.y + 6.0f * unit), Ui::Rgb(235, 235, 240, 255), label.c_str());
         if (s) {
             const std::string sub = s->kind == AnimStateKind::Clip ? s->clip : std::to_string(s->samples.size()) + " samples";
-            draw->AddText(ImVec2(a.x + 8.0f, a.y + 24.0f), IM_COL32(160, 165, 180, 255), sub.c_str());
+            draw->AddText(ImVec2(a.x + 8.0f * unit, a.y + 24.0f * unit), Ui::Rgb(160, 165, 180, 255), sub.c_str());
         }
         if (active)
-            draw->AddRectFilled(ImVec2(a.x + 4.0f, b.y - 5.0f), ImVec2(a.x + 4.0f + (b.x - a.x - 8.0f) * progress, b.y - 2.0f),
-                                IM_COL32(120, 230, 140, 255));
+            draw->AddRectFilled(ImVec2(a.x + 4.0f * unit, b.y - 5.0f * unit),
+                                ImVec2(a.x + 4.0f * unit + (b.x - a.x - 8.0f * unit) * progress, b.y - 2.0f * unit),
+                                Ui::Rgb(120, 230, 140, 255));
     }
     draw->PopClipRect();
 
@@ -943,7 +1020,7 @@ void AnimGraphEditor::DrawCanvas()
     }
     if (m_Dragging >= 0) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && static_cast<std::size_t>(m_Dragging) < layer.states.size())
-            layer.states[static_cast<std::size_t>(m_Dragging)].position += G(ImGui::GetIO().MouseDelta);
+            layer.states[static_cast<std::size_t>(m_Dragging)].position += G(ImGui::GetIO().MouseDelta) / unit;
         else
             m_Dragging = -1;
     }
@@ -962,7 +1039,7 @@ void AnimGraphEditor::DrawCanvas()
     }
     static glm::vec2 menuAt{0.0f};
     if (ImGui::IsPopupOpen("canvas_menu") == false)
-        menuAt = mouse - base - kStateSize * 0.5f;
+        menuAt = (mouse - base) / unit - kStateSize * 0.5f;
     if (ImGui::BeginPopup("canvas_menu")) {
         const auto add = [&](const char* text, AnimStateKind kind) {
             if (!ImGui::MenuItem(text))
@@ -1088,7 +1165,7 @@ void AnimGraphEditor::DrawBlendSpace(AnimState& state)
     for (std::size_t i = 0; i < state.samples.size(); ++i) {
         AnimBlendSample& s = state.samples[i];
         ImGui::PushID(static_cast<int>(4000 + i));
-        ImGui::SetNextItemWidth(110.0f);
+        ImGui::SetNextItemWidth(Ui::Px(110.0f));
         ClipCombo("##clip", s.clip);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(twoD ? 90.0f : 50.0f);
@@ -1097,7 +1174,7 @@ void AnimGraphEditor::DrawBlendSpace(AnimState& state)
         else
             ImGui::DragFloat("##pos", &s.position.x, 0.01f);
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(45.0f);
+        ImGui::SetNextItemWidth(Ui::Px(45.0f));
         ImGui::DragFloat("##speed", &s.speed, 0.01f, 0.01f, 10.0f, "x%.2f");
         ImGui::SameLine();
         if (ImGui::SmallButton("x"))
@@ -1118,19 +1195,19 @@ void AnimGraphEditor::DrawBlendSpace(AnimState& state)
     const glm::vec2 span = glm::max(hi - lo, glm::vec2(1.0f));
     lo -= span * 0.1f, hi += span * 0.1f;
     const float  width  = std::max(ImGui::GetContentRegionAvail().x, 120.0f);
-    const float  height = twoD ? width * 0.7f : 36.0f;
+    const float  height = twoD ? width * 0.7f : Ui::Px(36.0f);
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("plot", ImVec2(width, height));
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height), IM_COL32(30, 32, 38, 255));
+    draw->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height), Ui::Rgb(30, 32, 38, 255));
     const auto toScreen = [&](glm::vec2 p) {
         const glm::vec2 t = (p - lo) / (hi - lo);
         return ImVec2(origin.x + t.x * width, twoD ? origin.y + (1.0f - t.y) * height : origin.y + height * 0.5f);
     };
     for (const AnimBlendSample& s : state.samples) {
         const ImVec2 p = toScreen(s.position);
-        draw->AddCircleFilled(p, 4.0f, IM_COL32(255, 200, 80, 255));
-        draw->AddText(ImVec2(p.x + 5.0f, p.y - 14.0f), IM_COL32(200, 200, 210, 255), s.clip.c_str());
+        draw->AddCircleFilled(p, 4.0f, Ui::Rgb(255, 200, 80, 255));
+        draw->AddText(ImVec2(p.x + Ui::Px(5.0f), p.y - Ui::Px(14.0f)), Ui::Rgb(200, 200, 210, 255), s.clip.c_str());
     }
     float& x = m_PreviewValues[state.xParameter];
     float  dummy = 0.0f;
@@ -1142,7 +1219,7 @@ void AnimGraphEditor::DrawBlendSpace(AnimState& state)
             y = lo.y + std::clamp(1.0f - (m.y - origin.y) / height, 0.0f, 1.0f) * (hi.y - lo.y);
     }
     const ImVec2 point = toScreen({x, y});
-    draw->AddCircle(point, 6.0f, IM_COL32(255, 90, 90, 255), 0, 2.0f);
+    draw->AddCircle(point, 6.0f, Ui::Rgb(255, 90, 90, 255), 0, 2.0f);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Drag to set the preview parameter%s", twoD ? "s" : "");
 }
@@ -1164,7 +1241,7 @@ void AnimGraphEditor::DrawTransition(AnimTransition& transition)
     for (std::size_t i = 0; i < transition.conditions.size(); ++i) {
         AnimCondition& c = transition.conditions[i];
         ImGui::PushID(static_cast<int>(5000 + i));
-        ImGui::SetNextItemWidth(110.0f);
+        ImGui::SetNextItemWidth(Ui::Px(110.0f));
         ParameterCombo("##param", c.parameter, false);
         const AnimParameter* p = m_Graph.FindParameter(c.parameter);
         ImGui::SameLine();
@@ -1174,15 +1251,15 @@ void AnimGraphEditor::DrawTransition(AnimTransition& transition)
         } else if (p && p->type == AnimParamType::Bool) {
             if (c.op != AnimCompare::IsTrue && c.op != AnimCompare::IsFalse)
                 c.op = AnimCompare::IsTrue;
-            ImGui::SetNextItemWidth(70.0f);
+            ImGui::SetNextItemWidth(Ui::Px(70.0f));
             EnumCombo("##op", c.op, boolean, AnimCompareName);
         } else {
             if (std::ranges::find(numeric, c.op) == numeric.end())
                 c.op = AnimCompare::Greater;
-            ImGui::SetNextItemWidth(50.0f);
+            ImGui::SetNextItemWidth(Ui::Px(50.0f));
             EnumCombo("##op", c.op, numeric, AnimCompareName);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(60.0f);
+            ImGui::SetNextItemWidth(Ui::Px(60.0f));
             ImGui::DragFloat("##value", &c.value, 0.01f);
         }
         ImGui::SameLine();
@@ -1245,7 +1322,12 @@ void AnimGraphEditor::DrawPreview(float dt)
     EnsureTarget(width, height);
     ImGui::Image(ImTextureRef(m_Texture), ImVec2(static_cast<float>(width), static_cast<float>(height)));
     m_PreviewVisible = true;
-    if (ImGui::IsItemHovered()) {
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 imageMin = ImGui::GetItemRectMin(), imageSize = ImGui::GetItemRectSize();
+    m_DrawnBones = m_MaskedBones = 0;
+    if (m_ShowBones && model && m_PreviewRoot != NullEntity)
+        DrawPreviewBones(G(imageMin), G(imageSize));
+    if (hovered) {
         const ImGuiIO& io = ImGui::GetIO();
         if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
             m_Yaw -= io.MouseDelta.x * 0.01f;
@@ -1264,6 +1346,56 @@ void AnimGraphEditor::DrawPreview(float dt)
                     info->layers[std::min(m_Layer, info->layers.size() - 1)].transition >= 0.0f ? "  (fading)" : "");
     else
         ImGui::TextDisabled("Not running (see Problems)");
+}
+
+CameraData AnimGraphEditor::PreviewCamera(float aspect) const
+{
+    FlyCamera camera;
+    camera.position = m_Target + m_Distance * glm::vec3(std::cos(m_Pitch) * std::sin(m_Yaw), std::sin(m_Pitch),
+                                                        std::cos(m_Pitch) * std::cos(m_Yaw));
+    camera.nearPlane = std::max(m_Distance * 0.01f, 0.001f);
+    camera.LookAt(m_Target);
+    return camera.GetData(aspect);
+}
+
+void AnimGraphEditor::DrawPreviewBones(glm::vec2 origin, glm::vec2 size)
+{
+    const Model&      model  = *PreviewModel();
+    const CameraData  camera = PreviewCamera(size.x / std::max(size.y, 1.0f));
+    const ViewportProjector projector{camera.projection * camera.view, V(origin), V(size)};
+    const AnimLayer*  layer = m_Layer < m_Graph.layers.size() ? &m_Graph.layers[m_Layer] : nullptr;
+    const std::vector<float> weights = layer && !layer->mask.empty() ? BoneMaskWeights(model, layer->mask) : std::vector<float>{};
+    const auto isEnd = [&](std::size_t node) {
+        return std::ranges::any_of(m_Graph.ik, [&](const AnimIk& goal) {
+            return goal.enabled && !model.nodes[node].name.empty() && goal.endBone == model.nodes[node].name;
+        });
+    };
+    const float     kRadius = Ui::Px(3.0f);
+    ImDrawList*     list    = ImGui::GetWindowDrawList();
+    list->PushClipRect(V(origin), V(origin + size), true);
+    const auto color = [&](Entity, std::size_t node) {
+        if (isEnd(node))
+            return Ui::Rgb(255, 160, 60, 255);
+        if (node < weights.size() && weights[node] <= 0.0f)
+            return Ui::Rgb(120, 130, 140, 110);
+        return Ui::Rgb(120, 220, 255, 230);
+    };
+    const ImVec2      mouse    = ImGui::GetIO().MousePos;
+    const DrawnJoint* nearest  = nullptr;
+    float             distance = kRadius + 4.0f;
+    const std::vector<DrawnJoint> joints = DrawSkeleton(m_Scene->GetRegistry(), m_PreviewRoot, model, projector, list, kRadius, color);
+    for (const DrawnJoint& joint : joints) {
+        m_MaskedBones += joint.node < weights.size() && weights[joint.node] <= 0.0f ? 1u : 0u;
+        if (const float d = std::hypot(mouse.x - joint.at.x, mouse.y - joint.at.y); d < distance) {
+            distance = d;
+            nearest  = &joint;
+        }
+    }
+    m_DrawnBones = joints.size();
+    if (nearest)
+        list->AddText(ImVec2(nearest->at.x + kRadius + 4.0f, nearest->at.y - kRadius - Ui::Px(6.0f)), Ui::Rgb(240, 240, 240, 240),
+                      model.nodes[nearest->node].name.c_str());
+    list->PopClipRect();
 }
 
 void AnimGraphEditor::EnsureTarget(std::uint32_t width, std::uint32_t height)
@@ -1289,14 +1421,9 @@ void AnimGraphEditor::Render(const FrameContext& frame)
                           .srcStage  = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                           .dstStage  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                           .dstAccess = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT});
-    FlyCamera camera;
-    camera.position = m_Target + m_Distance * glm::vec3(std::cos(m_Pitch) * std::sin(m_Yaw), std::sin(m_Pitch),
-                                                        std::cos(m_Pitch) * std::cos(m_Yaw));
-    camera.nearPlane = std::max(m_Distance * 0.01f, 0.001f);
-    camera.LookAt(m_Target);
     const VkExtent2D extent = m_Image.Extent2D();
     m_Renderer->shadows.maxDistance = m_Distance * 4.0f;
-    m_Renderer->Render(frame, *m_Scene, camera.GetData(static_cast<float>(extent.width) / static_cast<float>(extent.height)),
+    m_Renderer->Render(frame, *m_Scene, PreviewCamera(static_cast<float>(extent.width) / static_cast<float>(extent.height)),
                        {.image = m_Image.Handle(), .view = m_Image.View(), .format = kPreviewFormat, .extent = extent});
     CmdImageBarrier(cmd, {.image     = m_Image.Handle(),
                           .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

@@ -215,7 +215,7 @@ struct LightCullPush { // mirrors CullPush in light_cull.comp
 };
 
 constexpr std::uint32_t kClusterCount = kClusterGridX * kClusterGridY * kClusterGridZ;
-constexpr std::uint32_t kLightCullGroupSize = 128; // light_cull.comp
+constexpr std::uint32_t kLightCullGroupSize = ENGINE_LIGHT_CULL_GROUP_SIZE; // engine_shared.h (light_cull.comp)
 static_assert(kClusterCount % kLightCullGroupSize == 0);
 
 struct GtaoPush { // mirrors GtaoPush in gtao.comp
@@ -599,36 +599,56 @@ SceneRenderer::~SceneRenderer()
 
 void SceneRenderer::ReleaseTargets()
 {
-    if (!m_Hdr)
-        return;
-    // Frames in flight may still read them: slots and images go through the deferred queue.
-    Renderer* r = &m_Renderer;
-    std::vector<std::uint32_t> sampled = m_BloomSampled;
-    std::vector<std::uint32_t> storage = m_BloomStorage;
-    sampled.insert(sampled.end(), {m_DepthSlot, m_HdrSlot, m_NormalSlot, m_AoRawSampled, m_AoSampled, m_VelocitySlot,
-                                   m_HistorySampled[0], m_HistorySampled[1], m_SsrRawSampled, m_SsrTempSampled,
-                                   m_SsrHistorySampled[0], m_SsrHistorySampled[1], m_AoHistorySampled[0], m_AoHistorySampled[1]});
-    storage.insert(storage.end(), {m_AoRawStorage, m_AoStorage, m_HistoryStorage[0], m_HistoryStorage[1], m_SsrRawStorage,
-                                   m_SsrTempStorage, m_SsrHistoryStorage[0], m_SsrHistoryStorage[1], m_AoHistoryStorage[0],
-                                   m_AoHistoryStorage[1]});
-    r->DeferCall([r, sampled = std::move(sampled), storage = std::move(storage)] {
+    ReleaseSceneTargets();
+    ReleaseOutputTargets();
+}
+
+namespace {
+// Frames in flight may still read them: slots go through the deferred queue.
+void DeferRemoveSlots(Renderer& renderer, std::vector<std::uint32_t> sampled, std::vector<std::uint32_t> storage)
+{
+    renderer.DeferCall([r = &renderer, sampled = std::move(sampled), storage = std::move(storage)] {
         BindlessRegistry& b = r->GetBindless();
         for (std::uint32_t s : sampled)
             b.RemoveSampledImage(s);
         for (std::uint32_t s : storage)
             b.RemoveStorageImage(s);
     });
-    r->DeferRelease(std::move(m_BloomViews));
-    for (Image* image : {&m_Depth, &m_Bloom, &m_Hdr, &m_Normals, &m_AoRaw, &m_Ao, &m_Velocity, &m_History[0], &m_History[1],
-                         &m_SsrRaw, &m_SsrTemp, &m_SsrHistory[0], &m_SsrHistory[1], &m_AoHistory[0], &m_AoHistory[1]})
-        r->DeferRelease(std::move(*image));
+}
+} // namespace
+
+void SceneRenderer::ReleaseSceneTargets()
+{
+    if (!m_Hdr)
+        return;
+    DeferRemoveSlots(m_Renderer,
+                     {m_DepthSlot, m_HdrSlot, m_NormalSlot, m_AoRawSampled, m_AoSampled, m_VelocitySlot, m_SsrRawSampled,
+                      m_SsrTempSampled, m_SsrHistorySampled[0], m_SsrHistorySampled[1], m_AoHistorySampled[0], m_AoHistorySampled[1]},
+                     {m_AoRawStorage, m_AoStorage, m_SsrRawStorage, m_SsrTempStorage, m_SsrHistoryStorage[0],
+                      m_SsrHistoryStorage[1], m_AoHistoryStorage[0], m_AoHistoryStorage[1]});
+    for (Image* image : {&m_Depth, &m_Hdr, &m_Normals, &m_AoRaw, &m_Ao, &m_Velocity, &m_SsrRaw, &m_SsrTemp, &m_SsrHistory[0],
+                         &m_SsrHistory[1], &m_AoHistory[0], &m_AoHistory[1]})
+        m_Renderer.DeferRelease(std::move(*image));
     m_AoHistoryValid       = false;
     m_AoHistoryLayoutReady = false;
+    m_PrevHdrValid         = false;
+    m_SsrHistoryValid      = false;
+    m_SsrLayoutReady       = false;
+}
+
+void SceneRenderer::ReleaseOutputTargets()
+{
+    if (!m_Bloom)
+        return;
+    std::vector<std::uint32_t> sampled = m_BloomSampled, storage = m_BloomStorage;
+    sampled.insert(sampled.end(), m_HistorySampled.begin(), m_HistorySampled.end());
+    storage.insert(storage.end(), m_HistoryStorage.begin(), m_HistoryStorage.end());
+    DeferRemoveSlots(m_Renderer, std::move(sampled), std::move(storage));
+    m_Renderer.DeferRelease(std::move(m_BloomViews));
+    for (Image* image : {&m_Bloom, &m_History[0], &m_History[1]})
+        m_Renderer.DeferRelease(std::move(*image));
     m_HistoryValid       = false;
     m_HistoryLayoutReady = false;
-    m_PrevHdrValid       = false;
-    m_SsrHistoryValid    = false;
-    m_SsrLayoutReady     = false;
     m_BloomViews.clear();
     m_BloomSampled.clear();
     m_BloomStorage.clear();
@@ -646,14 +666,23 @@ void SceneRenderer::ReleaseShadowMap()
     r->DeferRelease(std::move(m_ShadowViews));
     r->DeferRelease(std::move(m_ShadowMap));
     m_ShadowViews.clear();
+    m_ShadowMapWritten = false;
+    m_CascadeCache.Invalidate();
 }
 
 void SceneRenderer::EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent)
 {
-    if (m_Hdr && m_Hdr.Extent().width == extent.width && m_Hdr.Extent().height == extent.height &&
-        m_History[0].Extent().width == outputExtent.width && m_History[0].Extent().height == outputExtent.height)
+    // A new render scale keeps the output-sized targets (and with them the TAA history).
+    const bool sceneReady  = m_Hdr && m_Hdr.Extent().width == extent.width && m_Hdr.Extent().height == extent.height;
+    const bool outputReady = m_Bloom && m_History[0].Extent().width == outputExtent.width &&
+                             m_History[0].Extent().height == outputExtent.height;
+    if (!outputReady) {
+        ReleaseOutputTargets();
+        CreateOutputTargets(outputExtent);
+    }
+    if (sceneReady)
         return;
-    ReleaseTargets();
+    ReleaseSceneTargets();
 
     const VulkanContext& ctx      = m_Renderer.GetContext();
     BindlessRegistry&    bindless = m_Renderer.GetBindless();
@@ -697,15 +726,6 @@ void SceneRenderer::EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent)
     m_SsrHistory[0] = makeSsr("SsrHistory", m_SsrHistorySampled[0], m_SsrHistoryStorage[0]);
     m_SsrHistory[1] = makeSsr("SsrHistory", m_SsrHistorySampled[1], m_SsrHistoryStorage[1]);
 
-    for (std::uint32_t i = 0; i < 2; ++i) { // TAA history: storage writes, sampled reads, always GENERAL
-        m_History[i]        = Image(ctx, {.extent    = {outputExtent.width, outputExtent.height, 1},
-                                          .format    = kHdrFormat,
-                                          .usage     = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                                          .debugName = "TaaHistory"});
-        m_HistorySampled[i] = bindless.AddSampledImage(m_History[i].View(), VK_IMAGE_LAYOUT_GENERAL);
-        m_HistoryStorage[i] = bindless.AddStorageImage(m_History[i].View());
-    }
-
     // AO targets stay in GENERAL (storage writes, then sampled by the next pass).
     const auto makeAo = [&](const char* name) {
         return Image(ctx, {.extent    = {extent.width, extent.height, 1},
@@ -723,6 +743,21 @@ void SceneRenderer::EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent)
         m_AoHistory[i]        = makeAo("AmbientOcclusionHistory");
         m_AoHistorySampled[i] = bindless.AddSampledImage(m_AoHistory[i].View(), VK_IMAGE_LAYOUT_GENERAL);
         m_AoHistoryStorage[i] = bindless.AddStorageImage(m_AoHistory[i].View());
+    }
+}
+
+void SceneRenderer::CreateOutputTargets(VkExtent2D outputExtent)
+{
+    const VulkanContext& ctx      = m_Renderer.GetContext();
+    BindlessRegistry&    bindless = m_Renderer.GetBindless();
+
+    for (std::uint32_t i = 0; i < 2; ++i) { // TAA history: storage writes, sampled reads, always GENERAL
+        m_History[i]        = Image(ctx, {.extent    = {outputExtent.width, outputExtent.height, 1},
+                                          .format    = kHdrFormat,
+                                          .usage     = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                          .debugName = "TaaHistory"});
+        m_HistorySampled[i] = bindless.AddSampledImage(m_History[i].View(), VK_IMAGE_LAYOUT_GENERAL);
+        m_HistoryStorage[i] = bindless.AddStorageImage(m_History[i].View());
     }
 
     // Bloom chain at half the output resolution (it reads the TAA resolve), down to at least 1x1.
@@ -985,16 +1020,9 @@ void SceneRenderer::DrawCpuCamera(VkCommandBuffer cmd, const DrawList& list, VkD
             }
             const auto        lod = static_cast<glm::length_t>((list.draws[i] >> kVisibleLodShift) & 3u);
             const GpuSubmesh& sm  = m_GpuScene->DrawSubmesh(d);
-            const std::uint32_t b = batch.cameraBucket;
-            if (b != bucket) {
-                bool twoSided = (b & 1u) != 0, mirrored = (b & 2u) != 0;
-                if (material != 0) {
-                    twoSided = m_SlotPipelines[slot]->settings.twoSided;
-                    mirrored = ((b - kCustomCameraBucketBase) & 1u) != 0;
-                }
-                vkCmdSetCullMode(cmd, twoSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
-                vkCmdSetFrontFace(cmd, mirrored ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
-                bucket = b;
+            if (batch.cameraBucket != bucket) {
+                bucket = batch.cameraBucket;
+                SetCameraBucketState(cmd, bucket);
             }
             vkCmdDrawIndexed(cmd, sm.lodIndexCount[lod], 1, sm.lodFirstIndex[lod], sm.vertexOffset, i);
             if (countStats) {
@@ -1048,25 +1076,31 @@ void SceneRenderer::DrawGpuCamera(VkCommandBuffer cmd, std::uint32_t view, VkDev
     vkCmdBindIndexBuffer(cmd, m_Renderer.Geometry().IndexBuffer(), 0, VK_INDEX_TYPE_UINT32);
     VkPipeline bound = VK_NULL_HANDLE;
     m_GpuCulling->Draw(cmd, view, false, [&](std::uint32_t bucket) {
-        const Pipeline* pipeline = &StandardPipeline(pass);
-        bool twoSided = (bucket & 1u) != 0, mirrored = (bucket & 2u) != 0;
-        if (bucket >= kCustomCameraBucketBase) {
-            const std::uint32_t slot = (bucket - kCustomCameraBucketBase) / 2;
-            pipeline = MaterialPipeline(slot, pass);
-            if (!pipeline)
-                return false;
-            twoSided = m_SlotPipelines[slot]->settings.twoSided;
-            mirrored = ((bucket - kCustomCameraBucketBase) & 1u) != 0;
-        }
+        const Pipeline* pipeline = bucket >= kCustomCameraBucketBase
+                                       ? MaterialPipeline((bucket - kCustomCameraBucketBase) / 2, pass)
+                                       : &StandardPipeline(pass);
+        if (!pipeline)
+            return false;
         if (pipeline->Handle() != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->Handle());
             vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
             bound = pipeline->Handle();
         }
-        vkCmdSetCullMode(cmd, twoSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
-        vkCmdSetFrontFace(cmd, mirrored ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+        SetCameraBucketState(cmd, bucket);
         return true;
     });
+}
+
+void SceneRenderer::SetCameraBucketState(VkCommandBuffer cmd, std::uint32_t bucket) const
+{
+    // Built-in buckets: bit 0 two-sided, bit 1 mirrored. Custom: kCustomCameraBucketBase + 2 * slot + mirrored.
+    bool twoSided = (bucket & 1u) != 0, mirrored = (bucket & 2u) != 0;
+    if (bucket >= kCustomCameraBucketBase) {
+        twoSided = m_SlotPipelines[(bucket - kCustomCameraBucketBase) / 2]->settings.twoSided;
+        mirrored = ((bucket - kCustomCameraBucketBase) & 1u) != 0;
+    }
+    vkCmdSetCullMode(cmd, twoSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
+    vkCmdSetFrontFace(cmd, mirrored ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
 }
 
 void SceneRenderer::DrawGpuShadow(VkCommandBuffer cmd, std::uint32_t view, VkDeviceAddress frameAddress,
@@ -1124,7 +1158,7 @@ void SceneRenderer::PrepareMaterialPipelines()
     const VkPipelineLayout layout = m_Renderer.GetBindless().PipelineLayout();
     for (std::size_t i = 0; i < slots.size(); ++i) {
         const GpuScene::MaterialSlotInfo& slot = slots[i];
-        if (slot.draws == 0 || !slot.shaders)
+        if (slot.draws == 0 || !slot.shaders || !slot.shaders->Has(MaterialShader::Vertex)) // so far used on other things
             continue;
         MaterialPipelines& set = m_MaterialPipelines[slot.shaders->key];
         set.lastUsed           = m_FrameCounter;
@@ -1239,9 +1273,25 @@ void SceneRenderer::CullGpu(VkCommandBuffer cmd, const CameraData& camera,
     views.push_back(makeView(cameraViewProj, true, kCullViewCameraLate | kCullViewOcclusion));
     // Casters towards the light stay (depth clamp). With occlusion culling, cascades are culled after
     // the Hi-Z against it (m_ShadowOcclusion: rendered after the prepass).
+    // Cached cascades outlive this camera: they need every caster, and come after the others.
     for (std::uint32_t c = 0; c < cascadeCount; ++c) {
-        GpuCullView view = makeView(cascades[c].viewProj, false, kCullViewShadow | (m_ShadowOcclusion ? kCullViewShadowOcclusion : 0u));
+        if ((m_CascadesToDraw & (1u << c)) == 0)
+            continue;
+        const bool occluded = m_ShadowOcclusion && !IsCachedCascade(shadows, c, cascadeCount);
+        m_CascadeGpuView[c] = static_cast<std::uint32_t>(views.size());
+        const std::uint32_t twoPhase = m_CascadeHiZ ? kCullViewCascadeEarly | CascadeFlag(c) : 0u;
+        GpuCullView view = makeView(cascades[c].viewProj, false,
+                                    kCullViewShadow | twoPhase | (occluded ? kCullViewShadowOcclusion : 0u));
         view.sphere      = glm::vec4(glm::normalize(lighting.sky.sunDirection), 2.0f * shadows.maxDistance);
+        views.push_back(view);
+    }
+    // Their late views (casters the early ones left out), one after the other.
+    for (std::uint32_t c = 0; m_CascadeHiZ && c < cascadeCount; ++c) {
+        if ((m_CascadesToDraw & (1u << c)) == 0)
+            continue;
+        GpuCullView view = views[m_CascadeGpuView[c]];
+        view.flags       = (view.flags & ~kCullViewCascadeEarly) | kCullViewCascadeLate;
+        m_CascadeGpuLateView[c] = static_cast<std::uint32_t>(views.size());
         views.push_back(view);
     }
     for (ShadowTile& tile : m_ShadowTiles) {
@@ -1291,8 +1341,39 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
     Render(frame, scene, camera, swapchain);
 }
 
+void SceneRenderer::SetFeatures(const SceneFeatures& f)
+{
+    shadows      = f.shadows;
+    localShadows = f.localShadows;
+    ao           = f.ao;
+    ssr          = f.ssr;
+    fog          = f.fog;
+    taa          = f.taa;
+    culling      = f.culling;
+}
+
 void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const CameraData& camera,
                            const RenderOutput& output)
+{
+    // The scene's settings stay untouched (the editor shows and saves them): this frame uses a
+    // limited copy.
+    struct Restore {
+        SceneRenderer& renderer;
+        SceneFeatures  settings;
+        ~Restore() { renderer.SetFeatures(settings); }
+    } restore{*this, Features()};
+    SceneFeatures limited = restore.settings;
+    LimitQuality(limited, quality);
+    double gpuMilliseconds = 0.0; // whole frame, kFramesInFlight frames old
+    for (const GpuTiming& t : m_Renderer.Profiler().Results())
+        gpuMilliseconds += t.depth == 0 ? t.milliseconds : 0.0;
+    if (limited.taa.enabled)
+        limited.taa.renderScale = m_ScaleController.Update(dynamicResolution, limited.taa.renderScale, gpuMilliseconds);
+    SetFeatures(limited);
+    RenderScene(frame, scene, camera, output);
+}
+
+void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const CameraData& camera, const RenderOutput& output)
 {
     m_Stats = {};
     const VkCommandBuffer cmd = frame.cmd;
@@ -1334,7 +1415,24 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
     m_GpuFrame = GpuPath();
 
     const std::uint32_t cascadeCount = shadows.enabled ? std::clamp(shadows.cascadeCount, 1u, kMaxCascades) : 0u;
-    const auto          cascades     = ComputeCascades(camera, sky.sunDirection, shadows);
+    auto                cascades     = ComputeCascades(camera, sky.sunDirection, shadows);
+    if (cascadeCount > 0) {
+        for (const Aabb& region : m_Spatial.ChangedRegions())
+            m_CascadeCache.MarkChanged(region);
+        for (const Aabb& region : m_GpuScene->PoseRegions())
+            m_CascadeCache.MarkChanged(region);
+        // Terrain: patches follow the camera's LODs, edits and wind arrive with last frame's Prepare.
+        // Displacing materials may animate.
+        if (m_Terrain->ShadowsChanged() || (!m_Terrain->Empty() && camera.position != m_CascadeCamera) ||
+            m_GpuScene->DisplacedDraws() > 0)
+            m_CascadeCache.MarkAllChanged();
+        m_CascadesToDraw = m_CascadeCache.Update(cascades, cascadeCount, glm::normalize(sky.sunDirection), shadows);
+    } else {
+        m_CascadeCache.Invalidate(); // changes go unnoticed while the shadows are off
+        m_CascadesToDraw = 0;
+    }
+    m_CascadeCamera       = camera.position;
+    m_Stats.cascadesDrawn = static_cast<std::uint32_t>(std::popcount(m_CascadesToDraw));
 
     // TAA: sub-pixel jitter of the projection (clip-space translation, works for any projection).
     const glm::mat4 unjitteredViewProj = camera.projection * camera.view;
@@ -1382,12 +1480,14 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
     }
     {
         static const ParticleRenderData kNoParticles;
-        m_Particles->Prepare(particles ? particles->RenderData() : kNoParticles, frustum, camera.position, frame.frameIndex);
+        GpuScope                        scope(profiler, cmd, "Particles");
+        m_Particles->Prepare(cmd, particles ? particles->RenderData() : kNoParticles, frustum, camera.position, frame.frameIndex);
     }
     {
-        std::vector<Frustum> cascadeFrusta;
+        std::vector<std::optional<Frustum>> cascadeFrusta(cascadeCount);
         for (std::uint32_t c = 0; c < cascadeCount; ++c)
-            cascadeFrusta.push_back(Frustum::FromViewProjection(cascades[c].viewProj, false));
+            if ((m_CascadesToDraw & (1u << c)) != 0)
+                cascadeFrusta[c] = Frustum::FromViewProjection(cascades[c].viewProj, false);
         m_Terrain->Prepare(cmd, scene, camera.position, frustum, cascadeFrusta, cascadeCount > 0, frame.frameIndex);
         const TerrainRenderStats& terrainStats = m_Terrain->Stats();
         m_Stats.terrains         = terrainStats.terrains;
@@ -1503,13 +1603,15 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
     // Cascade casters can be culled against the camera Hi-Z (GPU path with occlusion): then the
     // cascades are rendered after the prepass, which builds it.
     m_ShadowOcclusion = m_GpuFrame && culling.occlusion && culling.shadowOcclusion && !culling.freeze;
+    m_CascadeHiZ      = m_GpuFrame && culling.shadowHiZ && !culling.freeze && m_CascadesToDraw != 0 &&
+                        m_GpuScene->LiveDraws() >= std::max(culling.shadowHiZMinDraws, 1u);
     if (m_GpuFrame) {
         GpuScope scope(profiler, cmd, "GPU culling");
         CullGpu(cmd, camera, cascades, cascadeCount, extent);
     }
-    if (cascadeCount > 0 && !m_ShadowOcclusion) {
+    if (m_CascadesToDraw != 0 && !m_ShadowOcclusion) {
         GpuScope scope(profiler, cmd, "Shadows");
-        RenderShadows(cmd, frameAddress, cascades, cascadeCount);
+        RenderShadows(cmd, frameAddress, cascades);
     }
     if (std::ranges::any_of(m_ShadowTiles, &ShadowTile::render)) {
         GpuScope scope(profiler, cmd, "Local shadows");
@@ -1520,9 +1622,9 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
         GpuScope scope(profiler, cmd, "Depth + normals");
         RenderPrepass(cmd, extent, frameAddress, frame.frameIndex);
     }
-    if (cascadeCount > 0 && m_ShadowOcclusion) {
+    if (m_CascadesToDraw != 0 && m_ShadowOcclusion) {
         GpuScope scope(profiler, cmd, "Shadows");
-        RenderShadows(cmd, frameAddress, cascades, cascadeCount);
+        RenderShadows(cmd, frameAddress, cascades);
     }
     if (ao.enabled) {
         GpuScope scope(profiler, cmd, "GTAO");
@@ -1598,6 +1700,7 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
         m_Stats.gpuCommands      = gpu.commands;
         m_Stats.lodDraws         = gpu.lodDraws;
         m_Stats.shadowOccluded   = gpu.shadowOccluded;
+        m_Stats.shadowHidden     = gpu.cascadeHidden;
     }
 
     // --- Tone mapping into the swapchain image ---
@@ -1677,14 +1780,16 @@ void SceneRenderer::AssignLocalShadows(const CameraData& camera)
             entry.valid.fill(false);
         m_CachedBias = bias;
     }
+    const auto reaches = [](const ShadowCacheEntry& entry) {
+        return [&entry](const Aabb& region) {
+            const glm::vec3 offset = glm::clamp(entry.position, region.min, region.max) - entry.position;
+            return glm::dot(offset, offset) <= entry.range * entry.range;
+        };
+    };
     for (ShadowCacheEntry& entry : m_ShadowCache)
-        for (const Aabb& region : m_Spatial.ChangedRegions()) {
-            const glm::vec3 closest = glm::clamp(entry.position, region.min, region.max);
-            if (glm::dot(closest - entry.position, closest - entry.position) <= entry.range * entry.range) {
-                entry.valid.fill(false);
-                break;
-            }
-        }
+        if (std::ranges::any_of(m_Spatial.ChangedRegions(), reaches(entry)) ||
+            std::ranges::any_of(m_GpuScene->PoseRegions(), reaches(entry)))
+            entry.valid.fill(false);
 
     // Importance: screen size of the light's range sphere (fraction of the viewport height).
     struct Want {
@@ -2041,57 +2146,98 @@ void SceneRenderer::CullLights(VkCommandBuffer cmd, VkDeviceAddress frameAddress
 }
 
 void SceneRenderer::RenderShadows(VkCommandBuffer cmd, VkDeviceAddress frameAddress,
-                                  const std::array<Cascade, kMaxCascades>& cascades, std::uint32_t cascadeCount)
+                                  const std::array<Cascade, kMaxCascades>& cascades)
 {
     const auto&            bindless   = m_Renderer.GetBindless();
     const std::uint32_t    resolution = m_ShadowMap.Extent().width;
     constexpr VkPipelineStageFlags2 kDepthStages =
         VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
 
-    // Previous frames may still sample the maps (WAR): wait for their fragment shaders.
-    CmdImageBarrier(cmd, {.image     = m_ShadowMap.Handle(),
-                          .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                          .newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-                          .srcStage  = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                          .dstStage  = kDepthStages,
-                          .dstAccess = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                                       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                          .aspect    = VK_IMAGE_ASPECT_DEPTH_BIT});
+    // Previous frames may still sample the maps (WAR): wait for their fragment shaders. Cached layers
+    // stay as they are; a new image needs its first layout in every layer.
+    const std::uint32_t touched  = m_ShadowMapWritten ? m_CascadesToDraw : (1u << kMaxCascades) - 1u;
+    const auto          barriers = [&](bool begin) {
+        for (std::uint32_t c = 0; c < kMaxCascades; ++c) {
+            if ((touched & (1u << c)) == 0)
+                continue;
+            constexpr VkPipelineStageFlags2 kReaders = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            constexpr VkAccessFlags2        kWrites  = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            CmdImageBarrier(cmd, {.image      = m_ShadowMap.Handle(),
+                                  .oldLayout  = begin ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                                  .newLayout  = begin ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
+                                                      : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                  .srcStage   = begin ? kReaders : kDepthStages,
+                                  .srcAccess  = begin ? VK_ACCESS_2_NONE : kWrites,
+                                  .dstStage   = begin ? kDepthStages : kReaders,
+                                  .dstAccess  = begin ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | kWrites
+                                                      : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                                  .aspect     = VK_IMAGE_ASPECT_DEPTH_BIT,
+                                  .baseLayer  = c,
+                                  .layerCount = 1});
+        }
+    };
+    barriers(true);
 
     // Not flipped (unlike the main pass): shadow UV = NDC * 0.5 + 0.5 in the shader.
     const VkViewport viewport{0.0f, 0.0f, static_cast<float>(resolution), static_cast<float>(resolution), 0.0f, 1.0f};
     const VkRect2D   scissor{{0, 0}, {resolution, resolution}};
 
-    for (std::uint32_t c = 0; c < cascadeCount; ++c) {
-        auto depth = Attachment(m_ShadowViews[c].Handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-                                VK_ATTACHMENT_LOAD_OP_CLEAR);
-        depth.clearValue.depthStencil = {0.0f, 0}; // reverse-Z: far = 0
-        BeginRendering(cmd, {resolution, resolution}, nullptr, &depth);
-        bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
-        vkCmdSetViewport(cmd, 0, 1, &viewport);
-        vkCmdSetScissor(cmd, 0, 1, &scissor);
-        vkCmdSetDepthBias(cmd, -shadows.depthBias, 0.0f, -shadows.slopeBias); // reverse-Z: away from the light
+    // One pass per cascade; `late`: the casters the first pass left out, on top of it.
+    const auto drawCascades = [&](bool late) {
+        for (std::uint32_t c = 0; c < kMaxCascades; ++c) {
+            if ((m_CascadesToDraw & (1u << c)) == 0)
+                continue;
+            auto depth = Attachment(m_ShadowViews[c].Handle(), VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                                    late ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR);
+            depth.clearValue.depthStencil = {0.0f, 0}; // reverse-Z: far = 0
+            BeginRendering(cmd, {resolution, resolution}, nullptr, &depth);
+            bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
+            vkCmdSetViewport(cmd, 0, 1, &viewport);
+            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            vkCmdSetDepthBias(cmd, -shadows.depthBias, 0.0f, -shadows.slopeBias); // reverse-Z: away from the light
 
-        // Casters between the light and the cascade stay (clamped onto its near plane).
-        if (m_GpuFrame) {
-            DrawGpuShadow(cmd, kCameraLateView + 1 + c, frameAddress, c, m_Shadow, m_ShadowMasked, MeshPass::Shadow);
-        } else {
-            DrawList list;
-            GatherDraws(Frustum::FromViewProjection(cascades[c].viewProj, false), glm::vec4(0.0f), list, Gather::Shadow);
-            DrawCpuShadow(cmd, list, frameAddress, c, m_Shadow, m_ShadowMasked, m_Stats.shadowDraws, MeshPass::Shadow);
+            // Casters between the light and the cascade stay (clamped onto its near plane).
+            if (m_GpuFrame) {
+                DrawGpuShadow(cmd, late ? m_CascadeGpuLateView[c] : m_CascadeGpuView[c], frameAddress, c, m_Shadow, m_ShadowMasked,
+                              MeshPass::Shadow);
+            } else {
+                DrawList list;
+                GatherDraws(Frustum::FromViewProjection(cascades[c].viewProj, false), glm::vec4(0.0f), list, Gather::Shadow);
+                DrawCpuShadow(cmd, list, frameAddress, c, m_Shadow, m_ShadowMasked, m_Stats.shadowDraws, MeshPass::Shadow);
+            }
+            if (!late)
+                m_Terrain->DrawShadow(cmd, frameAddress, c);
+            vkCmdEndRendering(cmd);
         }
-        m_Terrain->DrawShadow(cmd, frameAddress, c);
-        vkCmdEndRendering(cmd);
+    };
+    drawCascades(false);
+    if (m_CascadeHiZ && m_GpuCulling->Active()) {
+        const auto toHiZ = [&](bool begin) {
+            for (std::uint32_t c = 0; c < kMaxCascades; ++c)
+                if ((m_CascadesToDraw & (1u << c)) != 0)
+                    CmdImageBarrier(cmd, {.image      = m_ShadowMap.Handle(),
+                                          .oldLayout  = begin ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
+                                                              : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                          .newLayout  = begin ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                                              : VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                                          .srcStage   = begin ? kDepthStages : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                          .srcAccess  = begin ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_NONE,
+                                          .dstStage   = begin ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : kDepthStages,
+                                          .dstAccess  = begin ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                                                              : VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                                                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                          .aspect     = VK_IMAGE_ASPECT_DEPTH_BIT,
+                                          .baseLayer  = c,
+                                          .layerCount = 1});
+        };
+        toHiZ(true);
+        m_GpuCulling->CullCascadesLate(cmd, m_ShadowSlots, m_CascadesToDraw, resolution);
+        toHiZ(false);
+        drawCascades(true);
     }
 
-    CmdImageBarrier(cmd, {.image     = m_ShadowMap.Handle(),
-                          .oldLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-                          .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                          .srcStage  = kDepthStages,
-                          .srcAccess = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                          .dstStage  = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                          .dstAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-                          .aspect    = VK_IMAGE_ASPECT_DEPTH_BIT});
+    barriers(false);
+    m_ShadowMapWritten = true;
 }
 
 void SceneRenderer::EnsurePickingTarget(VkExtent2D extent)
@@ -2514,6 +2660,7 @@ void SceneRenderer::RenderMain(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceA
     m_Stats.particleBatches   = particleStats.batches;
     m_Stats.particlesDrawn    = particleStats.particles + particleStats.ribbonPoints;
     m_Stats.particleDrawCalls = particleStats.drawCalls;
+    m_Stats.gpuParticles      = particleStats.gpuParticles;
     vkCmdEndRendering(cmd);
     CmdImageBarrier(cmd, {.image     = m_Velocity.Handle(),
                           .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -2868,8 +3015,9 @@ void SceneRenderer::RenderExposure(VkCommandBuffer cmd, std::uint32_t frameIndex
     if (!m_ExposureInitialized) { // zero histogram, "not adapted yet" state
         // New buffers may reuse memory that earlier (fenced, finished) frames read. That is safe, but
         // sync validation does not always see the host fence wait: make the order explicit.
-        MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
-                      VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        // Writes too (WAW: e.g. a destroyed buffer's readback copy, its only barrier to the host).
+        MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                      VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
         vkCmdFillBuffer(cmd, m_LuminanceHistogram.Handle(), 0, VK_WHOLE_SIZE, 0);
         vkCmdFillBuffer(cmd, m_ExposureState.Handle(), 0, VK_WHOLE_SIZE, 0);
         MemoryBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, // fill: COPY or CLEAR

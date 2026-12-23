@@ -43,13 +43,13 @@ std::uint32_t OutputId(const MaterialGraph& graph)
     return graph.OutputNode()->id;
 }
 
-// Compiles every shader variant the material needs; returns the first failure's log.
+// Compiles every shader variant the material needs, whatever it is used on; returns the first failure's log.
 std::string CompileVariants(const MaterialGraph& graph)
 {
     const MaterialCode code = GenerateMaterialCode(graph);
     if (!code.Ok())
         return "codegen failed: " + (code.problems.empty() ? std::string{} : code.problems.front().message);
-    for (const MaterialShader variant : MaterialShaderVariants(graph.settings)) {
+    for (const MaterialShader variant : MaterialShaderVariants(graph.settings, ~0u)) {
         ShaderCompileOptions options;
         options.defines = MaterialShaderDefines(graph.settings, code);
         options.virtualFiles.push_back({"material.generated.glsl", code.glsl});
@@ -240,6 +240,18 @@ TEST_CASE(Material_CodegenProblemsAndSlots)
     CHECK(MaterialShaderVariants(s).size() == 4);
     s.blendMode = MaterialBlendMode::Additive;
     CHECK(MaterialShaderVariants(s).size() == 2);
+    // Uses: only their shaders.
+    CHECK(MaterialShaderVariants(s, kMaterialOnSprites) == std::vector({MaterialShader::ParticleSprite, MaterialShader::ParticlePixel}));
+    CHECK(MaterialShaderVariants(s, kMaterialOnMeshes | kMaterialOnRibbons | kMaterialOnMeshParticles).size() == 5);
+    CHECK(MaterialShaderVariants(s, 0).empty());
+
+    // The particle color multiplies the material's unless the graph reads it.
+    MaterialGraph particles = MakeDefaultMaterialGraph();
+    CHECK(GenerateMaterialCode(particles).glsl.find("MATERIAL_READS_PARTICLE_COLOR") == std::string::npos);
+    const std::uint32_t tint = particles.AddNode("Particle.Color", {0, 0});
+    CHECK(GenerateMaterialCode(particles).glsl.find("MATERIAL_READS_PARTICLE_COLOR") == std::string::npos); // not connected
+    CHECK(particles.Connect(tint, "RGB", OutputId(particles), "Emissive"));
+    CHECK(GenerateMaterialCode(particles).glsl.find("MATERIAL_READS_PARTICLE_COLOR") != std::string::npos);
 }
 
 TEST_CASE(Material_EveryNodeCompiles)
@@ -251,15 +263,19 @@ TEST_CASE(Material_EveryNodeCompiles)
     tex.name = "Tex";
     tex.type = MaterialParameterType::Texture;
     graph.parameters.push_back(tex);
+    graph.parameters.push_back({.name = "Detail", .type = MaterialParameterType::Switch});
     graph.settings.blendMode       = MaterialBlendMode::Masked;
     graph.settings.maxDisplacement = 1.0f;
     std::uint32_t sum = 0;
     for (const MaterialNodeDesc& desc : MaterialNodeTypes()) {
-        if (desc.hidden)
+        if (desc.hidden || desc.category == "Functions") // functions: Material_FunctionsAndSwitches
             continue;
         std::string param;
         if (desc.param == MaterialNodeParam::Parameter)
-            param = desc.type == "Param.Scalar" ? "Roughness" : desc.type == "Param.Vector" ? "BaseColor" : "Tex";
+            param = desc.type == "Param.Scalar"   ? "Roughness"
+                    : desc.type == "Param.Vector" ? "BaseColor"
+                    : desc.type == "Param.Switch" ? "Detail"
+                                                  : "Tex";
         else if (desc.param == MaterialNodeParam::Mask)
             param = "x";
         const std::uint32_t node   = graph.AddNode(desc.type, {0, 0}, param);
@@ -473,4 +489,116 @@ TEST_CASE(Material_ShaderCacheFiles)
         leftovers += entry.path().extension() == ".tmp" ? 1u : 0u;
     CHECK(leftovers == 0);
     fs::remove_all(dir, ec);
+}
+
+// Material functions: a graph used as a node, nested, with defaults, values and links from the
+// caller; problems inside show at the call. Static switches compile only the branch taken.
+TEST_CASE(Material_FunctionsAndSwitches)
+{
+    const fs::path dir   = MaterialTempDir("material_functions");
+    const fs::path tint  = dir / "Functions" / "Tint.umatfn";
+    const fs::path layer = dir / "Functions" / "Layer.umatfn";
+    CHECK(IsMaterialFunctionFile(tint) && !IsMaterialFile(tint) && !IsMaterialInstanceFile(tint));
+
+    // Tint: Result = Color * Strength.
+    CHECK(SaveMaterialGraph(tint, MakeDefaultMaterialFunction()));
+    CHECK(GenerateMaterialCode(MakeDefaultMaterialFunction()).Ok()); // previews itself
+    CHECK(CompileVariants(MakeDefaultMaterialFunction()).empty());
+
+    // Layer: calls Tint, a noise (default: world position) and a texture; two outputs.
+    MaterialGraph fn = MakeDefaultMaterialFunction();
+    fn.nodes.clear(), fn.links.clear();
+    (void)fn.AddNode(kMaterialOutputNode, {600.0f, 0.0f});
+    const std::uint32_t position = fn.AddNode("Function.InputVector3", {0.0f, 100.0f}, "Position");
+    const std::uint32_t color    = fn.AddNode("Function.InputVector3", {0.0f, 0.0f}, "Color");
+    const std::uint32_t world    = fn.AddNode("Input.WorldPosition", {-200.0f, 100.0f});
+    const std::uint32_t noise    = fn.AddNode("Utility.Noise", {200.0f, 100.0f});
+    const std::uint32_t inner    = fn.AddNode(kMaterialFunctionCallNode, {300.0f, 0.0f}, PathToUtf8(tint));
+    const std::uint32_t texel    = fn.AddNode("Texture.Sample", {200.0f, 300.0f}, PathToUtf8(dir / "Rust.png"));
+    const std::uint32_t outColor = fn.AddNode(kMaterialFunctionOutputNode, {500.0f, 0.0f}, "Tinted");
+    const std::uint32_t outMask  = fn.AddNode(kMaterialFunctionOutputNode, {500.0f, 100.0f}, "Mask");
+    CHECK(fn.Connect(world, "Position", position, kMaterialFunctionDefaultPin));
+    CHECK(fn.Connect(position, "Value", noise, "Position"));
+    CHECK(fn.Connect(color, "Value", inner, "Color"));
+    CHECK(fn.Connect(noise, "Result", inner, "Strength"));
+    CHECK(fn.Connect(inner, "Result", outColor, "Value"));
+    CHECK(fn.Connect(texel, "R", outMask, "Value"));
+    CHECK(SaveMaterialGraph(layer, fn));
+    CHECK(CompileVariants(fn).empty()); // nothing on the preview: shows the first output
+
+    const MaterialNodeDesc pins = MaterialFunctionDesc(PathToUtf8(layer), &fn);
+    CHECK(pins.title == "Layer.umatfn" && pins.inputs.size() == 2 && pins.outputs.size() == 2);
+    if (pins.inputs.size() == 2 && pins.outputs.size() == 2)
+        CHECK(pins.inputs[0].name == "Color" && pins.inputs[0].width == 3 && pins.inputs[1].name == "Position" &&
+              !pins.inputs[1].implicit.empty() && pins.outputs[0].name == "Tinted" && pins.outputs[1].name == "Mask");
+
+    // A material calling Layer twice: once with a value, once with a link.
+    const fs::path file  = dir / "Materials" / "Wall.umat";
+    MaterialGraph  graph = MakeDefaultMaterialGraph();
+    const std::uint32_t out   = OutputId(graph);
+    const std::uint32_t first = graph.AddNode(kMaterialFunctionCallNode, {200.0f, 300.0f}, PathToUtf8(layer));
+    graph.SetInputValue(*graph.FindNode(first), "Color", glm::vec4(0.25f, 0.5f, 0.75f, 0.0f));
+    const std::uint32_t second = graph.AddNode(kMaterialFunctionCallNode, {200.0f, 500.0f}, PathToUtf8(layer));
+    const std::uint32_t red    = graph.AddNode("Constant3", {0.0f, 500.0f});
+    graph.FindNode(red)->value = glm::vec4(0.125f, 0.0f, 0.0f, 0.0f);
+    CHECK(graph.Connect(red, "Value", second, "Color"));
+    CHECK(graph.Connect(first, "Tinted", out, "BaseColor") && graph.Connect(second, "Tinted", out, "Emissive"));
+    CHECK(graph.Connect(second, "Mask", out, "AmbientOcclusion"));
+    CHECK(SaveMaterialGraph(file, graph));
+    const std::string text = MaterialGraphToJson(graph, file.parent_path());
+    CHECK(text.find("\"../Functions/Layer.umatfn\"") != std::string::npos); // relative, like textures
+    const auto loaded = LoadMaterialGraph(file);
+    CHECK(loaded && *loaded == graph);
+
+    const MaterialCode code = GenerateMaterialCode(graph);
+    CHECK(code.Ok());
+    CHECK(code.glsl.find("vec3(0.25, 0.5, 0.75)") != std::string::npos && code.glsl.find("vec3(0.125, 0.0, 0.0)") != std::string::npos);
+    CHECK(std::ranges::count(code.slots, MaterialSlotKind::Texture, &MaterialSlot::kind) == 1); // only the second's mask is read
+    CHECK(GenerateMaterialCode(graph).hash == code.hash);
+    const std::string failure = CompileVariants(graph);
+    if (!failure.empty())
+        std::fprintf(stderr, "  %s\n", failure.c_str());
+    CHECK(failure.empty());
+
+    // Problems: at the call, with the function's name.
+    MaterialGraph broken = graph;
+    broken.FindNode(first)->param = PathToUtf8(dir / "Missing.umatfn");
+    CHECK(HasError(GenerateMaterialCode(broken), first, "cannot be loaded"));
+    broken = graph;
+    broken.links.push_back({first, "Gone", out, "Roughness"});
+    std::erase_if(broken.links, [&](const MaterialLink& l) { return l.toPin == "Roughness" && l.fromPin != "Gone"; });
+    CHECK(HasError(GenerateMaterialCode(broken), first, "has no output 'Gone'"));
+    const auto with = [&](const MaterialGraph& function) { // `function` instead of every file
+        return GenerateMaterialCode(graph, [&](const std::string&, std::string*) { return std::make_shared<const MaterialGraph>(function); });
+    };
+    CHECK(HasError(with(fn), first, "calls itself"));
+    MaterialGraph bad = MakeDefaultMaterialFunction();
+    for (MaterialNode& n : bad.nodes) { // the pins the material uses, but adding vec3 + vec2 inside
+        if (n.type == kMaterialFunctionOutputNode)
+            n.param = "Tinted";
+        else if (n.param == "Strength")
+            n.type = "Function.InputVector2";
+    }
+    CHECK(HasError(with(bad), first, "in 'Layer.umatfn': Multiply: "));
+    (void)bad.AddNode("Param.Scalar", {0.0f, 0.0f}, "Roughness");
+    CHECK(HasError(with(bad), first, "uses the parameter 'Roughness'"));
+    MaterialGraph twice = MakeDefaultMaterialFunction();
+    const std::uint32_t copy = twice.AddNode("Function.InputScalar", {0.0f, 0.0f}, "Color");
+    CHECK(HasError(GenerateMaterialCode(twice), copy, "is taken"));
+
+    // Static switch: only the branch taken is code, no parameter slot; an instance flips it.
+    MaterialGraph switched = MakeDefaultMaterialGraph();
+    switched.parameters.push_back({.name = "Wet", .type = MaterialParameterType::Switch});
+    const std::uint32_t wet = switched.AddNode("Param.Switch", {200.0f, 300.0f}, "Wet");
+    const std::uint32_t sampled = switched.AddNode("Texture.Sample", {0.0f, 300.0f}, PathToUtf8(dir / "Puddle.png"));
+    CHECK(switched.Connect(sampled, "R", wet, "True"));
+    CHECK(switched.Connect(wet, "Result", OutputId(switched), "Metallic"));
+    const MaterialCode dry = GenerateMaterialCode(switched);
+    CHECK(dry.Ok() && dry.slots.size() == 4 && dry.glsl.find("MaterialTexture") == std::string::npos);
+    switched.parameters = ResolveMaterialParameters(switched, {{"Wet", MaterialParameterType::Switch, glm::vec4(1.0f), {}}});
+    const MaterialCode soaked = GenerateMaterialCode(switched);
+    CHECK(soaked.Ok() && soaked.slots.size() == 5 && soaked.glsl.find("MaterialTexture(") != std::string::npos);
+    CHECK(soaked.hash != dry.hash);
+    const auto reread = ParseMaterialGraph(MaterialGraphToJson(switched, dir), dir);
+    CHECK(reread && *reread == switched);
 }

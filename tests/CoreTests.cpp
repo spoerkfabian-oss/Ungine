@@ -1,12 +1,15 @@
 #include "Test.h"
+#include "AllocationProbe.h"
 
 #include "Engine/Assets/AssetHandle.h"
+#include "Engine/Assets/AssetLeaseCache.h"
 #include "Engine/Assets/Animation.h"
 #include "Engine/Assets/GltfLoader.h"
 #include "Engine/Assets/MeshOptimizer.h"
 #include "Engine/Assets/Model.h"
 #include "Engine/Assets/Primitives.h"
 #include "Engine/Assets/TextureCooker.h"
+#include "Engine/Core/BinaryReader.h"
 #include "Engine/Core/FlatMap.h"
 #include "Engine/Core/Input.h"
 #include "Engine/Core/ThreadPool.h"
@@ -16,6 +19,7 @@
 #include "Engine/Renderer/RangeAllocator.h"
 #include "Engine/Renderer/ShaderReload.h"
 #include "Engine/Renderer/ShadowAtlas.h"
+#include "Engine/Renderer/RenderQuality.h"
 #include "Engine/Renderer/ShadowCascades.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/AabbTree.h"
@@ -271,6 +275,115 @@ TEST_CASE(Cascades_ResolutionIsClamped)
     const auto capped = ComputeCascades(camera, light, ShadowSettings{.resolution = 4096});
     for (std::uint32_t c = 0; c < kMaxCascades; ++c)
         CHECK(huge[c].texelWorldSize == capped[c].texelWorldSize && huge[c].viewProj == capped[c].viewProj);
+}
+
+// Far cascades are kept while the camera stays inside their margin, redrawn at once when it leaves,
+// and every few frames while something in them changes.
+TEST_CASE(Cascades_CacheFarOnes)
+{
+    const ShadowSettings settings{.resolution = 2048, .maxDistance = 80.0f};
+    const glm::vec3      light = glm::normalize(glm::vec3(-0.4f, -0.8f, -0.3f));
+    CascadeCache         cache;
+    std::array<Cascade, kMaxCascades> cascades{};
+    const auto frame = [&](const glm::vec3& position, float yaw, const glm::vec3& sun, const ShadowSettings& s) {
+        cascades = ComputeCascades(TestCamera(position, yaw), sun, s);
+        return cache.Update(cascades, s.cascadeCount, sun, s);
+    };
+    const glm::vec3 home{0.0f, 2.0f, 0.0f};
+    CHECK(frame(home, 0.1f, light, settings) == 0b1111u);
+    const std::array<Cascade, kMaxCascades> first = cascades;
+    for (int i = 0; i < 8; ++i)
+        CHECK(frame(home, 0.1f, light, settings) == 0b0011u);
+
+    // A small step: the near cascades follow, the far ones keep their matrices and still hold every
+    // corner of the new slice.
+    CHECK(frame(home + glm::vec3(0.3f, 0.0f, 0.2f), 0.1f, light, settings) == 0b0011u);
+    CHECK(cascades[3].viewProj == first[3].viewProj && cascades[0].viewProj != first[0].viewProj);
+    const auto covered = [&](const CameraData& camera) {
+        const glm::mat4 world = glm::inverse(camera.view);
+        bool            ok    = true;
+        for (std::uint32_t c = 0; c < settings.cascadeCount; ++c)
+            for (const float d : {c == 0 ? camera.nearPlane : cascades[c - 1].splitFar, cascades[c].splitFar})
+                for (const float sx : {-1.0f, 1.0f})
+                    for (const float sy : {-1.0f, 1.0f}) {
+                        const glm::vec4 q = cascades[c].viewProj * world *
+                                            glm::vec4(sx * d / camera.projection[0][0], sy * d / camera.projection[1][1], -d, 1.0f);
+                        ok &= std::abs(q.x) <= 1.0f && std::abs(q.y) <= 1.0f && q.z >= 0.0f && q.z <= 1.0f;
+                    }
+        return ok;
+    };
+    // A walk with turns: always covered, and most frames keep the far maps.
+    int farDrawn = 0;
+    for (int i = 0; i < 200; ++i) {
+        const glm::vec3 position = home + glm::vec3(0.07f * static_cast<float>(i), 0.0f, 0.03f * static_cast<float>(i));
+        const float     yaw      = 0.1f + 0.01f * static_cast<float>(i);
+        farDrawn += (frame(position, yaw, light, settings) & 0b1000u) != 0 ? 1 : 0;
+        CHECK(covered(TestCamera(position, yaw)));
+    }
+    std::printf("    last cascade drawn in %d of 200 frames of walking\n", farDrawn);
+    CHECK(farDrawn > 0 && farDrawn < 60);
+    CHECK((frame({500.0f, 2.0f, 0.0f}, 0.1f, light, settings) & 0b1100u) == 0b1100u); // teleport: now
+
+    // Changing content: at most every 2nd / 4th frame, in the same view. Far away: nothing.
+    CHECK((frame({500.0f, 2.0f, 0.0f}, 0.1f, light, settings) & 0b1100u) == 0u);
+    cache.MarkChanged(Aabb{{-900.0f, 0.0f, 0.0f}, {-899.0f, 1.0f, 1.0f}});
+    for (int i = 0; i < 4; ++i)
+        CHECK((frame({500.0f, 2.0f, 0.0f}, 0.1f, light, settings) & 0b1100u) == 0u);
+    int second = 0, last = 0;
+    for (int i = 0; i < 16; ++i) {
+        cache.MarkChanged(Aabb{{500.0f, 0.0f, 0.0f}, {501.0f, 1.0f, 1.0f}});
+        const std::uint32_t draw = frame({500.0f, 2.0f, 0.0f}, 0.1f, light, settings);
+        second += (draw & 0b0100u) != 0 ? 1 : 0;
+        last += (draw & 0b1000u) != 0 ? 1 : 0;
+    }
+    CHECK(second == 8 && last == 4);
+    // A caster between the light and the map counts, one behind the map does not; infinite: always.
+    const Cascade&  map = cascades[2];
+    const glm::vec3 up  = map.sliceCenter - light * (map.depthRange * 3.0f), down = map.sliceCenter + light * (map.depthRange * 3.0f);
+    CHECK(CascadeAffected(map, {up - 0.5f, up + 0.5f}) && !CascadeAffected(map, {down - 0.5f, down + 0.5f}));
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    CHECK(CascadeAffected(map, {glm::vec3(-kInf), glm::vec3(kInf)}));
+
+    // Settings: at once. Off: every cascade, every frame, without the margin.
+    ShadowSettings changed = settings;
+    changed.slopeBias      = 3.0f;
+    CHECK(frame({500.0f, 2.0f, 0.0f}, 0.1f, light, changed) == 0b1111u);
+    changed.cacheFar = false;
+    for (int i = 0; i < 3; ++i)
+        CHECK(frame({500.0f, 2.0f, 0.0f}, 0.1f, light, changed) == 0b1111u);
+}
+
+// Dynamic resolution: finds a scale that fits, stays there, goes back up when there is room.
+TEST_CASE(RenderScale_FollowsTheFrameTime)
+{
+    RenderScaleController     control;
+    DynamicResolutionSettings settings{.enabled = false, .targetFps = 60.0f};
+    CHECK(control.Update(settings, 0.8f, 100.0) == 0.8f); // off: the scene's scale
+    settings.enabled = true;
+    // GPU model: a fixed part (shadow maps) + a part per pixel; the timings arrive 2 frames late.
+    double fixedMs = 6.0, pixelMs = 20.0;
+    std::array<float, 2> late{1.0f, 1.0f};
+    const auto run = [&](int frames) {
+        int   changes = 0;
+        float scale   = late[1];
+        for (int i = 0; i < frames; ++i) {
+            const double s = static_cast<double>(late[0]);
+            scale          = control.Update(settings, 1.0f, fixedMs + pixelMs * s * s);
+            changes += scale != late[1] ? 1 : 0;
+            late = {late[1], scale};
+        }
+        return std::pair{scale, changes};
+    };
+    const auto [scale, changes] = run(300);
+    const double ms = fixedMs + pixelMs * static_cast<double>(scale) * static_cast<double>(scale);
+    std::printf("    settled at %.2f (%.1f ms) after %d changes\n", static_cast<double>(scale), ms, changes);
+    CHECK(ms <= 1000.0 / 60.0 && scale > 0.6f && changes <= 4);
+    CHECK(run(2000).second <= 8); // no pumping between two scales
+    pixelMs = 4.0;
+    CHECK(run(1500).first == 1.0f);
+    fixedMs = 100.0; // hopeless: the lowest scale, no further
+    CHECK(run(400).first == 0.5f);
+    CHECK(control.Update(settings, 1.0f, 0.0) == 0.5f); // no timestamps: keeps the scale
 }
 
 TEST_CASE(Cascades_StableUnderCameraMotion)
@@ -1362,36 +1475,6 @@ TEST_CASE(Physics_InvalidScaleDropsBody)
     CHECK(std::abs(f.WorldPosition(ball).y - 0.5f) < 0.03f); // falls and rests on the ground
 }
 
-// NaN / Inf from scripts (impulses, velocities, character input, query arguments, transforms)
-// never reach Jolt: the calls are ignored and bodies with a non-finite pose are not created.
-TEST_CASE(Physics_NonFiniteInputsAreRefused)
-{
-    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
-    constexpr float inf = std::numeric_limits<float>::infinity();
-    PhysicsFixture  f;
-    f.Ground();
-    const Entity ball  = f.Body("Ball", {0.0f, 3.0f, 0.0f}, BodyType::Dynamic, PhysicsFixture::Sphere(0.5f));
-    const Entity stray = f.Body("Stray", {nan, 3.0f, 0.0f}, BodyType::Dynamic, PhysicsFixture::Sphere(0.5f));
-    f.physics.Sync(f.scene);
-    CHECK(f.physics.HasBody(ball) && !f.physics.HasBody(stray));
-
-    f.physics.AddImpulse(ball, glm::vec3(nan));
-    f.physics.AddImpulseAt(ball, glm::vec3(1.0f), glm::vec3(inf));
-    f.physics.SetLinearVelocity(ball, glm::vec3(0.0f, inf, 0.0f));
-    CHECK(!f.physics.Raycast(glm::vec3(nan), {0.0f, -1.0f, 0.0f}, 10.0f));
-    CHECK(!f.physics.Raycast({0.0f, 3.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, inf));
-    CHECK(!f.physics.SphereCast({0.0f, 3.0f, 0.0f}, inf, {0.0f, -1.0f, 0.0f}, 10.0f));
-    CHECK(f.physics.Raycast({0.0f, 3.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 10.0f).has_value());
-    f.Run(2.0f);
-    const glm::vec3 rest = f.WorldPosition(ball);
-    CHECK(std::isfinite(rest.x) && std::isfinite(rest.z) && std::abs(rest.y - 0.5f) < 0.03f);
-
-    // A valid position brings the refused body in.
-    f.scene.EditTransform(stray).position = {3.0f, 3.0f, 0.0f};
-    f.physics.Sync(f.scene);
-    CHECK(f.physics.HasBody(stray));
-}
-
 TEST_CASE(Physics_LayerMatrixValidation)
 {
     PhysicsSettings settings;
@@ -2062,4 +2145,159 @@ TEST_CASE(FlatMap_MapSubsetAndNothrowMove)
     FlatMap<std::string, int> moved = std::move(m);
     const FlatMap<std::string, int> expected{{"c", 3}};
     CHECK(moved.size() == 1 && moved == expected);
+}
+
+namespace {
+
+struct ByteWriter {
+    std::vector<std::byte> out;
+    template <class T>
+    ByteWriter& Pod(const T& value)
+    {
+        const auto* p = reinterpret_cast<const std::byte*>(&value);
+        out.insert(out.end(), p, p + sizeof(T));
+        return *this;
+    }
+    ByteWriter& Text(std::string_view s)
+    {
+        Pod(std::uint64_t{s.size()});
+        const auto* p = reinterpret_cast<const std::byte*>(s.data());
+        out.insert(out.end(), p, p + s.size());
+        return *this;
+    }
+};
+
+} // namespace
+
+// BinaryReader: every read is bounded by the remaining bytes, a failed read does not move, and
+// counts that claim more than the data holds (also ones that would overflow) fail before any
+// allocation.
+TEST_CASE(BinaryReader_BoundsCountsAndStrings)
+{
+    ByteWriter w;
+    w.Pod(std::uint32_t{0xA1B2C3D4u}).Pod(1.5f).Text("hello").Pod(std::uint64_t{3}).Pod(std::uint16_t{7}).Pod(std::uint16_t{8}).Pod(std::uint16_t{9});
+    w.Pod(std::uint8_t{42});
+    {
+        BinaryReader  r(w.out);
+        std::uint32_t u = 0;
+        float         f = 0.0f;
+        std::string   text;
+        std::vector<std::uint16_t> values;
+        std::uint8_t  last = 0;
+        CHECK(r.Read(u) && u == 0xA1B2C3D4u && r.Read(f) && f == 1.5f && r.Position() == 8);
+        CHECK(r.String(text) && text == "hello");
+        CHECK(r.Array(values) && values == (std::vector<std::uint16_t>{7, 8, 9}));
+        CHECK(r.Read(last) && last == 42 && r.AtEnd() && r.Remaining() == 0);
+        CHECK(!r.Read(last) && r.AtEnd()); // nothing left: fails, stays at the end
+    }
+
+    // Truncated input: every kind of read fails without moving.
+    {
+        ByteWriter t;
+        t.Pod(std::uint16_t{1});
+        BinaryReader  r(t.out);
+        std::uint32_t u = 99;
+        CHECK(!r.Read(u) && u == 99 && r.Position() == 0);
+        std::string text = "keep";
+        std::size_t n    = 5;
+        CHECK(!r.String(text) && text == "keep" && !r.Count(1, n) && n == 5 && r.Position() == 0);
+        std::span<const std::byte> bytes;
+        CHECK(!r.Bytes(3, bytes) && r.Bytes(2, bytes) && bytes.size() == 2 && r.AtEnd());
+    }
+    {
+        ByteWriter t; // a string whose length prefix claims more than follows
+        t.Text("abcdef");
+        t.out.resize(t.out.size() - 1);
+        BinaryReader r(t.out);
+        std::string  text;
+        CHECK(!r.String(text) && text.empty() && r.Position() == 0);
+    }
+    {
+        ByteWriter t; // an array cut in the middle of its last element
+        t.Pod(std::uint64_t{2}).Pod(std::uint32_t{1}).Pod(std::uint16_t{2});
+        BinaryReader               r(t.out);
+        std::vector<std::uint32_t> values{5};
+        CHECK(!r.Array(values) && values == std::vector<std::uint32_t>{5} && r.Position() == 0);
+    }
+
+    // Counts near the 64-bit limit: `count * size` would wrap, `position + size` too. They fail
+    // before anything is allocated (the probe refuses requests above 1 KB).
+    for (const std::uint64_t claimed : {std::numeric_limits<std::uint64_t>::max(), std::uint64_t{1} << 62,
+                                        std::numeric_limits<std::uint64_t>::max() / 4 + 1}) {
+        ByteWriter t;
+        t.Pod(claimed).Pod(std::uint64_t{0});
+        BinaryReader               r(t.out);
+        std::vector<std::uint32_t> values;
+        std::string                text;
+        std::size_t                n = 0;
+        AllocationProbe::Begin(1024);
+        const bool        readArray = r.Array(values), readString = r.String(text), readCount = r.Count(sizeof(std::uint32_t), n);
+        const std::size_t largest   = AllocationProbe::End();
+        CHECK(!readArray && !readString && !readCount && values.empty() && text.empty() && r.Position() == 0 && largest <= 1024);
+        CHECK(r.Count(0, n) == (sizeof(std::size_t) >= sizeof(std::uint64_t)) && (sizeof(std::size_t) < 8 || n == claimed));
+    }
+    std::span<const std::byte> bytes;
+    BinaryReader               empty({});
+    CHECK(empty.AtEnd() && empty.Bytes(0, bytes) && bytes.empty() && !empty.Bytes(1, bytes));
+}
+
+// AssetLeaseCache: Acquire loads a key once and reuses it, Touch / Acquire keep it alive, Tick
+// releases what was not used for more than keepTicks ticks, Clear and the destructor release the rest.
+TEST_CASE(AssetLeaseCache_LeaseReuseExpiryAndRelease)
+{
+    std::vector<int> released;
+    int              loads = 0;
+    {
+        AssetLeaseCache<int> cache([&](int h) { released.push_back(h); }, 2);
+        const auto           load = [&](int h) { return [&loads, h] { ++loads; return h; }; };
+        CHECK(cache.Acquire("a", load(1)) == 1 && cache.Acquire("b", load(2)) == 2);
+        CHECK(cache.Acquire("a", load(99)) == 1 && loads == 2 && cache.Size() == 2); // reused, not loaded again
+        CHECK(cache.Contains("a") && !cache.Contains("c"));
+        cache.Touch("c"); // not held: no-op
+        CHECK(!cache.Contains("c") && cache.Size() == 2);
+
+        // Unused for keepTicks ticks: still held; one more: released.
+        cache.Tick();
+        cache.Tick();
+        CHECK(cache.Size() == 2 && released.empty());
+        cache.Touch("a"); // a is kept, b expires on the next tick
+        cache.Tick();
+        CHECK(cache.Contains("a") && !cache.Contains("b") && released == std::vector<int>{2});
+
+        // A released key loads again on the next use.
+        CHECK(cache.Acquire("b", load(3)) == 3 && loads == 3);
+        cache.Tick();
+        CHECK(cache.Acquire("b", load(99)) == 3); // used again: its clock restarts
+        cache.Tick(); // a: last used 3 ticks ago
+        CHECK(cache.Contains("b") && !cache.Contains("a") && released == (std::vector<int>{2, 1}));
+
+        // A throwing load leaves nothing behind.
+        bool threw = false;
+        try {
+            cache.Acquire("bad", []() -> int { throw std::runtime_error("load failed"); });
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        CHECK(threw && !cache.Contains("bad") && cache.Size() == 1);
+
+        cache.Clear();
+        CHECK(cache.Size() == 0 && released == (std::vector<int>{2, 1, 3}));
+        cache.Tick(); // nothing to release twice
+        CHECK(released.size() == 3);
+        CHECK(cache.Acquire("c", load(4)) == 4 && cache.Acquire("d", load(5)) == 5);
+    }
+    // The destructor releases what is still held (each handle exactly once).
+    std::vector<int> tail(released.begin() + 3, released.end());
+    std::ranges::sort(tail);
+    CHECK(released.size() == 5 && tail == (std::vector<int>{4, 5}));
+
+    // keepTicks 0: released by the first tick it was not used in.
+    std::vector<int> zeroReleased;
+    {
+        AssetLeaseCache<int> cache([&](int h) { zeroReleased.push_back(h); }, 0);
+        cache.Acquire("x", [] { return 7; });
+        cache.Tick();
+        CHECK(zeroReleased == std::vector<int>{7} && cache.Size() == 0);
+    }
+    CHECK(zeroReleased.size() == 1);
 }

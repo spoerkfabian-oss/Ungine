@@ -4,6 +4,7 @@
 #include "Test.h"
 
 #include "Engine/Core/Platform.h"
+#include "Engine/Renderer/Renderer.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/Decals.h"
 #include "Engine/Scene/Scene.h"
@@ -147,4 +148,42 @@ TEST_CASE(Rendering_DecalLifetimeAndBlueprintSpawn)
         CHECK(glm::length(glm::vec3(world[3]) - glm::vec3(1.0f, 0.0f, 2.0f)) < 1e-4f);
         CHECK(glm::dot(glm::normalize(glm::vec3(world[2])), glm::vec3(1.0f, 0.0f, 0.0f)) > 0.999f); // +Z = the normal
     }
+}
+
+// Per-frame transient memory: usage is counted exactly (it used to add the whole alignment to every
+// allocation, so four 4 MB allocations wanted a 32 MB buffer), and a grown buffer shrinks again after
+// a while of low use (it used to keep its largest size forever).
+TEST_CASE(Rendering_TransientSizingCountsExactlyAndShrinks)
+{
+    constexpr VkDeviceSize kMB = 1ull << 20;
+    VkDeviceSize           used = 0;
+    for (int i = 0; i < 4; ++i)
+        used = TransientSizing::Reserve(used, 4 * kMB, 256);
+    CHECK(used == 16 * kMB);
+    CHECK(TransientSizing::Reserve(16, 16, 256) == 272 && TransientSizing::Reserve(256, 16, 256) == 272 &&
+          TransientSizing::Reserve(0, 16, 16) == 16 && TransientSizing::Reserve(17, 1, 16) == 33);
+
+    TransientSizing sizing;
+    // Fits: unchanged. Spilled: grows to exactly what one buffer needs (power of two).
+    CHECK(sizing.Next(kTransientBufferSize, kTransientBufferSize) == kTransientBufferSize);
+    VkDeviceSize capacity = sizing.Next(kTransientBufferSize, used);
+    CHECK(capacity == 16 * kMB);
+    CHECK(sizing.Next(capacity, 20 * kMB) == 32 * kMB);
+    capacity = 64 * kMB;
+
+    // Low use (at most a quarter) for kShrinkAfterFrames frames: shrinks to twice the peak's power of two.
+    for (std::uint32_t i = 0; i + 1 < TransientSizing::kShrinkAfterFrames; ++i)
+        CHECK(sizing.Next(capacity, i == 3 ? 9 * kMB : kMB) == capacity);
+    CHECK(sizing.Next(capacity, kMB) == 32 * kMB);
+
+    // A busier frame in between restarts the count; never below the initial size.
+    capacity = 64 * kMB;
+    for (std::uint32_t i = 0; i < TransientSizing::kShrinkAfterFrames; ++i)
+        CHECK(sizing.Next(capacity, i == TransientSizing::kShrinkAfterFrames / 2 ? 40 * kMB : 0) == capacity);
+    VkDeviceSize next = capacity;
+    for (std::uint32_t i = 0; i < TransientSizing::kShrinkAfterFrames && next == capacity; ++i)
+        next = sizing.Next(capacity, 0);
+    CHECK(next == kTransientBufferSize);
+    for (std::uint32_t i = 0; i < 2 * TransientSizing::kShrinkAfterFrames; ++i)
+        CHECK(sizing.Next(kTransientBufferSize, 0) == kTransientBufferSize);
 }

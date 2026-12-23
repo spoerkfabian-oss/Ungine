@@ -12,6 +12,7 @@ namespace Engine {
 
 class FileDialog;
 class ImGuiLayer;
+class SelfUpdater;
 class Window;
 
 // Project browser shown by UngineEditor when it is started without a project: recent projects,
@@ -19,7 +20,8 @@ class Window;
 // ImGui context and draws over the whole window.
 class ProjectLauncher {
 public:
-    ProjectLauncher(Window& window, Renderer& renderer);
+    // updater (optional): the "Check for updates" button and the update window.
+    ProjectLauncher(Window& window, Renderer& renderer, SelfUpdater* updater = nullptr);
     ~ProjectLauncher();
 
     ProjectLauncher(const ProjectLauncher&)            = delete;
@@ -40,6 +42,7 @@ private:
     void Choose(const std::filesystem::path& file); // validates, remembers as recent
 
     Window&                     m_Window;
+    SelfUpdater*                m_Updater = nullptr;
     std::unique_ptr<ImGuiLayer> m_ImGui;
     std::unique_ptr<FileDialog> m_Dialog;
     enum class DialogPurpose { None, Open, Location } m_DialogPurpose = DialogPurpose::None;

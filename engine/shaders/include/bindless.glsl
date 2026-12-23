@@ -1,5 +1,6 @@
 #ifndef ENGINE_BINDLESS_GLSL
 #define ENGINE_BINDLESS_GLSL
+#include "engine_shared.h"
 // Global descriptor set 0 - mirrors Engine::BindlessRegistry.
 // Requires (declare in the main shader, right after #version):
 //   #extension GL_EXT_nonuniform_qualifier : require
@@ -13,11 +14,11 @@ layout(set = 0, binding = 4, rgba16f) uniform image2DArray uStorageArrays[]; // 
 layout(set = 0, binding = 5) uniform texture3D uVolumeTextures[];
 layout(set = 0, binding = 6, rgba16f) uniform image3D uStorageVolumes[]; // froxel volumes
 
-// Must match Engine::DefaultSampler
-#define SAMPLER_LINEAR_REPEAT 0u
-#define SAMPLER_LINEAR_CLAMP  1u
-#define SAMPLER_NEAREST_CLAMP 2u
-#define SAMPLER_SHADOW        3u // comparison sampler (reverse-Z: GREATER_OR_EQUAL)
+// Engine::DefaultSampler (engine_shared.h)
+#define SAMPLER_LINEAR_REPEAT ENGINE_SAMPLER_LINEAR_REPEAT
+#define SAMPLER_LINEAR_CLAMP  ENGINE_SAMPLER_LINEAR_CLAMP
+#define SAMPLER_NEAREST_CLAMP ENGINE_SAMPLER_NEAREST_CLAMP
+#define SAMPLER_SHADOW        ENGINE_SAMPLER_SHADOW // comparison sampler (reverse-Z: GREATER_OR_EQUAL)
 
 // nonuniformEXT is required when indices can diverge within a draw (e.g. per-material).
 vec4 SampleTexture(uint texIndex, uint samplerIndex, vec2 uv)

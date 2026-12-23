@@ -1,9 +1,14 @@
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Log.h"
 
-#include <cstdlib>
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -11,6 +16,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #else
+#include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -116,12 +122,14 @@ fs::path UserConfigDirectory()
     return dir;
 }
 
-bool LaunchProcess(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory)
-{
+namespace {
 #ifdef _WIN32
-    // Command line with quoted arguments (backslashes before quotes doubled, per the MSVC CRT rules).
+// Command line with quoted arguments (backslashes before quotes doubled, per the MSVC CRT rules).
+bool CreateChild(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory, bool hidden,
+                 PROCESS_INFORMATION& process)
+{
     const auto quote = [](const std::wstring& arg) {
-        std::wstring out = L"\"";
+        std::wstring out     = L"\"";
         std::size_t  slashes = 0;
         for (wchar_t c : arg) {
             if (c == L'\\') {
@@ -137,24 +145,26 @@ bool LaunchProcess(const fs::path& executable, const std::vector<std::string>& a
     };
     std::wstring commandLine = quote(executable.wstring());
     for (const std::string& arg : arguments)
-        commandLine += L" " + quote(PathFromUtf8(arg).wstring());
-    STARTUPINFOW        startup{};
-    PROCESS_INFORMATION process{};
-    startup.cb = sizeof(startup);
+        // Only where needed: cmd.exe does not take a quoted "/c" for a switch.
+        if (const std::wstring wide = PathFromUtf8(arg).wstring(); wide.empty() || wide.find_first_of(L" \t\n\v\"") != std::wstring::npos)
+            commandLine += L" " + quote(wide);
+        else
+            commandLine += L" " + wide;
+    STARTUPINFOW startup{};
+    startup.cb             = sizeof(startup);
     const std::wstring dir = workingDirectory.wstring();
-    if (!CreateProcessW(executable.c_str(), commandLine.data(), nullptr, nullptr, FALSE, 0, nullptr,
+    if (!CreateProcessW(executable.c_str(), commandLine.data(), nullptr, nullptr, FALSE, hidden ? CREATE_NO_WINDOW : 0, nullptr,
                         dir.empty() ? nullptr : dir.c_str(), &startup, &process)) {
         ENGINE_ERROR("Cannot start '{}' (error {})", PathToUtf8(executable), GetLastError());
         return false;
     }
     CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
     return true;
+}
 #else
-    // Children that exited since the last launch are reaped (only ours, no zombies pile up).
-    static std::vector<pid_t> children;
-    std::erase_if(children, [](pid_t child) { return waitpid(child, nullptr, WNOHANG) == child; });
-
+// 0 when it could not be started. quiet: no input, output discarded.
+pid_t SpawnChild(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory, bool quiet)
+{
     std::vector<std::string> args{executable.string()};
     args.insert(args.end(), arguments.begin(), arguments.end());
     std::vector<char*> argv;
@@ -168,15 +178,142 @@ bool LaunchProcess(const fs::path& executable, const std::vector<std::string>& a
     if (!workingDirectory.empty())
         posix_spawn_file_actions_addchdir_np(&actions, workingDirectory.c_str());
 #endif
+    if (quiet) {
+        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    }
     pid_t     pid    = 0;
     const int result = posix_spawn(&pid, executable.c_str(), &actions, nullptr, argv.data(), environ);
     posix_spawn_file_actions_destroy(&actions);
     if (result != 0) {
         ENGINE_ERROR("Cannot start '{}' (error {})", executable.string(), result);
-        return false;
+        return 0;
     }
+    return pid;
+}
+#endif
+} // namespace
+
+bool LaunchProcess(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory,
+                   [[maybe_unused]] bool hidden)
+{
+#ifdef _WIN32
+    PROCESS_INFORMATION process{};
+    if (!CreateChild(executable, arguments, workingDirectory, hidden, process))
+        return false;
+    CloseHandle(process.hProcess);
+    return true;
+#else
+    // Children that exited since the last launch are reaped (only ours, no zombies pile up).
+    static std::vector<pid_t> children;
+    std::erase_if(children, [](pid_t child) { return waitpid(child, nullptr, WNOHANG) == child; });
+    const pid_t pid = SpawnChild(executable, arguments, workingDirectory, false);
+    if (pid == 0)
+        return false;
     children.push_back(pid);
     return true; // not waited for: it may outlive us (reaped by init if we exit first)
+#endif
+}
+
+std::optional<int> RunProcess(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory,
+                              const std::function<bool()>& cancelled)
+{
+#ifdef _WIN32
+    PROCESS_INFORMATION process{};
+    if (!CreateChild(executable, arguments, workingDirectory, true, process))
+        return std::nullopt;
+    std::optional<int> code;
+    for (;;) {
+        const DWORD wait = WaitForSingleObject(process.hProcess, cancelled ? 50 : INFINITE);
+        if (wait == WAIT_TIMEOUT) {
+            if (!cancelled())
+                continue;
+            TerminateProcess(process.hProcess, 1);
+            WaitForSingleObject(process.hProcess, 5000); // its files are closed then
+            break;
+        }
+        if (DWORD exitCode = 0; wait == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &exitCode))
+            code = static_cast<int>(exitCode);
+        break;
+    }
+    CloseHandle(process.hProcess);
+    return code;
+#else
+    const pid_t pid = SpawnChild(executable, arguments, workingDirectory, true);
+    if (pid == 0)
+        return std::nullopt;
+    int status = 0;
+    for (;;) {
+        const pid_t done = waitpid(pid, &status, cancelled ? WNOHANG : 0);
+        if (done == pid)
+            break;
+        if (done < 0) {
+            if (errno == EINTR)
+                continue;
+            return std::nullopt;
+        }
+        if (cancelled()) {
+            kill(pid, SIGKILL);
+            waitpid(pid, nullptr, 0);
+            return std::nullopt;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return WIFEXITED(status) ? std::optional<int>(WEXITSTATUS(status)) : std::nullopt;
+#endif
+}
+
+std::uint64_t CurrentProcessId()
+{
+#ifdef _WIN32
+    return GetCurrentProcessId();
+#else
+    return static_cast<std::uint64_t>(getpid());
+#endif
+}
+
+fs::path FindProgram(const std::string& name)
+{
+#ifdef _WIN32
+    (void)name;
+    return {};
+#else
+    const char*       path = std::getenv("PATH");
+    const std::string list = path && *path ? path : "/usr/bin:/bin";
+    for (std::size_t begin = 0; begin <= list.size();) {
+        const std::size_t end       = std::min(list.find(':', begin), list.size());
+        const fs::path    candidate = fs::path(list.substr(begin, end - begin)) / name;
+        std::error_code   ec;
+        if (candidate.is_absolute() && fs::is_regular_file(candidate, ec) && access(candidate.c_str(), X_OK) == 0)
+            return candidate;
+        begin = end + 1;
+    }
+    return {};
+#endif
+}
+
+#ifdef _WIN32
+fs::path SystemDirectory()
+{
+    wchar_t    buffer[MAX_PATH]{};
+    const UINT n = GetSystemDirectoryW(buffer, MAX_PATH);
+    return n > 0 && n < MAX_PATH ? fs::path(buffer) : fs::path(L"C:/Windows/System32");
+}
+#endif
+
+void ShowErrorMessage(const std::string& title, const std::string& text)
+{
+    ENGINE_ERROR("{}: {}", title, text);
+#ifdef _WIN32
+    MessageBoxW(nullptr, PathFromUtf8(text).c_str(), PathFromUtf8(title).c_str(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+#else
+    if (const char* display = std::getenv("DISPLAY"); !display || !*display)
+        return; // the log went to the terminal
+    if (const fs::path zenity = FindProgram("zenity"); !zenity.empty())
+        (void)RunProcess(zenity, {"--error", "--no-markup", "--title=" + title, "--text=" + text});
+    else if (const fs::path kdialog = FindProgram("kdialog"); !kdialog.empty())
+        (void)RunProcess(kdialog, {"--title", title, "--error", text});
 #endif
 }
 

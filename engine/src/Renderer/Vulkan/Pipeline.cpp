@@ -73,6 +73,12 @@ GraphicsPipelineBuilder& GraphicsPipelineBuilder::SetShaderCode(std::vector<std:
     m_FragmentShader.clear();
     return *this;
 }
+GraphicsPipelineBuilder& GraphicsPipelineBuilder::SetFragmentCode(std::vector<std::uint32_t> fragment)
+{
+    m_FragmentCode = std::move(fragment);
+    m_FragmentShader.clear();
+    return *this;
+}
 GraphicsPipelineBuilder& GraphicsPipelineBuilder::SetTopology(VkPrimitiveTopology t) { m_Topology = t; return *this; }
 GraphicsPipelineBuilder& GraphicsPipelineBuilder::SetPolygonMode(VkPolygonMode m) { m_PolygonMode = m; return *this; }
 GraphicsPipelineBuilder& GraphicsPipelineBuilder::SetCulling(VkCullModeFlags cull, VkFrontFace front)

@@ -5,6 +5,7 @@
 #include "Engine/Core/Platform.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Particles/ParticleEffect.h"
+#include "Engine/Terrain/TerrainData.h"
 
 #include <nlohmann/json.hpp>
 
@@ -172,7 +173,9 @@ void AnimGraphPaths(json& document, const StoredPathVisitor& visit)
         });
     });
     Leaf(Member(document, "previewModel"), kFile, visit);
-    ForEach(Member(document, "animationSources"), [&](json& source) { Leaf(&source, kFile, visit); });
+    ForEach(Member(document, "animationSources"), [&](json& source) {
+        Leaf(source.is_object() ? Member(source, "path") : &source, kFile, visit);
+    });
 }
 
 // Material parameter values (graph parameters, instance overrides): a texture's file.
@@ -191,7 +194,7 @@ void MaterialPaths(json& document, const StoredPathVisitor& visit)
         if (!type || !type->is_string())
             return;
         const MaterialNodeDesc* desc = FindMaterialNodeType(type->get_ref<const std::string&>());
-        if (desc && desc->param == MaterialNodeParam::Texture)
+        if (desc && (desc->param == MaterialNodeParam::Texture || desc->param == MaterialNodeParam::Function))
             Leaf(Member(node, "param"), kFile, visit);
     });
 }
@@ -224,10 +227,12 @@ StoredPathDocument StoredPathDocumentOf(const std::filesystem::path& file)
         return StoredPathDocument::ParticleEffect;
     if (EndsWith(name, ".uanim"))
         return StoredPathDocument::AnimGraph;
-    if (EndsWith(name, ".umat"))
+    if (EndsWith(name, ".umat") || EndsWith(name, ".umatfn"))
         return StoredPathDocument::Material;
     if (EndsWith(name, ".uminst"))
         return StoredPathDocument::MaterialInstance;
+    if (EndsWith(name, kTerrainExtension))
+        return StoredPathDocument::Terrain;
     return StoredPathDocument::None;
 }
 
@@ -247,6 +252,7 @@ void VisitDocumentPaths(StoredPathDocument type, json& document, const StoredPat
         ForEach(Member(document, "emitters"), [&](json& emitter) {
             Leaf(At(emitter, {"render", "texture"}), kFile, visit);
             Leaf(At(emitter, {"render", "mesh"}), kFile, visit);
+            Leaf(At(emitter, {"render", "material"}), kFile, visit);
         });
         break;
     case StoredPathDocument::AnimGraph: AnimGraphPaths(document, visit); break;
@@ -254,6 +260,19 @@ void VisitDocumentPaths(StoredPathDocument type, json& document, const StoredPat
     case StoredPathDocument::MaterialInstance:
         Leaf(Member(document, "parent"), kFile, visit);
         ForEach(Member(document, "overrides"), [&](json& value) { TextureValue(value, visit); });
+        break;
+    case StoredPathDocument::Terrain:
+        Leaf(Member(document, "material"), kFile, visit);
+        ForEach(Member(document, "layers"), [&](json& layer) {
+            Leaf(Member(layer, "albedo"), kColor, visit);
+            Leaf(Member(layer, "normal"), kNormal, visit);
+            Leaf(Member(layer, "orm"), kLinear, visit);
+        });
+        ForEach(Member(document, "foliage"), [&](json& foliage) {
+            Leaf(Member(foliage, "texture"), kColor, visit);
+            Leaf(Member(foliage, "mesh"), kFile, visit);
+            Leaf(Member(foliage, "material"), kFile, visit);
+        });
         break;
     }
 }

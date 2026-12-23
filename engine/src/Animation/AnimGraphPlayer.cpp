@@ -102,6 +102,29 @@ void AddWeighted(std::vector<Transform>& acc, std::span<const Transform> pose, f
 
 } // namespace
 
+std::vector<float> BoneMaskWeights(const Model& model, std::span<const AnimBoneMask> mask)
+{
+    const std::size_t  nodes = model.nodes.size();
+    std::vector<float> weights(nodes, mask.empty() ? 1.0f : 0.0f);
+    for (const AnimBoneMask& m : mask) {
+        const auto bone = std::ranges::find(model.nodes, m.bone, &ModelNode::name);
+        if (m.bone.empty() || bone == model.nodes.end())
+            continue;
+        std::vector<std::uint8_t> inside(nodes, 0);
+        const auto                first = static_cast<std::size_t>(bone - model.nodes.begin());
+        inside[first] = 1;
+        for (std::size_t i = first + 1; m.includeChildren && i < nodes; ++i) { // parents come first
+            const int parent = model.nodes[i].parent;
+            if (parent >= 0 && static_cast<std::size_t>(parent) < i && inside[static_cast<std::size_t>(parent)])
+                inside[i] = 1;
+        }
+        for (std::size_t i = 0; i < nodes; ++i)
+            if (inside[i])
+                weights[i] = 1.0f;
+    }
+    return weights;
+}
+
 void AnimGraphPlayer::Bind(std::shared_ptr<const AnimGraph> graph, const Model* model,
                            std::vector<std::shared_ptr<const Model>> sources)
 {
@@ -134,14 +157,15 @@ void AnimGraphPlayer::Bind(std::shared_ptr<const AnimGraph> graph, const Model* 
         m_Values.push_back(value);
     }
     // Clips of the animation sources (after the model's own; the first source with a name wins).
-    for (const std::shared_ptr<const Model>& source : m_Sources) {
+    for (std::size_t i = 0; i < m_Sources.size(); ++i) {
+        const std::shared_ptr<const Model>& source = m_Sources[i];
         if (!source)
             continue;
-        m_Retargets.push_back(BuildRetarget(*m_Model, *source));
+        const AnimSource settings = i < m_Graph->animationSources.size() ? m_Graph->animationSources[i] : AnimSource{};
+        m_Retargets.push_back(BuildRetarget(*m_Model, *source, settings));
         for (std::size_t c = 0; c < source->animations.size(); ++c)
             m_External.push_back(ExternalClip{.source = source, .clip = c, .map = m_Retargets.size() - 1});
     }
-    const std::size_t nodes = m_Model->nodes.size();
     const std::size_t poseSize = AnimationPoseSize(*m_Model); // nodes, then morph weights
     m_Rest.resize(poseSize);
     RestPose(*m_Model, m_Rest);
@@ -188,24 +212,8 @@ void AnimGraphPlayer::Bind(std::shared_ptr<const AnimGraph> graph, const Model* 
         layer.weightParam = source.weightParameter.empty() || weightParam == m_Graph->parameters.end()
                                 ? -1
                                 : static_cast<int>(weightParam - m_Graph->parameters.begin());
-        layer.mask.assign(poseSize, source.mask.empty() ? 1.0f : 0.0f);
-        for (std::size_t i = nodes; i < poseSize; ++i) // morph weights: every layer blends them
-            layer.mask[i] = 1.0f;
-        for (const AnimBoneMask& m : source.mask) {
-            const int bone = NodeIndex(m.bone);
-            if (bone < 0)
-                continue;
-            std::vector<std::uint8_t> inside(nodes, 0);
-            inside[static_cast<std::size_t>(bone)] = 1;
-            for (std::size_t i = static_cast<std::size_t>(bone) + 1; m.includeChildren && i < nodes; ++i) {
-                const int parent = m_Model->nodes[i].parent;
-                if (parent >= 0 && static_cast<std::size_t>(parent) < i && inside[static_cast<std::size_t>(parent)])
-                    inside[i] = 1;
-            }
-            for (std::size_t i = 0; i < nodes; ++i)
-                if (inside[i])
-                    layer.mask[i] = 1.0f;
-        }
+        layer.mask = BoneMaskWeights(*m_Model, source.mask);
+        layer.mask.resize(poseSize, 1.0f); // morph weights: every layer blends them
         layer.current  = Play{.state = layer.entry};
         layer.lastPose = m_Rest;
         m_Layers.push_back(std::move(layer));
@@ -369,8 +377,8 @@ glm::vec3 AnimGraphPlayer::ClipRootMotion(int clip, float seconds, bool loop) co
     const AnimRetarget& map      = m_Retargets[external.map];
     if (node >= map.sourceOf.size() || map.sourceOf[node] < 0)
         return glm::vec3(0.0f);
-    return SampleRootMotion(external.source->animations[external.clip], static_cast<std::uint32_t>(map.sourceOf[node]),
-                            seconds, loop) * map.scale[node];
+    return map.Translation(node, SampleRootMotion(external.source->animations[external.clip],
+                                                  static_cast<std::uint32_t>(map.sourceOf[node]), seconds, loop));
 }
 
 float AnimGraphPlayer::ClipDuration(int clip) const

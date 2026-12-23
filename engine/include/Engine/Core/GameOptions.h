@@ -20,6 +20,8 @@ struct UserSettings {
     bool          vsync            = true;
     std::uint32_t windowWidth      = 0; // windowed size; 0: the project's
     std::uint32_t windowHeight     = 0;
+    std::uint32_t graphicsQuality  = 2; // 0 low, 1 medium, 2 high (GraphicsQuality): lowers the level's settings
+    std::uint32_t dynamicFps       = 0; // render scale that keeps this frame rate, 0: the level's fixed scale
     std::uint32_t shadowQuality    = 3; // 0 off, 1 low, 2 medium, 3 high (see GameOptions::ShadowResolution)
     bool          ambientOcclusion = true;
     bool          bloom            = true;
