@@ -293,6 +293,7 @@ void Editor::Update(float dt)
         DrawLevels();
     if (m_ShowNavigation && m_Ctx.navigation)
         DrawNavigation();
+    CommitTerrainSettings(); // also with the window hidden behind another tab or closed
     if (m_ShowTerrain)
         DrawTerrainTools();
     if (m_ShowStats)
@@ -476,8 +477,8 @@ void Editor::BuildDefaultLayout(ImGuiID dockspace)
     ImGui::DockBuilderDockWindow("Stats", bottom);
     ImGui::DockBuilderDockWindow("Assets", bottom);
     ImGui::DockBuilderDockWindow("Levels", left);
-    ImGui::DockBuilderDockWindow("Terrain", left);
     ImGui::DockBuilderDockWindow("Navigation", rightBottom);
+    ImGui::DockBuilderDockWindow("Terrain", rightBottom);
     ImGui::DockBuilderFinish(dockspace);
 }
 

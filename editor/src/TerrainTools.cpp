@@ -435,7 +435,6 @@ void Editor::DrawTerrainTools()
         ImGui::End();
         return;
     }
-    CommitTerrainSettings();
     const Entity e         = Selected();
     Terrain*     component = e != NullEntity ? m_Ctx.scene.GetRegistry().TryGet<Terrain>(e) : nullptr;
     if (!component) {
