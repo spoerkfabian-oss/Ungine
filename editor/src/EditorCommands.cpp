@@ -1,4 +1,5 @@
 // Editor operations that change the scene (all undoable) and scene files.
+#include "Editor/UiTheme.h"
 #include "Editor/Editor.h"
 #include "Editor/AnimGraphEditor.h"
 #include "Engine/Animation/AnimationSystem.h"
@@ -758,13 +759,13 @@ void Editor::DrawDialogs()
             m_Ctx.window.RequestClose();
             ImGui::CloseCurrentPopup();
         };
-        if (ImGui::Button("Save all and quit", ImVec2(150.0f, 0.0f)) && SaveAll())
+        if (ImGui::Button("Save all and quit", Ui::Px(ImVec2(150.0f, 0.0f))) && SaveAll())
             quit();
         ImGui::SameLine();
-        if (ImGui::Button("Quit without saving", ImVec2(150.0f, 0.0f)))
+        if (ImGui::Button("Quit without saving", Ui::Px(ImVec2(150.0f, 0.0f))))
             quit();
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f))) {
+        if (ImGui::Button("Cancel", Ui::Px(ImVec2(100.0f, 0.0f)))) {
             if (m_Ctx.updater)
                 m_Ctx.updater->ClearInstallRequest(); // "Restart and update" asked to quit: they stay
             ImGui::CloseCurrentPopup();
@@ -776,13 +777,13 @@ void Editor::DrawDialogs()
         ImGui::OpenPopup("Unsaved changes");
     if (ImGui::BeginPopupModal("Unsaved changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("The scene has unsaved changes. Discard them?");
-        if (ImGui::Button("Discard", ImVec2(100.0f, 0.0f))) {
+        if (ImGui::Button("Discard", Ui::Px(ImVec2(100.0f, 0.0f)))) {
             if (auto action = std::exchange(m_PendingSceneChange, nullptr))
                 action();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel", ImVec2(100.0f, 0.0f))) {
+        if (ImGui::Button("Cancel", Ui::Px(ImVec2(100.0f, 0.0f)))) {
             m_PendingSceneChange = nullptr;
             ImGui::CloseCurrentPopup();
         }

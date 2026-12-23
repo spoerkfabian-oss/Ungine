@@ -604,7 +604,7 @@ void Editor::DrawMenuBar()
 
 void Editor::DrawToolbar()
 {
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Ui::Px(ImVec2(8.0f, 5.0f)));
     const float height = ImGui::GetFrameHeight() + 12.0f;
     if (ImGui::BeginViewportSideBar("##toolbar", ImGui::GetMainViewport(), ImGuiDir_Up, height,
                                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
@@ -651,7 +651,7 @@ void Editor::DrawToolbar()
 
 void Editor::DrawStatusBar()
 {
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Ui::Px(ImVec2(10.0f, 4.0f)));
     const float height = ImGui::GetTextLineHeight() + 9.0f;
     if (ImGui::BeginViewportSideBar("##statusbar", ImGui::GetMainViewport(), ImGuiDir_Down, height,
                                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
@@ -889,7 +889,7 @@ void Editor::DrawViewport()
     if (m_Ctx.scripts && m_Ctx.scripts->Running()) {
         const auto  messages = m_Ctx.scripts->Messages();
         ImDrawList* list     = ImGui::GetWindowDrawList();
-        float       y        = origin.y + 40.0f;
+        float       y        = origin.y + Ui::Px(40.0f);
         for (auto it = messages.rbegin(); it != messages.rend() && y < origin.y + static_cast<float>(height) - 20.0f; ++it) {
             const ImU32 color = it->error ? IM_COL32(255, 90, 90, 255) : IM_COL32(120, 200, 255, 255);
             list->AddText(ImVec2(origin.x + 11.0f, y + 1.0f), IM_COL32(0, 0, 0, 200), it->text.c_str());
@@ -905,7 +905,7 @@ void Editor::DrawViewport()
                                                                                 : IM_COL32(230, 170, 40, 255),
                                             0.0f, 3.0f);
         if (breakpoint)
-            ImGui::GetWindowDrawList()->AddText(ImVec2(origin.x + 10.0f, origin.y + static_cast<float>(height) - 24.0f),
+            ImGui::GetWindowDrawList()->AddText(ImVec2(origin.x + 10.0f, origin.y + static_cast<float>(height) - Ui::Px(24.0f)),
                                                 IM_COL32(255, 120, 120, 255), "Breakpoint - see the Blueprint window (F5 continue, F10 step)");
     }
     // Left button: a click picks (on release), a drag selects everything in the box.
@@ -942,14 +942,14 @@ void Editor::DrawViewport()
     }
 
     // Toolbar overlay: gizmo on the left, what is shown on the right.
-    const float barHeight = ImGui::GetFrameHeight() + 6.0f;
+    const float barHeight = ImGui::GetFrameHeight() + Ui::Px(6.0f);
     const auto  beginBar  = [&](const char* id, float x) {
         ImGui::SetCursorScreenPos(ImVec2(x, origin.y + 8.0f));
         ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Rgb(22, 22, 22, 225));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(3.0f, 3.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Ui::Px(ImVec2(3.0f, 3.0f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, Ui::Px(6.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 2.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Ui::Px(ImVec2(2.0f, 2.0f)));
         ImGui::BeginChild(id, ImVec2(0.0f, barHeight), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AlwaysUseWindowPadding,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     };
@@ -1011,8 +1011,8 @@ void Editor::DrawViewport()
         ImGui::SetTooltip("Look through the scene's primary Camera component (as the player will)");
     if (toolButton(showLabel.c_str(), false))
         ImGui::OpenPopup("show");
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 5.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Ui::Px(ImVec2(10.0f, 8.0f)));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Ui::Px(ImVec2(6.0f, 5.0f)));
     if (ImGui::BeginPopup("show")) {
         const auto toggle = [](const char* label, bool* value, const char* tooltip) {
             ImGui::Checkbox(label, value);
@@ -1236,7 +1236,7 @@ bool Editor::DrawLightOverlay(float x, float y, float width, float height, bool 
     ImDrawList*             list = ImGui::GetWindowDrawList();
     list->PushClipRect(ImVec2(x, y), ImVec2(x + width, y + height), true);
 
-    constexpr float kIconRadius = 7.0f;
+    const float     kIconRadius = Ui::Px(7.0f);
     const ImVec2    mouse       = ImGui::GetIO().MousePos;
     Entity          hit         = NullEntity;
     float           hitDistance = kIconRadius + 3.0f;
@@ -1316,7 +1316,7 @@ bool Editor::DrawAudioOverlay(float x, float y, float width, float height, bool 
     });
 
     // Sources: speaker icons (click selects), distance spheres of the selected ones.
-    constexpr float kIcon       = 7.0f;
+    const float     kIcon       = Ui::Px(7.0f);
     const ImVec2    mouse       = ImGui::GetIO().MousePos;
     Entity          hit         = NullEntity;
     float           hitDistance = kIcon + 3.0f;
@@ -1378,7 +1378,7 @@ bool Editor::DrawBoneOverlay(float x, float y, float width, float height, bool c
     const ViewportProjector projector{camera.projection * camera.view, ImVec2(x, y), ImVec2(width, height)};
     ImDrawList*             list = ImGui::GetWindowDrawList();
     list->PushClipRect(ImVec2(x, y), ImVec2(x + width, y + height), true);
-    constexpr float kJoint      = 3.5f;
+    const float     kJoint      = Ui::Px(3.5f);
     const ImVec2    mouse       = ImGui::GetIO().MousePos;
     Entity          hit         = NullEntity;
     float           hitDistance = kJoint + 4.0f;
@@ -1412,7 +1412,7 @@ bool Editor::DrawParticleOverlay(float x, float y, float width, float height, bo
     const ViewportProjector projector{camera.projection * camera.view, ImVec2(x, y), ImVec2(width, height)};
     ImDrawList*             list = ImGui::GetWindowDrawList();
     list->PushClipRect(ImVec2(x, y), ImVec2(x + width, y + height), true);
-    constexpr float kIcon       = 7.0f;
+    const float     kIcon       = Ui::Px(7.0f);
     const ImVec2    mouse       = ImGui::GetIO().MousePos;
     Entity          hit         = NullEntity;
     float           hitDistance = kIcon + 3.0f;

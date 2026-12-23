@@ -417,7 +417,7 @@ void AnimGraphEditor::Draw(float dt)
     m_Focused        = false;
     if (!m_Open)
         return;
-    ImGui::SetNextWindowSize(ImVec2(1200.0f, 700.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(1200.0f, 700.0f), ImGuiCond_FirstUseEver);
     const std::string title = "Animation Graph - " + PathToUtf8(m_File.filename()) + (Dirty() ? " *" : "") + "###animgrapheditor";
     bool open = true;
     if (!ImGui::Begin(title.c_str(), &open)) {
@@ -427,7 +427,7 @@ void AnimGraphEditor::Draw(float dt)
         return;
     }
     DrawToolbar();
-    const float sidebar = 300.0f, details = 320.0f;
+    const float sidebar = Ui::Px(300.0f), details = Ui::Px(320.0f);
     ImGui::BeginChild("sidebar", ImVec2(sidebar, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
     DrawSidebar();
     ImGui::EndChild();
@@ -512,7 +512,7 @@ void AnimGraphEditor::DrawToolbar()
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Skeleton over the preview: bones outside the selected layer's mask are dim, IK ends orange");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(Ui::Px(90.0f));
     ImGui::SliderFloat("Speed", &m_Speed, 0.0f, 3.0f, "%.2fx");
     if (!m_Status.empty()) {
         ImGui::SameLine();
@@ -645,7 +645,7 @@ void AnimGraphEditor::DrawParameters()
         AnimParameter& p = m_Graph.parameters[i];
         ImGui::PushID(static_cast<int>(i));
         std::string name = p.name;
-        ImGui::SetNextItemWidth(100.0f);
+        ImGui::SetNextItemWidth(Ui::Px(100.0f));
         if (ImGui::InputText("##name", &name, ImGuiInputTextFlags_EnterReturnsTrue) && !name.empty() &&
             !m_Graph.FindParameter(name)) {
             // References follow the rename.
@@ -669,11 +669,11 @@ void AnimGraphEditor::DrawParameters()
             p.name                = name;
         }
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(70.0f);
+        ImGui::SetNextItemWidth(Ui::Px(70.0f));
         EnumCombo("##type", p.type, types, AnimParamTypeName);
         ImGui::SameLine();
         float& live = m_PreviewValues[p.name];
-        ImGui::SetNextItemWidth(70.0f);
+        ImGui::SetNextItemWidth(Ui::Px(70.0f));
         switch (p.type) {
         case AnimParamType::Float: ImGui::DragFloat("##value", &live, 0.02f); break;
         case AnimParamType::Int: {
@@ -721,7 +721,7 @@ void AnimGraphEditor::DrawLayers()
 {
     for (std::size_t i = 0; i < m_Graph.layers.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
-        if (ImGui::Selectable(m_Graph.layers[i].name.c_str(), i == m_Layer, 0, ImVec2(160.0f, 0.0f)))
+        if (ImGui::Selectable(m_Graph.layers[i].name.c_str(), i == m_Layer, 0, Ui::Px(ImVec2(160.0f, 0.0f))))
             m_Layer = i, m_State = -1, m_Transition = -1;
         ImGui::SameLine();
         if (ImGui::SmallButton("^") && i > 0)
@@ -766,7 +766,7 @@ void AnimGraphEditor::DrawLayers()
     int remove = -1;
     for (std::size_t i = 0; i < layer.mask.size(); ++i) {
         ImGui::PushID(static_cast<int>(1000 + i));
-        ImGui::SetNextItemWidth(150.0f);
+        ImGui::SetNextItemWidth(Ui::Px(150.0f));
         BoneCombo("##bone", layer.mask[i].bone);
         ImGui::SameLine();
         ImGui::Checkbox("children", &layer.mask[i].includeChildren);
@@ -810,7 +810,7 @@ void AnimGraphEditor::DrawIk()
                 int drop = -1;
                 for (std::size_t b = 0; b < goal.bones.size(); ++b) {
                     ImGui::PushID(static_cast<int>(b));
-                    ImGui::SetNextItemWidth(170.0f);
+                    ImGui::SetNextItemWidth(Ui::Px(170.0f));
                     BoneCombo("##bone", goal.bones[b]);
                     ImGui::SameLine();
                     if (ImGui::SmallButton("x"))
@@ -829,7 +829,7 @@ void AnimGraphEditor::DrawIk()
                 int drop = -1;
                 for (std::size_t b = 0; b < goal.feet.size(); ++b) {
                     ImGui::PushID(static_cast<int>(b));
-                    ImGui::SetNextItemWidth(170.0f);
+                    ImGui::SetNextItemWidth(Ui::Px(170.0f));
                     BoneCombo("##foot", goal.feet[b]);
                     ImGui::SameLine();
                     if (ImGui::SmallButton("x"))
@@ -899,18 +899,19 @@ void AnimGraphEditor::DrawCanvas()
     ImGui::InvisibleButton("canvas", ImVec2(std::max(size.x, 50.0f), std::max(size.y, 50.0f)),
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
     const bool      hovered = ImGui::IsItemHovered();
+    const float     unit    = Ui::Px(1.0f); // screen pixels per canvas unit
     const glm::vec2 base    = G(origin) + m_Pan;
     const glm::vec2 mouse   = G(ImGui::GetIO().MousePos);
     draw->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
     draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), Ui::Rgb(28, 30, 36, 255));
-    for (float x = std::fmod(m_Pan.x, 32.0f); x < size.x; x += 32.0f)
+    for (float x = std::fmod(m_Pan.x, 32.0f * unit); x < size.x; x += 32.0f * unit)
         draw->AddLine(ImVec2(origin.x + x, origin.y), ImVec2(origin.x + x, origin.y + size.y), Ui::Rgb(40, 42, 50, 255));
-    for (float y = std::fmod(m_Pan.y, 32.0f); y < size.y; y += 32.0f)
+    for (float y = std::fmod(m_Pan.y, 32.0f * unit); y < size.y; y += 32.0f * unit)
         draw->AddLine(ImVec2(origin.x, origin.y + y), ImVec2(origin.x + size.x, origin.y + y), Ui::Rgb(40, 42, 50, 255));
 
     const auto stateRect = [&](int index) {
         const glm::vec2 p = index < 0 ? kAnyPosition : layer.states[static_cast<std::size_t>(index)].position;
-        return std::pair{base + p, base + p + kStateSize};
+        return std::pair{base + p * unit, base + (p + kStateSize) * unit};
     };
     const auto center = [&](int index) {
         const auto [a, b] = stateRect(index);
@@ -953,15 +954,15 @@ void AnimGraphEditor::DrawCanvas()
         const glm::vec2 d = b - a;
         if (glm::length(d) < 1.0f)
             continue;
-        const glm::vec2 n = glm::normalize(glm::vec2(-d.y, d.x)) * 6.0f;
+        const glm::vec2 n = glm::normalize(glm::vec2(-d.y, d.x)) * 6.0f * unit;
         a += n, b += n;
         const bool selected = static_cast<int>(i) == m_Transition;
-        const bool hot      = hovered && SegmentDistance(mouse, a, b) < 5.0f;
+        const bool hot      = hovered && SegmentDistance(mouse, a, b) < 5.0f * unit;
         if (hot)
             hotTransition = static_cast<int>(i);
         const ImU32 color = selected ? Ui::Rgb(255, 210, 90, 255) : hot ? Ui::Rgb(220, 220, 255, 255) : Ui::Rgb(170, 175, 190, 255);
         draw->AddLine(V(a), V(b), color, selected ? 3.0f : 2.0f);
-        const glm::vec2 mid = (a + b) * 0.5f, dir = glm::normalize(d), side(-dir.y, dir.x);
+        const glm::vec2 mid = (a + b) * 0.5f, dir = glm::normalize(d) * unit, side(-dir.y, dir.x);
         draw->AddTriangleFilled(V(mid + dir * 7.0f), V(mid - dir * 5.0f + side * 6.0f), V(mid - dir * 5.0f - side * 6.0f), color);
     }
     // Pending transition (from the context menu): a line to the mouse.
@@ -986,13 +987,14 @@ void AnimGraphEditor::DrawCanvas()
                       6.0f, selected || entry ? 2.5f : 1.0f);
         const std::string label = any ? std::string("Any State")
                                       : s->name + (s->kind == AnimStateKind::Clip ? "" : s->kind == AnimStateKind::BlendSpace1D ? "  [1D]" : "  [2D]");
-        draw->AddText(ImVec2(a.x + 8.0f, a.y + 6.0f), Ui::Rgb(235, 235, 240, 255), label.c_str());
+        draw->AddText(ImVec2(a.x + 8.0f * unit, a.y + 6.0f * unit), Ui::Rgb(235, 235, 240, 255), label.c_str());
         if (s) {
             const std::string sub = s->kind == AnimStateKind::Clip ? s->clip : std::to_string(s->samples.size()) + " samples";
-            draw->AddText(ImVec2(a.x + 8.0f, a.y + 24.0f), Ui::Rgb(160, 165, 180, 255), sub.c_str());
+            draw->AddText(ImVec2(a.x + 8.0f * unit, a.y + 24.0f * unit), Ui::Rgb(160, 165, 180, 255), sub.c_str());
         }
         if (active)
-            draw->AddRectFilled(ImVec2(a.x + 4.0f, b.y - 5.0f), ImVec2(a.x + 4.0f + (b.x - a.x - 8.0f) * progress, b.y - 2.0f),
+            draw->AddRectFilled(ImVec2(a.x + 4.0f * unit, b.y - 5.0f * unit),
+                                ImVec2(a.x + 4.0f * unit + (b.x - a.x - 8.0f * unit) * progress, b.y - 2.0f * unit),
                                 Ui::Rgb(120, 230, 140, 255));
     }
     draw->PopClipRect();
@@ -1018,7 +1020,7 @@ void AnimGraphEditor::DrawCanvas()
     }
     if (m_Dragging >= 0) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && static_cast<std::size_t>(m_Dragging) < layer.states.size())
-            layer.states[static_cast<std::size_t>(m_Dragging)].position += G(ImGui::GetIO().MouseDelta);
+            layer.states[static_cast<std::size_t>(m_Dragging)].position += G(ImGui::GetIO().MouseDelta) / unit;
         else
             m_Dragging = -1;
     }
@@ -1037,7 +1039,7 @@ void AnimGraphEditor::DrawCanvas()
     }
     static glm::vec2 menuAt{0.0f};
     if (ImGui::IsPopupOpen("canvas_menu") == false)
-        menuAt = mouse - base - kStateSize * 0.5f;
+        menuAt = (mouse - base) / unit - kStateSize * 0.5f;
     if (ImGui::BeginPopup("canvas_menu")) {
         const auto add = [&](const char* text, AnimStateKind kind) {
             if (!ImGui::MenuItem(text))
@@ -1163,7 +1165,7 @@ void AnimGraphEditor::DrawBlendSpace(AnimState& state)
     for (std::size_t i = 0; i < state.samples.size(); ++i) {
         AnimBlendSample& s = state.samples[i];
         ImGui::PushID(static_cast<int>(4000 + i));
-        ImGui::SetNextItemWidth(110.0f);
+        ImGui::SetNextItemWidth(Ui::Px(110.0f));
         ClipCombo("##clip", s.clip);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(twoD ? 90.0f : 50.0f);
@@ -1172,7 +1174,7 @@ void AnimGraphEditor::DrawBlendSpace(AnimState& state)
         else
             ImGui::DragFloat("##pos", &s.position.x, 0.01f);
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(45.0f);
+        ImGui::SetNextItemWidth(Ui::Px(45.0f));
         ImGui::DragFloat("##speed", &s.speed, 0.01f, 0.01f, 10.0f, "x%.2f");
         ImGui::SameLine();
         if (ImGui::SmallButton("x"))
@@ -1193,7 +1195,7 @@ void AnimGraphEditor::DrawBlendSpace(AnimState& state)
     const glm::vec2 span = glm::max(hi - lo, glm::vec2(1.0f));
     lo -= span * 0.1f, hi += span * 0.1f;
     const float  width  = std::max(ImGui::GetContentRegionAvail().x, 120.0f);
-    const float  height = twoD ? width * 0.7f : 36.0f;
+    const float  height = twoD ? width * 0.7f : Ui::Px(36.0f);
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("plot", ImVec2(width, height));
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -1205,7 +1207,7 @@ void AnimGraphEditor::DrawBlendSpace(AnimState& state)
     for (const AnimBlendSample& s : state.samples) {
         const ImVec2 p = toScreen(s.position);
         draw->AddCircleFilled(p, 4.0f, Ui::Rgb(255, 200, 80, 255));
-        draw->AddText(ImVec2(p.x + 5.0f, p.y - 14.0f), Ui::Rgb(200, 200, 210, 255), s.clip.c_str());
+        draw->AddText(ImVec2(p.x + Ui::Px(5.0f), p.y - Ui::Px(14.0f)), Ui::Rgb(200, 200, 210, 255), s.clip.c_str());
     }
     float& x = m_PreviewValues[state.xParameter];
     float  dummy = 0.0f;
@@ -1239,7 +1241,7 @@ void AnimGraphEditor::DrawTransition(AnimTransition& transition)
     for (std::size_t i = 0; i < transition.conditions.size(); ++i) {
         AnimCondition& c = transition.conditions[i];
         ImGui::PushID(static_cast<int>(5000 + i));
-        ImGui::SetNextItemWidth(110.0f);
+        ImGui::SetNextItemWidth(Ui::Px(110.0f));
         ParameterCombo("##param", c.parameter, false);
         const AnimParameter* p = m_Graph.FindParameter(c.parameter);
         ImGui::SameLine();
@@ -1249,15 +1251,15 @@ void AnimGraphEditor::DrawTransition(AnimTransition& transition)
         } else if (p && p->type == AnimParamType::Bool) {
             if (c.op != AnimCompare::IsTrue && c.op != AnimCompare::IsFalse)
                 c.op = AnimCompare::IsTrue;
-            ImGui::SetNextItemWidth(70.0f);
+            ImGui::SetNextItemWidth(Ui::Px(70.0f));
             EnumCombo("##op", c.op, boolean, AnimCompareName);
         } else {
             if (std::ranges::find(numeric, c.op) == numeric.end())
                 c.op = AnimCompare::Greater;
-            ImGui::SetNextItemWidth(50.0f);
+            ImGui::SetNextItemWidth(Ui::Px(50.0f));
             EnumCombo("##op", c.op, numeric, AnimCompareName);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(60.0f);
+            ImGui::SetNextItemWidth(Ui::Px(60.0f));
             ImGui::DragFloat("##value", &c.value, 0.01f);
         }
         ImGui::SameLine();
@@ -1368,7 +1370,7 @@ void AnimGraphEditor::DrawPreviewBones(glm::vec2 origin, glm::vec2 size)
             return goal.enabled && !model.nodes[node].name.empty() && goal.endBone == model.nodes[node].name;
         });
     };
-    constexpr float kRadius = 3.0f;
+    const float     kRadius = Ui::Px(3.0f);
     ImDrawList*     list    = ImGui::GetWindowDrawList();
     list->PushClipRect(V(origin), V(origin + size), true);
     const auto color = [&](Entity, std::size_t node) {
@@ -1391,7 +1393,7 @@ void AnimGraphEditor::DrawPreviewBones(glm::vec2 origin, glm::vec2 size)
     }
     m_DrawnBones = joints.size();
     if (nearest)
-        list->AddText(ImVec2(nearest->at.x + kRadius + 4.0f, nearest->at.y - kRadius - 6.0f), Ui::Rgb(240, 240, 240, 240),
+        list->AddText(ImVec2(nearest->at.x + kRadius + 4.0f, nearest->at.y - kRadius - Ui::Px(6.0f)), Ui::Rgb(240, 240, 240, 240),
                       model.nodes[nearest->node].name.c_str());
     list->PopClipRect();
 }

@@ -9,6 +9,7 @@
 #include "Editor/ParticleEditor.h"
 #include "Editor/AnimGraphEditor.h"
 #include "Editor/MaterialEditor.h"
+#include "Editor/UiTheme.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Animation.h"
@@ -666,6 +667,29 @@ TEST_CASE(SceneFile_SaveLoadRoundTrip)
         F().assets->Release(handle);
     for (ModelHandle handle : {boxTex, plane, generated})
         F().assets->Release(handle);
+}
+
+// The UI scale (display scaling) applies once, however often it changes, and back to 100 % exactly.
+TEST_CASE(Editor_UiScale)
+{
+    ImGuiContext* previous = ImGui::GetCurrentContext();
+    ImGuiContext* context  = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    Ui::ApplyTheme();
+    const ImGuiStyle normal = ImGui::GetStyle();
+    CHECK(Ui::Px(10.0f) == 10.0f && normal.FontScaleDpi == 1.0f);
+    for (const float scale : {1.5f, 2.0f, 1.5f, 1.5f}) {
+        Ui::SetScale(scale);
+        const ImGuiStyle& s = ImGui::GetStyle();
+        CHECK(s.FontScaleDpi == scale && s.FontSizeBase == normal.FontSizeBase);
+        CHECK(s.WindowPadding.x == normal.WindowPadding.x * scale && s.ScrollbarSize == normal.ScrollbarSize * scale);
+        CHECK(s.Colors[ImGuiCol_WindowBg].x == normal.Colors[ImGuiCol_WindowBg].x);
+        CHECK(Ui::Px(10.0f) == 10.0f * scale && Ui::Px(ImVec2(0.0f, -4.0f)).y == -4.0f * scale);
+    }
+    Ui::SetScale(1.0f);
+    CHECK(ImGui::GetStyle().WindowPadding.x == normal.WindowPadding.x && ImGui::GetStyle().FramePadding.y == normal.FramePadding.y);
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
 }
 
 TEST_CASE(Editor_FramesSelectionAndToggle)

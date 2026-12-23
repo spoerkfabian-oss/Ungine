@@ -520,7 +520,7 @@ void Editor::DrawTerrainTools()
     const auto assetField = [&](const char* label, std::string& path, std::uint32_t slot, std::size_t index, const char* const* extensions,
                                 std::size_t extensionCount) {
         ImGui::PushID(label);
-        ImGui::SetNextItemWidth(-90.0f);
+        ImGui::SetNextItemWidth(Ui::Px(-90.0f));
         ImGui::InputTextWithHint("##path", label, &path);
         if (ImGui::BeginDragDropTarget()) {
             if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("UNGINE_CONTENT"))

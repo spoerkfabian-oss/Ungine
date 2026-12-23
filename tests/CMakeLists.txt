@@ -10,7 +10,7 @@ add_test(NAME EngineTests COMMAND EngineTests)
 option(ENGINE_GPU_TESTS "Register GPU integration tests with CTest" OFF)
 
 add_executable(EngineGpuTests GpuTests.cpp Test.h CrashReport.cpp)
-target_link_libraries(EngineGpuTests PRIVATE Engine Editor stb)
+target_link_libraries(EngineGpuTests PRIVATE Engine Editor imgui stb)
 target_compile_definitions(EngineGpuTests PRIVATE ENGINE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
 engine_set_warnings(EngineGpuTests)
 set_target_properties(EngineGpuTests PROPERTIES FOLDER "Tests")

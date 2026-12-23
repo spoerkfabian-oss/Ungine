@@ -129,7 +129,7 @@ private:
 
     // Canvas
     glm::vec2               m_Pan{0.0f};
-    float                   m_Zoom = 1.0f;
+    float                   m_Zoom = 1.0f; // screen pixels per canvas unit (includes the UI scale)
     std::set<std::uint32_t> m_Selected;
     bool                    m_DraggingNodes = false;
     struct LinkDrag {

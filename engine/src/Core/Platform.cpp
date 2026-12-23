@@ -145,7 +145,11 @@ bool CreateChild(const fs::path& executable, const std::vector<std::string>& arg
     };
     std::wstring commandLine = quote(executable.wstring());
     for (const std::string& arg : arguments)
-        commandLine += L" " + quote(PathFromUtf8(arg).wstring());
+        // Only where needed: cmd.exe does not take a quoted "/c" for a switch.
+        if (const std::wstring wide = PathFromUtf8(arg).wstring(); wide.empty() || wide.find_first_of(L" \t\n\v\"") != std::wstring::npos)
+            commandLine += L" " + quote(wide);
+        else
+            commandLine += L" " + wide;
     STARTUPINFOW startup{};
     startup.cb             = sizeof(startup);
     const std::wstring dir = workingDirectory.wstring();

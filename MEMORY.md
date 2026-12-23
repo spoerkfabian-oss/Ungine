@@ -61,8 +61,11 @@ Rendering and shaders
 - lavapipe: in compute shaders a `buffer_reference` read inside a branch that no invocation takes still reads
   (null pointer, crash). Mask arithmetic, and `if` instead of `?:` for reads that may be invalid.
 - ImGui draws into an sRGB target: colors for panels go through `Ui::Rgb` / the linearized style.
+- Fixed lengths in the editor UI go through `Ui::Px` (display scaling). To test: `UNGINE_UI_SCALE=1.5`, or
+  `xvfb-run -s "... -noreset"` with `Xft.dpi: 144` set through `xrdb`.
 
 Build and CI
+- `cmd.exe` does not take a quoted `"/c"` for a switch: `RunProcess` quotes only arguments that need it.
 - Windows threads have 1 MB of stack (Linux 8 MB): no large buffers on the stack of worker threads.
 - The Windows CI runner is elevated: the Vulkan loader ignores `VK_DRIVER_FILES`/`VK_ADD_LAYER_PATH`
   there, so drivers and layers are registered in `HKLM\SOFTWARE\Khronos\Vulkan`. Ubuntu's glslc is

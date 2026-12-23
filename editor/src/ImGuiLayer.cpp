@@ -7,7 +7,9 @@
 #include <imgui_impl_vulkan.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace Engine {
@@ -18,10 +20,21 @@ void CheckVk(VkResult result)
     if (result != VK_SUCCESS)
         ENGINE_ERROR("ImGui Vulkan backend: VkResult {}", static_cast<int>(result));
 }
+
+// Display scaling of the monitor the window is on. UNGINE_UI_SCALE (e.g. 1.5) overrides it.
+float UiScale(GLFWwindow* window)
+{
+    static const float forced = [] {
+        const char* value = std::getenv("UNGINE_UI_SCALE");
+        return value ? std::strtof(value, nullptr) : 0.0f;
+    }();
+    const float scale = forced > 0.0f ? forced : ImGui_ImplGlfw_GetContentScaleForWindow(window);
+    return std::isfinite(scale) ? std::clamp(scale, 1.0f, 4.0f) : 1.0f;
+}
 } // namespace
 
 ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, std::string iniFile)
-    : m_Renderer(renderer), m_IniFile(std::move(iniFile))
+    : m_Window(window), m_Renderer(renderer), m_IniFile(std::move(iniFile))
 {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -62,6 +75,7 @@ ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, std::string iniFile)
         ImGui_ImplGlfw_Shutdown();
         throw std::runtime_error("ImGui Vulkan backend init failed");
     }
+    Ui::SetScale(UiScale(window.Native()));
 }
 
 ImGuiLayer::~ImGuiLayer()
@@ -79,6 +93,7 @@ void ImGuiLayer::NewFrame()
     if (m_FrameOpen)
         ImGui::EndFrame(); // the previous frame was never rendered (e.g. swapchain out of date)
 
+    Ui::SetScale(UiScale(m_Window.Native())); // the window may have moved to another monitor
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
     ImGui::NewFrame();

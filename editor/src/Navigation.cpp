@@ -1,4 +1,5 @@
 // Navigation window: navmesh overlay options, bake, auto rebuild, test path, statistics.
+#include "Editor/UiTheme.h"
 #include "Editor/Editor.h"
 
 #include "Engine/Core/Log.h"
@@ -107,7 +108,7 @@ void Editor::DrawNavigation()
     ImGui::Checkbox("Auto rebuild", &nav.autoRebuild);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Rebuild the tiles touched by every edit in the background (else only Bake)");
-    ImGui::SetNextItemWidth(160.0f);
+    ImGui::SetNextItemWidth(Ui::Px(160.0f));
     if (ImGui::BeginCombo("Profile", settings.profiles[m_NavProfile].name.c_str())) {
         for (std::uint32_t i = 0; i < settings.profiles.size(); ++i)
             if (ImGui::Selectable(settings.profiles[i].name.c_str(), i == m_NavProfile))

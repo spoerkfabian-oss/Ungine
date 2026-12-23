@@ -426,7 +426,7 @@ bool MaterialEditor::TextureField(const char* label, std::string& path, TextureK
     bool changed = FileField(label, path, kTextureExtensions);
     if (kind) {
         int k = static_cast<int>(*kind);
-        ImGui::SetNextItemWidth(110.0f);
+        ImGui::SetNextItemWidth(Ui::Px(110.0f));
         if (ImGui::Combo("Kind", &k, kKinds, 3)) {
             *kind   = static_cast<TextureKind>(k);
             changed = true;
@@ -443,8 +443,8 @@ void MaterialEditor::Draw(float dt)
     m_Focused        = false;
     if (!m_Open)
         return;
-    ImGui::SetNextWindowPos(ImVec2(40.0f, 40.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(1180.0f, 680.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(Ui::Px(ImVec2(40.0f, 40.0f)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(1180.0f, 680.0f), ImGuiCond_FirstUseEver);
     if (const double now = ImGui::GetTime(); now - m_FunctionDescTime > 1.0) { // functions may change on disk
         m_FunctionDescs.clear();
         m_FunctionDescTime = now;
@@ -462,8 +462,8 @@ void MaterialEditor::Draw(float dt)
     }
     DrawToolbar();
     const ImVec2 avail        = ImGui::GetContentRegionAvail();
-    const float  sideWidth    = std::clamp(avail.x * 0.26f, 220.0f, 360.0f);
-    const float  previewWidth = std::clamp(avail.x * 0.28f, 200.0f, 420.0f);
+    const float  sideWidth    = std::clamp(avail.x * 0.26f, Ui::Px(220.0f), Ui::Px(360.0f));
+    const float  previewWidth = std::clamp(avail.x * 0.28f, Ui::Px(200.0f), Ui::Px(420.0f));
     ImGui::BeginChild("side", ImVec2(sideWidth, 0.0f), ImGuiChildFlags_Borders);
     if (m_IsInstance)
         DrawInstance();
@@ -867,7 +867,7 @@ void MaterialEditor::DrawCanvas()
             hi = glm::max(hi, n.position + glm::vec2(kNodeWidth, 200.0f));
         }
         const glm::vec2 extent = glm::max(hi - lo, glm::vec2(1.0f));
-        m_Zoom = std::clamp(std::min((size.x - 40.0f) / extent.x, (size.y - 40.0f) / extent.y), 0.3f, 1.2f);
+        m_Zoom = std::clamp(std::min((size.x - 40.0f) / extent.x, (size.y - 40.0f) / extent.y), Ui::Px(0.3f), Ui::Px(1.2f));
         m_Pan  = glm::vec2(size.x, size.y) * 0.5f - (lo + hi) * 0.5f * m_Zoom;
         m_FrameAll = false;
     }
@@ -1050,7 +1050,7 @@ void MaterialEditor::DrawCanvas()
         m_Pan += glm::vec2(io.MouseDelta.x, io.MouseDelta.y);
     if (hovered && io.MouseWheel != 0.0f) {
         const glm::vec2 before = toGraph(mouse);
-        m_Zoom = std::clamp(m_Zoom * std::pow(1.12f, io.MouseWheel), 0.25f, 2.5f);
+        m_Zoom = std::clamp(m_Zoom * std::pow(1.12f, io.MouseWheel), Ui::Px(0.25f), Ui::Px(2.5f));
         m_Pan  = mouse - base - before * m_Zoom;
     }
     if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsMouseDragging(ImGuiMouseButton_Right, 4.0f) &&
@@ -1148,7 +1148,7 @@ void MaterialEditor::DrawPreview()
 {
     const char* shapes[] = {"Sphere", "Box", "Plane"};
     int         shape    = m_ShapeKind;
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(Ui::Px(90.0f));
     if (ImGui::Combo("##shape", &shape, shapes, 3))
         SetPreviewShape(shape);
     ImGui::SameLine();

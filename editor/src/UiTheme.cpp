@@ -50,14 +50,11 @@ ImFont* AddFont(const unsigned char* data, unsigned int size, const char* name)
 }
 } // namespace
 
-void ApplyTheme()
+namespace {
+void ApplyStyle(float scale)
 {
-    ImGuiIO& io    = ImGui::GetIO();
-    io.FontDefault = AddFont(EditorFonts::RobotoRegular, EditorFonts::RobotoRegularSize, "Roboto");
-    (void)AddFont(EditorFonts::RobotoBold, EditorFonts::RobotoBoldSize, "Roboto Bold"); // Fonts[1]
-
-    ImGui::StyleColorsDark();
     ImGuiStyle& s              = ImGui::GetStyle();
+    s                          = ImGuiStyle(); // ScaleAllSizes is cumulative: from the defaults every time
     s.FontSizeBase             = kFontSize;
     s.WindowPadding            = ImVec2(8.0f, 8.0f);
     s.FramePadding             = ImVec2(8.0f, 4.0f);
@@ -148,6 +145,44 @@ void ApplyTheme()
     c[ImGuiCol_DragDropTarget]            = Srgb(kAccentHover);
     c[ImGuiCol_NavCursor]                 = Srgb(kAccent);
     c[ImGuiCol_ModalWindowDimBg]          = Srgb(0, 0.55f);
+
+    s.ScaleAllSizes(scale);
+    s.FontScaleDpi = scale;
+}
+} // namespace
+
+void ApplyTheme()
+{
+    ImGuiIO& io    = ImGui::GetIO();
+    io.FontDefault = AddFont(EditorFonts::RobotoRegular, EditorFonts::RobotoRegularSize, "Roboto");
+    (void)AddFont(EditorFonts::RobotoBold, EditorFonts::RobotoBoldSize, "Roboto Bold"); // Fonts[1]
+    ApplyStyle(1.0f);
+}
+
+void SetScale(float scale)
+{
+    if (scale != ImGui::GetStyle().FontScaleDpi)
+        ApplyStyle(scale);
+}
+
+float Px(float size)
+{
+    return size * ImGui::GetStyle().FontScaleDpi;
+}
+
+ImVec2 Px(ImVec2 size)
+{
+    return {Px(size.x), Px(size.y)};
+}
+
+ImVec2 WindowSize(float width, float height)
+{
+    const ImVec2 work = ImGui::GetMainViewport()->WorkSize;
+    const ImVec2 size = Px(ImVec2(width, height));
+    const float  scale = ImGui::GetStyle().FontScaleDpi;
+    if (scale <= 1.0f)
+        return size;
+    return {std::min(size.x, std::max(work.x * 0.9f, width)), std::min(size.y, std::max(work.y * 0.9f, height))};
 }
 
 ImFont* BoldFont()
@@ -184,7 +219,7 @@ bool IconButton(const char* icon, const char* id, const char* tooltip, bool acti
     else if (active)
         ImGui::PushStyleColor(ImGuiCol_Text, Srgb(0xFFFFFF));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Px(ImVec2(6.0f, 4.0f)));
     const bool pressed = ImGui::Button((std::string(icon) + "##" + id).c_str());
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor(color != 0 || active ? 2 : 1);

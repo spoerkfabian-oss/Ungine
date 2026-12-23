@@ -834,7 +834,7 @@ void Editor::DrawInspector()
         const auto materialRow = [&](const char* label, std::string& path, std::optional<std::string> slot) {
             PropertyRow(label);
             const std::string shown = path.empty() ? std::string("(none)") : PathToUtf8(PathFromUtf8(path).filename());
-            ImGui::SetNextItemWidth(-56.0f);
+            ImGui::SetNextItemWidth(Ui::Px(-56.0f));
             ImGui::InputText("##material", const_cast<char*>(shown.c_str()), shown.size() + 1, ImGuiInputTextFlags_ReadOnly);
             if (ImGui::IsItemHovered() && !path.empty())
                 ImGui::SetTooltip("%s", path.c_str());
@@ -2186,7 +2186,7 @@ void Editor::DrawRendererSettings()
         // Lower triangle of the symmetric layer matrix: row a, column b <= a.
         if (ImGui::TreeNode("Layer collision")) {
             static int shownLayers = 4;
-            ImGui::SetNextItemWidth(120.0f);
+            ImGui::SetNextItemWidth(Ui::Px(120.0f));
             ImGui::SliderInt("Layers shown", &shownLayers, 1, static_cast<int>(kPhysicsLayers));
             const int n = std::clamp(shownLayers, 1, static_cast<int>(kPhysicsLayers));
             if (ImGui::BeginTable("layers", n + 1, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX)) {
@@ -2332,7 +2332,7 @@ void Editor::DrawStats()
         ImGui::Text("Lights         %zu  (height %d)", spatial.LightCount(), spatial.LightTree().Height());
         ImGui::Checkbox("Show in viewport", &m_ShowBvh);
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(100.0f);
+        ImGui::SetNextItemWidth(Ui::Px(100.0f));
         ImGui::SliderInt("max depth", &m_BvhDepth, 0, 32);
 
         if (m_Ctx.physics) {
@@ -2714,11 +2714,11 @@ void Editor::DrawModelAssets(ModelHandle& toRelease)
         return;
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableSetupColumn("Model", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed, 90.0f);
-    ImGui::TableSetupColumn("Refs", ImGuiTableColumnFlags_WidthFixed, 35.0f);
-    ImGui::TableSetupColumn("Triangles", ImGuiTableColumnFlags_WidthFixed, 120.0f);
-    ImGui::TableSetupColumn("Memory", ImGuiTableColumnFlags_WidthFixed, 80.0f);
-    ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed, 190.0f);
+    ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed, Ui::Px(90.0f));
+    ImGui::TableSetupColumn("Refs", ImGuiTableColumnFlags_WidthFixed, Ui::Px(35.0f));
+    ImGui::TableSetupColumn("Triangles", ImGuiTableColumnFlags_WidthFixed, Ui::Px(120.0f));
+    ImGui::TableSetupColumn("Memory", ImGuiTableColumnFlags_WidthFixed, Ui::Px(80.0f));
+    ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed, Ui::Px(190.0f));
     ImGui::TableHeadersRow();
 
     std::uint64_t gpuTotal = 0;
@@ -2791,14 +2791,14 @@ void Editor::DrawTextureAssets()
     if (!ImGui::BeginTable("textures", 8, flags, ImVec2(0.0f, -footer)))
         return;
     ImGui::TableSetupScrollFreeze(0, 1);
-    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 34.0f);
+    ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, Ui::Px(34.0f));
     ImGui::TableSetupColumn("Texture", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, 50.0f);
-    ImGui::TableSetupColumn("Format", ImGuiTableColumnFlags_WidthFixed, 205.0f);
-    ImGui::TableSetupColumn("Memory", ImGuiTableColumnFlags_WidthFixed, 65.0f);
-    ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed, 90.0f);
-    ImGui::TableSetupColumn("Refs", ImGuiTableColumnFlags_WidthFixed, 35.0f);
-    ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed, 60.0f);
+    ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, Ui::Px(50.0f));
+    ImGui::TableSetupColumn("Format", ImGuiTableColumnFlags_WidthFixed, Ui::Px(205.0f));
+    ImGui::TableSetupColumn("Memory", ImGuiTableColumnFlags_WidthFixed, Ui::Px(65.0f));
+    ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthFixed, Ui::Px(90.0f));
+    ImGui::TableSetupColumn("Refs", ImGuiTableColumnFlags_WidthFixed, Ui::Px(35.0f));
+    ImGui::TableSetupColumn("Actions", ImGuiTableColumnFlags_WidthFixed, Ui::Px(60.0f));
     ImGui::TableHeadersRow();
 
     std::uint64_t gpuTotal = 0;
@@ -2812,7 +2812,7 @@ void Editor::DrawTextureAssets()
 
         ImGui::TableSetColumnIndex(0);
         if (const std::uint64_t preview = TexturePreview(info.handle)) {
-            ImGui::Image(ImTextureRef(preview), ImVec2(32.0f, 32.0f));
+            ImGui::Image(ImTextureRef(preview), Ui::Px(ImVec2(32.0f, 32.0f)));
             if (ImGui::BeginItemTooltip()) {
                 const float scale = 256.0f / static_cast<float>(std::max({info.width, info.height, 1u}));
                 ImGui::Image(ImTextureRef(preview), ImVec2(static_cast<float>(info.width) * scale,

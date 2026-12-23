@@ -137,7 +137,7 @@ bool TypeCombo(const char* id, PinType& type, float width)
         }
         if (level < t.layers.size() && t.layers[level].first == PinContainer::Map) {
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(110.0f);
+            ImGui::SetNextItemWidth(Ui::Px(110.0f));
             if (ImGui::BeginCombo("key", DisplayName(t.layers[level].second).c_str())) {
                 for (PinType key : BaseTypes(true)) {
                     ImGui::PushID(ToString(key).c_str());
@@ -266,7 +266,7 @@ struct NodeLayout {
     }
 };
 
-// Text widths are measured at the window's font size (= canvas units at zoom 1).
+// Text widths in canvas units: at the font size of a UI scale of 100 %.
 NodeLayout Layout(const ScriptGraph& graph, const ScriptNode& node)
 {
     NodeLayout l;
@@ -304,7 +304,7 @@ NodeLayout Layout(const ScriptGraph& graph, const ScriptNode& node)
     for (std::size_t i = 0; i < l.pins.size(); ++i) {
         const PinInfo& p     = l.pins[i];
         const bool     named = !(p.type == PinType::Exec && (p.name == "In" || p.name == "Then" || p.name == "Out"));
-        l.labelWidth[i]      = named ? ImGui::CalcTextSize(p.name.c_str()).x : 0.0f;
+        l.labelWidth[i]      = named ? ImGui::CalcTextSize(p.name.c_str()).x / Ui::Px(1.0f) : 0.0f;
         float width          = l.labelWidth[i];
         if (!p.output && p.type != PinType::Exec && !l.connected[i])
             width += WidgetWidth(p.type) + 4.0f;
@@ -316,7 +316,7 @@ NodeLayout Layout(const ScriptGraph& graph, const ScriptNode& node)
             ++inRows;
         }
     }
-    const float titleWidth = ImGui::CalcTextSize(l.title.c_str()).x + 2.0f * kPad;
+    const float titleWidth = ImGui::CalcTextSize(l.title.c_str()).x / Ui::Px(1.0f) + 2.0f * kPad;
     l.size.x = std::max({titleWidth, inWidth + outWidth + 4.0f * kPad + 16.0f, 110.0f});
     l.size.y = kHeader + static_cast<float>(std::max({inRows, outRows, 1})) * kRow + kPad * 0.5f;
     int in = 0, out = 0;
@@ -361,7 +361,7 @@ bool ArrayWidget(const char* id, ScriptValue& value, PinType type, float width)
         for (std::size_t i = 0; i < ArrayItems(value).items.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
             ImGui::Text("%zu", i);
-            ImGui::SameLine(36.0f);
+            ImGui::SameLine(Ui::Px(36.0f));
             ScriptValue item = ArrayItems(value).items[i];
             if (ValueWidget("##item", item, element, 180.0f)) {
                 MutableArray(value, element).items[i] = std::move(item);
@@ -406,7 +406,7 @@ bool StructWidget(const char* id, ScriptValue& value, PinType type, float width)
             for (const ScriptStructField& f : def->fields) {
                 ImGui::PushID(f.name.c_str());
                 ImGui::TextUnformatted(f.name.c_str());
-                ImGui::SameLine(110.0f);
+                ImGui::SameLine(Ui::Px(110.0f));
                 const ScriptValue* current = StructField(value, f.name);
                 ScriptValue        field   = current ? *current : f.value;
                 if (ValueWidget("##field", field, f.type, 180.0f)) {
@@ -555,7 +555,7 @@ std::optional<ParamEdit> ParamListWidget(const std::vector<ScriptParam>& params,
     for (std::size_t i = 0; i < params.size() && !result; ++i) {
         ImGui::PushID(idBase + static_cast<int>(i));
         std::string name = params[i].name;
-        ImGui::SetNextItemWidth(90.0f);
+        ImGui::SetNextItemWidth(Ui::Px(90.0f));
         ImGui::InputText("##pname", &name);
         if (ImGui::IsItemDeactivatedAfterEdit() && name != params[i].name && IsValidScriptName(name) &&
             std::ranges::none_of(params, [&](const ScriptParam& p) { return p.name == name; })) {
@@ -624,7 +624,7 @@ struct ScriptGraphEditor::Document {
     std::vector<std::pair<std::string, std::uint64_t>> undo, redo; // graph JSON + revision
     std::uint64_t revision = 0, savedRevision = 0;
     glm::vec2     scroll{0.0f};
-    float         zoom   = 1.0f;
+    float         zoom   = 1.0f; // screen pixels per canvas unit (includes the UI scale)
     bool          framed = false; // view fitted once
     std::vector<std::uint32_t> selected;
     std::uint32_t              selectedComment = 0;
@@ -1458,7 +1458,7 @@ void ScriptGraphEditor::Draw(bool* open, ScriptSystem* debug, Scene* scene)
         ImGui::SetNextWindowFocus();
         m_FocusRequested = false;
     }
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Ui::Px(ImVec2(4.0f, 4.0f)));
     const bool visible = ImGui::Begin("Blueprint", open);
     ImGui::PopStyleVar();
     if (!visible) {
@@ -1519,7 +1519,7 @@ void ScriptGraphEditor::Draw(bool* open, ScriptSystem* debug, Scene* scene)
     m_FrameJson   = ScriptGraphToJson(doc.graph); // widget edits this frame undo to this
     m_WidgetTouched = false;
 
-    if (ImGui::BeginChild("sidebar", ImVec2(260.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
+    if (ImGui::BeginChild("sidebar", Ui::Px(ImVec2(260.0f, 0.0f)), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
         DrawClass(doc);
         DrawFunctions(doc);
         DrawMembers(doc);
@@ -1629,7 +1629,7 @@ void ScriptGraphEditor::DrawToolbar(ScriptSystem* debug, Scene* scene)
         ImGui::SameLine();
         ImGui::Checkbox("Map", &doc->showMinimap);
         ImGui::SameLine();
-        ImGui::TextDisabled("%d%%  %zu nodes", static_cast<int>(std::round(doc->zoom * 100.0f)), doc->graph.nodes.size());
+        ImGui::TextDisabled("%d%%  %zu nodes", static_cast<int>(std::round(doc->zoom / Ui::Px(1.0f) * 100.0f)), doc->graph.nodes.size());
     }
     if (debug && debug->Running()) {
         ImGui::SameLine();
@@ -1686,7 +1686,7 @@ void ScriptGraphEditor::DrawClass(Document& doc)
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted("Parent");
     ImGui::SameLine();
-    ImGui::Button(((g.parent.empty() ? std::string("(none)") : g.parent) + "##parent").c_str(), ImVec2(-52.0f, 0.0f));
+    ImGui::Button(((g.parent.empty() ? std::string("(none)") : g.parent) + "##parent").c_str(), Ui::Px(ImVec2(-52.0f, 0.0f)));
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Parent class: drop a blueprint from the content browser or use ...\n"
                           "The graph inherits its variables, functions, events and interfaces");
@@ -1909,7 +1909,7 @@ void ScriptGraphEditor::DrawFunctions(Document& doc)
         for (std::size_t i = 0; i < params.size(); ++i) {
             ImGui::PushID(static_cast<int>(i) + (outputs ? 1000 : 0));
             std::string pname = params[i].name;
-            ImGui::SetNextItemWidth(100.0f);
+            ImGui::SetNextItemWidth(Ui::Px(100.0f));
             ImGui::InputText("##pname", &pname);
             if (ImGui::IsItemDeactivatedAfterEdit() && pname != params[i].name && IsValidScriptName(pname) &&
                 std::ranges::none_of(params, [&](const ScriptParam& p) { return p.name == pname; })) {
@@ -1995,7 +1995,7 @@ void ScriptGraphEditor::DrawFunctions(Document& doc)
         ScriptVariable& v = f->locals[i];
         ImGui::PushID(static_cast<int>(i) + 5000);
         std::string lname = v.name;
-        ImGui::SetNextItemWidth(-90.0f);
+        ImGui::SetNextItemWidth(Ui::Px(-90.0f));
         ImGui::InputText("##lname", &lname);
         if (ImGui::IsItemDeactivatedAfterEdit() && lname != v.name) {
             const std::string fn = f->name, from = v.name;
@@ -2074,7 +2074,7 @@ void ScriptGraphEditor::DrawSidebar(Document& doc)
         ImGui::PopStyleColor();
         ImGui::SameLine();
         std::string name = v.name;
-        ImGui::SetNextItemWidth(-90.0f);
+        ImGui::SetNextItemWidth(Ui::Px(-90.0f));
         ImGui::InputText("##name", &name);
         if (ImGui::IsItemDeactivatedAfterEdit() && name != v.name) {
             const std::string from = v.name;
@@ -2220,7 +2220,7 @@ void ScriptGraphEditor::DrawDetails(Document& doc)
             if (i)
                 ImGui::SameLine();
             const glm::vec3 p = kPresets[i];
-            if (ImGui::ColorButton("##preset", ImVec4(p.r, p.g, p.b, 1.0f), ImGuiColorEditFlags_NoTooltip, ImVec2(18.0f, 18.0f))) {
+            if (ImGui::ColorButton("##preset", ImVec4(p.r, p.g, p.b, 1.0f), ImGuiColorEditFlags_NoTooltip, Ui::Px(ImVec2(18.0f, 18.0f)))) {
                 c->color        = p;
                 m_WidgetTouched = true;
             }
@@ -2251,7 +2251,7 @@ void ScriptGraphEditor::DrawDetails(Document& doc)
         if (const std::string error = options.condition.empty() ? std::string() : CheckScriptCondition(options.condition); !error.empty())
             ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", error.c_str());
         int hits = static_cast<int>(options.hitCount);
-        ImGui::SetNextItemWidth(80.0f);
+        ImGui::SetNextItemWidth(Ui::Px(80.0f));
         if (ImGui::InputInt("Break from hit", &hits)) {
             options.hitCount = static_cast<std::uint32_t>(std::max(hits, 0));
             changed          = true;
@@ -2520,7 +2520,7 @@ void ScriptGraphEditor::DrawDetails(Document& doc)
 
 void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
 {
-    constexpr float kResultsHeight = 110.0f;
+    const float kResultsHeight = Ui::Px(110.0f);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Rgb(28, 28, 32, 255));
     const bool shown = ImGui::BeginChild("canvas", ImVec2(0.0f, -kResultsHeight), ImGuiChildFlags_Borders,
                                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
@@ -2539,6 +2539,7 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
     m_CanvasRect = {origin.x, origin.y, size.x, size.y};
     if (!doc.framed) {
         doc.framed = true;
+        doc.zoom   = Ui::Px(1.0f);
         doc.scroll = glm::vec2(60.0f, 60.0f);
         if (!g.nodes.empty())
             FrameNodes(doc, false);
@@ -2571,7 +2572,7 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
     }
 
     ImFont*     font     = ImGui::GetFont();
-    const float fontSize = ImGui::GetFontSize() * zoom;
+    const float fontSize = ImGui::GetFontSize() / Ui::Px(1.0f) * zoom;
     const bool  text     = zoom > 0.35f;
     const double now     = debug ? debug->Time() : 0.0;
     const ScriptDebugInfo* info = debug && debug->Running() ? debug->Debug(doc.path) : nullptr;
@@ -2761,7 +2762,7 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
             continue;
         ScriptNode& editable = *g.FindNode(n.id);
         ImGui::PushID(static_cast<int>(n.id));
-        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * zoom);
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * zoom / Ui::Px(1.0f)) /* PushFont adds the UI scale */;
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3.0f * zoom, 1.0f * zoom));
         ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(2.0f * zoom, 2.0f * zoom));
         for (std::size_t p = 0; p < l.pins.size(); ++p) {
@@ -2795,13 +2796,13 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
     std::uint32_t bringToFront = 0; // clicked node: drawn last from the next frame on
     if (hovered && io.MouseWheel != 0.0f && drag.kind == DragState::Kind::None) {
         const glm::vec2 before = mouse;
-        zoom                   = std::clamp(zoom * std::pow(1.15f, io.MouseWheel), kMinZoom, kMaxZoom);
+        zoom                   = std::clamp(zoom * std::pow(1.15f, io.MouseWheel), Ui::Px(kMinZoom), Ui::Px(kMaxZoom));
         doc.scroll = glm::vec2((io.MousePos.x - origin.x) / zoom, (io.MousePos.y - origin.y) / zoom) - before;
     }
     // Minimap (bottom right): the scope's nodes and the view; click / drag moves the view.
     bool inMinimap = false;
-    if (doc.showMinimap && !layouts.empty() && size.x > 300.0f && size.y > 200.0f) {
-        const glm::vec2 mapSize(180.0f, 120.0f);
+    if (doc.showMinimap && !layouts.empty() && size.x > Ui::Px(300.0f) && size.y > Ui::Px(200.0f)) {
+        const glm::vec2 mapSize(Ui::Px(180.0f), Ui::Px(120.0f));
         const glm::vec2 mapMin(origin.x + size.x - mapSize.x - 8.0f, origin.y + size.y - mapSize.y - 8.0f);
         const glm::vec2 viewLo = -doc.scroll, viewHi = -doc.scroll + size / zoom;
         glm::vec2       lo = viewLo, hi = viewHi;
@@ -3160,7 +3161,7 @@ void ScriptGraphEditor::DrawCreateMenu(Document& doc)
         ImGui::EndPopup();
     }
 
-    ImGui::SetNextWindowSizeConstraints(ImVec2(260.0f, 0.0f), ImVec2(360.0f, 420.0f));
+    ImGui::SetNextWindowSizeConstraints(Ui::Px(ImVec2(260.0f, 0.0f)), Ui::Px(ImVec2(360.0f, 420.0f)));
     if (!ImGui::BeginPopup("##create"))
         return;
     if (std::exchange(drag.focusSearch, false))
@@ -3270,7 +3271,7 @@ void ScriptGraphEditor::DrawCreateMenu(Document& doc)
             chosenPin = *pin;
         }
     };
-    ImGui::BeginChild("##list", ImVec2(0.0f, 300.0f));
+    ImGui::BeginChild("##list", Ui::Px(ImVec2(0.0f, 300.0f)));
     if (filter.empty()) {
         std::vector<std::string> categories;
         for (const Entry& e : entries)
@@ -3441,7 +3442,7 @@ void ScriptGraphEditor::FrameNodes(Document& doc, bool selectionOnly)
         return;
     const glm::vec2 view   = doc.viewSize;
     const glm::vec2 extent = hi - lo + glm::vec2(80.0f);
-    doc.zoom               = std::clamp(std::min(view.x / extent.x, view.y / extent.y), kMinZoom, 1.0f);
+    doc.zoom               = std::clamp(std::min(view.x / extent.x, view.y / extent.y), Ui::Px(kMinZoom), Ui::Px(1.0f));
     doc.scroll             = view / (2.0f * doc.zoom) - (lo + hi) * 0.5f;
 }
 
@@ -3510,7 +3511,7 @@ void ScriptGraphEditor::DrawMembers(Document& doc)
         for (std::size_t i = 0; i < list.size(); ++i) {
             ImGui::PushID(static_cast<int>(i) + (dispatchers ? 7000 : 6000));
             std::string name = list[i].name;
-            ImGui::SetNextItemWidth(-130.0f);
+            ImGui::SetNextItemWidth(Ui::Px(-130.0f));
             ImGui::InputText("##ename", &name);
             if (ImGui::IsItemDeactivatedAfterEdit() && name != list[i].name && IsValidScriptName(name) &&
                 std::ranges::none_of(list, [&](const ScriptEventDecl& e) { return e.name == name; })) {
@@ -3689,7 +3690,7 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
     bool          open   = true;
     const ImVec2  center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(ImVec2(center.x - 40.0f, center.y - 60.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(640.0f, 460.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(640.0f, 460.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(("Timeline: " + t->name + "###TimelineEditor").c_str(), &open)) {
         ImGui::End();
         if (!open)
@@ -3698,7 +3699,7 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
     }
     // Name (renaming updates the nodes), length, loop, auto play.
     std::string name = t->name;
-    ImGui::SetNextItemWidth(140.0f);
+    ImGui::SetNextItemWidth(Ui::Px(140.0f));
     ImGui::InputText("##tlname", &name);
     if (ImGui::IsItemDeactivatedAfterEdit() && name != t->name && IsValidScriptName(name) && !doc.graph.FindTimeline(name)) {
         const std::string from = t->name;
@@ -3713,7 +3714,7 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
         return;
     }
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(Ui::Px(90.0f));
     m_WidgetTouched |= ImGui::DragFloat("Length", &t->length, 0.05f, 0.01f, 3600.0f, "%.2f s");
     t->length = std::max(t->length, 0.01f);
     ImGui::SameLine();
@@ -3733,7 +3734,7 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
         }
         ImGui::SameLine();
         std::string tname = track.name;
-        ImGui::SetNextItemWidth(120.0f);
+        ImGui::SetNextItemWidth(Ui::Px(120.0f));
         ImGui::InputText("##trname", &tname);
         if (ImGui::IsItemDeactivatedAfterEdit() && tname != track.name && IsValidScriptName(tname) &&
             std::ranges::none_of(t->tracks, [&](const ScriptTimelineTrack& x) { return x.name == tname; })) {
@@ -3799,7 +3800,7 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
     const bool           events = track.kind == ScriptTrackKind::Event;
     if (track.kind == ScriptTrackKind::Vector) {
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(60.0f);
+        ImGui::SetNextItemWidth(Ui::Px(60.0f));
         ImGui::Combo("Drag", &m_TimelineComponent, "X\0Y\0Z\0");
     }
 
@@ -3901,7 +3902,7 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
             ImGui::TableNextColumn();
             if (!events) {
                 int interp = static_cast<int>(k.interp);
-                ImGui::SetNextItemWidth(90.0f);
+                ImGui::SetNextItemWidth(Ui::Px(90.0f));
                 if (ImGui::Combo("##i", &interp, "Linear\0Constant\0Smooth\0")) {
                     k.interp        = static_cast<ScriptInterp>(interp);
                     m_WidgetTouched = true;
@@ -4044,14 +4045,14 @@ void ScriptGraphEditor::DrawSearch()
         return;
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(ImVec2(center.x + 140.0f, center.y - 320.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(520.0f, 300.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(520.0f, 300.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Find in Blueprints", &m_SearchOpen)) {
         ImGui::End();
         return;
     }
     if (std::exchange(m_SearchFocus, false))
         ImGui::SetKeyboardFocusHere();
-    ImGui::SetNextItemWidth(-200.0f);
+    ImGui::SetNextItemWidth(Ui::Px(-200.0f));
     const bool enter = ImGui::InputTextWithHint("##query", "Search node titles / names...", &m_SearchQuery,
                                                 ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();

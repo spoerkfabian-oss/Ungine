@@ -69,7 +69,7 @@ bool CurveWidget(const char* label, ParticleCurve& curve)
     bool changed = false;
     ImGui::PushID(label);
     ImGui::TextUnformatted(label);
-    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, 120.0f), 70.0f);
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, 120.0f), Ui::Px(70.0f));
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("plot", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -138,7 +138,7 @@ bool CurveWidget(const char* label, ParticleCurve& curve)
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Drag keys, double-click adds one, right-click removes it\n%.2f .. %.2f", lo, hi);
     int interp = static_cast<int>(curve.interp);
-    ImGui::SetNextItemWidth(110.0f);
+    ImGui::SetNextItemWidth(Ui::Px(110.0f));
     if (ImGui::Combo("##interp", &interp, "Linear\0Smooth\0Constant\0")) {
         curve.interp = static_cast<ParticleCurve::Interp>(interp);
         changed      = true;
@@ -147,10 +147,10 @@ bool CurveWidget(const char* label, ParticleCurve& curve)
     if (ImGui::TreeNode("Keys")) {
         for (std::size_t i = 0; i < curve.keys.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
-            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SetNextItemWidth(Ui::Px(90.0f));
             changed |= ImGui::DragFloat("##t", &curve.keys[i].time, 0.005f, 0.0f, 1.0f, "t %.2f");
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SetNextItemWidth(Ui::Px(90.0f));
             changed |= ImGui::DragFloat("##v", &curve.keys[i].value, 0.01f);
             ImGui::SameLine();
             if (ImGui::SmallButton("x")) {
@@ -178,7 +178,7 @@ bool GradientWidget(const char* label, ParticleGradient& gradient)
     bool changed = false;
     ImGui::PushID(label);
     ImGui::TextUnformatted(label);
-    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, 120.0f), 18.0f);
+    const ImVec2 size(std::max(ImGui::GetContentRegionAvail().x, 120.0f), Ui::Px(18.0f));
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::Dummy(size);
     ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -197,7 +197,7 @@ bool GradientWidget(const char* label, ParticleGradient& gradient)
     }
     for (std::size_t i = 0; i < gradient.keys.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
-        ImGui::SetNextItemWidth(80.0f);
+        ImGui::SetNextItemWidth(Ui::Px(80.0f));
         changed |= ImGui::DragFloat("##t", &gradient.keys[i].time, 0.005f, 0.0f, 1.0f, "t %.2f");
         ImGui::SameLine();
         changed |= ImGui::ColorEdit4("##c", &gradient.keys[i].color.x,
@@ -510,7 +510,7 @@ void ParticleEditor::Draw(float dt)
     m_Focused        = false;
     if (!m_Open)
         return;
-    ImGui::SetNextWindowSize(ImVec2(980.0f, 640.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(980.0f, 640.0f), ImGuiCond_FirstUseEver);
     const std::string title = "Particle Effect - " + PathToUtf8(m_File.filename()) + (Dirty() ? " *" : "") + "###particleeditor";
     bool open = true;
     if (!ImGui::Begin(title.c_str(), &open)) {
@@ -581,7 +581,7 @@ void ParticleEditor::DrawToolbar()
     ImGui::SameLine();
     ImGui::Checkbox("Pause", &m_Paused);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(Ui::Px(90.0f));
     ImGui::SliderFloat("Speed", &m_Speed, 0.0f, 3.0f, "%.2fx");
     ImGui::SameLine();
     ImGui::Checkbox("Ground", &m_ShowGround);
@@ -593,7 +593,7 @@ void ParticleEditor::DrawToolbar()
 
 void ParticleEditor::DrawEmitters()
 {
-    ImGui::SetNextItemWidth(120.0f);
+    ImGui::SetNextItemWidth(Ui::Px(120.0f));
     ImGui::DragFloat("Warmup (s)", &m_Effect.warmup, 0.05f, 0.0f, 30.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     ImGui::SeparatorText("Emitters");
     std::optional<std::size_t> remove, duplicate, up, down;

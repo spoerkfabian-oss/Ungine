@@ -58,6 +58,10 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   `resources/fonts/`, embedded into the binary by `cmake/EmbedFiles.cmake`. Style colors are linearized for
   the sRGB swapchain; draw-list colors of panels go through `Ui::Rgb` (a plain `IM_COL32` comes out brighter;
   viewport overlays use it on purpose). Use `Ui::Header` for sections and `Ui::IconButton` for icon buttons.
+- **UI scale** (`Ui::SetScale`, `Ui::Px`): the display scaling of the monitor the window is on (100–400 %),
+  checked every frame; `UNGINE_UI_SCALE=1.5` overrides it. ImGui scales text and style; every other fixed
+  length must go through `Ui::Px`, first window sizes through `Ui::WindowSize`. `PushFont` takes unscaled
+  sizes. The zoom of the Blueprint and material canvases is in screen pixels, so it includes the scale.
 - **Toolbar** under the menu bar: save, undo, play controls in the middle, scene name (`*` = unsaved changes).
   **Status bar** at the bottom: last message, frame rate.
 - `ImGuiLayer` (private): ImGui 1.92.9 docking, GLFW backend chained with the engine callbacks, Vulkan

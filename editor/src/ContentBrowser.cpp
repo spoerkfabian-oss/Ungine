@@ -113,7 +113,6 @@ constexpr const char* kKindNames[] = {"Folder", "Scene", "Blueprint", "Prefab", 
                                       "Material function", "File"};
 static_assert(std::size(kKindIcons) == std::size(kKindNames));
 
-constexpr float kTileWidth = 96.0f, kTileCard = 74.0f, kTileHeight = 112.0f;
 
 // The label in at most two centered lines, cut with an ellipsis.
 void DrawTileLabel(ImDrawList* draw, ImVec2 min, float width, const std::string& label, ImU32 color)
@@ -693,7 +692,7 @@ void Editor::DrawPackagingProgress()
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
                             ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(Ui::WindowSize(420.0f, 0.0f), ImGuiCond_Appearing);
     if (ImGui::Begin("Packaging", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking)) {
         std::string step;
         {
@@ -719,7 +718,7 @@ void Editor::DrawPackageReport()
         m_ShowPackageReport = false;
         return;
     }
-    ImGui::SetNextWindowSize(ImVec2(560.0f, 420.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(560.0f, 420.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Package report", &m_ShowPackageReport)) {
         ImGui::End();
         return;
@@ -746,8 +745,8 @@ void Editor::DrawPackageReport()
         ImGui::BeginTable("##pak", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable, ImVec2(0.0f, 240.0f))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Entry");
-        ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, 60.0f);
-        ImGui::TableSetupColumn("KB", ImGuiTableColumnFlags_WidthFixed, 70.0f);
+        ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthFixed, Ui::Px(60.0f));
+        ImGui::TableSetupColumn("KB", ImGuiTableColumnFlags_WidthFixed, Ui::Px(70.0f));
         ImGui::TableHeadersRow();
         for (const CookReport::Entry& e : r.entries) {
             ImGui::TableNextRow();
@@ -1799,7 +1798,7 @@ void Editor::DrawContentBrowser()
     ImGui::SameLine();
     ImGui::TextDisabled("Preview kind");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SetNextItemWidth(Ui::Px(90.0f));
     if (ImGui::BeginCombo("##imageImportKind", ToString(m_TextureImportKind))) {
         constexpr std::array kinds{TextureKind::Color, TextureKind::Linear, TextureKind::Normal};
         for (TextureKind kind : kinds) {
@@ -1958,7 +1957,7 @@ void Editor::DrawContentBrowser()
     if (Ui::IconButton(Ui::Icon::FolderOpen, "show", "Show in folder"))
         (void)OpenInFileBrowser(m_ContentDir);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(180.0f);
+    ImGui::SetNextItemWidth(Ui::Px(180.0f));
     ImGui::InputTextWithHint("##filter", UNGINE_ICON_TEXT(Ui::Icon::Search, "Search").c_str(), &m_ContentFilter);
     ImGui::SameLine();
     const fs::path relative = m_ContentDir.lexically_relative(root.parent_path());
@@ -1992,6 +1991,7 @@ void Editor::DrawContentBrowser()
     const bool itemsVisible = ImGui::BeginChild("items", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
     ImGui::PopStyleColor();
     if (itemsVisible) {
+        const float kTileWidth = Ui::Px(96.0f), kTileCard = Ui::Px(74.0f), kTileHeight = Ui::Px(112.0f);
         const float width   = ImGui::GetContentRegionAvail().x;
         const float cell    = kTileWidth + 2.0f * ImGui::GetStyle().CellPadding.x;
         const int   columns = std::clamp(static_cast<int>(width / cell), 1, 64);
@@ -2009,7 +2009,7 @@ void Editor::DrawContentBrowser()
                     ImDrawList*  draw     = ImGui::GetWindowDrawList();
                     const bool   folder   = item.kind == ContentItem::Kind::Folder;
                     const ImU32  color    = KindColor(kind);
-                    const float  iconSize = folder ? 60.0f : 38.0f;
+                    const float  iconSize = folder ? 60.0f : 38.0f; // PushFont adds the UI scale
                     const ImVec2 lo(tile.x + 5.0f, tile.y + 4.0f), hi(tile.x + kTileWidth - 5.0f, tile.y + 4.0f + kTileCard - 6.0f);
                     if (!folder) {
                         draw->AddRectFilled(lo, hi, Ui::Rgb(46, 46, 46), 5.0f);
@@ -2017,7 +2017,7 @@ void Editor::DrawContentBrowser()
                     }
                     ImGui::PushFont(nullptr, iconSize);
                     const ImVec2 glyph = ImGui::CalcTextSize(kKindIcons[kind]);
-                    draw->AddText(ImVec2((lo.x + hi.x - glyph.x) * 0.5f, (lo.y + hi.y - glyph.y) * 0.5f - iconSize * 0.1f), color, kKindIcons[kind]);
+                    draw->AddText(ImVec2((lo.x + hi.x - glyph.x) * 0.5f, (lo.y + hi.y - glyph.y) * 0.5f - Ui::Px(iconSize * 0.1f)), color, kKindIcons[kind]);
                     ImGui::PopFont();
                     DrawTileLabel(draw, ImVec2(tile.x + 3.0f, tile.y + kTileCard + 2.0f), kTileWidth - 6.0f, item.label, ImGui::GetColorU32(ImGuiCol_Text));
                 }
@@ -2206,7 +2206,7 @@ void Editor::DrawContentBrowser()
                                           ImVec2(x, origin.y + size.y * 0.5f + halfHeight), Ui::Rgb(95, 205, 165, 255), 2.0f);
                         }
                     } else {
-                        draw->AddText(ImVec2(origin.x + 10.0f, origin.y + 27.0f), Ui::Rgb(175, 185, 200, 255),
+                        draw->AddText(ImVec2(origin.x + Ui::Px(10.0f), origin.y + Ui::Px(27.0f)), Ui::Rgb(175, 185, 200, 255),
                                       sound->Streamed() ? "Streamed audio" : "No waveform data");
                     }
                     ImGui::Dummy(size);
@@ -2265,7 +2265,7 @@ void Editor::DrawContentBrowser()
     if (!m_RenameTarget.empty())
         ImGui::OpenPopup("Rename");
     if (ImGui::BeginPopupModal("Rename", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::SetNextItemWidth(300.0f);
+        ImGui::SetNextItemWidth(Ui::Px(300.0f));
         if (ImGui::IsWindowAppearing())
             ImGui::SetKeyboardFocusHere();
         const bool enterPressed = ImGui::InputText("##name", &m_RenameText, ImGuiInputTextFlags_EnterReturnsTrue);
@@ -2311,7 +2311,7 @@ void Editor::DrawProjectSettings()
         m_ShowProjectSettings = false;
         return;
     }
-    ImGui::SetNextWindowSize(ImVec2(460.0f, 300.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(460.0f, 300.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Project Settings", &m_ShowProjectSettings)) {
         ImGui::End();
         return;
@@ -2374,7 +2374,7 @@ void Editor::DrawProjectSettings()
         InputMap& input = s.input;
         const auto keyCombo = [&](const char* id, std::string& key) {
             bool changed = false;
-            ImGui::SetNextItemWidth(110.0f);
+            ImGui::SetNextItemWidth(Ui::Px(110.0f));
             if (ImGui::BeginCombo(id, key.c_str())) {
                 std::vector<std::string> names(KeyNames().begin(), KeyNames().end());
                 names.insert(names.end(), {"MouseLeft", "MouseRight", "MouseMiddle"});
@@ -2393,7 +2393,7 @@ void Editor::DrawProjectSettings()
         for (std::size_t i = 0; i < input.actions.size(); ++i) {
             InputActionBinding& a = input.actions[i];
             ImGui::PushID(static_cast<int>(i));
-            ImGui::SetNextItemWidth(120.0f);
+            ImGui::SetNextItemWidth(Ui::Px(120.0f));
             changed |= ImGui::InputText("##action", &a.name);
             std::optional<std::size_t> removeKey;
             for (std::size_t k = 0; k < a.keys.size(); ++k) {
@@ -2431,7 +2431,7 @@ void Editor::DrawProjectSettings()
         for (std::size_t i = 0; i < input.axes.size(); ++i) {
             InputAxisBinding& a = input.axes[i];
             ImGui::PushID(static_cast<int>(i) + 1000);
-            ImGui::SetNextItemWidth(120.0f);
+            ImGui::SetNextItemWidth(Ui::Px(120.0f));
             changed |= ImGui::InputText("##axis", &a.name);
             ImGui::SameLine();
             if (ImGui::SmallButton("+ key")) {
@@ -2447,7 +2447,7 @@ void Editor::DrawProjectSettings()
                 ImGui::Indent();
                 changed |= keyCombo("##key", a.keys[k].key);
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(70.0f);
+                ImGui::SetNextItemWidth(Ui::Px(70.0f));
                 changed |= ImGui::DragFloat("Scale", &a.keys[k].scale, 0.05f, -10.0f, 10.0f, "%.2f");
                 ImGui::SameLine();
                 if (ImGui::SmallButton("x"))
@@ -2499,19 +2499,19 @@ void Editor::DrawProjectSettings()
         for (std::size_t i = 0; i < nav.profiles.size(); ++i) {
             NavAgentProfile& p = nav.profiles[i];
             ImGui::PushID(static_cast<int>(i));
-            ImGui::SetNextItemWidth(110.0f);
+            ImGui::SetNextItemWidth(Ui::Px(110.0f));
             changed |= ImGui::InputText("##name", &p.name);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(200.0f);
+            ImGui::SetNextItemWidth(Ui::Px(200.0f));
             float shape[2] = {p.radius, p.height};
             if (ImGui::DragFloat2("radius / height", shape, 0.01f, 0.05f, 50.0f, "%.2f")) {
                 p.radius = shape[0], p.height = shape[1];
                 changed  = true;
             }
-            ImGui::SetNextItemWidth(110.0f);
-            ImGui::Dummy(ImVec2(110.0f, 0.0f));
+            ImGui::SetNextItemWidth(Ui::Px(110.0f));
+            ImGui::Dummy(Ui::Px(ImVec2(110.0f, 0.0f)));
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(200.0f);
+            ImGui::SetNextItemWidth(Ui::Px(200.0f));
             float climb[2] = {p.maxClimb, p.maxSlope};
             if (ImGui::DragFloat2("step / slope", climb, 0.01f, 0.0f, 89.0f, "%.2f")) {
                 p.maxClimb = climb[0], p.maxSlope = climb[1];
@@ -2536,12 +2536,12 @@ void Editor::DrawProjectSettings()
             ImGui::PushID(static_cast<int>(1000 + i));
             ImGui::ColorEdit3("##color", &a.color.x, ImGuiColorEditFlags_NoInputs);
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(130.0f);
+            ImGui::SetNextItemWidth(Ui::Px(130.0f));
             ImGui::BeginDisabled(i == 0); // "Default" stays
             changed |= ImGui::InputText("##name", &a.name);
             ImGui::EndDisabled();
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(90.0f);
+            ImGui::SetNextItemWidth(Ui::Px(90.0f));
             changed |= ImGui::DragFloat("cost", &a.cost, 0.05f, 1.0f, 10000.0f, "%.2f");
             if (i > 0) {
                 ImGui::SameLine();
@@ -2704,13 +2704,13 @@ bool Editor::DrawBlueprintTypes()
 {
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
     ImGui::SetNextWindowPos(ImVec2(center.x - 700.0f, center.y - 60.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(620.0f, 360.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(620.0f, 360.0f), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Blueprint Types", &m_ShowTypes)) {
         ImGui::End();
         return false;
     }
     // Left: everything the registry knows (from the project's files).
-    if (ImGui::BeginChild("##typelist", ImVec2(200.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
+    if (ImGui::BeginChild("##typelist", Ui::Px(ImVec2(200.0f, 0.0f)), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
         const auto entry = [&](const char* tag, const std::string& name, const fs::path& file) {
             const bool selected = m_BlueprintType.IsOpen() && m_BlueprintType.File() == file;
             if (ImGui::Selectable(std::format("{} {}##{}", tag, name, PathToUtf8(file)).c_str(), selected) && !file.empty())
@@ -2750,7 +2750,7 @@ bool Editor::DrawBlueprintTypes()
             std::optional<std::size_t> remove;
             for (std::size_t i = 0; i < list.size(); ++i) {
                 ImGui::PushID(base + static_cast<int>(i));
-                ImGui::SetNextItemWidth(110.0f);
+                ImGui::SetNextItemWidth(Ui::Px(110.0f));
                 changed |= ImGui::InputText("##p", &list[i].name);
                 ImGui::SameLine();
                 changed |= ScriptGraphEditor::EditType("##t", list[i].type, 110.0f);
@@ -2777,7 +2777,7 @@ bool Editor::DrawBlueprintTypes()
                 ImGui::PushID(static_cast<int>(i));
                 ImGui::Text("%2zu", i);
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(180.0f);
+                ImGui::SetNextItemWidth(Ui::Px(180.0f));
                 changed |= ImGui::InputText("##v", &e->values[i]);
                 ImGui::SameLine();
                 if (ImGui::SmallButton("x"))
@@ -2799,7 +2799,7 @@ bool Editor::DrawBlueprintTypes()
             for (std::size_t i = 0; i < st->fields.size(); ++i) {
                 ScriptStructField& f = st->fields[i];
                 ImGui::PushID(static_cast<int>(i));
-                ImGui::SetNextItemWidth(120.0f);
+                ImGui::SetNextItemWidth(Ui::Px(120.0f));
                 changed |= ImGui::InputText("##f", &f.name);
                 ImGui::SameLine();
                 if (ScriptGraphEditor::EditType("##t", f.type, 110.0f)) {
@@ -2828,7 +2828,7 @@ bool Editor::DrawBlueprintTypes()
             for (std::size_t i = 0; i < in->functions.size(); ++i) {
                 ScriptInterfaceFunction& f = in->functions[i];
                 ImGui::PushID(static_cast<int>(i) * 10000);
-                ImGui::SetNextItemWidth(160.0f);
+                ImGui::SetNextItemWidth(Ui::Px(160.0f));
                 changed |= ImGui::InputText("##fn", &f.name);
                 ImGui::SameLine();
                 if (ImGui::SmallButton("x"))
@@ -2871,7 +2871,7 @@ bool Editor::DrawBlueprintTypes()
 
 bool Editor::DrawPhysicsMaterial()
 {
-    ImGui::SetNextWindowSize(ImVec2(360.0f, 200.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(360.0f, 200.0f), ImGuiCond_FirstUseEver);
     const std::string title = "Physics Material" + std::string(m_PhysicsMaterial.Dirty() ? " *" : "") + "###physicsmaterial";
     if (!ImGui::Begin(title.c_str(), &m_ShowPhysicsMaterial)) {
         ImGui::End();
@@ -2902,7 +2902,7 @@ bool Editor::DrawPhysicsMaterial()
 
 bool Editor::DrawSoundCue()
 {
-    ImGui::SetNextWindowSize(ImVec2(560.0f, 380.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(Ui::WindowSize(560.0f, 380.0f), ImGuiCond_FirstUseEver);
     const std::string title = "Sound Cue" + std::string(m_SoundCue.Dirty() ? " *" : "") + "###soundcue";
     if (!ImGui::Begin(title.c_str(), &m_ShowSoundCue)) {
         ImGui::End();
@@ -2916,7 +2916,7 @@ bool Editor::DrawSoundCue()
         ImGui::TableSetupColumn("Weight");
         ImGui::TableSetupColumn("Volume");
         ImGui::TableSetupColumn("Pitch");
-        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 24.0f);
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, Ui::Px(24.0f));
         ImGui::TableHeadersRow();
         std::optional<std::size_t> remove;
         for (std::size_t i = 0; i < cue.variants.size(); ++i) {
