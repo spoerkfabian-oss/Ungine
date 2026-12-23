@@ -53,6 +53,7 @@ Each phase was delivered as one or more commits and, from Phase 24 on, as one pu
 | 43 | Hardening after the second review: open documents and terrains follow moves, sleeping stream thread, upload tickets that report failure, growing / shrinking frame buffers, pinned CI downloads, Release CI job, sun shadows default to 2048 |
 | 44 | iGPU performance (cached far cascades, quality levels, dynamic resolution), editor tools, content (retargeting maps, material functions, GPU particles, custom materials everywhere), shadow Hi-Z, modern editor look with display scaling, self-updating app |
 | 44d | Cluster (meshlet) culling of large meshes for the camera and the sun: frustum, back-facing cone, two-phase Hi-Z |
+| 44h | Simpler Blueprint editor: simple mode (advanced sections and nodes hidden until used), node search with *Common* / *Recent* and word ranking, icon toolbar, node icons, colors per area |
 
 Details of each phase's verification are in [verification.md](verification.md); decisions and lessons
 are in [MEMORY.md](../MEMORY.md).

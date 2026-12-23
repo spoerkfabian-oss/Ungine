@@ -2936,6 +2936,34 @@ TEST_CASE(Editor_Blueprint3MouseInput)
     editor.SimulateKey("Enter", false);
     runFrames(2);
     CHECK(prints() == before + 1);
+    CHECK(!bp.RecentNodes().empty() && bp.RecentNodes().front().first == "Debug.Print");
+    CHECK(!bp.Palette({}).empty() && bp.Palette({}).front().category == "Recent" && bp.Palette({}).front().type == "Debug.Print");
+
+    // Down arrow: Enter adds the second best match.
+    const std::vector<ScriptGraphEditor::PaletteEntry> loops = bp.Palette("loop");
+    CHECK(loops.size() >= 2);
+    if (loops.size() >= 2) {
+        const auto count = [&](const ScriptGraphEditor::PaletteEntry& e) {
+            return std::ranges::count_if(bp.Graph()->nodes, [&](const ScriptNode& n) { return n.type == e.type; });
+        };
+        CHECK(bp.Undo()); // the new Print node sits where the next right click goes
+        runFrames(1);
+        const auto first = count(loops[0]), second = count(loops[1]);
+        click({canvas.x + canvas.z * 0.92f, canvas.y + canvas.w * 0.08f}, 1);
+        runFrames(1);
+        editor.SimulateText("loop");
+        runFrames(2);
+        editor.SimulateKey("Down", true);
+        runFrames(1);
+        editor.SimulateKey("Down", false);
+        runFrames(1);
+        editor.SimulateKey("Enter", true);
+        runFrames(1);
+        editor.SimulateKey("Enter", false);
+        runFrames(2);
+        CHECK(count(loops[1]) == second + 1 && (loops[0].type == loops[1].type || count(loops[0]) == first));
+        CHECK(bp.RecentNodes().size() == 2 && bp.RecentNodes().front().first == loops[1].type);
+    }
 
     // Timeline: double click adds a key at the cursor, dragging it moves it in time.
     bp.OpenTimeline("Fade");
@@ -2971,6 +2999,118 @@ TEST_CASE(Editor_Blueprint3MouseInput)
     bp.Close(0);
     glfwSetWindowSize(F().window->Native(), 320, 240);
     runFrames(2);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+// Simple mode and the node search: advanced nodes hidden, ranking by words, settings in the layout file.
+TEST_CASE(Editor_BlueprintSimpleModeAndNodeSearch)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / ("ungine_gpu_simple_" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    ScriptRegistry::Clear();
+    Scene                    scene;
+    PhysicsWorld             physics(*F().jobs, F().events, F().assets.get());
+    ScriptSystem             scripts(F().events, nullptr, &physics, F().assets.get());
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    Editor editor({.window        = *F().window,
+                   .renderer      = *F().renderer,
+                   .scene         = scene,
+                   .assets        = *F().assets,
+                   .sceneRenderer = sceneRenderer,
+                   .camera        = camera,
+                   .modelRefs     = modelRefs,
+                   .physics       = &physics,
+                   .scripts       = &scripts,
+                   .layoutFile    = {}});
+    const auto runFrames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            F().window->PollEvents();
+            F().events.Flush();
+            editor.Update(1.0f / 60.0f);
+            if (auto frame = F().renderer->BeginFrame()) {
+                editor.Render(*frame, 0.5f);
+                F().renderer->EndFrame(*frame);
+            }
+        }
+    };
+    ScriptGraphEditor& bp = editor.Blueprints();
+    CHECK(bp.SimpleMode()); // the default
+    CHECK(bp.New(dir / "Simple.ugraph") && bp.Graph());
+    if (!bp.Graph())
+        return;
+    bp.Edit("Variable", [](ScriptGraph& g) { g.variables.push_back({"Speed", PinType::Float, 2.0f}); });
+    const auto has = [](const std::vector<ScriptGraphEditor::PaletteEntry>& list, std::string_view type) {
+        return std::ranges::any_of(list, [&](const ScriptGraphEditor::PaletteEntry& e) { return e.type == type; });
+    };
+
+    // Empty query: "Common" first, beginning with BeginPlay; no advanced built-in nodes.
+    const std::vector<ScriptGraphEditor::PaletteEntry> start = bp.Palette({});
+    CHECK(!start.empty() && start.front().category == "Common" && start.front().type == "Event.BeginPlay");
+    CHECK(has(start, "Debug.Print") && has(start, "Variable.Get"));
+    CHECK(!has(start, "Struct.Make") && !has(start, "Class.CastTo") && !has(bp.Palette("cast"), "Class.CastTo"));
+    // Words in any order and position, the label's start ranks first; every word must match.
+    CHECK(!bp.Palette("print").empty() && bp.Palette("print").front().type == "Debug.Print");
+    CHECK(!bp.Palette("loop for").empty() && bp.Palette("loop for").front().type == "Flow.ForLoop");
+    const auto speed = bp.Palette("set speed");
+    CHECK(!speed.empty() && speed.front().type == "Variable.Set" && speed.front().param == "Speed");
+    CHECK(bp.Palette("print zzzz").empty());
+    CHECK(!bp.Palette("delay").empty() && !bp.Palette("delay").front().tooltip.empty());
+    // Full mode: everything.
+    bp.SetSimpleMode(false);
+    CHECK(has(bp.Palette({}), "Struct.Make") && has(bp.Palette("cast"), "Class.CastTo"));
+    CHECK(bp.Palette({}).front().category == "Common");
+
+    // The layout file keeps the mode and the recent nodes; unknown node types are dropped.
+    runFrames(2);
+    std::string ini = ImGui::SaveIniSettingsToMemory();
+    CHECK(ini.find("[Blueprint][Editor]\nSimple=0\n") != std::string::npos);
+    bp.SetSimpleMode(true);
+    ImGui::LoadIniSettingsFromMemory("[Blueprint][Editor]\nSimple=0\nRecent=Debug.Print\t\nRecent=Nope.Node\t\nRecent=Variable.Get\tSpeed\n");
+    CHECK(!bp.SimpleMode() && bp.RecentNodes().size() == 2);
+    if (bp.RecentNodes().size() == 2)
+        CHECK(bp.RecentNodes()[0].first == "Debug.Print" && bp.RecentNodes()[1].first == "Variable.Get" &&
+              bp.RecentNodes()[1].second == "Speed");
+    const auto recent = bp.Palette({});
+    CHECK(recent.size() >= 2 && recent[0].category == "Recent" && recent[1].category == "Recent" && recent[1].param == "Speed");
+    ini = ImGui::SaveIniSettingsToMemory();
+    CHECK(ini.find("Recent=Variable.Get\tSpeed\n") != std::string::npos);
+
+    // Drawn in both modes (toolbar icons, "+ More...", the node search open).
+    const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT");
+    if (shot) { // documentation: simple mode with the node search open
+        glfwSetWindowSize(F().window->Native(), 1600, 900);
+        runFrames(10);
+    }
+    for (const bool simple : {false, true}) {
+        bp.SetSimpleMode(simple);
+        bp.Focus();
+        runFrames(4);
+        const glm::vec4 canvas = bp.CanvasRect();
+        const glm::vec2 at{canvas.x + canvas.z * 0.7f, canvas.y + canvas.w * 0.15f};
+        editor.SimulateMouse(at);
+        runFrames(1);
+        editor.SimulateMouse(at, 1, true);
+        runFrames(1);
+        editor.SimulateMouse(at, 1, false);
+        runFrames(3);
+    }
+    if (shot) {
+        runFrames(30);
+        CaptureScreen(shot);
+        glfwSetWindowSize(F().window->Native(), 320, 240);
+    }
+    editor.SimulateKey("Escape", true);
+    runFrames(1);
+    editor.SimulateKey("Escape", false);
+    runFrames(1);
+    bp.Close(0);
+    runFrames(1);
+    ScriptRegistry::Clear();
     std::error_code ec;
     fs::remove_all(dir, ec);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);

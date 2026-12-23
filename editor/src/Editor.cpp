@@ -130,6 +130,7 @@ Editor::Editor(const EditorContext& context)
     m_Ctx.camera.moveRequiresLook       = true; // WASD would fight the W/E/R gizmo hotkeys otherwise
     m_Ctx.sceneRenderer.overlay.picking = true;
     RegisterPerformanceSettings(m_Ctx.sceneRenderer); // before the first frame reads the layout file
+    m_Graphs->RegisterSettings();
     ReloadScriptRegistry();
     if (m_Ctx.project) {
         m_Graphs->SetSearchRoot(m_Ctx.project->ContentDirectory()); // Find in Blueprints
@@ -161,6 +162,8 @@ void Editor::SimulateKey(std::string_view key, bool down)
     }
     const ImGuiKey k = key == "Enter" ? ImGuiKey_Enter : key == "Escape" ? ImGuiKey_Escape : key == "Delete" ? ImGuiKey_Delete
                      : key == "Tab"   ? ImGuiKey_Tab
+                     : key == "Up"    ? ImGuiKey_UpArrow
+                     : key == "Down"  ? ImGuiKey_DownArrow
                      : key.size() == 1 && key[0] >= 'A' && key[0] <= 'Z' ? static_cast<ImGuiKey>(ImGuiKey_A + (key[0] - 'A'))
                                       : ImGuiKey_None;
     if (k != ImGuiKey_None)

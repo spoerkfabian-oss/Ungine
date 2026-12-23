@@ -88,8 +88,13 @@ options: [docs/build-and-test.md](docs/build-and-test.md).
 
 ### Blueprints (visual scripting)
 
-- **Basics:** in the *Blueprint* tab, right-click searches nodes, drag pins to connect, variables on
-  the left, details below. Attach a script: Inspector → *Add component* → *Script (Blueprint)*.
+- **Basics:** in the *Blueprint* tab, right-click searches nodes (*Common* and *Recent* at the top;
+  type a few words in any order, Up/Down and Enter), drag pins to connect, variables on the left,
+  details below. Attach a script: Inspector → *Add component* → *Script (Blueprint)*.
+- **Simple mode** (graduation cap in the Blueprint toolbar, on by default): only Graphs, Variables and
+  Details on the left and the everyday nodes in the search. Macros, custom events, dispatchers,
+  interfaces, timelines and parent classes come through *+ More...* or appear once a graph uses them;
+  *Show all* in the node search (or the cap) shows everything.
 - **Functions and variables:** *Graphs* → *+ Function* (inputs, outputs, local variables, *Pure*);
   call them through the node search (*Call …*). Variables can be arrays, maps, enums, structs and
   nested containers (arrays of arrays, maps of arrays, …). The checkbox next to a variable makes it
