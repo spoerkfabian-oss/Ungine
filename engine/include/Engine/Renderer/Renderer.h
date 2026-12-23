@@ -267,6 +267,7 @@ private:
     std::uint32_t m_FrameIndex    = 0;
     bool          m_ResizePending = false;
     bool          m_SwapchainLost = false; // the last (re)creation failed: no frames until one succeeds
+    std::uint32_t m_SwapchainAttempts = 0;  // since then
     std::uint32_t m_InjectSwapchainFailures = 0;
     std::chrono::steady_clock::time_point m_SwapchainLostAt{};
     bool          m_FrameActive   = false;

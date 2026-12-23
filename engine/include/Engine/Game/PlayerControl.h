@@ -29,8 +29,24 @@ public:
     // The figure: an entity with a PlayerController and a CharacterController. `current` is kept while
     // it has them (another one that is streamed in does not take over); else the lowest UUID.
     [[nodiscard]] static Entity Find(Scene& scene, Entity current = NullEntity);
-    // Keyboard, gamepad and (mouseLook: the cursor is captured) mouse. keyboard false: a text field has it.
-    [[nodiscard]] static PlayerInput Read(const Input& input, float degreesPerPixel, bool mouseLook, bool keyboard, float dt);
+    // What of the devices belongs to the figure.
+    struct Devices {
+        bool mouse    = true;  // the cursor is captured
+        bool keyboard = true;  // false: a text field has it
+        bool menu     = false; // clickable widgets show: arrow keys, Space and gamepad South are theirs
+    };
+    [[nodiscard]] static PlayerInput Read(const Input& input, float degreesPerPixel, const Devices& devices, float dt);
+
+    // Takes over the scene's figure (if any) before the scripts begin: a camera that BeginPlay
+    // chooses stays then. After PhysicsWorld::Sync, which the bodies come from.
+    void Begin(Scene& scene, PhysicsWorld& physics)
+    {
+        Reset();
+        (void)Update(scene, physics, {}, 0.0f);
+    }
+    // Gives the view back: removes the Player Camera; the camera it replaced is primary again,
+    // unless a script has chosen one meanwhile.
+    void Leave(Scene& scene, PhysicsWorld& physics);
 
     // The figure walks and looks as `input` says; false without a figure. A new figure starts
     // looking where its entity faces (-Z).
@@ -48,6 +64,7 @@ public:
 private:
     Entity m_Figure = NullEntity;
     Entity m_Camera = NullEntity;
+    Entity m_Replaced = NullEntity; // the primary camera before
     float  m_Yaw    = 0.0f; // FlyCamera convention: 0 = -Z, positive turns right
     float  m_Pitch  = 0.0f;
     float  m_Crouch = 0.0f; // 0 standing .. 1 crouching (the eyes follow smoothly)

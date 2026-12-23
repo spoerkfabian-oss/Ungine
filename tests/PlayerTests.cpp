@@ -223,6 +223,31 @@ TEST_CASE(Player_ThirdPersonCameraStaysInFrontOfWalls)
     CHECK(f.control.Figure() == f.player);
 }
 
+TEST_CASE(Player_BeginLetsTheSceneChooseAnotherCamera)
+{
+    // Begin comes before the scripts' BeginPlay: a camera chosen there (an intro) is not taken away.
+    PlayerFixture f;
+    f.Player();
+    Registry&    r     = f.scene.GetRegistry();
+    const Entity intro = f.scene.CreateEntity("Intro Camera");
+    r.Emplace<CameraComponent>(intro);
+    f.control.Begin(f.scene, f.physics);
+    CHECK(f.control.Figure() == f.player && f.scene.FindPrimaryCamera() == f.control.Camera());
+    r.Get<CameraComponent>(f.control.Camera()).primary = false; // as Set Active Camera does it
+    r.Get<CameraComponent>(intro).primary              = true;
+    f.Run({.move = {0.0f, 1.0f}}, 0.2f);
+    CHECK(f.scene.FindPrimaryCamera() == intro);
+
+    // Leave: the scene's own camera shows again and nothing stays behind.
+    const std::size_t entities = r.AliveCount();
+    f.control.Leave(f.scene, f.physics);
+    CHECK(r.AliveCount() == entities - 1 && f.scene.FindPrimaryCamera() == intro && f.control.Camera() == NullEntity);
+    f.control.Begin(f.scene, f.physics);
+    CHECK(!r.Get<CameraComponent>(intro).primary);
+    f.control.Leave(f.scene, f.physics);
+    CHECK(r.Get<CameraComponent>(intro).primary && r.AliveCount() == entities - 1);
+}
+
 TEST_CASE(Player_ReadsKeyboardMouseAndGamepad)
 {
     EventBus events;
@@ -232,11 +257,15 @@ TEST_CASE(Player_ReadsKeyboardMouseAndGamepad)
     events.Publish(KeyEvent{Key::Space, 0, InputAction::Press, 0});
     events.Publish(MouseMoveEvent{10.0, 10.0});
     events.Publish(MouseMoveEvent{110.0, 60.0});
-    PlayerInput read = PlayerControl::Read(input, 0.1f, true, true, 0.016f);
+    PlayerInput read = PlayerControl::Read(input, 0.1f, {}, 0.016f);
     CHECK(read.move == glm::vec2(0.0f, 1.0f) && read.sprint && read.jump && !read.crouch);
     CHECK(std::abs(read.look.x - glm::radians(10.0f)) < 1e-4f && std::abs(read.look.y + glm::radians(5.0f)) < 1e-4f);
+    // A game menu shows: Space presses its button, the figure does not jump.
+    events.Publish(KeyEvent{Key::Up, 0, InputAction::Press, 0});
+    read = PlayerControl::Read(input, 0.1f, {.mouse = false, .menu = true}, 0.016f);
+    CHECK(read.move == glm::vec2(0.0f, 1.0f) && !read.jump && read.look == glm::vec2(0.0f));
     // Without the mouse / the keyboard (a text field has it).
-    read = PlayerControl::Read(input, 0.1f, false, false, 0.016f);
+    read = PlayerControl::Read(input, 0.1f, {.mouse = false, .keyboard = false}, 0.016f);
     CHECK(read.move == glm::vec2(0.0f) && read.look == glm::vec2(0.0f) && !read.jump && !read.sprint);
 
     GamepadStateEvent pad{.connected = true};
@@ -245,8 +274,9 @@ TEST_CASE(Player_ReadsKeyboardMouseAndGamepad)
     pad.axes[GamepadAxis::RightX] = 1.0f;
     pad.buttons[GamepadButton::South] = 1;
     events.Publish(pad);
-    read = PlayerControl::Read(input, 0.1f, false, false, 0.5f);
+    read = PlayerControl::Read(input, 0.1f, {.mouse = false, .keyboard = false}, 0.5f);
     CHECK(read.move == glm::vec2(0.0f, 1.0f) && read.look.x > 1.0f && read.look.y == 0.0f && read.jump);
+    CHECK(!PlayerControl::Read(input, 0.1f, {.mouse = false, .keyboard = false, .menu = true}, 0.5f).jump);
 }
 
 TEST_CASE(Player_ControllerInSceneFiles)

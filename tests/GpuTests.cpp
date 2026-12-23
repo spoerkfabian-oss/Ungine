@@ -794,11 +794,18 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
                    .physics       = &physics,
                    .layoutFile    = {}});
     editor.SetPlayFigure(true);
-    Input      input(F().events);
+    // Only simulated input: a real desktop (the Windows CI) also sends focus losses, which release all keys, and
+    // moves the real cursor.
+    EventBus   inputEvents;
+    Input      input(inputEvents);
+    glm::vec2  pointer(-1.0f);
     const auto runFrames = [&](int count) {
         for (int i = 0; i < count; ++i) {
             F().window->PollEvents();
             F().events.Flush();
+            inputEvents.Flush();
+            if (pointer.x >= 0.0f && !camera.IsCaptured())
+                editor.SimulateMouse(pointer);
             editor.UpdateCamera(input, 1.0f / 60.0f);
             editor.FixedUpdate(1.0f / 60.0f);
             F().assets->Update();
@@ -810,15 +817,15 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
             input.NewFrame();
         }
     };
-    const auto key = [&](int code, bool down) { F().events.Publish(KeyEvent{code, 0, down ? InputAction::Press : InputAction::Release, 0}); };
+    const auto key = [&](int code, bool down) { inputEvents.Publish(KeyEvent{code, 0, down ? InputAction::Press : InputAction::Release, 0}); };
     const auto button = [&](int code, bool down) {
-        F().events.Publish(MouseButtonEvent{code, down ? InputAction::Press : InputAction::Release, 0});
+        inputEvents.Publish(MouseButtonEvent{code, down ? InputAction::Press : InputAction::Release, 0});
     };
     glm::dvec2 cursor(0.0);
     const auto mouse = [&](double dx, double dy) { // motion of a captured cursor
-        F().events.Publish(MouseMoveEvent{cursor.x, cursor.y}); // the first one after a capture is dropped
+        inputEvents.Publish(MouseMoveEvent{cursor.x, cursor.y}); // the first one after a capture is dropped
         cursor += glm::dvec2(dx, dy);
-        F().events.Publish(MouseMoveEvent{cursor.x, cursor.y});
+        inputEvents.Publish(MouseMoveEvent{cursor.x, cursor.y});
     };
     const auto hold = [&](int code, int frames) {
         key(code, true);
@@ -834,6 +841,8 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     const glm::vec4 rect = editor.ViewportRect();
     CHECK(rect.z > 100.0f && rect.w > 100.0f);
     const glm::vec2 center(rect.x + rect.z * 0.5f, rect.y + rect.w * 0.5f);
+
+    pointer = center;
 
     // --- Editor camera ---
     // A click into the view, then W/A/S/D without a mouse button.
@@ -864,7 +873,7 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     CHECK(camera.yaw > yaw + 0.05f);
     // The wheel moves along the view.
     const glm::vec3 beforeWheel = camera.position;
-    F().events.Publish(MouseScrollEvent{0.0, 1.0});
+    inputEvents.Publish(MouseScrollEvent{0.0, 1.0});
     runFrames(1);
     CHECK(glm::dot(camera.position - beforeWheel, camera.Forward()) > 0.5f);
     // Right button: look around, with the cursor captured.
@@ -964,7 +973,38 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     editor.Play();
     runFrames(3);
     CHECK(!editor.FigureActive() && r.AliveCount() == entities);
+    // The ground comes a little later (a streamed level): the figure starts then.
+    const Entity late = scene.CreateEntity("Streamed ground");
+    scene.EditTransform(late).position = {500.0f, -0.5f, 0.0f};
+    r.Emplace<RigidBody>(late, RigidBody{.type = BodyType::Static});
+    r.Emplace<Collider>(late, Collider{.halfExtents = glm::vec3(5.0f, 0.5f, 5.0f)});
+    runFrames(3);
+    CHECK(editor.FigureActive() && std::abs(camera.position.x - 500.0f) < 0.1f);
     editor.Stop();
+    CHECK(r.AliveCount() == entities);
+
+    // Not in a scene that a blueprint shows through its own camera. A camera without one is fine.
+    const Entity gameCamera = scene.CreateEntity("Game Camera");
+    r.Emplace<CameraComponent>(gameCamera);
+    const auto findCamera = [&, uuid = r.Get<Uuid>(gameCamera).value] { return scene.FindByUuid(uuid); }; // Stop recreates entities
+    scene.EditTransform(gameCamera).position = {0.0f, 20.0f, 0.0f};
+    camera.position = {0.0f, 1.7f, 8.0f};
+    runFrames(1);
+    editor.Play();
+    runFrames(3);
+    CHECK(editor.FigureActive() && !r.Get<CameraComponent>(findCamera()).primary);
+    // A script switches to it while playing: the temporary figure makes room.
+    scene.GetRegistry().ViewOf<CameraComponent>().Each([&](Entity, CameraComponent& c) { c.primary = false; });
+    r.Get<CameraComponent>(findCamera()).primary = true;
+    runFrames(3);
+    CHECK(!editor.FigureActive() && !camera.IsCaptured() && r.AliveCount() == entities + 1);
+    editor.Stop();
+    r.Emplace<ScriptComponent>(findCamera());
+    editor.Play();
+    runFrames(3);
+    CHECK(!editor.FigureActive() && r.Get<CameraComponent>(findCamera()).primary);
+    editor.Stop();
+    scene.DestroyEntity(findCamera());
 
     // The scene's own player character is used instead of a temporary one.
     camera.position = {0.0f, 1.7f, 8.0f};
