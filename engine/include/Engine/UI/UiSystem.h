@@ -49,6 +49,8 @@ public:
     [[nodiscard]] Entity Hovered() const { return m_Hovered; }
     // The pointer is over an interactive widget or drags one: clicks belong to the UI.
     [[nodiscard]] bool CapturesPointer() const { return m_Hovered != NullEntity || m_Active != NullEntity; }
+    // Something on screen can be clicked (of the last layout): the player needs the mouse cursor.
+    [[nodiscard]] bool HasInteractive(const Scene& scene) const;
     [[nodiscard]] std::span<const UiEvent> Events() const { return m_Events; }
 
 private:

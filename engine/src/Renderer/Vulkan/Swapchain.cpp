@@ -1,6 +1,9 @@
 #include "Engine/Renderer/Vulkan/Swapchain.h"
 #include "Renderer/Vulkan/VkbUtil.h"
 
+#include <stdexcept>
+#include <utility>
+
 namespace Engine {
 
 Swapchain::Swapchain(const VulkanContext& ctx, VkExtent2D extent, const SwapchainDesc& desc, VkSwapchainKHR oldSwapchain)
@@ -16,12 +19,24 @@ Swapchain::~Swapchain()
         vkb::destroy_swapchain(m_Swapchain);
 }
 
-void Swapchain::Recreate(VkExtent2D extent)
+void Swapchain::Recreate(VkExtent2D extent, const SwapchainDesc& desc)
 {
     const vkb::Swapchain old = m_Swapchain;
     DestroyViews();
+    m_Desc = desc;
     Create(extent, old.swapchain); // passing oldSwapchain lets the driver reuse resources
     vkb::destroy_swapchain(old);
+}
+
+void Swapchain::Rebuild(VkExtent2D extent, const SwapchainDesc& desc)
+{
+    // A retired swapchain may not be passed as oldSwapchain, and the window has room for one only.
+    DestroyViews();
+    if (m_Swapchain.swapchain)
+        vkb::destroy_swapchain(m_Swapchain);
+    m_Swapchain.swapchain = VK_NULL_HANDLE;
+    m_Desc                = desc;
+    Create(extent, VK_NULL_HANDLE);
 }
 
 void Swapchain::Create(VkExtent2D extent, VkSwapchainKHR oldSwapchain)
@@ -41,9 +56,22 @@ void Swapchain::Create(VkExtent2D extent, VkSwapchainKHR oldSwapchain)
                .add_fallback_present_mode(VK_PRESENT_MODE_IMMEDIATE_KHR);
     }
 
-    m_Swapchain = Expect(builder.build(), "Swapchain creation failed");
-    m_Images    = Expect(m_Swapchain.get_images(), "Swapchain images");
-    m_Views     = Expect(m_Swapchain.get_image_views(), "Swapchain image views");
+    // Members change only once everything exists: a failure leaves no half-made swapchain behind.
+    vkb::Swapchain           fresh = Expect(builder.build(), "Swapchain creation failed");
+    std::vector<VkImage>     images;
+    std::vector<VkImageView> views;
+    try {
+        if (m_Desc.failForTesting)
+            throw std::runtime_error("Swapchain creation failed (injected)");
+        images = Expect(fresh.get_images(), "Swapchain images");
+        views  = Expect(fresh.get_image_views(), "Swapchain image views");
+    } catch (...) {
+        vkb::destroy_swapchain(fresh);
+        throw;
+    }
+    m_Swapchain = std::move(fresh);
+    m_Images    = std::move(images);
+    m_Views     = std::move(views);
 
     ENGINE_INFO("Swapchain {}x{}, {} images", m_Swapchain.extent.width, m_Swapchain.extent.height,
                 m_Images.size());

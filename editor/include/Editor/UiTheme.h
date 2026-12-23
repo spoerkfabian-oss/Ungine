@@ -75,6 +75,18 @@ inline constexpr const char* Light            = "\xEE\x83\xB0"; // lightbulb
 inline constexpr const char* Entity           = "\xEE\x86\xBD"; // widgets
 inline constexpr const char* Layers           = "\xEE\x94\xBB"; // layers
 inline constexpr const char* Close            = "\xEE\x97\x8D"; // close
+inline constexpr const char* Redo             = "\xEE\x85\x9A"; // redo
+inline constexpr const char* Ok               = "\xEE\xA1\xAC"; // check_circle
+inline constexpr const char* Frame            = "\xEE\x8E\xB4"; // center_focus_strong
+inline constexpr const char* Map              = "\xEE\x95\x9B"; // map
+inline constexpr const char* Beginner         = "\xEE\xA0\x8C"; // school
+inline constexpr const char* More             = "\xEE\x97\x94"; // more_vert
+inline constexpr const char* Recent           = "\xEE\xA2\x89"; // history
+inline constexpr const char* Favorite         = "\xEE\xA0\xB8"; // star
+inline constexpr const char* Event            = "\xEE\xA8\x8B"; // bolt
+inline constexpr const char* Function         = "\xEE\x89\x8A"; // functions
+inline constexpr const char* Help             = "\xEE\xA3\xBD"; // help_outline
+inline constexpr const char* Debug            = "\xEE\xA1\xA8"; // bug_report
 } // namespace Icon
 
 } // namespace Engine::Ui

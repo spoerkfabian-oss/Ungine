@@ -120,7 +120,9 @@ protected:
         // With the editor, the camera only reacts to the viewport (or while it is looking around).
         if (m_CharacterMode)
             UpdateCharacter(static_cast<float>(dt));
-        else if (!m_Editor || m_Editor->ViewportHovered() || m_Camera.IsCaptured())
+        else if (m_Editor)
+            m_Editor->UpdateCamera(GetInput(), static_cast<float>(dt));
+        else
             m_Camera.Update(GetInput(), GetWindow(), static_cast<float>(dt));
         if (!m_Editor || !m_Editor->WantsKeyboard()) {
             UpdateLookControls(static_cast<float>(dt));

@@ -188,6 +188,18 @@ ImU32 HeaderColor(const NodeDesc* desc, const ScriptGraph& graph, const ScriptNo
     }
     if (desc->kind == NodeKind::Pure)
         return Ui::Rgb(40, 95, 55, 255);
+    // Actions: a color per area, so a graph reads at a glance.
+    const std::string_view top = std::string_view(desc->category).substr(0, desc->category.find('|'));
+    if (top == "Physics" || top == "AI")
+        return Ui::Rgb(150, 80, 30, 255);
+    if (top == "Audio" || top == "Particles" || top == "Rendering" || top == "Light" || top == "Camera")
+        return Ui::Rgb(25, 110, 115, 255);
+    if (top == "Input" || top == "Options")
+        return Ui::Rgb(125, 100, 25, 255);
+    if (top == "Animation")
+        return Ui::Rgb(130, 45, 100, 255);
+    if (top == "Debug")
+        return Ui::Rgb(85, 85, 95, 255);
     return Ui::Rgb(35, 75, 130, 255);
 }
 
@@ -195,6 +207,118 @@ std::string Lower(std::string s)
 {
     std::ranges::transform(s, s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
+}
+
+// --- Node search ------------------------------------------------------------------------------
+
+// Built-in node categories (top level) the simple mode leaves out of the node search.
+constexpr std::string_view kAdvancedCategories[] = {"Classes", "Script", "Struct", "Map", "Interfaces", "Dispatchers", "Macros", "Libraries"};
+// The nodes most scripts start with: "Common" at the top of the node search (when offered).
+constexpr std::string_view kCommonNodes[] = {
+    "Event.BeginPlay", "Event.Tick",          "Event.KeyPressed",   "Event.InputActionPressed", "Event.CollisionBegin",
+    "Debug.Print",     "Flow.Branch",         "Flow.Sequence",      "Flow.Delay",               "Flow.DoOnce",
+    "Flow.ForLoop",    "Entity.Self",         "Entity.GetPosition", "Entity.SetPosition",       "Entity.SpawnPrefab",
+    "Entity.Destroy",  "Input.IsActionDown",  "Math.RandomFloat"};
+constexpr std::size_t kMaxRecent = 8;
+
+bool AdvancedCategory(std::string_view category)
+{
+    const std::string_view top = category.substr(0, category.find('|'));
+    return std::ranges::find(kAdvancedCategories, top) != std::end(kAdvancedCategories);
+}
+
+// Lowercase words of `text` (split at anything but letters and digits).
+std::vector<std::string> Words(std::string_view text)
+{
+    std::vector<std::string> words;
+    std::string              word;
+    for (const char ch : text) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (std::isalnum(c) || c >= 0x80) {
+            word += static_cast<char>(std::tolower(c));
+        } else if (!word.empty()) {
+            words.push_back(std::move(word));
+            word.clear();
+        }
+    }
+    if (!word.empty())
+        words.push_back(std::move(word));
+    return words;
+}
+
+// Rank of an entry for a search (lower is better), nullopt: not every word of the query matches.
+std::optional<int> SearchRank(const std::string& label, const std::string& category, const std::string& query,
+                              const std::vector<std::string>& queryWords)
+{
+    if (queryWords.empty())
+        return std::nullopt;
+    const std::string lowLabel = Lower(label), lowCategory = Lower(category);
+    bool inLabel = true;
+    for (const std::string& w : queryWords) {
+        const bool here = lowLabel.find(w) != std::string::npos;
+        if (!here && lowCategory.find(w) == std::string::npos)
+            return std::nullopt;
+        inLabel = inLabel && here;
+    }
+    if (lowLabel.starts_with(Lower(query)))
+        return 0;
+    const std::vector<std::string> labelWords = Words(lowLabel);
+    if (std::ranges::all_of(queryWords, [&](const std::string& w) {
+            return std::ranges::any_of(labelWords, [&](const std::string& l) { return l.starts_with(w); });
+        }))
+        return 1;
+    return inLabel ? 2 : 3;
+}
+
+using PaletteEntry = ScriptGraphEditor::PaletteEntry;
+
+PaletteEntry Entry(std::string label, std::string category, std::string type, std::string param, std::string tooltip = {},
+                   bool advanced = false)
+{
+    return {std::move(label), std::move(category), std::move(type), std::move(param), std::move(tooltip), advanced};
+}
+
+// The node search's list (see ScriptGraphEditor::Palette): `all` from BuildPalette.
+std::vector<PaletteEntry> RankPalette(const std::vector<PaletteEntry>& all, const std::vector<std::pair<std::string, std::string>>& recent,
+                                      bool simple, const std::string& query)
+{
+    std::vector<PaletteEntry> offered;
+    offered.reserve(all.size());
+    for (const PaletteEntry& e : all)
+        if (!simple || !e.advanced)
+            offered.push_back(e);
+    const std::vector<std::string> words = Words(query);
+    if (words.empty()) {
+        std::vector<PaletteEntry> list;
+        for (const auto& [type, param] : recent)
+            for (const PaletteEntry& e : offered)
+                if (e.type == type && e.param == param) {
+                    list.push_back(e);
+                    list.back().category = "Recent";
+                    break;
+                }
+        for (const std::string_view type : kCommonNodes)
+            for (const PaletteEntry& e : offered)
+                if (e.type == type && e.param.empty()) {
+                    list.push_back(e);
+                    list.back().category = "Common";
+                    break;
+                }
+        list.insert(list.end(), offered.begin(), offered.end());
+        return list;
+    }
+    std::vector<std::pair<int, PaletteEntry>> ranked;
+    for (PaletteEntry& e : offered)
+        if (const auto rank = SearchRank(e.label, e.category, query, words))
+            ranked.emplace_back(*rank, std::move(e));
+    std::ranges::stable_sort(ranked, [](const auto& a, const auto& b) {
+        return a.first != b.first ? a.first < b.first : a.second.label.size() < b.second.label.size();
+    });
+    std::vector<PaletteEntry> list;
+    list.reserve(ranked.size());
+    for (auto& [rank, e] : ranked)
+        list.push_back(std::move(e));
+    return list;
 }
 
 std::string NodeTitle(const NodeDesc* desc, const ScriptNode& node)
@@ -247,6 +371,7 @@ struct NodeLayout {
     const ScriptNode*      node = nullptr;
     const NodeDesc*        desc = nullptr;
     std::string            title;
+    std::string            header; // title with the kind's icon (events, function calls)
     glm::vec2              pos{0.0f}, size{0.0f};
     std::vector<PinInfo>   pins;
     std::vector<glm::vec2> pinPos;    // canvas
@@ -316,7 +441,17 @@ NodeLayout Layout(const ScriptGraph& graph, const ScriptNode& node)
             ++inRows;
         }
     }
-    const float titleWidth = ImGui::CalcTextSize(l.title.c_str()).x / Ui::Px(1.0f) + 2.0f * kPad;
+    const char* icon = !l.desc || IsFunctionFrame(node)       ? nullptr
+                       : l.desc->kind == NodeKind::Event        ? Ui::Icon::Event
+                       : l.desc->category == "Functions"        ? Ui::Icon::Function
+                       : l.desc->category == "Debug"            ? Ui::Icon::Debug
+                                                                : nullptr;
+    l.header               = icon ? UNGINE_ICON_TEXT(icon, l.title) : l.title;
+    ImFont* const bold     = Ui::BoldFont();
+    const float   titleWidth = (bold ? bold->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, 0.0f, l.header.c_str()).x
+                                     : ImGui::CalcTextSize(l.header.c_str()).x) /
+                                   Ui::Px(1.0f) +
+                               2.0f * kPad;
     l.size.x = std::max({titleWidth, inWidth + outWidth + 4.0f * kPad + 16.0f, 110.0f});
     l.size.y = kHeader + static_cast<float>(std::max({inRows, outRows, 1})) * kRow + kPad * 0.5f;
     int in = 0, out = 0;
@@ -668,6 +803,10 @@ struct ScriptGraphEditor::DragState {
     glm::vec2              menuPos{0.0f};
     std::string            search;
     bool                   openCreate = false, openNode = false, focusSearch = false;
+    // Node search: highlighted result (Up / Down, Enter), reset when the query changes.
+    int         highlight         = 0;
+    bool        scrollToHighlight = false;
+    std::string lastSearch;
     std::uint32_t          menuNode    = 0;
     std::optional<std::size_t> confirmClose;
     // Debugger: the pause last brought into view (node id + entity).
@@ -1522,8 +1661,9 @@ void ScriptGraphEditor::Draw(bool* open, ScriptSystem* debug, Scene* scene)
     if (ImGui::BeginChild("sidebar", Ui::Px(ImVec2(260.0f, 0.0f)), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
         DrawClass(doc);
         DrawFunctions(doc);
+        DrawSidebar(doc); // variables
         DrawMembers(doc);
-        DrawSidebar(doc);
+        DrawMore(doc);
         DrawDetails(doc);
         DrawWatch(doc, debug);
     }
@@ -1580,56 +1720,146 @@ void ScriptGraphEditor::Draw(bool* open, ScriptSystem* debug, Scene* scene)
     DrawDialog();
 }
 
+void ScriptGraphEditor::RegisterSettings()
+{
+    ImGuiSettingsHandler handler;
+    handler.TypeName   = "Blueprint";
+    handler.TypeHash   = ImHashStr("Blueprint");
+    handler.UserData   = this;
+    handler.ReadOpenFn = [](ImGuiContext*, ImGuiSettingsHandler* h, const char*) -> void* {
+        static_cast<ScriptGraphEditor*>(h->UserData)->m_Recent.clear();
+        return h->UserData;
+    };
+    handler.ReadLineFn = [](ImGuiContext*, ImGuiSettingsHandler*, void* entry, const char* line) {
+        ScriptGraphEditor&     editor = *static_cast<ScriptGraphEditor*>(entry);
+        const std::string_view text(line);
+        if (text.starts_with("Simple=")) {
+            editor.m_Simple = text.substr(7) != "0";
+        } else if (text.starts_with("Recent=") && editor.m_Recent.size() < kMaxRecent) {
+            const std::string_view value = text.substr(7);
+            const auto             tab   = value.find('\t');
+            const std::string      type(value.substr(0, tab));
+            if (FindScriptNodeType(type)) // unknown types (older / newer engines) are dropped
+                editor.m_Recent.emplace_back(type, tab == std::string_view::npos ? std::string() : std::string(value.substr(tab + 1)));
+        }
+    };
+    handler.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
+        const ScriptGraphEditor& editor = *static_cast<const ScriptGraphEditor*>(h->UserData);
+        out->appendf("[%s][Editor]\nSimple=%d\n", h->TypeName, editor.m_Simple ? 1 : 0);
+        for (const auto& [type, param] : editor.m_Recent)
+            if (param.find_first_of("\r\n") == std::string::npos)
+                out->appendf("Recent=%s\t%s\n", type.c_str(), param.c_str());
+        out->append("\n");
+    };
+    ImGui::AddSettingsHandler(&handler);
+}
+
+bool ScriptGraphEditor::ShowSection(const char* name, bool used) const
+{
+    return !m_Simple || used || std::ranges::find(m_Revealed, name) != m_Revealed.end();
+}
+
+void ScriptGraphEditor::DrawMore(Document& doc)
+{
+    const ScriptGraph& g = doc.graph;
+    if (!m_Simple || g.library)
+        return;
+    const std::pair<const char*, bool> sections[] = {
+        {"Class", !g.parent.empty()},           {"Macros", !g.macros.empty()},           {"Custom Events", !g.events.empty()},
+        {"Event Dispatchers", !g.dispatchers.empty()}, {"Interfaces", !g.interfaces.empty()}, {"Timelines", !g.timelines.empty()}};
+    if (std::ranges::all_of(sections, [&](const auto& sec) { return ShowSection(sec.first, sec.second); }))
+        return;
+    ImGui::Spacing();
+    if (ImGui::SmallButton("+ More..."))
+        ImGui::OpenPopup("##more");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Advanced parts of a blueprint, hidden in simple mode until used");
+    if (ImGui::BeginPopup("##more")) {
+        static constexpr const char* kHelp[] = {"Inherit from another blueprint", "Reusable node groups with several exec pins",
+                                                "Events with parameters, called from this graph", "Events other blueprints can bind to",
+                                                "Messages shared between blueprints",           "Curves over time (fades, doors, ...)"};
+        for (std::size_t i = 0; i < std::size(sections); ++i)
+            if (!ShowSection(sections[i].first, sections[i].second) && ImGui::MenuItem(sections[i].first)) {
+                m_Revealed.emplace_back(sections[i].first);
+                m_OpenSection = sections[i].first;
+            } else if (ImGui::IsItemHovered() && !ShowSection(sections[i].first, sections[i].second)) {
+                ImGui::SetTooltip("%s", kHelp[i]);
+            }
+        ImGui::EndPopup();
+    }
+}
+
 void ScriptGraphEditor::DrawToolbar(ScriptSystem* debug, Scene* scene)
 {
-    std::error_code ec;
+    // File actions in one menu, the frequent ones as icons.
+    std::error_code             ec;
     const std::filesystem::path dir = ActiveDoc() ? ActiveDoc()->path.parent_path() : std::filesystem::current_path(ec);
-    if (ImGui::Button("New...")) {
-        m_DialogPurpose = DialogPurpose::New;
-        m_Dialog->Open("New blueprint", FileDialog::Mode::Save, dir, {".ugraph"}, "NewBlueprint.ugraph");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Open...")) {
-        m_DialogPurpose = DialogPurpose::Open;
-        m_Dialog->Open("Open blueprint", FileDialog::Mode::Open, dir, {".ugraph"});
+    if (Ui::IconButton(Ui::Icon::FolderOpen, "file", "Blueprint file: new, open, save as"))
+        ImGui::OpenPopup("##file");
+    if (ImGui::BeginPopup("##file")) {
+        if (ImGui::MenuItem("New...")) {
+            m_DialogPurpose = DialogPurpose::New;
+            m_Dialog->Open("New blueprint", FileDialog::Mode::Save, dir, {".ugraph"}, "NewBlueprint.ugraph");
+        }
+        if (ImGui::MenuItem("Open...")) {
+            m_DialogPurpose = DialogPurpose::Open;
+            m_Dialog->Open("Open blueprint", FileDialog::Mode::Open, dir, {".ugraph"});
+        }
+        if (ImGui::MenuItem("Save", "Ctrl+S", false, ActiveDoc() != nullptr))
+            Save();
+        if (ImGui::MenuItem("Save As...", nullptr, false, ActiveDoc() != nullptr)) {
+            m_DialogPurpose = DialogPurpose::SaveAs;
+            m_Dialog->Open("Save blueprint as", FileDialog::Mode::Save, dir, {".ugraph"},
+                           ActiveDoc() ? PathToUtf8(ActiveDoc()->path.filename()) : std::string());
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Find in Blueprints", "Ctrl+F"))
+            OpenSearch({});
+        ImGui::EndPopup();
     }
     ImGui::BeginDisabled(!ActiveDoc());
     ImGui::SameLine();
-    if (ImGui::Button("Save"))
+    if (Ui::IconButton(Ui::Icon::Save, "save", Dirty() ? "Save (Ctrl+S): unsaved changes" : "Save (Ctrl+S)", Dirty()))
         Save();
-    ImGui::SameLine();
-    if (ImGui::Button("Save As...")) {
-        m_DialogPurpose = DialogPurpose::SaveAs;
-        m_Dialog->Open("Save blueprint as", FileDialog::Mode::Save, dir, {".ugraph"},
-                       ActiveDoc() ? PathToUtf8(ActiveDoc()->path.filename()) : std::string());
-    }
     ImGui::SameLine();
     const std::size_t errors = ActiveDoc() ? static_cast<std::size_t>(std::ranges::count_if(
                                                  Diagnostics(), [](const ScriptDiagnostic& d) { return d.error; }))
                                            : 0;
-    ImGui::PushStyleColor(ImGuiCol_Button, errors ? Ui::Rgb(153, 38, 38) : Ui::Rgb(38, 115, 51));
-    if (ImGui::Button(errors ? "Compile (errors)" : "Compile (ok)") && ActiveDoc())
+    if (Ui::IconButton(errors ? Ui::Icon::Error : Ui::Icon::Ok, "compile",
+                       errors ? "Compile: the graph has errors (listed below the canvas)" : "Compile: no errors", false,
+                       errors ? Ui::Rgb(235, 80, 70) : Ui::Rgb(90, 200, 110)) &&
+        ActiveDoc())
         ActiveDoc()->diagnosed = ~std::uint64_t{0}; // validate again now
-    ImGui::PopStyleColor();
     ImGui::SameLine();
     ImGui::BeginDisabled(!CanUndo());
-    if (ImGui::Button("Undo"))
+    if (Ui::IconButton(Ui::Icon::Reset, "undo", "Undo (Ctrl+Z)"))
         Undo();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!CanRedo());
-    if (ImGui::Button("Redo"))
+    if (Ui::IconButton(Ui::Icon::Redo, "redo", "Redo (Ctrl+Y)"))
         Redo();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Frame") && ActiveDoc())
+    if (Ui::IconButton(Ui::Icon::Frame, "frame", "Show all nodes (F)") && ActiveDoc())
         FrameNodes(*ActiveDoc(), false);
     ImGui::EndDisabled();
     if (Document* doc = ActiveDoc()) {
         ImGui::SameLine();
-        ImGui::Checkbox("Map", &doc->showMinimap);
+        if (Ui::IconButton(Ui::Icon::Map, "map", "Minimap (M)", doc->showMinimap))
+            doc->showMinimap = !doc->showMinimap;
+    }
+    ImGui::SameLine();
+    if (Ui::IconButton(Ui::Icon::Beginner, "simple",
+                       m_Simple ? "Simple mode is on: advanced sections and nodes are hidden until used. Click for everything."
+                                : "Simple mode: show only what most scripts need",
+                       m_Simple))
+        m_Simple = !m_Simple;
+    if (Document* doc = ActiveDoc()) {
         ImGui::SameLine();
-        ImGui::TextDisabled("%d%%  %zu nodes", static_cast<int>(std::round(doc->zoom / Ui::Px(1.0f) * 100.0f)), doc->graph.nodes.size());
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%d%%  %zu nodes%s", static_cast<int>(std::round(doc->zoom / Ui::Px(1.0f) * 100.0f)), doc->graph.nodes.size(),
+                            doc->graph.nodes.size() <= 3 ? "  -  right click on the canvas adds a node" : "");
     }
     if (debug && debug->Running()) {
         ImGui::SameLine();
@@ -1680,7 +1910,7 @@ void ScriptGraphEditor::DrawDialog()
 void ScriptGraphEditor::DrawClass(Document& doc)
 {
     ScriptGraph& g = doc.graph;
-    if (g.library)
+    if (g.library || !ShowSection("Class", !g.parent.empty()))
         return;
     ImGui::SeparatorText("Class");
     ImGui::AlignTextToFramePadding();
@@ -1802,12 +2032,12 @@ void ScriptGraphEditor::DrawFunctions(Document& doc)
     ImGui::SeparatorText(g.library ? "Library" : "Graphs");
     if (g.library)
         ImGui::TextDisabled("Functions and macros for every blueprint\n(<file name>.<name>); no event graph.");
-    else if (ImGui::Selectable("Event Graph", doc.scope.empty()))
+    else if (ImGui::Selectable(UNGINE_ICON_TEXT(Ui::Icon::Event, "Event Graph").c_str(), doc.scope.empty()))
         OpenScope({});
     std::optional<std::string> removeFunction, moveFunction;
     for (const ScriptFunction& f : g.functions) {
         ImGui::PushID(f.name.c_str());
-        const std::string label = (f.pure ? "f(x) " : "f() ") + f.name;
+        const std::string label = UNGINE_ICON_TEXT(Ui::Icon::Function, f.name + (f.pure ? "  (pure)" : ""));
         if (ImGui::Selectable(label.c_str(), doc.scope == f.name))
             OpenScope(f.name);
         if (ImGui::IsItemHovered() && !f.description.empty())
@@ -1843,7 +2073,7 @@ void ScriptGraphEditor::DrawFunctions(Document& doc)
     std::optional<std::string> removeMacro;
     for (const ScriptMacro& m : g.macros) {
         ImGui::PushID(("macro:" + m.name).c_str());
-        if (ImGui::Selectable(("[M] " + m.name).c_str(), doc.scope == m.name))
+        if (ImGui::Selectable(UNGINE_ICON_TEXT(Ui::Icon::Layers, m.name).c_str(), doc.scope == m.name))
             OpenScope(m.name);
         if (ImGui::IsItemHovered() && !m.description.empty())
             ImGui::SetTooltip("%s", m.description.c_str());
@@ -1863,7 +2093,7 @@ void ScriptGraphEditor::DrawFunctions(Document& doc)
         Edit("Remove macro", [&](ScriptGraph& graph) { graph.RemoveMacro(name); });
         std::erase_if(doc.selected, [&](std::uint32_t id) { return !doc.graph.FindNode(id); });
     }
-    if (ImGui::SmallButton("+ Macro")) {
+    if ((g.library || ShowSection("Macros", !g.macros.empty())) && ImGui::SmallButton("+ Macro")) {
         const std::string name = UniqueName(g, {}, "NewMacro", true);
         Edit("Add macro", [&](ScriptGraph& graph) { graph.AddMacro(name, {0.0f, 0.0f}); });
         OpenScope(name);
@@ -2707,8 +2937,12 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
                 draw->AddCircle(c, 8.0f * zoom, Ui::Rgb(255, 200, 60, 255), 0, 2.0f);
             continue;
         }
+        const float shadow = 4.0f * zoom; // soft drop shadow: nodes stand out from links and the grid
+        draw->AddRectFilled(ImVec2(a.x + shadow * 0.5f, a.y + shadow), ImVec2(b.x + shadow * 0.5f, b.y + shadow), Ui::Rgb(0, 0, 0, 90),
+                            rounding);
         draw->AddRectFilled(a, b, Ui::Rgb(22, 22, 26, 235), rounding);
         draw->AddRectFilled(a, ImVec2(b.x, a.y + kHeader * zoom), HeaderColor(l.desc, g, n), rounding, ImDrawFlags_RoundCornersTop);
+        draw->AddLine(ImVec2(a.x + rounding, a.y + 1.0f), ImVec2(b.x - rounding, a.y + 1.0f), Ui::Rgb(255, 255, 255, 40)); // top light
         const bool isSelected = selected.contains(n.id);
         const bool isError    = errorNodes.contains(n.id);
         draw->AddRect(a, b,
@@ -2717,8 +2951,8 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
                                    : Ui::Rgb(70, 70, 80, 255),
                       rounding, isSelected || isError ? 2.5f : 1.0f);
         if (text)
-            draw->AddText(font, fontSize, ImVec2(a.x + kPad * zoom, a.y + 4.0f * zoom), Ui::Rgb(255, 255, 255, 255),
-                          l.title.c_str());
+            draw->AddText(Ui::BoldFont() ? Ui::BoldFont() : font, fontSize, ImVec2(a.x + kPad * zoom, a.y + 4.0f * zoom),
+                          Ui::Rgb(255, 255, 255, 255), l.header.c_str());
         if (g.HasBreakpoint(n.id)) // red dot on the header's left edge
             draw->AddCircleFilled(ImVec2(a.x, a.y), 6.0f * std::max(zoom, 0.6f), Ui::Rgb(230, 40, 40, 255));
 
@@ -3100,6 +3334,99 @@ void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
     ImGui::EndChild();
 }
 
+std::vector<ScriptGraphEditor::PaletteEntry> ScriptGraphEditor::BuildPalette(const Document& doc) const
+{
+    const ScriptGraph&        g = doc.graph;
+    std::vector<PaletteEntry> entries;
+    const ScriptFunction* scopeFunction = g.FindFunction(doc.scope);
+    const bool            inMacro       = g.FindMacro(doc.scope) != nullptr;
+    for (const NodeDesc& d : ScriptNodeTypes()) {
+        if (d.hidden)
+            continue; // Entry / Return / calls are offered per function below
+        if (scopeFunction && (d.kind == NodeKind::Event || d.repeats || (d.latent && scopeFunction->pure)))
+            continue; // no events / timelines in functions, no latent nodes in pure ones
+        if (inMacro && d.kind == NodeKind::Event)
+            continue;
+        if (d.paramKind == ParamKind::Variable) { // one entry per variable (locals of the scope first)
+            const auto offer = [&](const ScriptVariable& v) {
+                if (!d.arrayVariable || IsArray(v.type))
+                    entries.push_back(Entry(d.title + " " + v.name, d.arrayVariable ? d.category : std::string("Variables"), d.type, v.name, d.tooltip,
+                                       AdvancedCategory(d.category)));
+            };
+            if (scopeFunction)
+                for (const ScriptVariable& v : scopeFunction->locals)
+                    offer(v);
+            for (const ScriptGraph* cls = &g; cls; cls = cls->inherited.get()) // own, then inherited
+                for (const ScriptVariable& v : cls->variables)
+                    if ((!scopeFunction ||
+                         std::ranges::none_of(scopeFunction->locals, [&](const ScriptVariable& l) { return l.name == v.name; })) &&
+                        (cls == &g || !FindByNameIn(g.variables, v.name)))
+                        offer(v);
+            continue;
+        }
+        entries.push_back(Entry(d.title, d.category, d.type, {}, d.tooltip, AdvancedCategory(d.category)));
+    }
+    std::unordered_set<std::string> offered; // functions: overrides hide the inherited versions
+    for (const ScriptGraph* cls = &g; cls; cls = cls->inherited.get())
+        for (const ScriptFunction& f : cls->functions)
+            if (offered.insert(f.name).second)
+                entries.push_back(Entry("Call " + f.name, "Functions", f.pure ? "Function.CallPure" : "Function.Call", f.name, f.description));
+    // Inheritance: the parent's version of this function / of the overridden events.
+    if (const ScriptFunction* base = scopeFunction && g.inherited ? g.inherited->FindFunction(doc.scope) : nullptr)
+        entries.push_back(Entry("Call Parent: " + base->name, "Functions", base->pure ? "Function.CallParentPure" : "Function.CallParent",
+                           base->name));
+    if (doc.scope.empty() && g.inherited)
+        for (const ScriptNode& n : g.nodes) {
+            const NodeDesc*   d   = FindScriptNodeType(n.type);
+            const std::string key = ScriptEventKey(n);
+            if (n.function.empty() && d && d->kind == NodeKind::Event && InheritedHandlesEvent(g, key) &&
+                std::ranges::none_of(entries, [&](const PaletteEntry& e) { return e.type == "Flow.CallParentEvent" && e.param == key; }))
+                entries.push_back(Entry("Call Parent: " + d->title + (n.param.empty() ? "" : " " + n.param), "Events",
+                                   "Flow.CallParentEvent", key));
+        }
+    for (const ScriptMacro& m : g.macros)
+        if (m.name != doc.scope)
+            entries.push_back(Entry("Macro " + m.name, "Macros", "Macro.Use", m.name));
+    for (const std::string& lib : ScriptRegistry::LibraryNames()) {
+        const ScriptLibrary* l = ScriptRegistry::FindLibrary(lib);
+        for (const ScriptFunction& f : l->graph.functions)
+            entries.push_back(Entry(lib + "." + f.name, "Libraries|" + lib, f.pure ? "Library.CallPure" : "Library.Call", lib + "." + f.name));
+        for (const ScriptMacro& m : l->graph.macros)
+            entries.push_back(Entry(lib + "." + m.name + " (macro)", "Libraries|" + lib, "Macro.Use", lib + "." + m.name));
+    }
+    for (const std::string& i : ScriptRegistry::InterfaceNames())
+        for (const ScriptInterfaceFunction& f : ScriptRegistry::FindInterface(i)->functions)
+            entries.push_back(Entry(f.name + " (Message: " + i + ")", "Interfaces", "Interface.Call", i + "." + f.name));
+    for (const ScriptEventDecl& d : g.dispatchers) {
+        entries.push_back(Entry("Call " + d.name, "Dispatchers", "Dispatcher.Call", d.name));
+        entries.push_back(Entry("Bind to " + d.name, "Dispatchers", "Dispatcher.Bind", d.name));
+        entries.push_back(Entry("Unbind from " + d.name, "Dispatchers", "Dispatcher.Unbind", d.name));
+    }
+    for (const ScriptEventDecl& e : g.events) {
+        if (!scopeFunction && !inMacro)
+            entries.push_back(Entry("Event " + e.name, "Events|Custom", "Event.Custom", e.name));
+        entries.push_back(Entry("Call " + e.name, "Events|Custom", "Flow.CallEvent", e.name));
+    }
+    if (!scopeFunction)
+        for (const ScriptTimeline& t : g.timelines)
+            entries.push_back(Entry("Timeline " + t.name, "Timeline", "Timeline.Play", t.name));
+    return entries;
+}
+
+std::vector<ScriptGraphEditor::PaletteEntry> ScriptGraphEditor::Palette(const std::string& query) const
+{
+    const Document* doc = ActiveDoc();
+    return doc ? RankPalette(BuildPalette(*doc), m_Recent, m_Simple, query) : std::vector<PaletteEntry>{};
+}
+
+void ScriptGraphEditor::NoteRecent(const std::string& type, const std::string& param)
+{
+    std::erase(m_Recent, std::pair(type, param));
+    m_Recent.insert(m_Recent.begin(), {type, param});
+    if (m_Recent.size() > kMaxRecent)
+        m_Recent.resize(kMaxRecent);
+}
+
 void ScriptGraphEditor::DrawCreateMenu(Document& doc)
 {
     DragState& drag = *m_Drag;
@@ -3168,86 +3495,10 @@ void ScriptGraphEditor::DrawCreateMenu(Document& doc)
         ImGui::SetKeyboardFocusHere();
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputTextWithHint("##search", "Search nodes...", &drag.search);
-    const std::string filter = Lower(drag.search);
-    ScriptGraph&      g      = doc.graph;
-
-    struct Entry {
-        std::string label, category, type, param;
-    };
-    std::vector<Entry>    entries;
-    const ScriptFunction* scopeFunction = g.FindFunction(doc.scope);
-    const bool            inMacro       = g.FindMacro(doc.scope) != nullptr;
-    for (const NodeDesc& d : ScriptNodeTypes()) {
-        if (d.hidden)
-            continue; // Entry / Return / calls are offered per function below
-        if (scopeFunction && (d.kind == NodeKind::Event || d.repeats || (d.latent && scopeFunction->pure)))
-            continue; // no events / timelines in functions, no latent nodes in pure ones
-        if (inMacro && d.kind == NodeKind::Event)
-            continue;
-        if (d.paramKind == ParamKind::Variable) { // one entry per variable (locals of the scope first)
-            const auto offer = [&](const ScriptVariable& v) {
-                if (!d.arrayVariable || IsArray(v.type))
-                    entries.push_back({d.title + " " + v.name, d.arrayVariable ? d.category : std::string("Variables"), d.type, v.name});
-            };
-            if (scopeFunction)
-                for (const ScriptVariable& v : scopeFunction->locals)
-                    offer(v);
-            for (const ScriptGraph* cls = &g; cls; cls = cls->inherited.get()) // own, then inherited
-                for (const ScriptVariable& v : cls->variables)
-                    if ((!scopeFunction ||
-                         std::ranges::none_of(scopeFunction->locals, [&](const ScriptVariable& l) { return l.name == v.name; })) &&
-                        (cls == &g || !FindByNameIn(g.variables, v.name)))
-                        offer(v);
-            continue;
-        }
-        entries.push_back({d.title, d.category, d.type, {}});
-    }
-    std::unordered_set<std::string> offered; // functions: overrides hide the inherited versions
-    for (const ScriptGraph* cls = &g; cls; cls = cls->inherited.get())
-        for (const ScriptFunction& f : cls->functions)
-            if (offered.insert(f.name).second)
-                entries.push_back({"Call " + f.name, "Functions", f.pure ? "Function.CallPure" : "Function.Call", f.name});
-    // Inheritance: the parent's version of this function / of the overridden events.
-    if (const ScriptFunction* base = scopeFunction && g.inherited ? g.inherited->FindFunction(doc.scope) : nullptr)
-        entries.push_back({"Call Parent: " + base->name, "Functions", base->pure ? "Function.CallParentPure" : "Function.CallParent",
-                           base->name});
-    if (doc.scope.empty() && g.inherited)
-        for (const ScriptNode& n : g.nodes) {
-            const NodeDesc*   d   = FindScriptNodeType(n.type);
-            const std::string key = ScriptEventKey(n);
-            if (n.function.empty() && d && d->kind == NodeKind::Event && InheritedHandlesEvent(g, key) &&
-                std::ranges::none_of(entries, [&](const Entry& e) { return e.type == "Flow.CallParentEvent" && e.param == key; }))
-                entries.push_back({"Call Parent: " + d->title + (n.param.empty() ? "" : " " + n.param), "Events",
-                                   "Flow.CallParentEvent", key});
-        }
-    for (const ScriptMacro& m : g.macros)
-        if (m.name != doc.scope)
-            entries.push_back({"Macro " + m.name, "Macros", "Macro.Use", m.name});
-    for (const std::string& lib : ScriptRegistry::LibraryNames()) {
-        const ScriptLibrary* l = ScriptRegistry::FindLibrary(lib);
-        for (const ScriptFunction& f : l->graph.functions)
-            entries.push_back({lib + "." + f.name, "Libraries|" + lib, f.pure ? "Library.CallPure" : "Library.Call", lib + "." + f.name});
-        for (const ScriptMacro& m : l->graph.macros)
-            entries.push_back({lib + "." + m.name + " (macro)", "Libraries|" + lib, "Macro.Use", lib + "." + m.name});
-    }
-    for (const std::string& i : ScriptRegistry::InterfaceNames())
-        for (const ScriptInterfaceFunction& f : ScriptRegistry::FindInterface(i)->functions)
-            entries.push_back({f.name + " (Message: " + i + ")", "Interfaces", "Interface.Call", i + "." + f.name});
-    for (const ScriptEventDecl& d : g.dispatchers) {
-        entries.push_back({"Call " + d.name, "Dispatchers", "Dispatcher.Call", d.name});
-        entries.push_back({"Bind to " + d.name, "Dispatchers", "Dispatcher.Bind", d.name});
-        entries.push_back({"Unbind from " + d.name, "Dispatchers", "Dispatcher.Unbind", d.name});
-    }
-    for (const ScriptEventDecl& e : g.events) {
-        if (!scopeFunction && !inMacro)
-            entries.push_back({"Event " + e.name, "Events|Custom", "Event.Custom", e.name});
-        entries.push_back({"Call " + e.name, "Events|Custom", "Flow.CallEvent", e.name});
-    }
-    if (!scopeFunction)
-        for (const ScriptTimeline& t : g.timelines)
-            entries.push_back({"Timeline " + t.name, "Timeline", "Timeline.Play", t.name});
+    const std::vector<PaletteEntry> all = BuildPalette(doc);
+    ScriptGraph&                    g   = doc.graph;
     // Context: only nodes with a pin that fits the dragged one.
-    const auto fits = [&](const Entry& e) -> std::optional<std::string> {
+    const auto fits = [&](const PaletteEntry& e) -> std::optional<std::string> {
         if (!drag.pending)
             return std::string();
         ScriptNode probe;
@@ -3259,50 +3510,84 @@ void ScriptGraphEditor::DrawCreateMenu(Document& doc)
                 return p.name;
         return std::nullopt;
     };
+    std::vector<PaletteEntry> entries;
+    for (PaletteEntry& e : RankPalette(all, m_Recent, m_Simple, drag.search))
+        if (fits(e))
+            entries.push_back(std::move(e));
+    const std::size_t hidden =
+        m_Simple ? static_cast<std::size_t>(std::ranges::count_if(RankPalette(all, {}, false, drag.search),
+                                                                  [&](const PaletteEntry& e) { return e.advanced && fits(e); }))
+                 : 0;
 
-    std::optional<Entry> chosen;
-    std::string          chosenPin;
-    const auto item = [&](const Entry& e) {
-        const auto pin = fits(e);
-        if (!pin)
-            return;
-        if (ImGui::Selectable(e.label.c_str())) {
-            chosen    = e;
-            chosenPin = *pin;
+    std::optional<PaletteEntry> chosen;
+    const auto                  item = [&](const PaletteEntry& e, bool highlight, bool showCategory) {
+        if (ImGui::Selectable(e.label.c_str(), highlight))
+            chosen = e;
+        if (highlight && std::exchange(drag.scrollToHighlight, false))
+            ImGui::SetScrollHereY();
+        if (showCategory) {
+            ImGui::SameLine(ImGui::GetContentRegionAvail().x * 0.62f + ImGui::GetCursorStartPos().x);
+            ImGui::TextDisabled("%s", e.category.substr(0, e.category.find('|')).c_str());
         }
+        if (!e.tooltip.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+            ImGui::SetTooltip("%s", e.tooltip.c_str());
     };
     ImGui::BeginChild("##list", Ui::Px(ImVec2(0.0f, 300.0f)));
-    if (filter.empty()) {
+    if (Words(drag.search).empty()) {
         std::vector<std::string> categories;
-        for (const Entry& e : entries)
-            if (std::ranges::find(categories, e.category) == categories.end() && fits(e))
+        for (const PaletteEntry& e : entries)
+            if (std::ranges::find(categories, e.category) == categories.end())
                 categories.push_back(e.category);
-        for (const std::string& category : categories)
-            if (ImGui::TreeNodeEx(category.c_str(), drag.pending ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
-                for (const Entry& e : entries)
+        for (const std::string& category : categories) {
+            const bool first = category == "Recent" || category == "Common";
+            if (ImGui::TreeNodeEx(category.c_str(), drag.pending || first ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
+                for (const PaletteEntry& e : entries)
                     if (e.category == category)
-                        item(e);
+                        item(e, false, false);
                 ImGui::TreePop();
             }
+        }
         if (!drag.pending && ImGui::Selectable("Add comment"))
-            chosen = Entry{"comment", "", "", ""};
+            chosen = Entry("comment", "", "", "");
     } else {
-        for (const Entry& e : entries)
-            if (Lower(e.label).find(filter) != std::string::npos || Lower(e.category).find(filter) != std::string::npos)
-                item(e);
-        if (ImGui::IsKeyPressed(ImGuiKey_Enter)) // first match
-            for (const Entry& e : entries)
-                if ((Lower(e.label).find(filter) != std::string::npos) && fits(e)) {
-                    chosen    = e;
-                    chosenPin = *fits(e);
-                    break;
-                }
+        // Best match first; Up / Down choose, Enter adds the highlighted one.
+        if (drag.search != drag.lastSearch) {
+            drag.lastSearch = drag.search;
+            drag.highlight  = 0;
+        }
+        const int count = static_cast<int>(entries.size());
+        if (count > 0) {
+            if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
+                drag.highlight         = (drag.highlight + 1) % count;
+                drag.scrollToHighlight = true;
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) {
+                drag.highlight         = (drag.highlight + count - 1) % count;
+                drag.scrollToHighlight = true;
+            }
+            drag.highlight = std::clamp(drag.highlight, 0, count - 1);
+        }
+        for (int i = 0; i < count; ++i)
+            item(entries[static_cast<std::size_t>(i)], i == drag.highlight, true);
+        if (count == 0)
+            ImGui::TextDisabled("No node matches");
+        if (count > 0 && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)))
+            chosen = entries[static_cast<std::size_t>(drag.highlight)];
     }
     ImGui::EndChild();
+    if (hidden > 0) {
+        ImGui::TextDisabled("%zu advanced node%s hidden", hidden, hidden == 1 ? "" : "s");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Show all"))
+            m_Simple = false;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Turns simple mode off (toolbar: the graduation cap)");
+    }
 
     if (chosen) {
-        const glm::vec2 at = drag.menuPos;
-        const std::string scope = doc.scope;
+        const glm::vec2   at        = drag.menuPos;
+        const std::string scope     = doc.scope;
+        const std::string chosenPin = fits(*chosen).value_or(std::string());
         if (chosen->label == "comment" && chosen->type.empty()) {
             Edit("Comment", [&](ScriptGraph& graph) { doc.selectedComment = graph.AddComment(at, {300.0f, 160.0f}, "Comment", scope); });
         } else {
@@ -3318,6 +3603,7 @@ void ScriptGraphEditor::DrawCreateMenu(Document& doc)
                 }
             });
             doc.selected = {id};
+            NoteRecent(chosen->type, chosen->param);
         }
         drag.pending.reset();
         ImGui::CloseCurrentPopup();
@@ -3504,8 +3790,15 @@ void ScriptGraphEditor::DrawMembers(Document& doc)
 
     // Custom events with parameters and event dispatchers: same editor.
     for (const bool dispatchers : {false, true}) {
-        std::vector<ScriptEventDecl>& list = dispatchers ? g.dispatchers : g.events;
-        if (!Ui::Header(dispatchers ? "Event Dispatchers" : "Custom Events"))
+        std::vector<ScriptEventDecl>& list    = dispatchers ? g.dispatchers : g.events;
+        const char*                   section = dispatchers ? "Event Dispatchers" : "Custom Events";
+        if (!ShowSection(section, !list.empty()))
+            continue;
+        if (m_OpenSection == section) {
+            ImGui::SetNextItemOpen(true);
+            m_OpenSection.clear();
+        }
+        if (!Ui::Header(section))
             continue;
         std::optional<std::size_t> remove;
         for (std::size_t i = 0; i < list.size(); ++i) {
@@ -3588,7 +3881,16 @@ void ScriptGraphEditor::DrawMembers(Document& doc)
     }
 
     // Interfaces: adding one creates its missing functions.
-    if (Ui::Header("Interfaces")) {
+    const auto section = [&](const char* name, bool used) {
+        if (!ShowSection(name, used))
+            return false;
+        if (m_OpenSection == name) {
+            ImGui::SetNextItemOpen(true);
+            m_OpenSection.clear();
+        }
+        return Ui::Header(name);
+    };
+    if (section("Interfaces", !g.interfaces.empty())) {
         std::optional<std::string> remove;
         for (const std::string& name : g.interfaces) {
             ImGui::PushID(name.c_str());
@@ -3627,7 +3929,7 @@ void ScriptGraphEditor::DrawMembers(Document& doc)
     }
 
     // Timelines.
-    if (Ui::Header("Timelines")) {
+    if (section("Timelines", !g.timelines.empty())) {
         std::optional<std::string> remove;
         for (const ScriptTimeline& t : g.timelines) {
             ImGui::PushID(("tl:" + t.name).c_str());

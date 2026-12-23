@@ -46,8 +46,10 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 42 | Hardening: findings of the 3x3 review (package A, runtime, renderer, editor), shared refactors, Windows GPU CI | Merged (PRs #27, #28) |
 | 43 | Hardening: findings of the second review (content moves, audio streaming, upload failures, frame buffers, pinned CI), sun shadows default to 2048 | Merged (PR #29) |
 | 44 | iGPU performance (cached far cascades, quality levels, dynamic resolution), editor tools, content, shadow Hi-Z, modern editor look (Roboto, icons, toolbar), self-updating app (MIT / Apache-2.0) | Merged (PR #29) |
-| 44d | Meshlets / cluster culling | In review |
-| 44g | Linux app package: `.deb` with menu entry, icon and self-update | In review |
+| 44d | Meshlets / cluster culling | In review (PR #31) |
+| 44h | Simpler Blueprint editor: simple mode, ranked node search with common / recent nodes, icon toolbar, clearer nodes | In review (PR #31) |
+| 44g | Linux app package: `.deb` with menu entry, icon and self-update | Merged (PR #30) |
+| 45 | Moving around in the editor (camera without a held button, controls hint) and playing as a figure (Player Controller); five hardening points from an external bug list | In review (PR #31) |
 
 ## Candidates for future phases
 

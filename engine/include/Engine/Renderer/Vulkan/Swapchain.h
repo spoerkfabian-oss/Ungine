@@ -7,7 +7,8 @@
 namespace Engine {
 
 struct SwapchainDesc {
-    bool vsync = true; // FIFO; otherwise MAILBOX -> IMMEDIATE -> FIFO
+    bool vsync          = true;  // FIFO; otherwise MAILBOX -> IMMEDIATE -> FIFO
+    bool failForTesting = false; // creation throws after the driver made the swapchain
 };
 
 class Swapchain {
@@ -20,8 +21,12 @@ public:
     Swapchain(const Swapchain&)            = delete;
     Swapchain& operator=(const Swapchain&) = delete;
 
-    // In place. Caller guarantees the device is idle w.r.t. the old images.
-    void Recreate(VkExtent2D extent);
+    // In place. Caller guarantees the device is idle w.r.t. the old images. Throws if the driver
+    // refuses; the swapchain is unusable then (the driver retires the old one even so) until a
+    // Rebuild succeeds. Format() and Extent() keep their last values.
+    void Recreate(VkExtent2D extent, const SwapchainDesc& desc);
+    // After a failed (re)creation: destroys what is left, then starts over. Its presents must be done.
+    void Rebuild(VkExtent2D extent, const SwapchainDesc& desc);
     [[nodiscard]] const SwapchainDesc& Desc() const { return m_Desc; }
 
     [[nodiscard]] VkSwapchainKHR Handle()        const { return m_Swapchain.swapchain; }

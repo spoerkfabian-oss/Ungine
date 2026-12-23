@@ -136,6 +136,27 @@ public:
     // Open graphs (unsaved edits included) replace their files in play mode.
     void ProvideTo(ScriptSystem& scripts) const;
 
+    // Simple mode (on by default, kept in the layout file): the toolbar, the sidebar and the node search
+    // show what most scripts need. Advanced sections (class, macros, custom events, dispatchers,
+    // interfaces, timelines) appear once the graph has one or one is added through "Add"; the node
+    // search leaves out the advanced built-in nodes (classes, structs, maps, interfaces, ...).
+    void               SetSimpleMode(bool on) { m_Simple = on; }
+    [[nodiscard]] bool SimpleMode() const { return m_Simple; }
+
+    // Node search of the active graph (right click on the canvas), as offered without a dragged pin.
+    // Empty query: palette order with "Recent" and "Common" first; else the entries containing every
+    // word of the query (label or category), best match first: label starts with the query, words
+    // start with the query's words, words inside the label, matches through the category.
+    struct PaletteEntry {
+        std::string label, category, type, param, tooltip;
+        bool        advanced = false; // a built-in node the simple mode leaves out
+    };
+    [[nodiscard]] std::vector<PaletteEntry> Palette(const std::string& query) const;
+    // Nodes added through the search, newest first (type, param; at most 8, kept in the layout file).
+    [[nodiscard]] const std::vector<std::pair<std::string, std::string>>& RecentNodes() const { return m_Recent; }
+    // [Blueprint][Editor] in the layout file (simple mode, recent nodes): before the first frame.
+    void RegisterSettings();
+
     // The window. debug: execution highlight, runtime errors and the debugger while playing (may
     // be null); scene: the one the scripts run in (debugger continue / step).
     void Draw(bool* open, ScriptSystem* debug, Scene* scene);
@@ -169,6 +190,10 @@ private:
     void HandleKeys(Document& doc, ScriptSystem* debug, Scene* scene);
     void FrameNodes(Document& doc, bool selectionOnly);
     void DrawDialog();
+    [[nodiscard]] std::vector<PaletteEntry> BuildPalette(const Document& doc) const; // unranked, unfiltered by pins
+    void NoteRecent(const std::string& type, const std::string& param);
+    [[nodiscard]] bool ShowSection(const char* name, bool used) const; // simple mode: used or revealed
+    void               DrawMore(Document& doc);                        // simple mode: reveals hidden sections
 
     std::vector<std::unique_ptr<Document>> m_Docs;
     std::size_t                            m_Active = 0;
@@ -199,6 +224,11 @@ private:
     std::string m_Timeline;
     int         m_TimelineTrack = 0, m_TimelineKey = -1, m_TimelineComponent = 0;
     bool        m_TimelineDragging = false;
+    // Simple mode and the node search's recent nodes.
+    bool                                             m_Simple = true;
+    std::vector<std::pair<std::string, std::string>> m_Recent;
+    std::vector<std::string>                         m_Revealed;    // simple mode: sections opened through "+ More..."
+    std::string                                      m_OpenSection; // header to open on its next draw
 };
 
 } // namespace Engine

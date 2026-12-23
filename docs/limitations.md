@@ -153,13 +153,16 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 
 - The project browser and the editor are two applications in sequence (the Vulkan device is recreated).
   Renaming a project changes only its name (not folder/file). No ImGui multi-viewports.
+- Player Controller: one user, fixed keys (no remapping through the game options' actions), no swimming,
+  climbing or flying. The temporary figure exists only in the editor: UnginePlayer needs a Player Controller
+  in the scene. Trackpad gestures (pinch, two-finger pan) are not used by the editor camera.
 - Box selection by bounds centers (no lasso, no partial overlap); the multi-object inspector shows the
   primary's values (no mixed state); no reference prefabs/sub-scenes.
 - Import: GLB, glTF with local URIs, PNG/JPEG/KTX2, WAV/OGG/MP3/FLAC; no remote URIs. Streamed audio has
   no waveform. Move/rename repair recognized saved formats, open documents and the open scene, not arbitrary path
   strings. Deleting asks and can be undone (project trash, 7 days) but does not check dependents.
-- Build & Run and packaging need UnginePlayer next to the editor. Linux desktop integration is a script
-  (no .deb/.rpm).
+- Build & Run and packaging need UnginePlayer next to the editor. The Linux `.deb` integrates
+  into the desktop; the `.tar.gz` has a script for it (no .rpm).
 - Settings undo: compared per frame, committed only when no widget is active; project-settings undo
   always marks the project dirty; navigation settings apply immediately (may rebuild); not in Play;
   gizmo mode, anchor mode and window visibility are not part of the view state; the camera only on

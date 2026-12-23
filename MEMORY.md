@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2026-12-23
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.44.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.45.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–44 except meshlets, the debug pass and the one-click release are merged
-  (last: PR #29, 0b57f21; see [docs/history.md](docs/history.md)).
+- Phases 1–44 except 44d meshlets and 44h, the debug pass and the one-click release are merged
+  (last: PR #30, cd14685, release `build-45`; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -34,7 +34,7 @@ project state materially changes.
   44b editor tools (`AssetDocument` undo for the small asset windows, moves keep unsaved terrain edits,
   bone overlay in the anim-graph preview, DLC paks; done); 44c content (retargeting maps, material functions + switches, GPU particles, custom
   materials on particles, terrain and foliage, LODs for non-indexed meshes; done); 44d shadow Hi-Z
-  (done) + meshlets (open, comes as its own PR); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done, follows the display scaling);
+  (done) + meshlets (PR #31); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done, follows the display scaling);
   44f real app with self-update like the owner's Musiton (owner request 2026-12-23; done, see
   [docs/editor.md](docs/editor.md)): first release `build-43` checked 2026-12-23 (all files, checksums, Linux
   archive starts).
@@ -42,8 +42,16 @@ project state materially changes.
   like Musiton's (`resources/linux/make-deb.sh`), entry "Ungine" with icon in the app menu, window class
   `Ungine`, self-update through `pkexec apt-get`. Needs Zorin OS 18 (glibc 2.38).
 - **Meshlets (44d)**: compute cluster culling (`cluster_cull.comp`), tested against whole meshes frame by
-  frame; own PR after 44g. Not measured on a real GPU yet: ask the owner for the GPU table (Iris Xe) with
-  "Mesh clusters" on and off.
+  frame. Delivered with 44h in PR #31 (head `claude/bold-lovelace-90vtc8`, base `main`). Not measured on a
+  real GPU yet: ask the owner for the GPU table (Iris Xe) with "Mesh clusters" on and off.
+- **44h simpler Blueprint editor** (owner request 2026-12-23: fewer buttons, easier node search, clearer
+  nodes, beginner mode): simple mode on by default, see [docs/scripting.md](docs/scripting.md).
+- **Phase 45** (owner request 2026-12-23, "Beides" + "Alle fünf"; delivered in PR #31 on the owner's word):
+  moving around in the editor and playing as a figure ([docs/editor.md](docs/editor.md)), plus an external bug
+  list (static analysis, U-xx). Verdicts: U-08 (presents at exit) and U-09 (failed swapchain) were real but
+  rare; U-01 (shared upload tickets), U-02 (handle generation overflow), U-07 (bindless limits) theoretical;
+  all five are secured. U-03 (dedicated transfer queue) stays unverified: no such hardware in CI. The list's
+  findings in the owner's other repositories belong to the sessions working there.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
   owner's two old releases (`Alpha`, `v1.0.1-alpha`) are empty prereleases, left alone.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.
@@ -130,6 +138,10 @@ Engine
   `nodes.size()`.
 - Non-indexed glTF meshes (the Fox) get no LODs: every edge is an open border for the simplifier;
   test LODs with indexed meshes (e.g. `MakeCapsule` + a skin).
+- Cluster culling is on by default (`culling.clusters`): tests that count triangles or draws of whole
+  levels (LOD tests) switch it off, or they count culled clusters.
+- UI tests: the node search places the new node where the right click was; a second right click there
+  opens the node's menu, not the search.
 - GPU append buffers: never take an index back (`atomicAdd` + undo leaves gaps for whoever reserved in
   between); reserve on a second counter that may be undone, then take the index (`EmitClusters`).
 - Model data that must follow vertices (skin influences, morph deltas) has to be remapped wherever
