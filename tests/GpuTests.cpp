@@ -794,11 +794,18 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
                    .physics       = &physics,
                    .layoutFile    = {}});
     editor.SetPlayFigure(true);
-    Input      input(F().events);
+    // Only simulated input: a real desktop (the Windows CI) also sends focus losses, which release all keys, and
+    // moves the real cursor.
+    EventBus   inputEvents;
+    Input      input(inputEvents);
+    glm::vec2  pointer(-1.0f);
     const auto runFrames = [&](int count) {
         for (int i = 0; i < count; ++i) {
             F().window->PollEvents();
             F().events.Flush();
+            inputEvents.Flush();
+            if (pointer.x >= 0.0f && !camera.IsCaptured())
+                editor.SimulateMouse(pointer);
             editor.UpdateCamera(input, 1.0f / 60.0f);
             editor.FixedUpdate(1.0f / 60.0f);
             F().assets->Update();
@@ -810,15 +817,15 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
             input.NewFrame();
         }
     };
-    const auto key = [&](int code, bool down) { F().events.Publish(KeyEvent{code, 0, down ? InputAction::Press : InputAction::Release, 0}); };
+    const auto key = [&](int code, bool down) { inputEvents.Publish(KeyEvent{code, 0, down ? InputAction::Press : InputAction::Release, 0}); };
     const auto button = [&](int code, bool down) {
-        F().events.Publish(MouseButtonEvent{code, down ? InputAction::Press : InputAction::Release, 0});
+        inputEvents.Publish(MouseButtonEvent{code, down ? InputAction::Press : InputAction::Release, 0});
     };
     glm::dvec2 cursor(0.0);
     const auto mouse = [&](double dx, double dy) { // motion of a captured cursor
-        F().events.Publish(MouseMoveEvent{cursor.x, cursor.y}); // the first one after a capture is dropped
+        inputEvents.Publish(MouseMoveEvent{cursor.x, cursor.y}); // the first one after a capture is dropped
         cursor += glm::dvec2(dx, dy);
-        F().events.Publish(MouseMoveEvent{cursor.x, cursor.y});
+        inputEvents.Publish(MouseMoveEvent{cursor.x, cursor.y});
     };
     const auto hold = [&](int code, int frames) {
         key(code, true);
@@ -834,6 +841,8 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     const glm::vec4 rect = editor.ViewportRect();
     CHECK(rect.z > 100.0f && rect.w > 100.0f);
     const glm::vec2 center(rect.x + rect.z * 0.5f, rect.y + rect.w * 0.5f);
+
+    pointer = center;
 
     // --- Editor camera ---
     // A click into the view, then W/A/S/D without a mouse button.
@@ -864,7 +873,7 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     CHECK(camera.yaw > yaw + 0.05f);
     // The wheel moves along the view.
     const glm::vec3 beforeWheel = camera.position;
-    F().events.Publish(MouseScrollEvent{0.0, 1.0});
+    inputEvents.Publish(MouseScrollEvent{0.0, 1.0});
     runFrames(1);
     CHECK(glm::dot(camera.position - beforeWheel, camera.Forward()) > 0.5f);
     // Right button: look around, with the cursor captured.
