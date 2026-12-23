@@ -6,7 +6,7 @@ Everything goes through `Engine/Core/Profiling.h`.
 
 ## Use
 
-1. Install a release (they are built with profiling since phase 45), or build it yourself:
+1. Install a release (they are built with profiling since phase 45b), or build it yourself:
    `cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENGINE_TIMESAVER=ON -DGLFW_BUILD_WAYLAND=OFF && ninja -C build`
    (Release: a Debug build measures mostly its own checks).
 2. Start Timesaver and click **Live**, or run `trace-app live` for a text summary per second.
