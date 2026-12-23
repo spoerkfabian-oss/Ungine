@@ -48,6 +48,11 @@ struct ProjectTemplate {
     std::string           startScene;  // relative path inside the template
 };
 
+// The settings as the project file stores them (JSON), for tools. Apply reads the whole text: fields
+// missing there take their default, only the name stays. False with a message: unchanged.
+[[nodiscard]] std::string ProjectSettingsText(const ProjectSettings& settings);
+bool ApplyProjectSettingsText(ProjectSettings& settings, const std::string& text, std::string* error = nullptr);
+
 class Project {
 public:
     static constexpr std::string_view kExtension = ".ungineproj";

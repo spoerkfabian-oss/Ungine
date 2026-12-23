@@ -37,6 +37,11 @@ bool WriteFileAtomic(const std::filesystem::path& file, const std::function<void
 bool WriteFileAtomicShared(const std::filesystem::path& file, std::span<const std::byte> bytes,
                            std::string* error = nullptr);
 
+// A new file that only the user can read: created 0600 (no window in which it is world-readable;
+// Windows: the folder's rights), never over an existing file. On failure nothing is left behind.
+bool WritePrivateFile(const std::filesystem::path& file, const std::string& text, std::string* error = nullptr);
+[[nodiscard]] std::string RandomToken(); // 256 bits from the operating system as 64 hex digits
+
 // --- Paths stored in asset files -------------------------------------------------------------------
 // Asset files (scenes, prefabs, graphs, effects, ...) store the files they use relative to the folder
 // they are saved in, also across folders ("../Textures/x.png"): the project moves and packages as a
