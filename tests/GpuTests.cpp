@@ -21,11 +21,13 @@
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Core/Input.h"
 #include "Engine/Game/GameSystems.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Core/Window.h"
 #include "Engine/Events/EventBus.h"
+#include "Engine/Events/Events.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Physics/PhysicsMaterial.h"
@@ -739,7 +741,6 @@ TEST_CASE(Editor_FramesSelectionAndToggle)
 
     for (int round = 0; round < 2; ++round) {
         Editor editor(context);
-        CHECK(camera.moveRequiresLook);
         editor.Select(root);
         runFrames(editor, 6);
         CHECK(editor.Selected() == root);
@@ -767,8 +768,255 @@ TEST_CASE(Editor_FramesSelectionAndToggle)
             CHECK(editor.Selected() == NullEntity);
         }
     }
-    CHECK(!camera.moveRequiresLook); // restored by the editor
     F().assets->Release(h);
+}
+
+// The viewport driven like a user: click into it, then keys and mouse move the camera; Play turns
+// them into a figure that walks through the scene.
+TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+    Scene         scene;
+    Registry&     r = scene.GetRegistry();
+    PhysicsWorld  physics(*F().jobs, F().events);
+    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+    sceneRenderer.shadows.resolution = 512;
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    Editor editor({.window        = *F().window,
+                   .renderer      = *F().renderer,
+                   .scene         = scene,
+                   .assets        = *F().assets,
+                   .sceneRenderer = sceneRenderer,
+                   .camera        = camera,
+                   .modelRefs     = modelRefs,
+                   .physics       = &physics,
+                   .layoutFile    = {}});
+    editor.SetPlayFigure(true);
+    Input      input(F().events);
+    const auto runFrames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            F().window->PollEvents();
+            F().events.Flush();
+            editor.UpdateCamera(input, 1.0f / 60.0f);
+            editor.FixedUpdate(1.0f / 60.0f);
+            F().assets->Update();
+            editor.Update(1.0f / 60.0f);
+            if (auto frame = F().renderer->BeginFrame()) {
+                editor.Render(*frame);
+                F().renderer->EndFrame(*frame);
+            }
+            input.NewFrame();
+        }
+    };
+    const auto key = [&](int code, bool down) { F().events.Publish(KeyEvent{code, 0, down ? InputAction::Press : InputAction::Release, 0}); };
+    const auto button = [&](int code, bool down) {
+        F().events.Publish(MouseButtonEvent{code, down ? InputAction::Press : InputAction::Release, 0});
+    };
+    glm::dvec2 cursor(0.0);
+    const auto mouse = [&](double dx, double dy) { // motion of a captured cursor
+        F().events.Publish(MouseMoveEvent{cursor.x, cursor.y}); // the first one after a capture is dropped
+        cursor += glm::dvec2(dx, dy);
+        F().events.Publish(MouseMoveEvent{cursor.x, cursor.y});
+    };
+    const auto hold = [&](int code, int frames) {
+        key(code, true);
+        runFrames(frames);
+        key(code, false);
+        runFrames(1);
+    };
+    const auto close = [](const glm::vec3& a, const glm::vec3& b) { return glm::length(a - b) < 1e-3f; };
+
+    camera.position = {0.0f, 1.7f, 6.0f};
+    camera.LookAt({0.0f, 1.7f, 0.0f});
+    runFrames(5);
+    const glm::vec4 rect = editor.ViewportRect();
+    CHECK(rect.z > 100.0f && rect.w > 100.0f);
+    const glm::vec2 center(rect.x + rect.z * 0.5f, rect.y + rect.w * 0.5f);
+
+    // --- Editor camera ---
+    // A click into the view, then W/A/S/D without a mouse button.
+    editor.SimulateMouse(center);
+    runFrames(2);
+    CHECK(editor.ViewportHovered());
+    editor.SimulateMouse(center, 0, true);
+    runFrames(1);
+    editor.SimulateMouse(center, 0, false);
+    runFrames(2);
+    hold(Key::W, 30);
+    CHECK(camera.position.z < 5.0f && std::abs(camera.position.x) < 1e-3f);
+    // Ctrl+D duplicates; it is not a step to the right, also when Ctrl is let go first.
+    const glm::vec3 rest = camera.position;
+    key(Key::LeftControl, true);
+    key(Key::D, true);
+    runFrames(3);
+    key(Key::LeftControl, false);
+    runFrames(3);
+    key(Key::D, false);
+    runFrames(1);
+    CHECK(camera.position == rest);
+    hold(Key::D, 3);
+    CHECK(camera.position.x > 0.05f);
+    // Arrow keys turn (a touchpad has no right button to hold).
+    const float yaw = camera.yaw;
+    hold(Key::Right, 10);
+    CHECK(camera.yaw > yaw + 0.05f);
+    // The wheel moves along the view.
+    const glm::vec3 beforeWheel = camera.position;
+    F().events.Publish(MouseScrollEvent{0.0, 1.0});
+    runFrames(1);
+    CHECK(glm::dot(camera.position - beforeWheel, camera.Forward()) > 0.5f);
+    // Right button: look around, with the cursor captured.
+    const float beforeLook = camera.yaw;
+    button(MouseButton::Right, true);
+    runFrames(1);
+    CHECK(camera.IsCaptured());
+    mouse(-200.0, 0.0);
+    runFrames(1);
+    button(MouseButton::Right, false);
+    runFrames(1);
+    CHECK(!camera.IsCaptured() && camera.yaw < beforeLook - 0.1f);
+
+    // New primitives are solid; the plane is the floor of the figure below. (Alt + drag: around it.)
+    const Entity floor = editor.CreatePrimitiveEntity(PrimitiveShape::Plane);
+    CHECK(r.Get<RigidBody>(floor).type == BodyType::Static && r.Has<Collider>(floor));
+    scene.EditTransform(floor) = Transform{.position = glm::vec3(0.0f), .scale = glm::vec3(50.0f, 1.0f, 50.0f)};
+    editor.Select(NullEntity);
+    const Entity box = editor.CreatePrimitiveEntity(PrimitiveShape::Box);
+    CHECK(r.Get<RigidBody>(box).type == BodyType::Static && r.Has<Collider>(box));
+    scene.EditTransform(box).position = glm::vec3(0.0f, 0.5f, 0.0f);
+    editor.Select(box);
+    CHECK(F().Pump([&] {
+        return std::ranges::all_of(modelRefs, [](ModelHandle m) { return Settled(m); });
+    }));
+    camera.position = {0.0f, 1.7f, 6.0f};
+    camera.LookAt({0.0f, 1.0f, 0.0f});
+    editor.SimulateMouse(center);
+    runFrames(3);
+    const glm::vec3 pivot(0.0f, 0.5f, 0.0f);
+    const float     distance = glm::length(camera.position - pivot);
+    key(Key::LeftAlt, true);
+    button(MouseButton::Left, true);
+    runFrames(1);
+    mouse(300.0, 0.0);
+    runFrames(1);
+    button(MouseButton::Left, false);
+    key(Key::LeftAlt, false);
+    runFrames(1);
+    CHECK(std::abs(camera.position.x) > 1.0f && std::abs(glm::length(camera.position - pivot) - distance) < 0.05f);
+    CHECK(editor.Selected() == box); // the drag did not click into the scene
+
+    // --- Play as a figure (the scene has none) ---
+    camera.position = {0.0f, 1.7f, 8.0f};
+    camera.LookAt({0.0f, 1.7f, 0.0f});
+    runFrames(1);
+    const glm::vec3   editPosition = camera.position;
+    const float       editYaw = camera.yaw, editFov = camera.fovY;
+    const std::size_t entities = r.AliveCount();
+    editor.Play();
+    runFrames(5);
+    CHECK(editor.FigureActive() && camera.IsCaptured());
+    CHECK(std::abs(camera.position.y - 1.65f) < 0.05f && std::abs(camera.position.z - 8.0f) < 0.1f); // its eyes
+    CHECK(camera.Forward().z < -0.99f);                                                              // looks where the camera did
+    hold(Key::W, 60);
+    const float walked = 8.0f - camera.position.z;
+    CHECK(walked > 2.0f && walked < 3.5f && std::abs(camera.position.y - 1.65f) < 0.05f);
+    hold(Key::W, 180); // the box (3 m) stops it
+    CHECK(camera.position.z > 1.7f && camera.position.z < 1.9f);
+    mouse(400.0, 0.0);
+    runFrames(1);
+    CHECK(camera.Forward().x > 0.5f);
+
+    // Esc gives the mouse back (the figure stays), a click takes it again.
+    hold(Key::Escape, 1);
+    CHECK(editor.FigureActive() && !camera.IsCaptured() && editor.GetPlayState() == PlayState::Playing);
+    editor.SimulateMouse(center);
+    runFrames(2);
+    button(MouseButton::Left, true);
+    runFrames(1);
+    button(MouseButton::Left, false);
+    runFrames(1);
+    CHECK(camera.IsCaptured());
+
+    // Pause: the camera is free; Play goes on with the figure.
+    editor.Pause();
+    runFrames(2);
+    CHECK(!editor.FigureActive() && !camera.IsCaptured());
+    editor.Play();
+    runFrames(2);
+    CHECK(editor.FigureActive());
+
+    editor.Stop();
+    runFrames(2);
+    CHECK(!editor.FigureActive() && !camera.IsCaptured());
+    CHECK(close(camera.position, editPosition) && std::abs(camera.yaw - editYaw) < 1e-4f && camera.fovY == editFov);
+    CHECK(r.AliveCount() == entities); // figure and Player Camera are gone
+
+    // Switched off, and without ground: the camera flies as before.
+    editor.SetPlayFigure(false);
+    editor.Play();
+    runFrames(3);
+    CHECK(!editor.FigureActive() && r.AliveCount() == entities);
+    editor.Stop();
+    editor.SetPlayFigure(true);
+    camera.position = {500.0f, 2.0f, 0.0f};
+    editor.Play();
+    runFrames(3);
+    CHECK(!editor.FigureActive() && r.AliveCount() == entities);
+    editor.Stop();
+
+    // The scene's own player character is used instead of a temporary one.
+    camera.position = {0.0f, 1.7f, 8.0f};
+    camera.LookAt({0.0f, 1.0f, 0.0f});
+    runFrames(1);
+    const Entity player = editor.CreatePlayerEntity();
+    CHECK(r.Has<PlayerController>(player) && r.Has<CharacterController>(player));
+    scene.EditTransform(player).position = glm::vec3(0.0f, 0.0f, 4.0f);
+    const std::uint64_t playerUuid = r.Get<Uuid>(player).value;
+    runFrames(1);
+    editor.Play();
+    runFrames(5);
+    CHECK(editor.FigureActive());
+    CHECK(std::abs(camera.position.z - 8.0f) < 0.2f); // third person: 4 m behind it
+    hold(Key::A, 60);
+    CHECK(scene.GetTransform(scene.FindByUuid(playerUuid)).position.x < -1.5f);
+    if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT"))
+        CaptureScreen(shot);
+    editor.Stop();
+    runFrames(1);
+    CHECK(scene.GetTransform(scene.FindByUuid(playerUuid)).position == glm::vec3(0.0f, 0.0f, 4.0f));
+    CHECK(editor.Undo());
+    CHECK(scene.FindByUuid(playerUuid) == NullEntity);
+
+    glfwSetWindowSize(F().window->Native(), 320, 240);
+    runFrames(3);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Renderer_SurvivesFailedSwapchains)
+{
+    // The driver cannot make a swapchain for a moment (display switched, laptop woke up).
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const auto          frames       = [&](int count) {
+        int rendered = 0;
+        for (int i = 0; i < count; ++i) {
+            F().window->PollEvents();
+            F().events.Flush();
+            if (auto frame = F().renderer->BeginFrame()) {
+                F().renderer->EndFrame(*frame);
+                ++rendered;
+            }
+        }
+        return rendered;
+    };
+    CHECK(frames(5) > 0);
+    for (int round = 0; round < 3; ++round) {
+        F().renderer->InjectSwapchainFailuresForTesting(4);
+        CHECK(frames(4) == 0);
+        CHECK(frames(10) > 5); // it is back
+    }
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
 
 TEST_CASE(Editor_UndoRedoDuplicateAndSceneFiles)

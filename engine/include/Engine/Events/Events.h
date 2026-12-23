@@ -14,7 +14,7 @@ inline constexpr int V = 86, W = 87, X = 88;
 inline constexpr int F = 70, G = 71, H = 72, J = 74, K = 75, L = 76, R = 82;
 inline constexpr int Delete = 261, Right = 262, Left = 263, Down = 264, Up = 265;
 inline constexpr int Escape = 256, Enter = 257, Tab = 258, F1 = 290, F5 = 294;
-inline constexpr int LeftShift = 340, LeftControl = 341;
+inline constexpr int LeftShift = 340, LeftControl = 341, LeftAlt = 342, RightShift = 344, RightControl = 345, RightAlt = 346;
 inline constexpr int Last = 348;
 } // namespace Key
 

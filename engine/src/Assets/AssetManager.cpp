@@ -101,10 +101,11 @@ template <class E>
 void AssetManager::Table<E>::Free(std::uint32_t index)
 {
     E&                  e          = entries[index];
-    const std::uint32_t generation = e.generation + 1 == 0 ? 1 : e.generation + 1; // 0 is the null handle
+    const std::uint32_t generation = NextHandleGeneration(e.generation);
     e            = E{};
     e.generation = generation;
-    freeSlots.push_back(index);
+    if (generation != 0) // used up: the slot stays empty, its old handles never become valid again
+        freeSlots.push_back(index);
 }
 
 template <class E>

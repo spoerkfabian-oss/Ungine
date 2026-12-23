@@ -12,6 +12,7 @@
 #include "Engine/Core/Application.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Game/GameSystems.h"
+#include "Engine/Game/PlayerControl.h"
 #include "Engine/Core/GameOptions.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Assets/Packaging.h"
@@ -124,6 +125,7 @@ protected:
         ApplyGraphics();
         m_Scene.UpdateTransforms();
         Physics().Sync(m_Scene);
+        m_Figure.Reset();
         // The level's baked navmesh (Main.unav next to Main.scene.json); tiles of what changed since,
         // or everything without a file, are built in the background.
         if (const fs::path baked = NavMeshFileFor(scene); Vfs::Exists(baked)) {
@@ -266,6 +268,7 @@ protected:
             m_OptionsMenu.Update(m_Scene, m_Options, GetInput());
         else if (GetInput().WasKeyPressed(Key::Escape))
             SetPaused(!m_Paused);
+        UpdateFigure(static_cast<float>(dt));
         if (!m_Paused)
             Scripts().Update(m_Scene, static_cast<float>(dt));
         if (!m_Paused) {
@@ -309,6 +312,25 @@ protected:
             GetWindow().RequestClose();
     }
 
+    // The Player Controller figure of the level, if it has one. The mouse looks around (hidden)
+    // unless the game is paused or shows something to click.
+    void UpdateFigure(float dt)
+    {
+        const Entity figure = m_Paused ? NullEntity : PlayerControl::Find(m_Scene, m_Figure.Figure());
+        const bool   look   = figure != NullEntity && !m_Ui.HasInteractive(m_Scene);
+        if (look != m_MouseLook) {
+            GetWindow().SetCursorCaptured(look);
+            GetInput().SuppressNextMouseDelta();
+            m_MouseLook = look;
+        }
+        if (figure == NullEntity) {
+            m_Figure.Halt(Physics());
+            return;
+        }
+        const float sensitivity = m_Scene.GetRegistry().Get<PlayerController>(figure).mouseSensitivity;
+        (void)m_Figure.Update(m_Scene, Physics(), PlayerControl::Read(GetInput(), sensitivity, look, true, dt), dt);
+    }
+
     void OnRender(const FrameContext& frame, double alpha) override
     {
         if (m_Failed)
@@ -318,6 +340,7 @@ protected:
             return;
         }
         Physics().Interpolate(m_Scene, static_cast<float>(alpha));
+        m_Figure.UpdateView(m_Scene, Physics());
         const float aspect = static_cast<float>(frame.extent.width) / static_cast<float>(std::max(frame.extent.height, 1u));
         m_SceneRenderer->Render(frame, m_Scene, CurrentCamera(aspect));
         m_Ui.Draw(m_Scene, *m_Text);
@@ -523,6 +546,8 @@ private:
     std::uint32_t                 m_AppliedWidth = 0, m_AppliedHeight = 0;
     static constexpr std::array<AudioBus, 3> kPausedBuses{AudioBus::World, AudioBus::Music, AudioBus::Ambient};
     bool                          m_Paused = false;
+    PlayerControl                 m_Figure;
+    bool                          m_MouseLook = false; // the figure has the mouse (cursor hidden)
     std::unique_ptr<GameSystems>   m_Systems; // OnInit .. OnShutdown; reached through the accessors
     std::unique_ptr<LevelLoader>   m_Loader;
     std::string                    m_LoadingName;

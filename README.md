@@ -74,6 +74,10 @@ options: [docs/build-and-test.md](docs/build-and-test.md).
    restores the scene. Undo (Ctrl+Z) also covers renderer, physics and project settings and the
    viewport view (overlays, debug view, camera fields, focus with F); view and project settings do not
    mark the scene as changed.
+   **Move around:** click into the viewport, then W A S D (Q / E down / up, Shift faster), look with the
+   right mouse button or the arrow keys, wheel = forward / back, Alt + left button = orbit, middle button =
+   pan; 1 2 3 = move / rotate / scale tool. **Play** (Ctrl+P) lets you walk through the scene (W A S D, mouse,
+   Space, Shift, C; Esc frees the mouse). For the finished game add a figure: *Add → Player Character*.
 5. **Build → Build & Run** (Ctrl+B) saves everything and starts the game in **UnginePlayer**.
    **Build → Package project…** creates a standalone game folder (`<Name>.exe`, shaders, project,
    `Content.upak` = cooked content, `BuildReport.txt`); the *Package report* window lists warnings
