@@ -147,6 +147,9 @@ set(ENGINE_SHADER_INCLUDES
     shaders/include/shading.glsl
     shaders/include/terrain.glsl
     shaders/include/terrain_depth.glsl
+    shaders/include/terrain_layers.glsl
+    shaders/include/terrain_material.glsl
+    shaders/include/foliage_material.glsl
     shaders/include/surface.glsl)
 target_sources(Engine PRIVATE ${ENGINE_SHADER_INCLUDES})
 set_source_files_properties(${ENGINE_SHADER_INCLUDES} PROPERTIES HEADER_FILE_ONLY TRUE)

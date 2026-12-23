@@ -37,6 +37,7 @@ layout(push_constant) uniform FoliagePush {
     FoliageInstanceBuffer instances;
     uint                  cascade;
     uint                  material; // mesh foliage: the submesh's material
+    MaterialParamBuffer   params;   // custom material
 } pc;
 
 vec4 TerrainSample(uint entry, vec2 uv)
@@ -51,6 +52,7 @@ struct FoliageVertex {
     vec3  color;
     float occlusion;
     vec2  uv;
+    vec3  root; // where it stands
     bool  visible;
 };
 
@@ -76,6 +78,7 @@ FoliageVertex FoliageVertexOf(uint instanceIndex, uint vertexIndex)
     o.color     = vec3(0.0);
     o.occlusion = 1.0;
     o.uv        = vec2(0.0);
+    o.root      = vec3(0.0);
 
     const float yaw  = float(inst.bits & 255u) * (6.2831853 / 256.0);
     const float rnd  = float((inst.bits >> 8) & 255u) / 255.0;
@@ -144,12 +147,14 @@ FoliageVertex FoliageVertexOf(uint instanceIndex, uint vertexIndex)
         offset    = right * (lv.y == 0u ? -w : w) + up * h + facing * (height01 * height01 * 0.3 * layer.size.y * scale);
         // Rounded across the blade, leaning towards the ground normal (soft, even lighting).
         normal    = normalize(ground * 1.2 + facing * 0.6 + right * (lv.y == 0u ? -0.25 : 0.25));
+        o.uv      = vec2(height01 < 1.0 ? float(lv.y) : 0.5, 1.0 - height01);
         o.color   = mix(layer.baseColor.rgb, layer.tipColor.rgb, height01) * (0.85 + 0.3 * tint);
     }
     const float bend = height01 * height01;
     o.world     = root + offset + FoliageWind(root.xz, time, amp * bend * scale);
     o.previous  = root + offset + FoliageWind(root.xz, time - layer.fade.z, amp * bend * scale);
     o.normal    = normal;
+    o.root      = root;
     o.occlusion = mix(0.35, 1.0, height01);
     o.visible   = true;
     return o;

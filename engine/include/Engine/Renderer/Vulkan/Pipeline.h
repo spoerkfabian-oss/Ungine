@@ -72,6 +72,8 @@ public:
     GraphicsPipelineBuilder& SetShaders(std::filesystem::path vertex, std::filesystem::path fragment = {});
     // SPIR-V in memory (generated material shaders); replaces SetShaders. Empty fragment: depth only.
     GraphicsPipelineBuilder& SetShaderCode(std::vector<std::uint32_t> vertex, std::vector<std::uint32_t> fragment = {});
+    // Replaces the fragment shader of SetShaders by SPIR-V in memory.
+    GraphicsPipelineBuilder& SetFragmentCode(std::vector<std::uint32_t> fragment);
     GraphicsPipelineBuilder& SetTopology(VkPrimitiveTopology topology);
     GraphicsPipelineBuilder& SetPolygonMode(VkPolygonMode mode);
     GraphicsPipelineBuilder& SetCulling(VkCullModeFlags cull, VkFrontFace front = VK_FRONT_FACE_COUNTER_CLOCKWISE);

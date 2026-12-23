@@ -6145,6 +6145,180 @@ TEST_CASE(Render_TerrainFoliage)
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
 
+TEST_CASE(Render_TerrainAndFoliageMaterials)
+{
+    // Custom materials on terrain and foliage: the graph reads the painted layers (their mix and one
+    // layer's weight), a masked terrain material cuts holes, blades take a material (their color
+    // multiplies it); a missing material leaves the built-in look.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / std::format("ungine_gpu_terrainmat_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    MaterialGraph swapped; // base color = the layers' mix with red and blue swapped
+    {
+        const std::uint32_t out    = swapped.AddNode(kMaterialOutputNode, {600.0f, 0.0f});
+        const std::uint32_t layers = swapped.AddNode("Terrain.Layers", {0.0f, 0.0f});
+        const std::uint32_t weight = swapped.AddNode("Terrain.LayerWeight", {0.0f, 200.0f});
+        const std::uint32_t blue   = swapped.AddNode("Constant3", {0.0f, 300.0f});
+        const std::uint32_t mix    = swapped.AddNode("Math.Lerp", {300.0f, 0.0f});
+        swapped.FindNode(weight)->value = glm::vec4(0.0f);
+        swapped.FindNode(blue)->value   = glm::vec4(0.02f, 0.02f, 0.9f, 0.0f);
+        CHECK(swapped.Connect(layers, "BaseColor", mix, "A") && swapped.Connect(blue, "Value", mix, "B") &&
+              swapped.Connect(weight, "Weight", mix, "Alpha") && swapped.Connect(mix, "Result", out, "BaseColor") &&
+              swapped.Connect(layers, "Roughness", out, "Roughness") && swapped.Connect(layers, "Normal", out, "Normal"));
+    }
+    CHECK(SaveMaterialGraph(dir / "Layers.umat", swapped));
+    MaterialGraph masked; // visible only where layer 1 is painted
+    masked.settings.blendMode = MaterialBlendMode::Masked;
+    {
+        const std::uint32_t out    = masked.AddNode(kMaterialOutputNode, {300.0f, 0.0f});
+        const std::uint32_t weight = masked.AddNode("Terrain.LayerWeight", {0.0f, 0.0f});
+        masked.FindNode(weight)->value = glm::vec4(1.0f);
+        CHECK(masked.Connect(weight, "Weight", out, "OpacityMask"));
+    }
+    CHECK(SaveMaterialGraph(dir / "Masked.umat", masked));
+    MaterialGraph blades; // white: the layer's color shows
+    {
+        const std::uint32_t out   = blades.AddNode(kMaterialOutputNode, {300.0f, 0.0f});
+        const std::uint32_t white = blades.AddNode("Constant3", {0.0f, 0.0f});
+        blades.FindNode(white)->value = glm::vec4(1.0f, 0.05f, 1.0f, 0.0f);
+        CHECK(blades.Connect(white, "Value", out, "BaseColor"));
+    }
+    CHECK(SaveMaterialGraph(dir / "Blades.umat", blades));
+
+    const std::string path = PathToUtf8(dir / "Materials.uterrain");
+    auto data = std::make_shared<TerrainData>(MakeFlatTerrain(65, 32.0f, 10.0f, 0.0f));
+    data->layers = {TerrainLayer{.name = "Red", .tint = {0.8f, 0.05f, 0.05f}, .roughness = 0.9f},
+                    TerrainLayer{.name = "Green", .tint = {0.05f, 0.7f, 0.05f}, .roughness = 0.9f}};
+    const std::uint32_t n = data->splatResolution;
+    FoliageLayer grass;
+    grass.name         = "Grass";
+    grass.density      = 60.0f;
+    grass.width        = 0.2f;
+    grass.height       = 0.5f;
+    grass.baseColor    = glm::vec3(0.9f, 0.9f, 0.05f); // with the material: red
+    grass.tipColor     = glm::vec3(0.9f, 0.9f, 0.05f);
+    grass.wind         = 0.0f;
+    grass.viewDistance = 80.0f;
+    grass.castShadows  = true;
+    grass.material     = PathToUtf8(dir / "Blades.umat");
+    grass.densityMap.assign(static_cast<std::size_t>(n) * n, 0);
+    for (std::uint32_t y = 0; y < n; ++y)
+        for (std::uint32_t x = 0; x < n; ++x) {
+            const std::size_t i = static_cast<std::size_t>(y) * n + x;
+            data->splat[i * kMaxTerrainLayers]     = x < n / 2 ? 255 : 0;
+            data->splat[i * kMaxTerrainLayers + 1] = x < n / 2 ? 0 : 255;
+            grass.densityMap[i]                    = x >= n / 2 && y < n / 2 ? 255 : 0; // right back quarter
+        }
+    data->foliage  = {grass};
+    data->material = PathToUtf8(dir / "Layers.umat");
+    TerrainStore::Instance().Provide(path, data);
+
+    Scene        scene;
+    const Entity ground = scene.CreateEntity("Terrain");
+    scene.GetRegistry().Emplace<Terrain>(ground, Terrain{.data = path});
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.post.autoExposure = false;
+    renderer.post.bloom        = false;
+    renderer.taa.enabled       = false;
+    renderer.ssr.enabled       = false;
+    const glm::vec3  eye{0.0f, 26.0f, 14.0f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f, 0.0f, 1.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    const auto area = [&](const std::vector<std::uint8_t>& image, glm::vec3 p) { // 5x5 average
+        const glm::vec4  clip = camera.projection * camera.view * glm::vec4(p, 1.0f);
+        const glm::vec2  ndc  = glm::vec2(clip) / clip.w;
+        const glm::ivec2 c(static_cast<int>((ndc.x * 0.5f + 0.5f) * 160.0f), static_cast<int>((0.5f - ndc.y * 0.5f) * 120.0f));
+        glm::ivec3       sum(0);
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx) {
+                const glm::ivec2  q = glm::clamp(c + glm::ivec2(dx, dy), glm::ivec2(0), glm::ivec2(159, 119));
+                const std::size_t i = (static_cast<std::size_t>(q.y) * 160 + static_cast<std::size_t>(q.x)) * 4;
+                sum += glm::ivec3(image[i], image[i + 1], image[i + 2]);
+            }
+        return sum / 25;
+    };
+    const glm::vec3 left{-8.0f, 0.0f, 6.0f}, right{8.0f, 0.0f, 6.0f}, back{8.0f, 0.2f, -6.0f};
+    AssetManager&   assets = *F().assets;
+    const auto      ready  = [&](const std::string& file, MaterialUses use, MaterialShader shader) {
+        const MaterialHandle h    = assets.LoadMaterial(PathFromUtf8(file), use);
+        const MaterialAsset* m    = assets.Get(h);
+        const bool           done = m && m->shaders && m->shaders->Has(shader);
+        assets.Release(h);
+        return done;
+    };
+    std::uint32_t shadowInstances = 0; // the most in a frame: unchanged cascades are not drawn again
+    const auto    settle          = [&](const std::string& file, MaterialUses use, MaterialShader shader) {
+        bool done = false;
+        for (int i = 0; i < 6000 && !done; ++i) {
+            assets.Update();
+            (void)RenderImage(renderer, scene, camera, 1);
+            shadowInstances = std::max(shadowInstances, renderer.Stats().foliageShadowInstances);
+            done            = ready(file, use, shader);
+            if (!done)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(done);
+    };
+    const auto print = [](const char* what, glm::ivec3 a, glm::ivec3 b, glm::ivec3 c) {
+        std::printf("    %s: left %d %d %d, right %d %d %d, grass %d %d %d\n", what, a.r, a.g, a.b, b.r, b.g, b.b, c.r, c.g, c.b);
+    };
+    settle(data->material, kMaterialOnTerrain, MaterialShader::TerrainLit);
+    settle(grass.material, kMaterialOnFoliage, MaterialShader::FoliageLit);
+    std::vector<std::uint8_t> image = RenderImage(renderer, scene, camera, 3);
+    if (const char* out = std::getenv("UNGINE_TEST_DUMP")) {
+        const std::vector<std::byte> png = EncodePng(image, 160, 120);
+        std::ofstream(fs::path(out) / "terrain_materials.png", std::ios::binary)
+            .write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    }
+    glm::ivec3 l = area(image, left), r = area(image, right), g = area(image, back);
+    print("custom", l, r, g);
+    CHECK(l.b > l.r + 40 && l.b > l.g + 40); // layer 0's weight: blue instead of red
+    CHECK(r.g > r.r + 40 && r.g > r.b + 40); // the layers' own mix
+    CHECK(g.r > g.g + 40 && g.r > g.b + 40); // yellow blades x magenta
+    CHECK(shadowInstances > 0u);
+
+    // Masked: the left half (no layer 1) is gone, also from the depth prepass (picking, sky behind).
+    data->material = PathToUtf8(dir / "Masked.umat");
+    settle(data->material, kMaterialOnTerrain, MaterialShader::TerrainLit);
+    image = RenderImage(renderer, scene, camera, 3);
+    const glm::ivec3 cut = area(image, left), kept = area(image, right);
+    print("masked", cut, kept, area(image, back));
+    CHECK(glm::length(glm::vec3(cut - kept)) > 30.0f);
+    const auto pick = [&](std::uint32_t quarter) {
+        renderer.overlay.picking = true;
+        std::optional<Entity> picked;
+        bool                  requested = false;
+        for (int i = 0; i < 8 && !picked; ++i)
+            if (auto frame = F().renderer->BeginFrame()) {
+                if (!requested) {
+                    renderer.RequestPick(frame->extent.width * quarter / 4, frame->extent.height * 3 / 5);
+                    requested = true;
+                }
+                renderer.Render(*frame, scene, camera);
+                F().renderer->EndFrame(*frame);
+                picked = renderer.TakePickResult();
+            }
+        renderer.overlay.picking = false;
+        return picked;
+    };
+    CHECK(pick(1) == std::optional<Entity>(NullEntity));
+    CHECK(pick(3) == std::optional<Entity>(ground));
+
+    // A missing file: the built-in look.
+    data->material            = PathToUtf8(dir / "Missing.umat");
+    data->foliage[0].material = data->material;
+    image = RenderImage(renderer, scene, camera, 4);
+    l = area(image, left), r = area(image, right), g = area(image, back);
+    print("missing", l, r, g);
+    CHECK(l.r > l.b + 40 && r.g > r.r + 40 && g.r > g.b + 20 && g.g > g.b + 20);
+    TerrainStore::Instance().Clear();
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Editor_TerrainToolsAndUndo)
 {
     // Terrain creation (file in Content/Terrains + entity), brush strokes (raise, paint, holes,

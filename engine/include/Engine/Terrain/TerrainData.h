@@ -48,6 +48,7 @@ struct FoliageLayer {
     std::string  texture{};          // grass: blade card (sRGB + alpha); empty = procedural blades
     std::string  mesh{};             // mesh foliage: glTF file + mesh index
     std::uint32_t meshIndex   = 0;
+    std::string  material{};         // .umat / .uminst instead of the texture / glTF materials
     float        density      = 6.0f;   // instances per square meter where the map is full
     float        width        = 0.35f;  // grass card size (meters); meshes: scale 1
     float        height       = 0.5f;
@@ -77,6 +78,7 @@ struct TerrainData {
     std::vector<TerrainLayer> layers;    // <= kMaxTerrainLayers
     std::vector<FoliageLayer> foliage;   // <= kMaxFoliageLayers
     float triplanarSlope = 40.0f;        // degrees where triplanar mapping starts (90 = off)
+    std::string material{};              // .umat / .uminst instead of the layers' look (Terrain nodes read them)
 
     [[nodiscard]] float CellSize() const { return size / static_cast<float>(resolution - 1); }
     [[nodiscard]] float HeightAtSample(std::uint32_t x, std::uint32_t z) const

@@ -262,6 +262,7 @@ void VisitDocumentPaths(StoredPathDocument type, json& document, const StoredPat
         ForEach(Member(document, "overrides"), [&](json& value) { TextureValue(value, visit); });
         break;
     case StoredPathDocument::Terrain:
+        Leaf(Member(document, "material"), kFile, visit);
         ForEach(Member(document, "layers"), [&](json& layer) {
             Leaf(Member(layer, "albedo"), kColor, visit);
             Leaf(Member(layer, "normal"), kNormal, visit);
@@ -270,6 +271,7 @@ void VisitDocumentPaths(StoredPathDocument type, json& document, const StoredPat
         ForEach(Member(document, "foliage"), [&](json& foliage) {
             Leaf(Member(foliage, "texture"), kColor, visit);
             Leaf(Member(foliage, "mesh"), kFile, visit);
+            Leaf(Member(foliage, "material"), kFile, visit);
         });
         break;
     }

@@ -9,6 +9,14 @@
 #define MATERIAL_TRANSLUCENT 2
 #define MATERIAL_ADDITIVE    3
 
+struct MaterialTerrain { // the painted layers of a terrain
+    vec3  baseColor;
+    vec3  normal; // tangent space
+    float metallic;
+    float roughness;
+    float occlusion;
+};
+
 struct MaterialContext {
     vec3  worldPos;       // pixel: the (offset) surface; vertex: before the offset
     vec3  normal;         // world space vertex normal
@@ -20,8 +28,10 @@ struct MaterialContext {
     vec2  screenUV;       // pixel stage
     float pixelDepth;     // pixel stage: view depth
     uint  params;         // parameter block (vec4 index)
-    vec4  particleColor;  // particles; elsewhere white
+    vec4  particleColor;  // particles, foliage; elsewhere white
     float particleAge;    // particles: 0..1 of the lifetime; elsewhere 0
+    MaterialTerrain terrain;    // terrain; elsewhere a gray surface
+    float terrainWeights[8];    // terrain; elsewhere 0
 };
 
 struct MaterialResult {
@@ -128,6 +138,8 @@ MaterialContext MaterialContextOf(vec3 worldPos, vec3 normal, vec2 uv, vec3 obje
     ctx.params         = params;
     ctx.particleColor  = vec4(1.0);
     ctx.particleAge    = 0.0;
+    ctx.terrain        = MaterialTerrain(vec3(0.8), vec3(0.0, 0.0, 1.0), 0.0, 0.5, 1.0);
+    ctx.terrainWeights = float[](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     return ctx;
 }
 

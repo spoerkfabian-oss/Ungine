@@ -8,6 +8,7 @@
 #include "Engine/Renderer/Vulkan/Image.h"
 #include "Engine/Renderer/Vulkan/Pipeline.h"
 #include "Engine/Scene/Frustum.h"
+#include "Renderer/MaterialPipelineCache.h"
 
 #include <glm/glm.hpp>
 
@@ -96,6 +97,8 @@ struct TerrainRenderStats {
 // depth prepass (also feeds the Hi-Z), the sun cascades and the lighting pass (depth EQUAL).
 // Foliage layers are scattered per 16 m chunk on the CPU (from the density maps, cached until the
 // map / settings change) and drawn instanced with the terrain (blades, cards or pool meshes).
+// Custom materials (TerrainData::material, FoliageLayer::material) replace the fragment shaders; the
+// built-in look shows while they load and when they are broken.
 class TerrainRenderer {
 public:
     struct Formats {
@@ -129,6 +132,13 @@ private:
         std::uint32_t slot = 0;
         bool          initialized = false;
     };
+    struct CustomMaterial { // this frame's; no lit pipeline: the built-in look
+        const Pipeline* prepass = nullptr;
+        const Pipeline* picking = nullptr;
+        const Pipeline* lit     = nullptr;
+        const Pipeline* shadow  = nullptr; // foliage
+        VkDeviceAddress params  = 0;
+    };
     struct FoliageChunk {
         std::vector<GpuFoliageInstance> instances; // shuffled: any prefix is an even thinning
         bool                            built = false;
@@ -144,6 +154,7 @@ private:
         std::uint32_t             kind = 0;
         ModelHandle               mesh;     // mesh foliage (shared per path, see m_FoliageModels)
         std::uint32_t             meshIndex = 0;
+        CustomMaterial            material;
         FoliageView               camera;
         std::array<FoliageView, 4> cascades{};
     };
@@ -170,6 +181,7 @@ private:
         std::uint64_t                seen = 0;
         float                        foliageDensity = 1.0f, foliageDistance = 1.0f;
         std::vector<FoliageState>    foliage;
+        CustomMaterial               material;
     };
 
     void Sync(VkCommandBuffer cmd, Instance& instance);
@@ -190,6 +202,7 @@ private:
     void BuildChunk(const Instance& instance, const FoliageLayer& layer, std::uint32_t cx, std::uint32_t cz,
                     FoliageChunk& out) const;
     [[nodiscard]] glm::vec2 RectMinMax(const Instance& instance, glm::vec2 lo, glm::vec2 hi) const;
+    [[nodiscard]] CustomMaterial PrepareMaterial(const std::string& path, bool foliage);
     [[nodiscard]] ModelHandle FoliageMesh(const std::string& path);
     void DrawFoliage(VkCommandBuffer cmd, VkDeviceAddress frameAddress, std::uint32_t pass /* 0 prepass, 1 lighting, 2 shadow */,
                      std::uint32_t cascade);
@@ -205,6 +218,8 @@ private:
     static constexpr std::uint64_t kKeepUnusedFrames = 300;
     AssetLeaseCache<TextureHandle>                m_LayerTextures; // kind + '|' + path
     AssetLeaseCache<ModelHandle>                  m_FoliageModels; // path
+    AssetLeaseCache<MaterialHandle>               m_Materials;     // use + '|' + path
+    MaterialPipelineCache                         m_MaterialPipelines;
     std::array<Buffer, kFramesInFlight>           m_FoliageBuffers; // instances of all views, per frame slot
     std::vector<GpuFoliageInstance>               m_FoliageScratch;
     std::uint32_t                                 m_FrameIndex = 0;

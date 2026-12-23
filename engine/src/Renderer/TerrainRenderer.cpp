@@ -26,6 +26,7 @@ struct TerrainPush { // mirrors TerrainPush in terrain.glsl
     VkDeviceAddress nodes;
     std::uint32_t   cascade;
     std::uint32_t   flags;
+    VkDeviceAddress params;
 };
 static_assert(sizeof(TerrainPush) <= kPushConstantSize);
 
@@ -36,6 +37,7 @@ struct FoliagePush { // mirrors FoliagePush in foliage.glsl
     VkDeviceAddress instances;
     std::uint32_t   cascade;
     std::uint32_t   material;
+    VkDeviceAddress params;
 };
 static_assert(sizeof(FoliagePush) <= kPushConstantSize);
 
@@ -98,7 +100,8 @@ glm::uvec4 SampleRect(glm::vec4 rect, std::uint32_t size, bool full)
 TerrainRenderer::TerrainRenderer(Renderer& renderer, AssetManager& assets, const Formats& formats)
     : m_Renderer(renderer), m_Assets(assets), m_Formats(formats),
       m_LayerTextures([&assets](TextureHandle h) { assets.Release(h); }, kKeepUnusedFrames),
-      m_FoliageModels([&assets](ModelHandle h) { assets.Release(h); }, kKeepUnusedFrames)
+      m_FoliageModels([&assets](ModelHandle h) { assets.Release(h); }, kKeepUnusedFrames),
+      m_Materials([&assets](MaterialHandle h) { assets.Release(h); }, kKeepUnusedFrames), m_MaterialPipelines(renderer)
 {
     // One patch: kTerrainPatchQuads^2 quads, vertices from gl_VertexIndex (no vertex buffer).
     std::vector<std::uint32_t> indices;
@@ -124,6 +127,7 @@ TerrainRenderer::~TerrainRenderer()
         ReleaseTextures(*instance);
     m_LayerTextures.Clear();
     m_FoliageModels.Clear();
+    m_Materials.Clear();
     for (Pipeline* p : {&m_Prepass, &m_PrepassPicking, &m_Lighting, &m_Shadow, &m_FoliagePrepass, &m_FoliagePrepassPicking,
                         &m_FoliageLighting, &m_FoliageShadow})
         if (*p)
@@ -448,6 +452,7 @@ void TerrainRenderer::Prepare(VkCommandBuffer cmd, Scene& scene, const glm::vec3
                               const std::vector<std::optional<Frustum>>& cascades, bool shadows, std::uint32_t frameIndex)
 {
     ++m_Frame;
+    m_MaterialPipelines.Tick();
     m_Stats      = {};
     m_ShadowsChanged = false;
     m_FrameIndex = frameIndex % kFramesInFlight;
@@ -522,7 +527,8 @@ void TerrainRenderer::Prepare(VkCommandBuffer cmd, Scene& scene, const glm::vec3
             gpu.layers[i].tint     = glm::vec4(l.tint, 1.0f / std::max(l.tiling, 0.01f));
             gpu.layers[i].material = glm::vec4(l.roughness, l.metallic, l.normalStrength, 0.0f);
         }
-        instance.gpu = m_Renderer.PushTransient(gpu, 16);
+        instance.gpu      = m_Renderer.PushTransient(gpu, 16);
+        instance.material = PrepareMaterial(data.material, false);
 
         const auto pushNodes = [&](const std::vector<GpuTerrainNode>& nodes) -> VkDeviceAddress {
             if (nodes.empty())
@@ -564,6 +570,7 @@ void TerrainRenderer::Prepare(VkCommandBuffer cmd, Scene& scene, const glm::vec3
     // Foliage meshes and layer textures unused for a while (layers removed / terrain gone).
     m_FoliageModels.Tick();
     m_LayerTextures.Tick();
+    m_Materials.Tick();
 }
 
 void TerrainRenderer::Draw(VkCommandBuffer cmd, VkDeviceAddress frameAddress, const Instance& instance, VkDeviceAddress nodes,
@@ -571,7 +578,8 @@ void TerrainRenderer::Draw(VkCommandBuffer cmd, VkDeviceAddress frameAddress, co
 {
     if (count == 0 || nodes == 0)
         return;
-    const TerrainPush push{.frame = frameAddress, .terrain = instance.gpu, .nodes = nodes, .cascade = cascade, .flags = 0};
+    const TerrainPush push{.frame = frameAddress, .terrain = instance.gpu, .nodes = nodes, .cascade = cascade, .flags = 0,
+                           .params = instance.material.params};
     vkCmdPushConstants(cmd, m_Renderer.GetBindless().PipelineLayout(), VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
     vkCmdBindIndexBuffer(cmd, m_Indices.Handle(), 0, VK_INDEX_TYPE_UINT32);
     vkCmdDrawIndexed(cmd, m_IndexCount, count, 0, 0, 0);
@@ -581,9 +589,11 @@ void TerrainRenderer::DrawPrepass(VkCommandBuffer cmd, VkDeviceAddress frameAddr
 {
     if (m_Instances.empty())
         return;
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, picking ? m_PrepassPicking.Handle() : m_Prepass.Handle());
-    for (const auto& instance : m_Instances)
+    for (const auto& instance : m_Instances) {
+        const Pipeline* custom = picking ? instance->material.picking : instance->material.prepass;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, (custom ? *custom : picking ? m_PrepassPicking : m_Prepass).Handle());
         Draw(cmd, frameAddress, *instance, instance->cameraAddress, static_cast<std::uint32_t>(instance->cameraNodes.size()), 0);
+    }
     DrawFoliage(cmd, frameAddress, picking ? 3u : 0u, 0);
 }
 
@@ -591,9 +601,10 @@ void TerrainRenderer::DrawLighting(VkCommandBuffer cmd, VkDeviceAddress frameAdd
 {
     if (m_Instances.empty())
         return;
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Lighting.Handle());
-    for (const auto& instance : m_Instances)
+    for (const auto& instance : m_Instances) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, (instance->material.lit ? *instance->material.lit : m_Lighting).Handle());
         Draw(cmd, frameAddress, *instance, instance->cameraAddress, static_cast<std::uint32_t>(instance->cameraNodes.size()), 0);
+    }
     DrawFoliage(cmd, frameAddress, 1, 0);
 }
 
@@ -697,6 +708,50 @@ ModelHandle TerrainRenderer::FoliageMesh(const std::string& path)
     return m_FoliageModels.Acquire(path, [&] { return m_Assets.LoadModel(PathFromUtf8(path)); });
 }
 
+TerrainRenderer::CustomMaterial TerrainRenderer::PrepareMaterial(const std::string& path, bool foliage)
+{
+    CustomMaterial out;
+    if (path.empty())
+        return out;
+    const MaterialUses   use    = foliage ? kMaterialOnFoliage : kMaterialOnTerrain;
+    const MaterialHandle handle = m_Materials.Acquire(std::to_string(use) + '|' + path, [&] { return m_Assets.LoadMaterial(PathFromUtf8(path), use); });
+    const MaterialAsset* material = m_Assets.Get(handle);
+    if (!material || !material->shaders || !material->shaders->Has(foliage ? MaterialShader::FoliageLit : MaterialShader::TerrainLit))
+        return out;
+    const MaterialShaders& shaders  = *material->shaders;
+    const auto             pipeline = [&](MaterialShader variant, const char* vertex, const char* name) {
+        return m_MaterialPipelines.Get(shaders, variant, [&](GraphicsPipelineBuilder& b) {
+            b.SetShaders(ShaderPath(vertex)).SetFragmentCode(shaders.Get(variant)).SetCulling(foliage ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT).SetDebugName(name);
+            if (variant == MaterialShader::FoliageShadow) {
+                b.SetDepthFormat(m_Formats.shadow).SetDepth(true, true, VK_COMPARE_OP_GREATER_OR_EQUAL).SetDepthClamp(true).SetDynamicDepthBias(true);
+                return;
+            }
+            const bool lit = variant == MaterialShader::FoliageLit || variant == MaterialShader::TerrainLit;
+            b.AddColorAttachment(lit ? m_Formats.hdr : m_Formats.normal).AddColorAttachment(m_Formats.velocity).SetDepthFormat(m_Formats.depth);
+            if (lit)
+                b.SetAttachmentBlend(1, BlendMode::NoWrite).SetDepth(true, false, VK_COMPARE_OP_EQUAL);
+            else
+                b.SetDepth(true, true, VK_COMPARE_OP_GREATER_OR_EQUAL);
+            if (variant == MaterialShader::FoliagePrepassPicking || variant == MaterialShader::TerrainPrepassPicking)
+                b.AddColorAttachment(m_Formats.entityId);
+        });
+    };
+    if (foliage) {
+        out.prepass = pipeline(MaterialShader::FoliagePrepass, "foliage.vert.spv", "FoliageMaterialPrepass");
+        out.picking = pipeline(MaterialShader::FoliagePrepassPicking, "foliage.vert.spv", "FoliageMaterialPrepassId");
+        out.lit     = pipeline(MaterialShader::FoliageLit, "foliage.vert.spv", "FoliageMaterialLit");
+        out.shadow  = pipeline(MaterialShader::FoliageShadow, "foliage_shadow.vert.spv", "FoliageMaterialShadow");
+    } else {
+        out.prepass = pipeline(MaterialShader::TerrainPrepass, "terrain.vert.spv", "TerrainMaterialPrepass");
+        out.picking = pipeline(MaterialShader::TerrainPrepassPicking, "terrain.vert.spv", "TerrainMaterialPrepassId");
+        out.lit     = pipeline(MaterialShader::TerrainLit, "terrain.vert.spv", "TerrainMaterialLit");
+    }
+    if (!out.prepass || !out.picking || !out.lit || (foliage && !out.shadow))
+        return {};
+    out.params = PushMaterialBlock(m_Renderer, *material);
+    return out;
+}
+
 void TerrainRenderer::PrepareFoliage(Instance& instance, const glm::vec3& camera, const Frustum& cameraFrustum,
                                      const std::vector<std::optional<Frustum>>& cascades, bool shadows)
 {
@@ -758,7 +813,8 @@ void TerrainRenderer::PrepareFoliage(Instance& instance, const glm::vec3& camera
         gpu.fade      = glm::vec4(range, std::cos(glm::radians(std::clamp(layer.maxSlope, 0.0f, 90.0f))), 1.0f / 60.0f, 0.0f);
         gpu.info      = glm::uvec4(kind, textureEntry, layer.alignToNormal && kind == kFoliageMesh ? kFoliageAlignToNormal : 0u,
                                    EntityIndex(instance.entity) + 1);
-        state.gpu     = m_Renderer.PushTransient(gpu, 16);
+        state.gpu      = m_Renderer.PushTransient(gpu, 16);
+        state.material = PrepareMaterial(layer.material, true);
 
         // Chunks in range, per view: the camera, then the cascades (shadow casters).
         const float topMargin = (kind == kFoliageMesh ? meshHeight : layer.height) * gpu.size.w + layer.wind;
@@ -812,22 +868,27 @@ void TerrainRenderer::DrawFoliage(VkCommandBuffer cmd, VkDeviceAddress frameAddr
     const Pipeline& pipeline = pass == 0 ? m_FoliagePrepass : pass == 1 ? m_FoliageLighting : pass == 2 ? m_FoliageShadow
                                                                                                          : m_FoliagePrepassPicking;
     const VkPipelineLayout layout = m_Renderer.GetBindless().PipelineLayout();
-    bool bound = false, indexBound = false;
+    VkPipeline bound      = VK_NULL_HANDLE;
+    bool       indexBound = false;
     for (const auto& instance : m_Instances)
         for (const FoliageState& state : instance->foliage) {
             const FoliageView& view = pass == 2 ? state.cascades[cascade] : state.camera;
             if (view.count == 0 || state.gpu == 0)
                 continue;
-            if (!bound) {
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.Handle());
-                bound = true;
+            const CustomMaterial& m      = state.material;
+            const Pipeline*       custom = pass == 0 ? m.prepass : pass == 1 ? m.lit : pass == 2 ? m.shadow : m.picking;
+            const VkPipeline      wanted = (custom ? *custom : pipeline).Handle();
+            if (bound != wanted) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
+                bound = wanted;
             }
             FoliagePush push{.frame     = frameAddress,
                              .terrain   = instance->gpu,
                              .layer     = state.gpu,
                              .instances = buffer.Address() + static_cast<VkDeviceAddress>(view.first) * sizeof(GpuFoliageInstance),
                              .cascade   = cascade,
-                             .material  = 0};
+                             .material  = 0,
+                             .params    = m.params};
             if (state.kind != kFoliageMesh) {
                 vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
                 vkCmdDraw(cmd, state.kind == kFoliageCards ? 12u : 15u, view.count, 0, 0);

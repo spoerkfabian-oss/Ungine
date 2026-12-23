@@ -1265,6 +1265,8 @@ TEST_CASE(AssetPaths_EveryPathDocumentTypeIsListed)
     terrain.foliage[0].texture = asset("foliage_texture");
     terrain.foliage[1].kind    = FoliageKind::Mesh;
     terrain.foliage[1].mesh    = asset("foliage_mesh");
+    terrain.foliage[1].material = asset("foliage_material");
+    terrain.material            = asset("terrain_material");
     files.push_back(dir / "Land.uterrain");
     CHECK(SaveTerrain(files.back(), terrain));
 
@@ -1276,7 +1278,7 @@ TEST_CASE(AssetPaths_EveryPathDocumentTypeIsListed)
     files.push_back(dir / "Graph.ugraph");
     SaveScriptGraph(files.back(), graph);
 
-    const std::size_t markers = 25; // path values written above
+    const std::size_t markers = 27; // path values written above
     std::size_t       found   = 0;
     for (const fs::path& file : files) {
         const auto bytes = Vfs::Read(file);

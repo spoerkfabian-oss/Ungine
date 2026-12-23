@@ -273,6 +273,13 @@ enum class MaterialShader : std::uint8_t {
     ParticleRibbon, // particle_ribbon.vert
     ParticleMesh,   // particle_mesh.vert
     ParticlePixel,  // particle_material.frag (every particle type)
+    TerrainPrepass,        // terrain_depth.frag
+    TerrainPrepassPicking, // terrain_depth_id.frag
+    TerrainLit,            // terrain.frag
+    FoliagePrepass,        // foliage_depth.frag
+    FoliagePrepassPicking, // foliage_depth_id.frag
+    FoliageLit,            // foliage.frag
+    FoliageShadow,         // foliage_shadow.frag
     Count
 };
 [[nodiscard]] const char* ToString(MaterialShader shader);
@@ -284,6 +291,8 @@ inline constexpr MaterialUses kMaterialOnMeshes          = 1u << 0;
 inline constexpr MaterialUses kMaterialOnSprites         = 1u << 1;
 inline constexpr MaterialUses kMaterialOnRibbons         = 1u << 2;
 inline constexpr MaterialUses kMaterialOnMeshParticles   = 1u << 3;
+inline constexpr MaterialUses kMaterialOnTerrain         = 1u << 4;
+inline constexpr MaterialUses kMaterialOnFoliage         = 1u << 5;
 
 // Variants the material needs (by blend mode / shadows / uses).
 [[nodiscard]] std::vector<MaterialShader> MaterialShaderVariants(const MaterialSettings& settings, MaterialUses uses = kMaterialOnMeshes);

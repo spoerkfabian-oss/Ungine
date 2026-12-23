@@ -78,10 +78,16 @@ std::vector<MaterialNodeDesc> BuildNodeTypes()
          {Pin("Depth", 1)}, MaterialNodeParam::None, MaterialNodeValue::None, true});
 
     add({"Particle.Color", "Particle Color", "Particles",
-         "The particle's color and opacity (elsewhere white). Without this node they multiply the material's.", {},
+         "Color and opacity of the particle or foliage instance (elsewhere white). Without this node they multiply the material's.", {},
          ColorOutputs()});
     add({"Particle.Age", "Particle Age", "Particles", "0 at birth to 1 at the end of the particle's life (elsewhere 0).", {},
          {Pin("Age", 1)}});
+    add({"Terrain.Layers", "Terrain Layers", "Terrain", "The painted layers of the terrain, mixed (elsewhere a gray surface).", {},
+         {Pin("BaseColor", 3), Pin("Normal", 3), Pin("Metallic", 1), Pin("Roughness", 1), Pin("AmbientOcclusion", 1)},
+         MaterialNodeParam::None, MaterialNodeValue::None, true});
+    add({"Terrain.LayerWeight", "Terrain Layer Weight", "Terrain",
+         "How much of layer Value (0 = the first) is painted here, 0..1 (elsewhere 0).", {}, {Pin("Weight", 1)},
+         MaterialNodeParam::None, MaterialNodeValue::Float, true});
 
     // Math: generic width (0) follows the widest input; scalars broadcast.
     const auto binary = [&](const char* type, const char* title, const char* text, glm::vec4 a, glm::vec4 b) {
@@ -473,6 +479,13 @@ private:
         }
         if (type == "Particle.Age")
             return one("ctx.particleAge", 1);
+        if (type == "Terrain.Layers")
+            return {{"ctx.terrain.baseColor", 3}, {"ctx.terrain.normal", 3}, {"ctx.terrain.metallic", 1}, {"ctx.terrain.roughness", 1},
+                    {"ctx.terrain.occlusion", 1}};
+        if (type == "Terrain.LayerWeight") {
+            const float layer = std::isfinite(node.value.x) ? std::clamp(node.value.x, 0.0f, 7.0f) : 0.0f;
+            return one("ctx.terrainWeights[" + std::to_string(static_cast<int>(layer + 0.5f)) + "]", 1);
+        }
 
         static const std::map<std::string, std::string, std::less<>> binaryOps = {
             {"Math.Add", "+"}, {"Math.Subtract", "-"}, {"Math.Multiply", "*"}, {"Math.Divide", "/"}};
@@ -769,7 +782,10 @@ MaterialCode GenerateMaterialCode(const MaterialGraph& source, const MaterialFun
         glsl << "#define MATERIAL_HAS_WPO 1\n";
     if (code.normal)
         glsl << "#define MATERIAL_HAS_NORMAL 1\n";
-    if (pixelOut.str().find("ctx.particleColor") != std::string::npos || pixel.Body().find("ctx.particleColor") != std::string::npos)
+    const std::string pixelCode = pixel.Body() + pixelOut.str();
+    if (pixelCode.find("ctx.terrain") != std::string::npos)
+        glsl << "#define MATERIAL_READS_TERRAIN 1\n";
+    if (pixelCode.find("ctx.particleColor") != std::string::npos)
         glsl << "#define MATERIAL_READS_PARTICLE_COLOR 1\n";
     glsl << "\nvec3 EvaluateMaterialOffset(MaterialContext ctx)\n{\n" << vertex.Body() << "    return " << vertexOut
          << ";\n}\n\n";
@@ -795,6 +811,13 @@ const char* ToString(MaterialShader shader)
     case MaterialShader::ParticleRibbon: return "ParticleRibbon";
     case MaterialShader::ParticleMesh: return "ParticleMesh";
     case MaterialShader::ParticlePixel: return "ParticlePixel";
+    case MaterialShader::TerrainPrepass: return "TerrainPrepass";
+    case MaterialShader::TerrainPrepassPicking: return "TerrainPrepassPicking";
+    case MaterialShader::TerrainLit: return "TerrainLit";
+    case MaterialShader::FoliagePrepass: return "FoliagePrepass";
+    case MaterialShader::FoliagePrepassPicking: return "FoliagePrepassPicking";
+    case MaterialShader::FoliageLit: return "FoliageLit";
+    case MaterialShader::FoliageShadow: return "FoliageShadow";
     case MaterialShader::Count: break;
     }
     return "?";
@@ -822,6 +845,11 @@ std::vector<MaterialShader> MaterialShaderVariants(const MaterialSettings& setti
         variants.push_back(MaterialShader::ParticleMesh);
     if (uses & (kMaterialOnSprites | kMaterialOnRibbons | kMaterialOnMeshParticles))
         variants.push_back(MaterialShader::ParticlePixel);
+    if (uses & kMaterialOnTerrain)
+        variants.insert(variants.end(), {MaterialShader::TerrainPrepass, MaterialShader::TerrainPrepassPicking, MaterialShader::TerrainLit});
+    if (uses & kMaterialOnFoliage)
+        variants.insert(variants.end(), {MaterialShader::FoliagePrepass, MaterialShader::FoliagePrepassPicking, MaterialShader::FoliageLit,
+                                         MaterialShader::FoliageShadow});
     return variants;
 }
 
@@ -839,6 +867,13 @@ const char* MaterialShaderTemplate(MaterialShader shader)
     case MaterialShader::ParticleRibbon: return "particle_ribbon.vert";
     case MaterialShader::ParticleMesh: return "particle_mesh.vert";
     case MaterialShader::ParticlePixel: return "particle_material.frag";
+    case MaterialShader::TerrainPrepass: return "terrain_depth.frag";
+    case MaterialShader::TerrainPrepassPicking: return "terrain_depth_id.frag";
+    case MaterialShader::TerrainLit: return "terrain.frag";
+    case MaterialShader::FoliagePrepass: return "foliage_depth.frag";
+    case MaterialShader::FoliagePrepassPicking: return "foliage_depth_id.frag";
+    case MaterialShader::FoliageLit: return "foliage.frag";
+    case MaterialShader::FoliageShadow: return "foliage_shadow.frag";
     case MaterialShader::Count: break;
     }
     return "";

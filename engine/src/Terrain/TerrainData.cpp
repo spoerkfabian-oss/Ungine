@@ -320,6 +320,7 @@ bool SaveTerrain(const fs::path& file, const TerrainData& input, std::string* er
     j["heightScale"]     = t.heightScale;
     j["splatResolution"] = t.splatResolution;
     j["triplanarSlope"]  = t.triplanarSlope;
+    j["material"]        = StoreRelativePath(t.material, folder);
     j["holes"]           = !t.holes.empty();
     j["layers"]          = json::array();
     for (const TerrainLayer& l : t.layers)
@@ -339,6 +340,7 @@ bool SaveTerrain(const fs::path& file, const TerrainData& input, std::string* er
                                 {"texture", StoreRelativePath(f.texture, folder)},
                                 {"mesh", StoreRelativePath(f.mesh, folder)},
                                 {"meshIndex", f.meshIndex},
+                                {"material", StoreRelativePath(f.material, folder)},
                                 {"density", f.density},
                                 {"width", f.width},
                                 {"height", f.height},
@@ -426,6 +428,8 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
     Read(j, "heightScale", t.heightScale);
     Read(j, "splatResolution", t.splatResolution);
     Read(j, "triplanarSlope", t.triplanarSlope);
+    Read(j, "material", t.material);
+    t.material = ResolveStoredPath(t.material, folder);
     bool holes = false;
     Read(j, "holes", holes);
     if (t.resolution < kMinTerrainResolution || t.resolution > kMaxTerrainResolution || t.splatResolution < 16 ||
@@ -459,6 +463,7 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
             Read(f, "texture", layer.texture);
             Read(f, "mesh", layer.mesh);
             Read(f, "meshIndex", layer.meshIndex);
+            Read(f, "material", layer.material);
             Read(f, "density", layer.density);
             Read(f, "width", layer.width);
             Read(f, "height", layer.height);
@@ -474,6 +479,7 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
             Read(f, "seed", layer.seed);
             layer.texture = ResolveStoredPath(layer.texture, folder);
             layer.mesh    = ResolveStoredPath(layer.mesh, folder);
+            layer.material = ResolveStoredPath(layer.material, folder);
             t.foliage.push_back(std::move(layer));
         }
     if (t.layers.size() > kMaxTerrainLayers)
@@ -800,11 +806,12 @@ bool TerrainStore::Relocate(const std::function<std::optional<std::string>(const
         }
         Entry& entry = m_Entries[i].second;
         if (entry.data) {
+            changed = move(entry.data->material) || changed;
             for (TerrainLayer& layer : entry.data->layers)
                 for (std::string* path : {&layer.albedo, &layer.normal, &layer.orm})
                     changed = move(*path) || changed;
             for (auto& foliage : entry.data->foliage)
-                for (std::string* path : {&foliage.texture, &foliage.mesh})
+                for (std::string* path : {&foliage.texture, &foliage.mesh, &foliage.material})
                     changed = move(*path) || changed;
         }
         if (!changed)

@@ -31,7 +31,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
-constexpr std::uint32_t kSlotAlbedo = 0, kSlotNormal = 1, kSlotOrm = 2, kSlotFoliageTexture = 3, kSlotFoliageMesh = 4;
+constexpr std::uint32_t kSlotAlbedo = 0, kSlotNormal = 1, kSlotOrm = 2, kSlotFoliageTexture = 3, kSlotFoliageMesh = 4,
+                        kSlotMaterial = 5, kSlotFoliageMaterial = 6;
 
 // The settings part of a terrain (no height / splat / hole arrays): what the window's fields edit.
 TerrainData SettingsOf(const TerrainData& d)
@@ -44,13 +45,14 @@ TerrainData SettingsOf(const TerrainData& d)
     s.layers          = d.layers;
     s.foliage         = d.foliage;
     s.triplanarSlope  = d.triplanarSlope;
+    s.material        = d.material;
     return s;
 }
 
 bool SameSettings(const TerrainData& a, const TerrainData& b)
 {
     return a.size == b.size && a.heightScale == b.heightScale && a.triplanarSlope == b.triplanarSlope && a.layers == b.layers &&
-           a.foliage == b.foliage;
+           a.foliage == b.foliage && a.material == b.material;
 }
 
 // Geometry settings (size, height scale) need everything derived rebuilt; layer / foliage values
@@ -67,6 +69,7 @@ void ApplySettings(TerrainData& target, const TerrainData& settings)
     target.triplanarSlope = settings.triplanarSlope;
     target.layers         = settings.layers;
     target.foliage        = settings.foliage;
+    target.material       = settings.material;
     SanitizeTerrain(target);
 }
 
@@ -376,6 +379,10 @@ void Editor::HandleTerrainDialog(int purpose, const fs::path& file)
             data->foliage[index].texture = path;
         else if (slot == kSlotFoliageMesh && index < data->foliage.size())
             data->foliage[index].mesh = path;
+        else if (slot == kSlotMaterial)
+            data->material = path;
+        else if (slot == kSlotFoliageMaterial && index < data->foliage.size())
+            data->foliage[index].material = path;
         store.MarkDirty(component->data, 0);
         break;
     }
@@ -535,6 +542,10 @@ void Editor::DrawTerrainTools()
     };
     static constexpr const char* kImageExtensions[] = {".png", ".jpg", ".jpeg", ".ktx2"};
     static constexpr const char* kModelExtensions[] = {".glb", ".gltf"};
+    static constexpr const char* kMaterialExtensions[] = {".umat", ".uminst"};
+    assetField("Material (empty: the layers)", t.material, kSlotMaterial, 0, kMaterialExtensions, std::size(kMaterialExtensions));
+    if (!t.material.empty())
+        ImGui::TextDisabled("The Terrain Layers node reads the layers below");
     for (std::size_t i = 0; i < t.layers.size(); ++i) {
         TerrainLayer& layer = t.layers[i];
         ImGui::PushID(static_cast<int>(i));
@@ -629,6 +640,7 @@ void Editor::DrawTerrainTools()
                     f.meshIndex = static_cast<std::uint32_t>(std::max(meshIndex, 0));
                 ImGui::Checkbox("Align to ground", &f.alignToNormal);
             }
+            assetField("Material", f.material, kSlotFoliageMaterial, i, kMaterialExtensions, std::size(kMaterialExtensions));
             ImGui::DragFloat("Density", &f.density, 0.05f, 0.0f, 64.0f, "%.2f /m2");
             ImGui::DragFloatRange2("Scale", &f.minScale, &f.maxScale, 0.01f, 0.05f, 10.0f, "%.2f");
             ImGui::DragFloat("Wind", &f.wind, 0.01f, 0.0f, 5.0f, "%.2f m");

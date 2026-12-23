@@ -1,6 +1,5 @@
 #include "Renderer/ParticleRenderer.h"
 #include "Engine/Assets/AssetManager.h"
-#include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Renderer/Vulkan/Bindless.h"
@@ -11,7 +10,6 @@
 #include <bit>
 #include <cstddef>
 #include <cstring>
-#include <exception>
 #include <numeric>
 
 namespace Engine {
@@ -134,7 +132,7 @@ static_assert(static_cast<std::uint32_t>(ParticleFacing::Camera) == ENGINE_PARTI
 ParticleRenderer::ParticleRenderer(Renderer& renderer, const AssetManager& assets, VkFormat colorFormat,
                                    VkFormat velocityFormat, VkFormat depthFormat)
     : m_Renderer(renderer), m_Assets(assets), m_ColorFormat(colorFormat), m_VelocityFormat(velocityFormat),
-      m_DepthFormat(depthFormat)
+      m_DepthFormat(depthFormat), m_MaterialPipelines(renderer)
 {
     CreatePipelines();
 }
@@ -145,8 +143,7 @@ ParticleRenderer::~ParticleRenderer()
         for (Pipeline& p : *set)
             if (p)
                 m_Renderer.DeferRelease(std::move(p));
-    ReleaseUnusedMaterialPipelines(true);
-    for (auto* set : {&m_Particles, &m_Ribbons, &m_SimulateData, &m_Params})
+    for (auto* set : {&m_Particles, &m_Ribbons, &m_SimulateData})
         for (Buffer& b : *set)
             if (b)
                 m_Renderer.DeferRelease(std::move(b));
@@ -218,40 +215,18 @@ void ParticleRenderer::CreatePipelines()
 
 const Pipeline* ParticleRenderer::PrepareMaterial(const MaterialAsset& material, const ParticleBatch& batch)
 {
-    const MaterialShaders& shaders  = *material.shaders;
-    const MaterialShader   vertex   = VertexShaderOf(batch.render.type);
-    MaterialPipeline&      entry    = m_MaterialPipelines[{shaders.key, vertex}];
-    entry.lastUsed                  = m_Frame;
-    if (!entry.pipeline && !entry.failed) {
-        try {
-            const bool cull = batch.render.type == ParticleRenderType::Mesh && !material.settings.twoSided;
-            entry.pipeline  = GraphicsPipelineBuilder{}
-                                 .SetShaderCode(shaders.Get(vertex), shaders.Get(MaterialShader::ParticlePixel))
-                                 .AddColorAttachment(m_ColorFormat)
-                                 .AddColorAttachment(m_VelocityFormat)
-                                 .SetDepthFormat(m_DepthFormat)
-                                 .SetDepth(true, false, VK_COMPARE_OP_GREATER_OR_EQUAL)
-                                 .SetCulling(cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE)
-                                 .SetBlend(material.settings.blendMode == MaterialBlendMode::Additive ? BlendMode::Additive : BlendMode::Alpha)
-                                 .SetAttachmentBlend(1, BlendMode::Coverage)
-                                 .SetDebugName("ParticleMaterial")
-                                 .Build(m_Renderer.GetContext().Device(), m_Renderer.GetBindless().PipelineLayout());
-        } catch (const std::exception& e) {
-            ENGINE_ERROR("Particle material pipeline: {}", e.what());
-            entry.failed = true;
-        }
-    }
-    return entry.failed ? nullptr : &entry.pipeline;
-}
-
-void ParticleRenderer::ReleaseUnusedMaterialPipelines(bool all)
-{
-    std::erase_if(m_MaterialPipelines, [&](auto& item) {
-        if (!all && m_Frame - item.second.lastUsed < 240)
-            return false;
-        if (item.second.pipeline)
-            m_Renderer.DeferRelease(std::move(item.second.pipeline));
-        return true;
+    const MaterialShader vertex = VertexShaderOf(batch.render.type);
+    return m_MaterialPipelines.Get(*material.shaders, vertex, [&](GraphicsPipelineBuilder& builder) {
+        const bool cull = batch.render.type == ParticleRenderType::Mesh && !material.settings.twoSided;
+        builder.SetShaderCode(material.shaders->Get(vertex), material.shaders->Get(MaterialShader::ParticlePixel))
+            .AddColorAttachment(m_ColorFormat)
+            .AddColorAttachment(m_VelocityFormat)
+            .SetDepthFormat(m_DepthFormat)
+            .SetDepth(true, false, VK_COMPARE_OP_GREATER_OR_EQUAL)
+            .SetCulling(cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE)
+            .SetBlend(material.settings.blendMode == MaterialBlendMode::Additive ? BlendMode::Additive : BlendMode::Alpha)
+            .SetAttachmentBlend(1, BlendMode::Coverage)
+            .SetDebugName("ParticleMaterial");
     });
 }
 
@@ -438,8 +413,7 @@ void ParticleRenderer::Prepare(VkCommandBuffer cmd, const ParticleRenderData& da
     m_Draws.clear();
     Simulate(cmd, data, frameIndex);
     // Visible batches, far to near (alpha blending composes back to front; additive does not care).
-    ++m_Frame;
-    ReleaseUnusedMaterialPipelines(false);
+    m_MaterialPipelines.Tick();
     std::vector<const MaterialAsset*>            materials(data.batches.size(), nullptr);
     std::vector<std::pair<float, std::uint32_t>> visible;
     for (std::uint32_t i = 0; i < data.batches.size(); ++i) {
@@ -476,19 +450,12 @@ void ParticleRenderer::Prepare(VkCommandBuffer cmd, const ParticleRenderData& da
     auto*         particleOut = particles > 0 ? static_cast<GpuParticle*>(particleBuffer.Mapped()) : nullptr;
     auto*         ribbonOut   = points > 0 ? static_cast<GpuRibbonPoint*>(ribbonBuffer.Mapped()) : nullptr;
     std::uint32_t particleAt = 0, ribbonAt = 0;
-    std::vector<glm::vec4>                                    params;
-    std::vector<std::pair<const MaterialAsset*, std::uint32_t>> blocks; // emitters share a material's block
     for (const auto& [distance, i] : visible) {
         const ParticleBatch& b = data.batches[i];
         BatchDraw            draw{.batch = i, .count = b.count};
         if (const MaterialAsset* material = materials[i]) {
             draw.material = PrepareMaterial(*material, b);
-            const auto known = std::ranges::find(blocks, material, &std::pair<const MaterialAsset*, std::uint32_t>::first);
-            draw.params      = known != blocks.end() ? known->second : static_cast<std::uint32_t>(params.size());
-            if (known == blocks.end()) {
-                blocks.emplace_back(material, draw.params);
-                params.insert(params.end(), material->block.begin(), material->block.end());
-            }
+            draw.params   = PushMaterialBlock(m_Renderer, *material);
         }
         const bool additive = draw.material ? materials[i]->settings.blendMode == MaterialBlendMode::Additive
                                             : b.render.blend == ParticleBlend::Additive;
@@ -530,11 +497,6 @@ void ParticleRenderer::Prepare(VkCommandBuffer cmd, const ParticleRenderData& da
         particleBuffer.Flush(0, particleAt * sizeof(GpuParticle));
     if (ribbonAt > 0)
         ribbonBuffer.Flush(0, ribbonAt * sizeof(GpuRibbonPoint));
-    if (!params.empty()) {
-        Ensure(m_Params[frameIndex], params.size() * sizeof(glm::vec4), "ParticleMaterialParams");
-        std::memcpy(m_Params[frameIndex].Mapped(), params.data(), params.size() * sizeof(glm::vec4));
-        m_Params[frameIndex].Flush(0, params.size() * sizeof(glm::vec4));
-    }
     SortGpu(cmd, camera);
     m_Stats.batches = static_cast<std::uint32_t>(m_Draws.size());
 }
@@ -572,10 +534,7 @@ void ParticleRenderer::Draw(VkCommandBuffer cmd, VkDeviceAddress frameAddress, s
             push.texture = m_Assets.TableEntry(b.texture);
             push.flags |= kTextured;
         }
-        if (draw.material) {
-            push.params   = m_Params[frameIndex].Address();
-            push.material = draw.params;
-        }
+        push.params = draw.params;
         if (draw.ribbon) {
             if (draw.count < 2)
                 continue;
@@ -615,7 +574,7 @@ void ParticleRenderer::Draw(VkCommandBuffer cmd, VkDeviceAddress frameAddress, s
             if (record >= model.gpuSubmeshes.size())
                 break;
             const GpuSubmesh& s = model.gpuSubmeshes[record];
-            push.material       = draw.material ? draw.params : s.material;
+            push.material       = draw.material ? 0u : s.material;
             vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(push), &push);
             vkCmdDrawIndexed(cmd, s.indexCount, draw.count, s.firstIndex, s.vertexOffset, 0);
             ++m_Stats.drawCalls;

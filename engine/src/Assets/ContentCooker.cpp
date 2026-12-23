@@ -798,7 +798,11 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
             use(layer.normal, "layer normal map", TextureKind::Normal);
             use(layer.orm, "layer ORM texture", TextureKind::Linear);
         }
+        if (!terrain->material.empty())
+            use(terrain->material, "material", std::nullopt);
         for (const FoliageLayer& foliage : terrain->foliage) {
+            if (!foliage.material.empty())
+                use(foliage.material, "foliage material", std::nullopt);
             if (foliage.kind == FoliageKind::Mesh)
                 use(foliage.mesh, "foliage mesh", std::nullopt);
             else
