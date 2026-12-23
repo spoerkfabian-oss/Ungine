@@ -272,6 +272,10 @@ void Editor::DrawHierarchy()
         if (ImGui::MenuItem("Capsule"))
             Select(CreatePrimitiveEntity(PrimitiveShape::Capsule));
         ImGui::Separator();
+        if (ImGui::MenuItem("Player Character"))
+            Select(CreatePlayerEntity());
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A figure that Play and the finished game control with WASD, mouse and gamepad");
         if (ImGui::MenuItem("Point Light"))
             Select(CreateLight(LightType::Point, NullEntity));
         if (ImGui::MenuItem("Spot Light"))
@@ -935,6 +939,26 @@ void Editor::DrawInspector()
             registry.Remove<CharacterController>(e);
     }
 
+    if (PlayerController* player = registry.TryGet<PlayerController>(e);
+        player && Ui::Header("Player Controller", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("player")) {
+        DragFloatRow("Walk speed", &player->walkSpeed, 0.05f, 0.0f, 100.0f, "%.2f m/s");
+        DragFloatRow("Sprint speed", &player->sprintSpeed, 0.05f, 0.0f, 100.0f, "%.2f m/s");
+        DragFloatRow("Eye height", &player->eyeHeight, 0.01f, 0.0f, 20.0f, "%.2f m");
+        DragFloatRow("Camera distance", &player->cameraDistance, 0.05f, 0.0f, 100.0f,
+                     player->cameraDistance > 0.0f ? "%.2f m" : "first person");
+        DragFloatRow("Mouse sensitivity", &player->mouseSensitivity, 0.002f, 0.0f, 10.0f, "%.3f deg/px");
+        PropertyRow("Field of view");
+        ImGui::SliderAngle("##v", &player->fovY, 20.0f, 120.0f);
+        ImGui::PopID();
+        ImGui::EndTable();
+        if (!registry.Has<CharacterController>(e))
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "Needs a Character Controller on the same entity.");
+        else
+            ImGui::TextDisabled("WASD, mouse, Space, Shift, C (crouch) or gamepad.");
+        if (ImGui::Button("Remove player controller"))
+            registry.Remove<PlayerController>(e);
+    }
+
     if (Joint* joint = registry.TryGet<Joint>(e);
         joint && Ui::Header("Joint", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("joint")) {
         // Bodies by UUID: B = connected body (none: the world), A = this entity unless set.
@@ -1511,9 +1535,15 @@ void Editor::DrawInspector()
             const auto bounds = MeshBounds(e);
             return bounds ? FitCollider(shape, bounds->first, bounds->second) : Collider{.shape = shape};
         };
-        if (ImGui::MenuItem("Dynamic body (box)", nullptr, false, !registry.Has<RigidBody>(e) && !registry.Has<Collider>(e))) {
-            registry.Emplace<RigidBody>(e);
-            registry.Emplace<Collider>(e, fitted(ColliderShape::Box));
+        // Also turns a static body (a new cube, sphere, ...) into one that falls and rolls.
+        const RigidBody* body     = registry.TryGet<RigidBody>(e);
+        const Collider*  shape    = registry.TryGet<Collider>(e);
+        const bool       anchored = body && body->type == BodyType::Static;
+        if (ImGui::MenuItem("Dynamic body", nullptr, false, anchored || (!body && !shape))) {
+            const bool keepShape = shape && shape->shape != ColliderShape::Mesh; // dynamic bodies cannot use a mesh
+            registry.EmplaceOrReplace<RigidBody>(e, RigidBody{});
+            if (!keepShape)
+                registry.EmplaceOrReplace<Collider>(e, fitted(ColliderShape::Box));
         }
         if (ImGui::MenuItem("Static body (mesh)", nullptr, false,
                             !registry.Has<RigidBody>(e) && !registry.Has<Collider>(e) && registry.Has<MeshRenderer>(e))) {
@@ -1530,6 +1560,11 @@ void Editor::DrawInspector()
         }
         if (ImGui::MenuItem("Character Controller", nullptr, false, !registry.Has<CharacterController>(e)))
             registry.Emplace<CharacterController>(e);
+        if (ImGui::MenuItem("Player Controller", nullptr, false, !registry.Has<PlayerController>(e))) {
+            registry.Emplace<PlayerController>(e);
+            if (!registry.Has<CharacterController>(e))
+                registry.Emplace<CharacterController>(e);
+        }
         if (ImGui::MenuItem("Joint", nullptr, false, !registry.Has<Joint>(e)))
             registry.Emplace<Joint>(e);
         {

@@ -55,6 +55,7 @@ Each phase was delivered as one or more commits and, from Phase 24 on, as one pu
 | 44d | Cluster (meshlet) culling of large meshes for the camera and the sun: frustum, back-facing cone, two-phase Hi-Z |
 | 44h | Simpler Blueprint editor: simple mode (advanced sections and nodes hidden until used), node search with *Common* / *Recent* and word ranking, icon toolbar, node icons, colors per area |
 | 45 | Live profiling with Timesaver: zones for frame, render passes, Jolt, Blueprints, UI and audio; `ENGINE_TIMESAVER`, `--profile` |
+| 45b | Moving around: editor camera without a held button (WASD, arrows, wheel, orbit, pan, hint), playable figure in Play mode and games (Player Controller, Player Character), solid primitives; hardening of swapchain loss, presents at exit, upload tickets, handle generations and bindless limits |
 
 Details of each phase's verification are in [verification.md](verification.md); decisions and lessons
 are in [MEMORY.md](../MEMORY.md).

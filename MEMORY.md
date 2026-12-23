@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2026-12-23
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.44.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.45.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -34,7 +34,7 @@ project state materially changes.
   44b editor tools (`AssetDocument` undo for the small asset windows, moves keep unsaved terrain edits,
   bone overlay in the anim-graph preview, DLC paks; done); 44c content (retargeting maps, material functions + switches, GPU particles, custom
   materials on particles, terrain and foliage, LODs for non-indexed meshes; done); 44d shadow Hi-Z
-  (done) + meshlets (open, comes as its own PR); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done, follows the display scaling);
+  (done) + meshlets (PR #31); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done, follows the display scaling);
   44f real app with self-update like the owner's Musiton (owner request 2026-12-23; done, see
   [docs/editor.md](docs/editor.md)): first release `build-43` checked 2026-12-23 (all files, checksums, Linux
   archive starts).
@@ -48,10 +48,17 @@ project state materially changes.
   nodes, beginner mode): simple mode on by default, see [docs/scripting.md](docs/scripting.md).
 - **Phase 45 profiling** (owner request 2026-12-23): Timesaver client, off by default, see
   [docs/profiling.md](docs/profiling.md). Fix the vendored header in the Timesaver repository, then copy it.
+- **Phase 45b moving around** (owner request 2026-12-23, "Beides" + "Alle fünf"; one PR with phase 45):
+  moving around in the editor and playing as a figure ([docs/editor.md](docs/editor.md)), plus an external bug
+  list (static analysis, U-xx). Verdicts: U-08 (presents at exit) and U-09 (failed swapchain) were real but
+  rare; U-01 (shared upload tickets), U-02 (handle generation overflow), U-07 (bindless limits) theoretical;
+  all five are secured. U-03 (dedicated transfer queue) stays unverified: no such hardware in CI. The list's
+  findings in the owner's other repositories belong to the sessions working there.
 - **Phase 46 terrain generator** (owner decision 2026-12-23): a window in the Ungine editor, in C++, not a
-  separate Rust program. Starts after phase 45 is merged.
+  separate Rust program. Starts after phase 45 is merged. Then **phase 47 AI logic** (behavior trees, senses;
+  owner choice 2026-12-23). No coder agents; one reviewer agent per phase before its PR.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
-  with only the build number next to the program in every package. Not shipped by Ungine yet.
+  with only the build number next to the program in every package: `bin/build.txt` since phase 45.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
   owner's two old releases (`Alpha`, `v1.0.1-alpha`) are empty prereleases, left alone.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.

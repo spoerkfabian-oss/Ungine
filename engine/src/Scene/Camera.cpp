@@ -2,6 +2,7 @@
 #include "Engine/Core/Input.h"
 #include "Engine/Core/Window.h"
 
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -32,26 +33,83 @@ void FlyCamera::LookAt(const glm::vec3& target)
     yaw   = std::atan2(dir.x, -dir.z);
 }
 
+namespace {
+constexpr float kMaxPitch     = glm::radians(89.0f);
+constexpr float kKeyTurnSpeed = glm::radians(90.0f); // per second
+constexpr float kFast         = 4.0f;
+constexpr float kDollyStep    = 0.35f; // seconds of movement per wheel notch
+constexpr float kMinSpeed = 0.05f, kMaxSpeed = 500.0f;
+} // namespace
+
+void FlyCamera::SetCaptured(Input& input, const Window& window, bool captured)
+{
+    if (captured == m_Captured)
+        return;
+    window.SetCursorCaptured(captured);
+    input.SuppressNextMouseDelta(); // GLFW warps the cursor on mode change
+    m_Captured = captured;
+}
+
+void FlyCamera::Navigate(const CameraNavigation& nav, float dt)
+{
+    dt = std::clamp(dt, 0.0f, 0.1f); // a hitch (loading, shader builds) must not throw the camera away
+    const glm::vec3 up{0.0f, 1.0f, 0.0f};
+    const auto      turnBy = [&](glm::vec2 angle) { // x right, y up
+        yaw   = std::remainder(yaw + angle.x, glm::two_pi<float>());
+        pitch = std::clamp(pitch + angle.y, -kMaxPitch, kMaxPitch);
+    };
+    const glm::vec2 mouse = glm::vec2(nav.mouse.x, -nav.mouse.y);
+
+    switch (nav.drag) {
+    case CameraNavigation::Drag::None: break;
+    case CameraNavigation::Drag::Look: turnBy(mouse * sensitivity); break;
+    case CameraNavigation::Drag::Pan: { // the point at the pivot's distance follows the cursor
+        const glm::vec3 forward = Forward();
+        const glm::vec3 right   = glm::normalize(glm::cross(forward, up));
+        const float     depth   = std::max(glm::dot(nav.pivot - position, forward), nearPlane);
+        const float     height  = nav.viewportHeight > 0.0f ? nav.viewportHeight : 1080.0f;
+        const float     scale   = 2.0f * std::tan(fovY * 0.5f) * depth / height;
+        position -= (right * mouse.x + glm::cross(right, forward) * mouse.y) * scale;
+        break;
+    }
+    case CameraNavigation::Drag::Orbit: { // camera and view turn together: the pivot stays where it is on screen
+        const auto basis = [&] {
+            const glm::vec3 forward = Forward();
+            const glm::vec3 right   = glm::normalize(glm::cross(forward, up));
+            return glm::mat3(right, glm::cross(right, forward), forward);
+        };
+        const glm::vec3 local = glm::transpose(basis()) * (position - nav.pivot);
+        turnBy(mouse * sensitivity * 2.0f);
+        position = nav.pivot + basis() * local;
+        break;
+    }
+    }
+    turnBy(nav.turn * kKeyTurnSpeed * dt);
+
+    const glm::vec3 forward = Forward();
+    if (nav.wheel != 0.0f) {
+        if (nav.drag == CameraNavigation::Drag::Look)
+            moveSpeed = std::clamp(moveSpeed * std::pow(1.2f, nav.wheel), kMinSpeed, kMaxSpeed);
+        else
+            position += forward * (nav.wheel * moveSpeed * kDollyStep);
+    }
+    const glm::vec3 right = glm::normalize(glm::cross(forward, up));
+    const glm::vec3 move  = right * nav.move.x + up * nav.move.y + forward * nav.move.z;
+    if (glm::dot(move, move) > 1e-6f)
+        position += glm::normalize(move) * moveSpeed * (nav.fast ? kFast : 1.0f) * dt;
+}
+
 void FlyCamera::Update(Input& input, const Window& window, float dt)
 {
-    const bool wantCapture = input.IsMouseDown(MouseButton::Right);
-    if (wantCapture != m_Captured) {
-        window.SetCursorCaptured(wantCapture);
-        input.SuppressNextMouseDelta(); // GLFW warps the cursor on mode change
-        m_Captured = wantCapture;
-    }
-
+    SetCaptured(input, window, input.IsMouseDown(MouseButton::Right));
     if (m_Captured) {
         const glm::vec2 d = input.MouseDelta();
         yaw += d.x * sensitivity;
-        pitch = std::clamp(pitch - d.y * sensitivity, glm::radians(-89.0f), glm::radians(89.0f));
+        pitch = std::clamp(pitch - d.y * sensitivity, -kMaxPitch, kMaxPitch);
     }
 
     if (input.ScrollDelta() != 0.0f)
-        moveSpeed = std::clamp(moveSpeed * std::pow(1.2f, input.ScrollDelta()), 0.05f, 500.0f);
-
-    if (moveRequiresLook && !m_Captured)
-        return;
+        moveSpeed = std::clamp(moveSpeed * std::pow(1.2f, input.ScrollDelta()), kMinSpeed, kMaxSpeed);
 
     const glm::vec3 up{0.0f, 1.0f, 0.0f};
     const glm::vec3 forward = Forward();
@@ -66,7 +124,7 @@ void FlyCamera::Update(Input& input, const Window& window, float dt)
     if (input.IsKeyDown(Key::Q)) move -= up;
 
     if (glm::dot(move, move) > 0.0f) {
-        const float boost = input.IsKeyDown(Key::LeftShift) ? 4.0f : 1.0f;
+        const float boost = input.IsKeyDown(Key::LeftShift) ? kFast : 1.0f;
         position += glm::normalize(move) * moveSpeed * boost * dt;
     }
 }

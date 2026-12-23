@@ -62,6 +62,19 @@ VkSampler CreateShadowSampler(VkDevice device)
 }
 } // namespace
 
+BindlessCapacities FitBindlessCapacities(std::uint32_t sampledLimit, std::uint32_t storageLimit, std::uint32_t samplerLimit)
+{
+    BindlessCapacities c;
+    c.cubeTextures   = std::min(kMaxCubeTextures, sampledLimit / 8);
+    c.volumeTextures = std::min(kMaxVolumeTextures, sampledLimit / 8);
+    c.sampledImages  = std::min(kMaxSampledImages, sampledLimit - c.cubeTextures - c.volumeTextures);
+    c.storageArrays  = std::min(kMaxStorageArrays, storageLimit / 8);
+    c.storageVolumes = std::min(kMaxStorageVolumes, storageLimit / 8);
+    c.storageImages  = std::min(kMaxStorageImages, storageLimit - c.storageArrays - c.storageVolumes);
+    c.samplers       = std::min(kMaxSamplers, samplerLimit);
+    return c;
+}
+
 std::uint32_t BindlessRegistry::SlotAllocator::Allocate()
 {
     if (!freeList.empty()) {
@@ -90,26 +103,17 @@ BindlessRegistry::BindlessRegistry(const VulkanContext& ctx)
     props.pNext = &p12;
     vkGetPhysicalDeviceProperties2(ctx.PhysicalDevice(), &props);
 
-    // Limits count every binding of a descriptor type together: the cube/array bindings come off the top.
-    // Saturate before subtraction; Vulkan implementations are not required to expose enough
-    // descriptors for our desired reserved cube/array ranges.
-    const auto remaining = [](std::uint32_t limit, std::uint32_t reserved) {
-        return limit > reserved ? limit - reserved : 0u;
-    };
-    m_CubeTextures.capacity   = kMaxCubeTextures;
-    m_StorageArrays.capacity  = kMaxStorageArrays;
-    m_VolumeTextures.capacity = kMaxVolumeTextures;
-    m_StorageVolumes.capacity = kMaxStorageVolumes;
-    constexpr std::uint32_t kReservedSampled = kMaxCubeTextures + kMaxVolumeTextures;
-    constexpr std::uint32_t kReservedStorage = kMaxStorageArrays + kMaxStorageVolumes;
-    m_SampledImages.capacity = std::min({kMaxSampledImages,
-                                         remaining(p12.maxDescriptorSetUpdateAfterBindSampledImages, kReservedSampled),
-                                         remaining(p12.maxPerStageDescriptorUpdateAfterBindSampledImages, kReservedSampled)});
-    m_Samplers.capacity      = std::min({kMaxSamplers, p12.maxDescriptorSetUpdateAfterBindSamplers,
-                                         p12.maxPerStageDescriptorUpdateAfterBindSamplers});
-    m_StorageImages.capacity = std::min({kMaxStorageImages,
-                                         remaining(p12.maxDescriptorSetUpdateAfterBindStorageImages, kReservedStorage),
-                                         remaining(p12.maxPerStageDescriptorUpdateAfterBindStorageImages, kReservedStorage)});
+    const BindlessCapacities sizes = FitBindlessCapacities(
+        std::min(p12.maxDescriptorSetUpdateAfterBindSampledImages, p12.maxPerStageDescriptorUpdateAfterBindSampledImages),
+        std::min(p12.maxDescriptorSetUpdateAfterBindStorageImages, p12.maxPerStageDescriptorUpdateAfterBindStorageImages),
+        std::min(p12.maxDescriptorSetUpdateAfterBindSamplers, p12.maxPerStageDescriptorUpdateAfterBindSamplers));
+    m_SampledImages.capacity  = sizes.sampledImages;
+    m_CubeTextures.capacity   = sizes.cubeTextures;
+    m_VolumeTextures.capacity = sizes.volumeTextures;
+    m_StorageImages.capacity  = sizes.storageImages;
+    m_StorageArrays.capacity  = sizes.storageArrays;
+    m_StorageVolumes.capacity = sizes.storageVolumes;
+    m_Samplers.capacity       = sizes.samplers;
 
     // --- Layout ---
     const std::array<VkDescriptorSetLayoutBinding, 7> bindings{{

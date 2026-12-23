@@ -4,10 +4,12 @@
 #include "Engine/Assets/Texture.h"
 #include "Engine/ECS/Entity.h"
 #include "Engine/Audio/SoundCue.h"
+#include "Engine/Game/PlayerControl.h"
 #include "Engine/Navigation/NavTypes.h"
 #include "Engine/Physics/PhysicsMaterial.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/Vulkan/Image.h"
+#include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Frustum.h"
 #include "Engine/Terrain/TerrainBrush.h"
 #include "Engine/Script/ScriptGraph.h"
@@ -43,6 +45,7 @@ class AudioSystem;
 class FileDialog;
 class FlyCamera;
 class History;
+class Input;
 class LevelStreamer;
 class ParticleEditor;
 class AnimGraphEditor;
@@ -127,7 +130,14 @@ public:
     // since the last fixed step / fixed step (PhysicsWorld::Interpolate while playing).
     void Render(const FrameContext& frame, float physicsAlpha = 1.0f);
 
-    // Scene camera input should only be processed while this is true.
+    // Once per frame, before Update: moves the editor camera (viewport navigation) or, while playing,
+    // the scene's Player Controller figure. Shows / hides the mouse cursor.
+    void UpdateCamera(Input& input, float dt);
+    // Play without a figure in the scene: walk through it with a temporary one, from the camera's
+    // place (Show menu; saved in the layout file). Off unless the application asks for it.
+    void SetPlayFigure(bool enabled) { m_ViewportOptions.figure = enabled; }
+    [[nodiscard]] bool FigureActive() const { return m_FigureActive; } // the user controls a figure
+
     [[nodiscard]] bool ViewportHovered() const { return m_ViewportHovered; }
     [[nodiscard]] bool WantsKeyboard() const;   // a text field or widget is active: skip game hotkeys
     [[nodiscard]] float ViewportAspect() const; // width / height of the viewport panel
@@ -159,6 +169,8 @@ public:
     [[nodiscard]] std::size_t DrawnBones() const { return m_DrawnBones; }
 
     // Edit operations (menu / hotkeys), all undoable.
+    Entity CreatePrimitiveEntity(PrimitiveShape shape); // Add menu: with a static collider
+    Entity CreatePlayerEntity();                        // Add > Player Character: a Player Controller with a body
     void DuplicateSelection(); // Ctrl+D
     void DeleteSelection();    // Del
     bool Undo();               // Ctrl+Z
@@ -175,7 +187,7 @@ public:
     void                    Pause();
     void                    Stop();     // back to the snapshot
     // UI automation (tests): input for the next frame, in window pixels. Keys: "Enter", "Escape",
-    // "Delete", "Tab", "Up", "Down", "Ctrl" (the modifier) and the letters "A".."Z". Double clicks may be slow
+    // "Delete", "Tab", "Up", "Down", "Ctrl" (the modifier), "0".."9" and the letters "A".."Z". Double clicks may be slow
     // (several frames apart).
     void SimulateMouse(glm::vec2 position, int button = -1, bool down = false);
     void SimulateKey(std::string_view key, bool down);
@@ -303,6 +315,12 @@ public:
 
 private:
     enum class GizmoOperation { Translate, Rotate, Scale };
+    struct ViewportOptions { // [Viewport][Controls] in the layout file
+        bool  hint     = true;  // the controls are written in the viewport
+        bool  figure   = false; // SetPlayFigure
+        float practice = 0.0f;  // seconds spent moving with the hint shown: it hides itself after a while
+    };
+    static void RegisterViewportSettings(ViewportOptions& options);
     struct StateEdit {
         std::uint64_t uuid = 0;
         std::string   before;
@@ -316,6 +334,11 @@ private:
     void SaveSceneOrAsk();
     void DrawViewport();
     void DrawGizmo(float x, float y, float width, float height);
+    void DrawControlsHint(float x, float y, float width, float height);
+    bool UpdateFigure(Input& input, float dt); // false: no figure is played
+    void SpawnPlayFigure();                    // Play / Open Level: the temporary figure, if one is needed
+    void FollowGameCamera();                   // the editor camera takes over the view of the primary camera
+    [[nodiscard]] glm::vec3 NavigationPivot(bool selection) const; // selection center or what the view center shows
     // Light icons (click selects), range sphere / spot cone of the selected light. True: an icon was hit.
     bool DrawLightOverlay(float x, float y, float width, float height, bool clicked);
     void DrawBvhOverlay(float x, float y, float width, float height);
@@ -445,7 +468,6 @@ private:
     void   PushCreated(std::string label, std::span<const Entity> roots);     // already created
     Entity CreateEntity(std::string name, Entity parent);                     // + undo
     Entity CreateLight(LightType type, Entity parent);                        // + undo
-    Entity CreatePrimitiveEntity(PrimitiveShape shape);                       // + undo
     void   Reparent(Entity child, Entity parent);                             // keeps the world transform, + undo
     void   AssignScript(Entity entity, const std::filesystem::path& graph);  // Script component, + undo
     void   AssignSound(Entity entity, const std::filesystem::path& sound);   // Audio Source (added if missing), + undo
@@ -525,6 +547,20 @@ private:
     std::size_t         m_DrawnBones      = 0;
     bool                m_ShowParticles   = true; // particle system icons / bounds
     bool                m_GameCamera      = false; // viewport renders through the scene's primary camera
+
+    // Viewport navigation
+    ViewportOptions        m_ViewportOptions;
+    CameraNavigation::Drag m_NavDrag = CameraNavigation::Drag::None;
+    glm::vec3              m_NavPivot{0.0f};
+    bool                   m_NavKeysBlocked = false; // Ctrl was held with them (a shortcut): until they are up
+
+    // The played figure
+    PlayerControl             m_Player;
+    bool                      m_FigureActive  = false;
+    Entity                    m_PlayFigure    = NullEntity; // the temporary one
+    glm::vec3                 m_PlayFigureSpawn{0.0f};
+    std::string               m_FigureProblem;  // why there is none (hint)
+    std::optional<FlyCamera>  m_EditCamera;     // the editor's camera while a figure is played
 
     // Play mode
     PlayState   m_PlayState = PlayState::Edit;
