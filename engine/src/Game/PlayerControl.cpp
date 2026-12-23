@@ -50,27 +50,29 @@ Entity PlayerControl::Find(Scene& scene, Entity current)
     return found;
 }
 
-PlayerInput PlayerControl::Read(const Input& input, float degreesPerPixel, bool mouseLook, bool keyboard, float dt)
+PlayerInput PlayerControl::Read(const Input& input, float degreesPerPixel, const Devices& devices, float dt)
 {
     PlayerInput out;
-    if (keyboard) {
+    if (devices.keyboard) {
         const auto axis = [&](int positive, int negative) {
             return (input.IsKeyDown(positive) ? 1.0f : 0.0f) - (input.IsKeyDown(negative) ? 1.0f : 0.0f);
         };
         out.move   = {axis(Key::D, Key::A), axis(Key::W, Key::S)};
-        out.look   = glm::vec2(axis(Key::Right, Key::Left), axis(Key::Up, Key::Down)) * kKeyLook * dt;
-        out.jump   = input.IsKeyDown(Key::Space) || input.WasKeyPressed(Key::Space);
+        if (!devices.menu) {
+            out.look = glm::vec2(axis(Key::Right, Key::Left), axis(Key::Up, Key::Down)) * kKeyLook * dt;
+            out.jump = input.IsKeyDown(Key::Space) || input.WasKeyPressed(Key::Space);
+        }
         out.sprint = input.IsKeyDown(Key::LeftShift) || input.IsKeyDown(Key::RightShift);
         out.crouch = input.IsKeyDown(Key::C);
     }
-    if (mouseLook) {
+    if (devices.mouse) {
         const glm::vec2 d = input.MouseDelta() * glm::radians(Limit(degreesPerPixel, 0.0f, 10.0f, 0.12f));
         out.look += glm::vec2(d.x, -d.y);
     }
     out.move += glm::vec2(Stick(input.GamepadAxisValue(GamepadAxis::LeftX)), -Stick(input.GamepadAxisValue(GamepadAxis::LeftY)));
     out.look += glm::vec2(Stick(input.GamepadAxisValue(GamepadAxis::RightX)), -Stick(input.GamepadAxisValue(GamepadAxis::RightY))) *
                 kStickLook * dt;
-    out.jump |= input.IsGamepadButtonDown(GamepadButton::South);
+    out.jump |= !devices.menu && input.IsGamepadButtonDown(GamepadButton::South);
     out.sprint |= input.IsGamepadButtonDown(GamepadButton::LeftBumper);
     out.crouch |= input.IsGamepadButtonDown(GamepadButton::East);
     return out;
@@ -81,10 +83,11 @@ bool PlayerControl::Update(Scene& scene, PhysicsWorld& physics, const PlayerInpu
     const Entity figure = Find(scene, m_Figure);
     if (figure != m_Figure) {
         Halt(physics); // the previous one stops walking
-        const Entity camera = m_Camera;
-        *this    = {};
-        m_Figure = figure;
-        m_Camera = camera;
+        const Entity camera = m_Camera, replaced = m_Replaced;
+        *this      = {};
+        m_Figure   = figure;
+        m_Camera   = camera;
+        m_Replaced = replaced;
         if (figure != NullEntity) {
             scene.UpdateTransforms();
             const glm::vec3 forward = -glm::vec3(scene.GetRegistry().Get<WorldTransform>(figure).matrix[2]);
@@ -96,6 +99,7 @@ bool PlayerControl::Update(Scene& scene, PhysicsWorld& physics, const PlayerInpu
         return false;
     const PlayerController player = scene.GetRegistry().Get<PlayerController>(figure);
     if (Registry& registry = scene.GetRegistry(); m_Camera == NullEntity || !registry.Valid(m_Camera)) {
+        m_Replaced = scene.FindPrimaryCamera();
         registry.ViewOf<CameraComponent>().Each([](Entity, CameraComponent& other) { other.primary = false; });
         // The lowest UUID: primary cameras of levels streamed in later do not take the view.
         m_Camera = scene.CreateEntity("Player Camera", NullEntity, scene.FindByUuid(1) == NullEntity ? 1 : 0);
@@ -128,6 +132,20 @@ void PlayerControl::Halt(PhysicsWorld& physics)
 {
     if (m_Figure != NullEntity)
         physics.SetCharacterInput(m_Figure, glm::vec3(0.0f), false);
+}
+
+void PlayerControl::Leave(Scene& scene, PhysicsWorld& physics)
+{
+    Halt(physics);
+    Registry& registry = scene.GetRegistry();
+    if (registry.Valid(m_Camera)) {
+        const bool shown = scene.FindPrimaryCamera() == m_Camera;
+        scene.DestroyEntity(m_Camera);
+        if (shown && registry.Valid(m_Replaced))
+            if (auto* camera = registry.TryGet<CameraComponent>(m_Replaced))
+                camera->primary = true;
+    }
+    Reset();
 }
 
 void PlayerControl::SetView(float yaw, float pitch)

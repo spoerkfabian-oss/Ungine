@@ -336,7 +336,12 @@ private:
     void DrawGizmo(float x, float y, float width, float height);
     void DrawControlsHint(float x, float y, float width, float height);
     bool UpdateFigure(Input& input, float dt); // false: no figure is played
-    void SpawnPlayFigure();                    // Play / Open Level: the temporary figure, if one is needed
+    // Play / Open Level, before the scripts begin: takes over the scene's figure or, if none is there
+    // and one is needed, a temporary one below `from`.
+    void BeginFigure(const FlyCamera& from);
+    void SpawnPlayFigure();
+    void DropPlayFigureIfNotNeeded();
+    [[nodiscard]] bool SceneMovesItself();     // blueprints control a character or a camera
     void FollowGameCamera();                   // the editor camera takes over the view of the primary camera
     [[nodiscard]] glm::vec3 NavigationPivot(bool selection) const; // selection center or what the view center shows
     // Light icons (click selects), range sphere / spot cone of the selected light. True: an icon was hit.
@@ -560,6 +565,8 @@ private:
     Entity                    m_PlayFigure    = NullEntity; // the temporary one
     glm::vec3                 m_PlayFigureSpawn{0.0f};
     std::string               m_FigureProblem;  // why there is none (hint)
+    FlyCamera                 m_FigureFrom;     // where the temporary one starts
+    float                     m_FigureRetry = 0.0f; // seconds left to look for ground (streamed levels)
     std::optional<FlyCamera>  m_EditCamera;     // the editor's camera while a figure is played
 
     // Play mode

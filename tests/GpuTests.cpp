@@ -964,7 +964,38 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     editor.Play();
     runFrames(3);
     CHECK(!editor.FigureActive() && r.AliveCount() == entities);
+    // The ground comes a little later (a streamed level): the figure starts then.
+    const Entity late = scene.CreateEntity("Streamed ground");
+    scene.EditTransform(late).position = {500.0f, -0.5f, 0.0f};
+    r.Emplace<RigidBody>(late, RigidBody{.type = BodyType::Static});
+    r.Emplace<Collider>(late, Collider{.halfExtents = glm::vec3(5.0f, 0.5f, 5.0f)});
+    runFrames(3);
+    CHECK(editor.FigureActive() && std::abs(camera.position.x - 500.0f) < 0.1f);
     editor.Stop();
+    CHECK(r.AliveCount() == entities);
+
+    // Not in a scene that a blueprint shows through its own camera. A camera without one is fine.
+    const Entity gameCamera = scene.CreateEntity("Game Camera");
+    r.Emplace<CameraComponent>(gameCamera);
+    const auto findCamera = [&, uuid = r.Get<Uuid>(gameCamera).value] { return scene.FindByUuid(uuid); }; // Stop recreates entities
+    scene.EditTransform(gameCamera).position = {0.0f, 20.0f, 0.0f};
+    camera.position = {0.0f, 1.7f, 8.0f};
+    runFrames(1);
+    editor.Play();
+    runFrames(3);
+    CHECK(editor.FigureActive() && !r.Get<CameraComponent>(findCamera()).primary);
+    // A script switches to it while playing: the temporary figure makes room.
+    scene.GetRegistry().ViewOf<CameraComponent>().Each([&](Entity, CameraComponent& c) { c.primary = false; });
+    r.Get<CameraComponent>(findCamera()).primary = true;
+    runFrames(3);
+    CHECK(!editor.FigureActive() && !camera.IsCaptured() && r.AliveCount() == entities + 1);
+    editor.Stop();
+    r.Emplace<ScriptComponent>(findCamera());
+    editor.Play();
+    runFrames(3);
+    CHECK(!editor.FigureActive() && r.Get<CameraComponent>(findCamera()).primary);
+    editor.Stop();
+    scene.DestroyEntity(findCamera());
 
     // The scene's own player character is used instead of a temporary one.
     camera.position = {0.0f, 1.7f, 8.0f};

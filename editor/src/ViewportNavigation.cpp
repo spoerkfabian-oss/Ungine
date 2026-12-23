@@ -25,6 +25,7 @@ namespace Engine {
 namespace {
 constexpr float kHintPractice = 20.0f;   // seconds of moving after which the hint hides itself
 constexpr float kGroundSearch = 1000.0f; // below the camera, for the temporary figure
+constexpr float kGroundRetry  = 10.0f;   // seconds: streamed levels bring their ground after Play
 constexpr float kFallLimit    = 100.0f;  // below its start: the temporary figure is put back
 
 bool AltDown(const Input& input) { return input.IsKeyDown(Key::LeftAlt) || input.IsKeyDown(Key::RightAlt); }
@@ -150,6 +151,12 @@ void Editor::UpdateCamera(Input& input, float dt)
 bool Editor::UpdateFigure(Input& input, float dt)
 {
     const bool running = m_Ctx.physics && m_PlayState == PlayState::Playing && !(m_Ctx.scripts && m_Ctx.scripts->DebugPaused());
+    if (running && !m_FigureProblem.empty() && m_FigureRetry > 0.0f) {
+        m_FigureRetry -= dt;
+        SpawnPlayFigure();
+    }
+    if (running && m_PlayFigure != NullEntity && m_Player.Camera() != NullEntity && m_Ctx.scene.FindPrimaryCamera() != m_Player.Camera())
+        DropPlayFigureIfNotNeeded(); // a blueprint shows its own view: the game has a camera
     const Entity figure = running ? PlayerControl::Find(m_Ctx.scene, m_Player.Figure()) : NullEntity;
     if (figure == NullEntity) {
         if (m_FigureActive) { // paused, stopped at a breakpoint or destroyed: the editor camera is free from here
@@ -179,16 +186,15 @@ bool Editor::UpdateFigure(Input& input, float dt)
 
     const ImGuiIO& io       = ImGui::GetIO();
     const bool     keyboard = (captured || (m_ViewportFocused && !io.WantTextInput && !ImGui::IsAnyItemActive())) && !m_NavKeysBlocked;
-    const bool     first    = m_Player.Figure() != figure;
     const float    sensitivity = m_Ctx.scene.GetRegistry().Get<PlayerController>(figure).mouseSensitivity;
-    const PlayerInput wish     = PlayerControl::Read(input, sensitivity, look, keyboard, dt);
+    const PlayerInput wish     = PlayerControl::Read(input, sensitivity, {.mouse = look, .keyboard = keyboard, .menu = blocked}, dt);
     (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, wish, dt);
-    if (first && figure == m_PlayFigure) // goes on looking where the editor camera looked
-        m_Player.SetView(m_Ctx.camera.yaw, m_Ctx.camera.pitch);
 
     if (figure == m_PlayFigure) {
         const glm::vec3 position = m_Ctx.scene.GetTransform(figure).position;
-        if (position.y < m_PlayFigureSpawn.y - kFallLimit) // walked off the edge of the world
+        const auto      state    = m_Ctx.physics->GetCharacterState(figure);
+        if (position.y < m_PlayFigureSpawn.y - kFallLimit && !(state && state->onGround) &&
+            !m_Ctx.physics->Raycast(position, glm::vec3(0.0f, -1.0f, 0.0f), kGroundSearch)) // walked off the edge of the world
             m_Ctx.scene.EditTransform(figure).position = m_PlayFigureSpawn;
     }
     if (m_ViewportOptions.hint && glm::length(wish.move) > 0.0f)
@@ -196,32 +202,75 @@ bool Editor::UpdateFigure(Input& input, float dt)
     return true;
 }
 
-void Editor::SpawnPlayFigure()
+bool Editor::SceneMovesItself()
+{
+    const Registry& registry = m_Ctx.scene.GetRegistry();
+    bool            scripts = false, characters = false, camera = false;
+    m_Ctx.scene.GetRegistry().ViewOf<ScriptComponent>().Each([&](Entity, const ScriptComponent&) { scripts = true; });
+    if (!scripts)
+        return false;
+    m_Ctx.scene.GetRegistry().ViewOf<CharacterController>().Each([&](Entity e, const CharacterController&) {
+        const NavAgent* agent = registry.TryGet<NavAgent>(e); // walks by itself: not the player
+        characters |= e != m_PlayFigure && !(agent && agent->driveCharacter);
+    });
+    m_Ctx.scene.GetRegistry().ViewOf<CameraComponent>().Each([&](Entity e, const CameraComponent&) {
+        for (; e != NullEntity; e = registry.Get<Hierarchy>(e).parent) // carried by something scripted
+            camera |= registry.Has<ScriptComponent>(e);
+    });
+    return characters || camera;
+}
+
+void Editor::BeginFigure(const FlyCamera& from)
 {
     m_PlayFigure = NullEntity;
     m_FigureProblem.clear();
-    if (!m_ViewportOptions.figure || !m_Ctx.physics || PlayerControl::Find(m_Ctx.scene) != NullEntity)
+    m_FigureFrom  = from;
+    m_FigureRetry = kGroundRetry;
+    if (!m_Ctx.physics)
         return;
-    Registry& registry = m_Ctx.scene.GetRegistry();
-    bool      scripted = false; // a character moved by a blueprint: the scene has its own player
-    registry.ViewOf<CharacterController, ScriptComponent>().Each(
-        [&](Entity, const CharacterController&, const ScriptComponent&) { scripted = true; });
-    if (scripted)
+    m_Player.Begin(m_Ctx.scene, *m_Ctx.physics);
+    if (m_Player.Figure() == NullEntity)
+        SpawnPlayFigure();
+}
+
+void Editor::SpawnPlayFigure()
+{
+    m_FigureProblem.clear();
+    if (!m_ViewportOptions.figure || PlayerControl::Find(m_Ctx.scene) != NullEntity || SceneMovesItself())
         return;
-    const auto ground = m_Ctx.physics->Raycast(m_Ctx.camera.position, glm::vec3(0.0f, -1.0f, 0.0f), kGroundSearch);
+    const auto ground = m_Ctx.physics->Raycast(m_FigureFrom.position, glm::vec3(0.0f, -1.0f, 0.0f), kGroundSearch);
     if (!ground) {
         m_FigureProblem = "no solid ground below the camera to walk on (give the floor a collider: Add component > Static body)";
         return;
     }
-    m_PlayFigure      = m_Ctx.scene.CreateEntity("Player (this Play only)");
-    m_PlayFigureSpawn = ground->point + glm::vec3(0.0f, 0.02f, 0.0f);
-    Transform& t      = m_Ctx.scene.EditTransform(m_PlayFigure);
-    t.position        = m_PlayFigureSpawn;
-    t.rotation        = glm::angleAxis(-m_Ctx.camera.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+    Registry& registry = m_Ctx.scene.GetRegistry();
+    m_PlayFigure       = m_Ctx.scene.CreateEntity("Player (this Play only)");
+    m_PlayFigureSpawn  = ground->point + glm::vec3(0.0f, 0.02f, 0.0f);
+    Transform& t       = m_Ctx.scene.EditTransform(m_PlayFigure);
+    t.position         = m_PlayFigureSpawn;
+    t.rotation         = glm::angleAxis(-m_FigureFrom.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
     registry.Emplace<CharacterController>(m_PlayFigure);
     registry.Emplace<PlayerController>(m_PlayFigure);
     m_Ctx.scene.UpdateTransforms();
     m_Ctx.physics->Sync(m_Ctx.scene);
+    (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, {}, 0.0f);
+    m_Player.SetView(m_FigureFrom.yaw, m_FigureFrom.pitch); // goes on looking where the camera looked
+    m_Player.UpdateView(m_Ctx.scene, *m_Ctx.physics);
+}
+
+void Editor::DropPlayFigureIfNotNeeded()
+{
+    Registry& registry = m_Ctx.scene.GetRegistry();
+    if (m_PlayFigure == NullEntity || !registry.Valid(m_PlayFigure))
+        return;
+    const bool otherView = m_Player.Figure() == m_PlayFigure && m_Ctx.scene.FindPrimaryCamera() != m_Player.Camera();
+    int figures = 0;
+    registry.ViewOf<PlayerController>().Each([&](Entity, const PlayerController&) { ++figures; });
+    if (!otherView && figures < 2 && !SceneMovesItself())
+        return;
+    m_Player.Leave(m_Ctx.scene, *m_Ctx.physics);
+    m_Ctx.scene.DestroyEntity(std::exchange(m_PlayFigure, NullEntity));
+    m_FigureRetry = 0.0f;
 }
 
 void Editor::FollowGameCamera()

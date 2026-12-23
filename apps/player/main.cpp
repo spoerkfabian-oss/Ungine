@@ -125,7 +125,7 @@ protected:
         ApplyGraphics();
         m_Scene.UpdateTransforms();
         Physics().Sync(m_Scene);
-        m_Figure.Reset();
+        m_Figure.Begin(m_Scene, Physics()); // its camera is there for BeginPlay, which may choose another
         // The level's baked navmesh (Main.unav next to Main.scene.json); tiles of what changed since,
         // or everything without a file, are built in the background.
         if (const fs::path baked = NavMeshFileFor(scene); Vfs::Exists(baked)) {
@@ -317,7 +317,8 @@ protected:
     void UpdateFigure(float dt)
     {
         const Entity figure = m_Paused ? NullEntity : PlayerControl::Find(m_Scene, m_Figure.Figure());
-        const bool   look   = figure != NullEntity && !m_Ui.HasInteractive(m_Scene);
+        const bool   menu   = m_Ui.HasInteractive(m_Scene);
+        const bool   look   = figure != NullEntity && !menu;
         if (look != m_MouseLook) {
             GetWindow().SetCursorCaptured(look);
             GetInput().SuppressNextMouseDelta();
@@ -328,7 +329,7 @@ protected:
             return;
         }
         const float sensitivity = m_Scene.GetRegistry().Get<PlayerController>(figure).mouseSensitivity;
-        (void)m_Figure.Update(m_Scene, Physics(), PlayerControl::Read(GetInput(), sensitivity, look, true, dt), dt);
+        (void)m_Figure.Update(m_Scene, Physics(), PlayerControl::Read(GetInput(), sensitivity, {.mouse = look, .menu = menu}, dt), dt);
     }
 
     void OnRender(const FrameContext& frame, double alpha) override

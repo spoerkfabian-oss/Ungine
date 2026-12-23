@@ -197,8 +197,7 @@ it); `Enqueue` is fire-and-forget (exceptions are logged). The destructor drains
 - Resize: with `VK_EXT_swapchain_maintenance1` (+ surface maintenance) there is no device wait idle —
   present fences per present, old swapchains are retired and freed once their fences signal. Without
   the extension the old `vkDeviceWaitIdle` path is used. A swapchain that cannot be created (display
-  switched, laptop waking up) is tried again every frame for 10 s (`BeginFrame` returns nothing) before the
-  error is thrown. At shutdown unfinished presents get 10 s together; a swapchain still held then is left to the
+  switched, laptop waking up) is tried again every frame (`BeginFrame` returns nothing); after 10 s and 200 failed tries the error is thrown. At shutdown unfinished presents get 10 s together; a swapchain still held then is left to the
   process exit instead of being destroyed in use.
 - Coordinates: negative viewport Y flip (+Y up, glTF CCW winding kept), Reverse-Z (clear 0,
   `GREATER_OR_EQUAL`), `D32_SFLOAT` depth, sRGB BGRA8 swapchain.

@@ -98,8 +98,10 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   (Show → Controls brings it back; saved in the layout file, section `[Viewport][Controls]`).
 - **Playing as a figure:** Play gives keys and mouse to the scene's *Player Controller*
   ([scene.md](scene.md#player-controller)). Without one, a temporary first-person figure starts on the
-  ground below the camera (`Editor::SetPlayFigure`; Show → Play as a figure; not when a Blueprint drives a
-  character or nothing solid is below: the hint says why). Esc frees the mouse, a click into the viewport
+  ground below the camera, after Open Level below the level's saved camera (`Editor::SetPlayFigure`; Show →
+  Play as a figure). Not in scenes that move themselves: scripts plus a character that no Nav Agent drives, or
+  a camera carried by a scripted entity; it also leaves when a script switches the camera. Nothing solid
+  below: the hint says so, and the search goes on for 10 s (streamed levels bring their ground later). Esc frees the mouse, a click into the viewport
   takes it again, Ctrl+P stops. Pause and breakpoints free the editor camera; Stop puts it back where it was.
   Add → **Player Character** creates a third-person one. New primitives (Add → Plane, Cube, …) get a
   static body with a fitting collider, so figures and bodies stand on them.

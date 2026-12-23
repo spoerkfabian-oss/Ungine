@@ -19,7 +19,8 @@ namespace Engine {
 
 namespace {
 constexpr auto kPresentWaitTime    = std::chrono::seconds(10); // shutdown: for the last presents
-constexpr auto kSwapchainRetryTime = std::chrono::seconds(10); // then a missing swapchain is fatal
+constexpr auto kSwapchainRetryTime = std::chrono::seconds(10); // then a missing swapchain is fatal ...
+constexpr std::uint32_t kSwapchainAttempts = 200; // ... after this many tries: time minimized or asleep has none
 } // namespace
 
 Renderer::Renderer(VulkanContext& ctx, Window& window, EventBus& events, const RendererDesc& desc)
@@ -497,10 +498,11 @@ void Renderer::RecreateSwapchain()
         // Seen while a display is switched or a laptop wakes up: usually works again a moment later.
         const auto now = std::chrono::steady_clock::now();
         if (!m_SwapchainLost) {
-            m_SwapchainLost   = true;
-            m_SwapchainLostAt = now;
+            m_SwapchainLost     = true;
+            m_SwapchainLostAt   = now;
+            m_SwapchainAttempts = 1;
             ENGINE_WARN("{}; trying again", e.what());
-        } else if (now - m_SwapchainLostAt > kSwapchainRetryTime) {
+        } else if (++m_SwapchainAttempts > kSwapchainAttempts && now - m_SwapchainLostAt > kSwapchainRetryTime) {
             throw; // it does not come back
         }
         return; // stay pending

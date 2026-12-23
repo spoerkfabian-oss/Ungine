@@ -998,7 +998,7 @@ void Editor::Play()
         m_Ctx.physics->Reset(); // fresh bodies: no velocities or sleep state from editing
         m_Ctx.physics->Sync(m_Ctx.scene); // bodies exist for BeginPlay (impulses, raycasts)
     }
-    SpawnPlayFigure();
+    BeginFigure(m_Ctx.camera);
     if (m_Ctx.audio) {
         m_Ctx.audio->StopPreview();
         m_Ctx.audio->Begin(m_Ctx.scene); // before BeginPlay: scripts may play sources right away
@@ -1024,6 +1024,7 @@ void Editor::Play()
                                        : m_Ctx.project ? m_Ctx.project->Relative(m_ScenePath)
                                                        : PathToUtf8(m_ScenePath));
         m_Ctx.scripts->Begin(m_Ctx.scene);
+        DropPlayFigureIfNotNeeded(); // BeginPlay may have made the game's own player
     }
     m_PlayState    = PlayState::Playing;
     m_StepRequested = false;
@@ -1063,9 +1064,10 @@ bool Editor::PlayLevel(const std::filesystem::path& scene)
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
     m_EulerEntity = NullEntity;
-    bool loaded   = true;
+    bool      loaded = true;
+    FlyCamera levelCamera; // only for where a temporary figure starts
     try { // the editor keeps its renderer / camera / physics settings
-        const auto handles = LoadSceneFile(file, m_Ctx.scene, m_Ctx.assets);
+        const auto handles = LoadSceneFile(file, m_Ctx.scene, m_Ctx.assets, {.camera = &levelCamera});
         m_PlayModels.insert(m_PlayModels.end(), handles.begin(), handles.end());
     } catch (const std::exception& e) {
         ENGINE_ERROR("Open Level '{}' failed: {}", PathToUtf8(scene), e.what());
@@ -1076,8 +1078,8 @@ bool Editor::PlayLevel(const std::filesystem::path& scene)
     m_Ctx.scene.UpdateTransforms();
     if (m_Ctx.physics)
         m_Ctx.physics->Sync(m_Ctx.scene);
-    m_Player.Reset();
-    SpawnPlayFigure();
+    if (m_Ctx.physics)
+        BeginFigure(levelCamera);
     if (m_Ctx.navigation) { // the level's navmesh until Stop
         LoadNavigation(file);
         m_NavOtherLevel = true;
@@ -1087,6 +1089,7 @@ bool Editor::PlayLevel(const std::filesystem::path& scene)
     if (m_Ctx.scripts) {
         m_Ctx.scripts->SetCurrentLevel(m_Ctx.project ? m_Ctx.project->Relative(file) : PathToUtf8(file));
         m_Ctx.scripts->Begin(m_Ctx.scene);
+        DropPlayFigureIfNotNeeded();
     }
     m_Status = loaded ? "Playing " + PathToUtf8(file.filename()) : "Open Level failed (see log)";
     return loaded;

@@ -155,7 +155,8 @@ These are known, accepted limitations — not regressions. Unverified platforms 
   Renaming a project changes only its name (not folder/file). No ImGui multi-viewports.
 - Player Controller: one user, fixed keys (no remapping through the game options' actions), no swimming,
   climbing or flying. The temporary figure exists only in the editor: UnginePlayer needs a Player Controller
-  in the scene. Trackpad gestures (pinch, two-finger pan) are not used by the editor camera.
+  in the scene. It also appears in games whose camera is moved by a Blueprint on an unrelated entity (switch it
+  off: Show → Play as a figure). Trackpad gestures (pinch, two-finger pan) are not used by the editor camera.
 - Box selection by bounds centers (no lasso, no partial overlap); the multi-object inspector shows the
   primary's values (no mixed state); no reference prefabs/sub-scenes.
 - Import: GLB, glTF with local URIs, PNG/JPEG/KTX2, WAV/OGG/MP3/FLAC; no remote URIs. Streamed audio has
