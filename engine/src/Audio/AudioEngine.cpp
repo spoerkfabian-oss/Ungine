@@ -2,6 +2,7 @@
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Profiling.h"
 
 #include <miniaudio.h>
 #include <verblib.h>
