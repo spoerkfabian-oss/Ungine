@@ -2,6 +2,7 @@
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Audio/SoundCue.h"
 #include "Engine/Core/FileReloadCache.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
@@ -635,6 +636,7 @@ void AudioSystem::Begin(Scene& scene)
 
 void AudioSystem::Update(Scene& scene, float dt, const CameraData* view)
 {
+    TS_ZONE("Audio update");
     Impl& s = *m_Impl;
     s.time += dt;
     s.CheckCues();

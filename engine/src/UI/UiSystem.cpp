@@ -3,6 +3,7 @@
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Core/Input.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Renderer/TextOverlay.h"
 #include "Engine/Scene/Scene.h"
 
@@ -134,6 +135,7 @@ void UiSystem::Update(Scene& scene, const Input& input, glm::vec2 windowSize, gl
 
 void UiSystem::Update(Scene& scene, const UiInput& input, glm::vec2 framebufferSize)
 {
+    TS_ZONE("UI update");
     m_Events.clear();
     PrepareLayout(scene, framebufferSize);
     const Registry& registry = scene.GetRegistry();

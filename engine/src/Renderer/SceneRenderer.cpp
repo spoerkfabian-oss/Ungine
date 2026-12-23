@@ -7,6 +7,7 @@
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Model.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Renderer/ShadowAtlas.h"
 #include "Engine/Renderer/Vulkan/VkUtils.h"
@@ -1376,6 +1377,8 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
 
 void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const CameraData& camera, const RenderOutput& output)
 {
+    // CPU time of recording; the GPU time of each pass is in the GPU profiler (GpuScope).
+    TS_ZONE("Render scene");
     m_Stats = {};
     const VkCommandBuffer cmd = frame.cmd;
     if (m_Renderer.ShaderGeneration() != m_ShaderGeneration) { // shader hot reload
@@ -1612,41 +1615,50 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
     }
     if (m_CascadesToDraw != 0 && !m_ShadowOcclusion) {
         GpuScope scope(profiler, cmd, "Shadows");
+        TS_ZONE_COLOR("Shadow pass", 120, 120, 200);
         RenderShadows(cmd, frameAddress, cascades);
     }
     if (std::ranges::any_of(m_ShadowTiles, &ShadowTile::render)) {
         GpuScope scope(profiler, cmd, "Local shadows");
+        TS_ZONE_COLOR("Shadow pass", 120, 120, 200);
         RenderLocalShadows(cmd, frameAddress);
     }
 
     {
         GpuScope scope(profiler, cmd, "Depth + normals");
+        TS_ZONE_COLOR("Main pass", 80, 160, 255);
         RenderPrepass(cmd, extent, frameAddress, frame.frameIndex);
     }
     if (m_CascadesToDraw != 0 && m_ShadowOcclusion) {
         GpuScope scope(profiler, cmd, "Shadows");
+        TS_ZONE_COLOR("Shadow pass", 120, 120, 200);
         RenderShadows(cmd, frameAddress, cascades);
     }
     if (ao.enabled) {
         GpuScope scope(profiler, cmd, "GTAO");
+        TS_ZONE_COLOR("Main pass", 80, 160, 255);
         RenderAmbientOcclusion(cmd, extent, camera);
     }
     if (!m_Lights.empty() || !m_Decals.empty()) {
         GpuScope scope(profiler, cmd, "Light + decal culling");
+        TS_ZONE_COLOR("Main pass", 80, 160, 255);
         CullLights(cmd, frameAddress);
     }
     if (m_SsrThisFrame) {
         GpuScope scope(profiler, cmd, "Reflections");
+        TS_ZONE_COLOR("Main pass", 80, 160, 255);
         RenderSsr(cmd, extent, frameAddress);
     } else {
         m_SsrHistoryValid = false;
     }
     if (m_FogThisFrame) {
         GpuScope scope(profiler, cmd, "Volumetric fog");
+        TS_ZONE_COLOR("Main pass", 80, 160, 255);
         RenderFog(cmd, frameAddress);
     }
     {
         GpuScope scope(profiler, cmd, "Lighting + sky");
+        TS_ZONE_COLOR("Main pass", 80, 160, 255);
         RenderMain(cmd, extent, frameAddress, frame.frameIndex);
     }
     m_PrevHdrValid = true;
@@ -1662,15 +1674,18 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
     m_ResolvedSlot = m_HdrSlot;
     if (taa.enabled) {
         GpuScope scope(profiler, cmd, "TAA");
+        TS_ZONE_COLOR("Post pass", 220, 160, 60);
         RenderTaa(cmd, extent, outputExtent, frameAddress);
     }
     const bool bloom = post.bloom && post.bloomStrength > 0.0f;
     if (bloom) {
         GpuScope scope(profiler, cmd, "Bloom");
+        TS_ZONE_COLOR("Post pass", 220, 160, 60);
         RenderBloom(cmd);
     }
     if (post.autoExposure) {
         GpuScope scope(profiler, cmd, "Auto exposure");
+        TS_ZONE_COLOR("Post pass", 220, 160, 60);
         RenderExposure(cmd, frame.frameIndex, deltaTime);
     } else
         m_Stats.exposure = post.exposure;
@@ -1709,6 +1724,7 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
     // --- Tone mapping into the swapchain image ---
     const auto& bindless  = m_Renderer.GetBindless();
     GpuScope    tonemapScope(profiler, cmd, "Tone mapping");
+    TS_ZONE_COLOR("Post pass", 220, 160, 60);
     const auto  target = Attachment(output.view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
     BeginRendering(cmd, outputExtent, &target, nullptr);
     bindless.Bind(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS);
