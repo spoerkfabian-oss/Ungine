@@ -49,7 +49,7 @@ These are known, accepted limitations — not regressions. Unverified platforms 
   ≤ 4 M records, statistics two frames old, occlusion for the camera (and cascade casters) only;
   `RenderOutput` and swapchain share visibility. LODs are chosen by camera distance only (also for
   shadows); shadows do not cross-fade LODs; LOD errors of skinned meshes are measured in the bind pose;
-non-indexed glTF meshes (e.g. the Fox) get no LODs (every edge is an open border).
+  flat-shaded meshes (one normal per face, so no shared vertices) get no LODs (every edge is an open border).
 - TAA: no reactive mask (fast particles/transparents may smear), fixed 8 Halton
   positions; pixel-exact comparisons need TAA off.
 - Decals only on opaque surfaces, 32 per cluster, normal decals replace the normal proportionally, no

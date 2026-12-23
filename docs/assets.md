@@ -26,7 +26,9 @@ textures → `BuildModelMaterials` (materials and `GpuSubmesh` records; CPU copy
 
 - **meshoptimizer:** vertex cache, overdraw, vertex fetch (only for exclusive vertex ranges; skin
   influences are remapped too). **LODs:** up to 4 levels for submeshes with ≥ 256 triangles, target
-  × 0.5 from LOD 0, locked borders, absolute object-space error, stop below 10 % savings.
+  × 0.5 from LOD 0, locked borders, absolute object-space error, stop below 10 % savings. glTF
+  primitives without indices get their identical vertices merged at import (`WeldVertices`), so they
+  have LODs too.
 - glTF support: meshes, PBR metallic-roughness materials (incl. normal/occlusion/emissive, alpha
   modes, double-sided), `KHR_lights_punctual` point/spot lights, skins (joints, inverse bind
   matrices, JOINTS_0/WEIGHTS_0), morph targets and animation tracks (STEP/LINEAR/CUBICSPLINE).

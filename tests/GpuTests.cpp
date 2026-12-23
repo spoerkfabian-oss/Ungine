@@ -1402,7 +1402,7 @@ TEST_CASE(Asset_FailedModelPlaceholderAndRetry)
 TEST_CASE(Render_SkinnedMeshLods)
 {
     // Skinned meshes pick LODs from their pose bounds like static ones (GPU and CPU culling agree).
-    // A capsule skinned to one joint (indexed, so it simplifies; the Fox is not indexed).
+    // A capsule skinned to one joint (enough triangles for several LODs).
     ModelData data = MakeCapsule("SkinnedBall", 1.0f, 0.0f, MaterialData{.name = "Ball", .metallic = 0.0f, .roughness = 0.5f}, 128, 64);
     ModelNode bone;
     bone.name = "Bone";

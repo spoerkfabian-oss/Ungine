@@ -33,7 +33,7 @@ project state materially changes.
   44a performance on integrated GPUs (cached far cascades, quality levels, dynamic resolution; done);
   44b editor tools (`AssetDocument` undo for the small asset windows, moves keep unsaved terrain edits,
   bone overlay in the anim-graph preview, DLC paks; done); 44c content (retargeting maps, material functions + switches, GPU particles, custom
-  materials on particles, terrain and foliage done; LODs for non-indexed meshes open); 44d shadow Hi-Z +
+  materials on particles, terrain and foliage, LODs for non-indexed meshes; done); 44d shadow Hi-Z +
   meshlets (open); 44e editor look (owner request 2026-12-23: Roboto, modern like Unreal; done).
 - No GitHub release published yet; the one-click release workflow replaces pushing tags by hand.
 - Next phases: not scheduled; candidates in [ROADMAP.md](ROADMAP.md). Ask the owner first.
