@@ -546,10 +546,12 @@ fs::path FindProjectNextToExecutable()
 
 int main(int argc, char** argv)
 {
-    // Usage: UnginePlayer [project.ungineproj] [--frames N]
-    fs::path                       projectFile;
-    std::uint32_t                  frames = 0;
-    const std::vector<std::string> args   = CommandLineUtf8(argc, argv);
+    // Usage: UnginePlayer [project.ungineproj] [--frames N] [--profile | --profile=FILE.trace] [--profile-port N]
+    fs::path                 projectFile;
+    std::uint32_t            frames = 0;
+    std::vector<std::string> args   = CommandLineUtf8(argc, argv);
+    ProfileOptions           profile;
+    const std::string        profileError = TakeProfileOptions(args, profile);
     for (std::size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--frames" && i + 1 < args.size())
             frames = static_cast<std::uint32_t>(std::strtoul(args[++i].c_str(), nullptr, 10));
@@ -583,6 +585,8 @@ int main(int argc, char** argv)
                                 : UserConfigDirectory() / "Games" / PathFromUtf8(project->settings.name);
     fs::create_directories(saved, ec);
     (void)Log::OpenFile(PathToUtf8(saved / "player.log").c_str());
+    if (!profileError.empty())
+        ENGINE_WARN("{}", profileError);
 
     // Packaged game: the cooked content (Content.upak and its patches next to the project file) is
     // mounted at the project root; without it the loose Content/ is used (development, Build & Run).
@@ -612,6 +616,7 @@ int main(int argc, char** argv)
         desc.renderer      = {.vsync = user.vsync};
         desc.pipelineCache = saved / "pipelines.bin";
         desc.assets.textures.cacheDirectory = saved / "Cache" / "Textures";
+        desc.profile       = profile;
         PlayerApp app(desc, *project, saved / "SaveGames", frames, std::move(options));
         app.Run();
         failed = app.Failed();

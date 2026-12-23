@@ -2,6 +2,7 @@
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Core/FileReloadCache.h"
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/MathUtil.h"
 #include "Engine/Core/Platform.h"
@@ -2048,6 +2049,7 @@ void PhysicsWorld::Sync(Scene& scene)
 
 void PhysicsWorld::Step(Scene& scene, float dt)
 {
+    TS_ZONE("Physics");
     Impl& w = *m_Impl;
     w.layerMatrix = settings.layerCollision; // read by the pair filter during Update
     w.contacts.recordPersisted.store(settings.persistEvents, std::memory_order_relaxed);
@@ -2069,8 +2071,10 @@ void PhysicsWorld::Step(Scene& scene, float dt)
     w.system->SetGravity(ToJolt(settings.gravity));
     w.StepCharacters(scene, dt, settings.gravity, settings.airControl);
     w.UpdateCharacterContacts(settings.persistEvents);
-    const JPH::EPhysicsUpdateError error =
-        w.system->Update(dt, std::max(settings.collisionSteps, 1), w.tempAllocator.get(), w.jobSystem.get());
+    const JPH::EPhysicsUpdateError error = [&] {
+        TS_ZONE_COLOR("Physics step (Jolt)", 80, 200, 120);
+        return w.system->Update(dt, std::max(settings.collisionSteps, 1), w.tempAllocator.get(), w.jobSystem.get());
+    }();
     if (error != JPH::EPhysicsUpdateError::None)
         ENGINE_WARN("Physics: update error {:#x} (limits too small?)", static_cast<unsigned>(error));
     w.CheckBrokenJoints(scene, dt, settings.collisionSteps);

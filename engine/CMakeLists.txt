@@ -18,6 +18,7 @@ add_library(Engine STATIC
     src/Core/FileSystem.cpp
     src/Core/GameOptions.cpp
     src/Core/Input.cpp
+    src/Core/Profiling.cpp
     src/Core/Platform.cpp
     src/Core/Project.cpp
     src/Core/SelfUpdate.cpp
@@ -93,6 +94,14 @@ add_library(Engine STATIC
 
 # shaders/include: engine_shared.h, the constants shared by C++ and GLSL.
 target_include_directories(Engine PUBLIC include shaders/include PRIVATE src)
+
+# Timesaver profiling (Engine/Core/Profiling.h): the vendored one-header client. Its macros
+# compile to nothing unless ENGINE_TIMESAVER is on.
+target_include_directories(Engine PUBLIC third_party/timesaver)
+if(ENGINE_TIMESAVER)
+    target_compile_definitions(Engine PUBLIC ENABLE_TIMESAVER)
+    target_link_libraries(Engine PRIVATE $<$<PLATFORM_ID:Windows>:ws2_32>)
+endif()
 
 target_link_libraries(Engine
     PUBLIC  Vulkan::Headers volk vk-bootstrap::vk-bootstrap

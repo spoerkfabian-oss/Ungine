@@ -1,6 +1,7 @@
 #include "Editor/ImGuiLayer.h"
 #include "Editor/UiTheme.h"
 #include "Engine/Core/Window.h"
+#include "Engine/Core/Profiling.h"
 
 #include <ImGuizmo.h>
 #include <imgui_impl_glfw.h>
@@ -103,6 +104,7 @@ void ImGuiLayer::NewFrame()
 
 void ImGuiLayer::Render(VkCommandBuffer cmd, VkImageView target, VkExtent2D extent)
 {
+    TS_ZONE_COLOR("UI pass", 160, 100, 220); // the editor's ImGui
     ImGui::Render();
     m_FrameOpen = false;
 

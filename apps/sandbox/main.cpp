@@ -685,6 +685,7 @@ int main(int argc, char** argv)
 {
     // Usage: Sandbox [path/to/model.gltf|.glb] [--frames N] [--editor] [--lights N] [--instances N] [--physics N]
     //                [--cpu-culling] [--debug-view N] [--hot-reload] [--uncompressed] [--script graph.ugraph]
+    //                [--profile | --profile=FILE.trace] [--profile-port N]
     std::filesystem::path modelPath = "assets/models/WaterBottle.glb";
     std::uint32_t         frames    = 0;
     bool                  editor    = false;
@@ -695,7 +696,10 @@ int main(int argc, char** argv)
     std::uint32_t         debugView  = 0;
     std::filesystem::path script;
     Engine::AssetManagerDesc assets;
-    const std::vector<std::string> args = Engine::CommandLineUtf8(argc, argv); // UTF-8 on every platform
+    std::vector<std::string> args = Engine::CommandLineUtf8(argc, argv); // UTF-8 on every platform
+    Engine::ProfileOptions   profile;
+    if (const std::string error = Engine::TakeProfileOptions(args, profile); !error.empty())
+        ENGINE_WARN("{}", error);
     const auto number = [&](std::size_t& i) { return static_cast<std::uint32_t>(std::strtoul(args[++i].c_str(), nullptr, 10)); };
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& arg  = args[i];
@@ -735,7 +739,8 @@ int main(int argc, char** argv)
     // Exit code: 0 ok, 1 fatal error or model failed to load, 2 validation errors (incl. teardown).
     bool loadFailed = false;
     try {
-        Sandbox app({.window = {.title = "Sandbox"}, .renderer = {.vsync = true}, .assets = assets}, modelPath, frames, editor,
+        Sandbox app({.window = {.title = "Sandbox"}, .renderer = {.vsync = true}, .assets = assets, .profile = profile},
+                    modelPath, frames, editor,
                     lights, instances,
                     bodies, cpuCulling);
         app.SetStartDebugView(debugView);

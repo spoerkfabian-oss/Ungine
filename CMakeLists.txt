@@ -12,6 +12,7 @@ endif()
 
 # Warnings only for our own targets, never for third-party code
 option(ENGINE_WARNINGS_AS_ERRORS "Treat warnings in the engine's own code as errors (CI)" OFF)
+option(ENGINE_TIMESAVER "Build with Timesaver profiling (--profile streams to trace-app live)" OFF)
 function(engine_set_warnings target)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus /Zc:preprocessor /utf-8 /MP)

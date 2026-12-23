@@ -12,6 +12,7 @@
 #include "Engine/Core/BinaryReader.h"
 #include "Engine/Core/FlatMap.h"
 #include "Engine/Core/Input.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Events/EventBus.h"
 #include "Engine/Events/Events.h"
@@ -2379,4 +2380,67 @@ TEST_CASE(AssetLeaseCache_LeaseReuseExpiryAndRelease)
         CHECK(zeroReleased == std::vector<int>{7} && cache.Size() == 0);
     }
     CHECK(zeroReleased.size() == 1);
+}
+
+TEST_CASE(Profiling_CommandLineOptions)
+{
+    const auto take = [](std::vector<std::string> args, ProfileOptions& options, std::string* error = nullptr) {
+        std::string text = TakeProfileOptions(args, options);
+        if (error)
+            *error = std::move(text);
+        return args;
+    };
+    using Args = std::vector<std::string>;
+
+    ProfileOptions off;
+    CHECK(take({"app", "game.ungineproj", "--frames", "3"}, off) == (Args{"app", "game.ungineproj", "--frames", "3"}));
+    CHECK(!off.Enabled());
+
+    // The options may stand anywhere; the others stay in order.
+    ProfileOptions live;
+    CHECK(take({"app", "--profile", "game.ungineproj", "--profile-port", "5000", "--frames", "3"}, live) ==
+          (Args{"app", "game.ungineproj", "--frames", "3"}));
+    CHECK(live.live && live.Enabled() && live.file.empty() && live.port == 5000);
+
+    // Absolute: the editor changes the working directory later.
+    ProfileOptions file;
+    CHECK(take({"app", "--profile=run.trace"}, file) == Args{"app"});
+    CHECK(!file.live && file.Enabled() && file.file.is_absolute() && file.file.filename() == "run.trace");
+
+    for (const Args& bad : {Args{"app", "--profile-port"}, Args{"app", "--profile-port", "0"}, Args{"app", "--profile-port", "70000"},
+                            Args{"app", "--profile-port", "80x"}, Args{"app", "--profile="}}) {
+        ProfileOptions options;
+        std::string    error;
+        CHECK(take(bad, options, &error) == Args{"app"});
+        CHECK(!error.empty());
+        CHECK(!options.Enabled() && options.port == timesaver::kDefaultPort);
+    }
+}
+
+TEST_CASE(Profiling_RecordsWorkersAndPhysicsIntoAFile)
+{
+    const fs::path file = fs::temp_directory_path() / std::format("ungine-profile-{}.trace", std::random_device{}());
+    ProfileOptions options;
+    options.file = file;
+    {
+        ProfilingSession session(options);
+        CHECK(session.Active() == kProfilingBuilt); // a normal build only warns
+        timesaver::register_thread("Test");
+        ThreadPool pool(1);
+        pool.Submit([] {}).get();
+        Scene        scene;
+        EventBus     bus;
+        PhysicsWorld physics(pool, bus);
+        physics.Step(scene, 1.0f / 60.0f);
+    }
+    std::string text;
+    if (std::ifstream in(file, std::ios::binary); in)
+        text.assign(std::istreambuf_iterator<char>(in), {});
+    std::error_code ec;
+    fs::remove(file, ec);
+    CHECK(!text.empty() == kProfilingBuilt);
+    if (kProfilingBuilt) {
+        for (const char* name : {"Worker 0", "Job", "Physics step (Jolt)"}) // names are stored uncompressed
+            CHECK(text.find(name) != std::string::npos);
+    }
 }

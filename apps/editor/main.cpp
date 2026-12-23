@@ -180,10 +180,12 @@ void InstallUpdate(SelfUpdater& updater, const fs::path& projectFile)
 
 int main(int argc, char** argv)
 {
-    // Usage: UngineEditor [project.ungineproj] [--frames N]
-    fs::path                       projectFile;
-    std::uint32_t                  frames = 0;
-    const std::vector<std::string> args   = CommandLineUtf8(argc, argv);
+    // Usage: UngineEditor [project.ungineproj] [--frames N] [--profile | --profile=FILE.trace] [--profile-port N]
+    fs::path                 projectFile;
+    std::uint32_t            frames = 0;
+    std::vector<std::string> args   = CommandLineUtf8(argc, argv);
+    ProfileOptions           profile;
+    const std::string        profileError = TakeProfileOptions(args, profile);
     for (std::size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--frames" && i + 1 < args.size())
             frames = static_cast<std::uint32_t>(std::strtoul(args[++i].c_str(), nullptr, 10));
@@ -191,6 +193,8 @@ int main(int argc, char** argv)
             projectFile = PathFromUtf8(args[i]);
     }
     (void)Log::OpenFile(PathToUtf8(UserConfigDirectory() / "editor.log").c_str());
+    if (!profileError.empty())
+        ENGINE_WARN("{}", profileError);
 
     // Not in smoke tests; copies built by hand never go online.
     SelfUpdater updater;
@@ -238,6 +242,7 @@ int main(int argc, char** argv)
         desc.renderer      = {.vsync = true};
         desc.pipelineCache = project->SavedDirectory() / "pipelines.bin";
         desc.assets.textures.cacheDirectory = project->SavedDirectory() / "Cache" / "Textures";
+        desc.profile       = profile;
         EditorApp app(desc, std::move(*project), frames, updater);
         app.Run();
         if (frames > 0 && app.StartSceneFailed()) { // --frames (smoke tests): a broken start scene fails the run

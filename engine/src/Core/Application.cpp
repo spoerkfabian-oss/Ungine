@@ -17,6 +17,7 @@ Application::Application(const ApplicationDesc& desc)
     , m_Assets(std::make_unique<AssetManager>(*m_Renderer, *m_Jobs, m_Events, m_Desc.assets))
     , m_Audio(std::make_unique<AudioEngine>(m_Desc.audio))
 {
+    timesaver::register_thread("Main"); // the render thread too: frames are recorded here
     ENGINE_INFO("Worker threads: {}", m_Jobs->ThreadCount());
 }
 
@@ -53,17 +54,33 @@ void Application::Run()
 
         accumulator += frameTime;
         while (accumulator >= m_Desc.fixedTimestep) {
+            TS_ZONE("Fixed update");
             OnFixedUpdate(m_Desc.fixedTimestep);
             accumulator -= m_Desc.fixedTimestep;
         }
 
-        m_Assets->Update(); // finished loads -> AssetLoadedEvent before game code runs
-        OnUpdate(frameTime);
+        {
+            TS_ZONE("Asset updates");
+            m_Assets->Update(); // finished loads -> AssetLoadedEvent before game code runs
+        }
+        {
+            TS_ZONE("Update");
+            OnUpdate(frameTime);
+        }
 
-        if (auto frame = m_Renderer->BeginFrame()) {
-            OnRender(*frame, accumulator / m_Desc.fixedTimestep);
+        if (auto frame = [&] {
+                TS_ZONE_COLOR("Wait for GPU", 200, 80, 80); // a stutter here: the GPU is behind
+                return m_Renderer->BeginFrame();
+            }()) {
+            {
+                TS_ZONE_COLOR("Render", 80, 160, 255);
+                OnRender(*frame, accumulator / m_Desc.fixedTimestep);
+            }
+            TS_ZONE("Submit + present");
             m_Renderer->EndFrame(*frame);
         }
+        TS_COUNTER("Frame time ms", frameTime * 1000.0);
+        TS_FRAME();
     }
 
     m_Context->WaitIdle(); // GPU must be idle before any resource is destroyed
