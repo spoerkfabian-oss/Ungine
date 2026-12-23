@@ -168,7 +168,7 @@ jobs:
 
       - name: Test the Debian package (install, start from the menu entry, update, remove)
         run: |
-          sudo apt-get install -y --no-install-recommends desktop-file-utils xdotool x11-utils
+          sudo apt-get install -y --no-install-recommends desktop-file-utils libglib2.0-bin xdotool x11-utils
           deb=$(ls "$PWD"/build/Ungine-*-linux-amd64.deb)
           sudo apt-get install -y --no-install-recommends "$deb"
           desktop-file-validate /usr/share/applications/ungine-editor.desktop
