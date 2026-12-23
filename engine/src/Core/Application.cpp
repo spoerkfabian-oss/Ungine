@@ -48,8 +48,8 @@ void Application::Run()
         }
 
         const auto now = Clock::now();
-        const double frameTime =
-            std::min(std::chrono::duration<double>(now - previous).count(), m_Desc.maxFrameTime);
+        const double elapsed   = std::chrono::duration<double>(now - previous).count();
+        const double frameTime = std::min(elapsed, m_Desc.maxFrameTime); // the game never jumps further
         previous = now;
 
         accumulator += frameTime;
@@ -79,7 +79,7 @@ void Application::Run()
             TS_ZONE("Submit + present");
             m_Renderer->EndFrame(*frame);
         }
-        TS_COUNTER("Frame time ms", frameTime * 1000.0);
+        TS_COUNTER("Frame time ms", elapsed * 1000.0);
         TS_FRAME();
     }
 
