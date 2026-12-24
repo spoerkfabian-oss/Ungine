@@ -3,6 +3,7 @@
 #include "Editor/AnimGraphEditor.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Editor/ParticleEditor.h"
+#include "Editor/TerrainGeneration.h"
 #include "Editor/MaterialEditor.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Navigation/NavigationWorld.h"
@@ -121,6 +122,7 @@ Editor::Editor(const EditorContext& context)
       m_History(std::make_unique<History>()),
       m_FileDialog(std::make_unique<FileDialog>()),
       m_Graphs(std::make_unique<ScriptGraphEditor>()),
+      m_TerrainGeneration(std::make_unique<TerrainGeneration>()),
       m_ParticleEditor(std::make_unique<ParticleEditor>(
           ParticleEditor::Context{context.renderer, context.assets, *m_ImGui, context.particles})),
       m_AnimGraphEditor(std::make_unique<AnimGraphEditor>(
@@ -219,6 +221,7 @@ Editor::~Editor()
         m_Ctx.renderer.DeferRelease(std::move(m_ViewportImage));
     }
     ReleaseTexturePreviews(true);
+    ReleaseTerrainMap();
     m_ParticleEditor.reset(); // its preview texture belongs to the ImGui layer
     m_AnimGraphEditor.reset();
     m_MaterialEditor.reset();

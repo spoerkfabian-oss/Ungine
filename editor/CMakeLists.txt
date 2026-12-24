@@ -23,6 +23,7 @@ add_library(Editor STATIC
     src/AnimGraphEditor.cpp
     src/Navigation.cpp
     src/TerrainTools.cpp
+    src/TerrainGeneratorPanel.cpp
     src/UiTheme.cpp
     src/UpdateWindow.cpp
     src/ViewportNavigation.cpp

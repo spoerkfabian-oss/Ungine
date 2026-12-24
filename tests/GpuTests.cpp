@@ -10,6 +10,7 @@
 #include "Editor/AnimGraphEditor.h"
 #include "Editor/MaterialEditor.h"
 #include "Editor/UiTheme.h"
+#include "Editor/TerrainGeneration.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Animation.h"
@@ -47,10 +48,13 @@
 #include "Engine/Script/ScriptSystem.h"
 #include "Engine/Terrain/TerrainBrush.h"
 #include "Engine/Terrain/TerrainData.h"
+#include "Engine/Terrain/TerrainGenerator.h"
 #include "Engine/Renderer/Vulkan/VkUtils.h"
 #include "Engine/Renderer/Vulkan/VulkanContext.h"
 
 #include <GLFW/glfw3.h>
+#include <imgui.h>
+#include <imgui_internal.h> // window state storage (open headers)
 #include <glm/gtc/matrix_transform.hpp>
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <stb_image_write.h>
@@ -7150,6 +7154,150 @@ TEST_CASE(Editor_TerrainToolsAndUndo)
         CHECK(!TerrainStore::Instance().Dirty(path));
         const auto reloaded = TerrainStore::Instance().Get(path);
         CHECK(reloaded && std::abs(TerrainHeight(*reloaded, center) - raised) < 1e-3f);
+    }
+    TerrainStore::Instance().Clear();
+    fs::current_path(previous);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_TerrainGenerator)
+{
+    // The generator in the Terrain window: background run, live preview, one undo step per edit
+    // (recipe, layers and heights together), strokes stop the live preview, resolution, 2D map.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir          = fs::temp_directory_path() / "ungine_gpu_terrain" / "generator";
+    std::error_code     ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir, ec);
+    const fs::path previous = fs::current_path();
+    fs::current_path(dir);
+    TerrainStore::Instance().Clear();
+    {
+        Scene         scene;
+        PhysicsWorld  physics(*F().jobs, F().events, F().assets.get());
+        SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+        sceneRenderer.shadows.resolution = 512;
+        FlyCamera                camera;
+        std::vector<ModelHandle> modelRefs;
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .physics       = &physics,
+                       .layoutFile    = {}});
+        camera.position = {0.0f, 70.0f, 90.0f};
+        camera.pitch    = glm::radians(-35.0f);
+        const auto runFrames = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                F().window->PollEvents();
+                F().events.Flush();
+                F().assets->Update();
+                editor.Update(1.0f / 30.0f);
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame, 0.5f);
+                    F().renderer->EndFrame(*frame);
+                }
+            }
+        };
+        const auto finish = [&] { // the run and the frame that makes it an undo step
+            runFrames(1);
+            for (int i = 0; i < 2000 && editor.TerrainGenerationBusy(); ++i) {
+                runFrames(1);
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            runFrames(2);
+            return !editor.TerrainGenerationBusy();
+        };
+        const Entity terrain = editor.CreateTerrain({0.0f, 0.0f, 0.0f});
+        CHECK(terrain != NullEntity);
+        const std::string path = scene.GetRegistry().Get<Terrain>(terrain).data;
+        runFrames(3);
+        const std::shared_ptr<TerrainData> data = TerrainStore::Instance().Get(path);
+        CHECK(data && !editor.GenerateTerrainHeights()); // no recipe yet
+        if (!data) {
+            fs::current_path(previous);
+            return;
+        }
+        const std::vector<std::uint16_t> flat = data->heights;
+        const std::vector<TerrainLayer>  ground = data->layers;
+
+        // A preset: layers, recipe and heights are one step.
+        SetTerrainPreset(TerrainPreset::Mountains, data->size, data->generator, data->layers);
+        CHECK(editor.GenerateTerrainHeights() && editor.TerrainGenerationBusy() && finish());
+        const std::vector<std::uint16_t> mountains = data->heights;
+        const std::vector<std::uint8_t>  painted   = data->splat;
+        CHECK(mountains != flat && data->layers.size() == 3 && editor.UndoLabel() == "Generate terrain");
+        CHECK(editor.Undo());
+        CHECK(data->heights == flat && data->layers == ground && data->generator.Empty());
+        CHECK(finish() && data->heights == flat);
+        CHECK(editor.Redo());
+        CHECK(data->heights == mountains && data->splat == painted && data->generator.steps.size() == 5);
+        CHECK(finish() && data->heights == mountains && !editor.CanRedo());
+
+        // Live: a changed value (as a slider does) generates by itself, again one step.
+        data->generator.seed = 99;
+        CHECK(finish());
+        CHECK(data->heights != mountains);
+        CHECK(editor.Undo());
+        CHECK(data->heights == mountains && data->generator.seed == 1);
+
+        // Undo while it is still running: the started edit goes, nothing arrives late.
+        data->generator.seed = 5;
+        runFrames(1);
+        CHECK(editor.TerrainGenerationBusy() && editor.Undo() && !editor.TerrainGenerationBusy());
+        CHECK(finish() && data->heights == mountains && data->generator.seed == 1);
+
+        // Hand-made strokes: the live preview leaves them alone, Generate replaces them.
+        editor.SetTerrainToolEnabled(true);
+        editor.TerrainBrushSettings() = TerrainBrush{.tool = TerrainTool::Raise, .radius = 8.0f, .strength = 1.0f};
+        const glm::vec3 point[] = {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+        CHECK(editor.ApplyTerrainStroke(point));
+        const std::vector<std::uint16_t> sculpted = data->heights;
+        data->generator.seed = 6;
+        CHECK(finish() && data->heights == sculpted && editor.UndoLabel() == "Terrain settings");
+        CHECK(editor.GenerateTerrainHeights() && finish() && data->heights != sculpted);
+        CHECK(editor.Undo());
+        CHECK(data->heights == sculpted);
+
+        // The map's pixels: opaque, and every view shows something else.
+        std::vector<std::vector<std::uint8_t>> views;
+        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(TerrainMapMode::Count); ++i) {
+            views.push_back(TerrainMapPixels(*data, static_cast<TerrainMapMode>(i)));
+            CHECK(views.back().size() == std::size_t{kTerrainMapSize} * kTerrainMapSize * 4 && views.back()[3] == 255);
+            CHECK(std::ranges::count(views, views.back()) == 1);
+        }
+
+        // The window with its sections open: the map, all kinds of steps and the rules drawn.
+        data->generator.steps.clear();
+        for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(TerrainStepType::Count); ++i)
+            data->generator.steps.push_back({.type = static_cast<TerrainStepType>(i), .enabled = i != 5});
+        ImGuiWindow* window = ImGui::FindWindowByName("Terrain");
+        CHECK(window != nullptr);
+        if (window) {
+            window->StateStorage.SetInt(window->GetID("Map"), 1);
+            window->StateStorage.SetInt(window->GetID("Generator"), 1);
+            const ImGuiID section = ImHashStr("generator", 0, window->ID);
+            for (int row : {0, 1, 2, 3, 4, 5, 6, 1000, 1001, 1002}) {
+                const ImGuiID id = ImHashData(&row, sizeof(row), section);
+                window->StateStorage.SetInt(ImHashStr("##row", 0, id), 1);
+            }
+            ImGui::SetWindowFocus("Terrain");
+            runFrames(12);
+        }
+
+        // Play: nothing is generated; New scene: nothing is left running.
+        editor.Play();
+        CHECK(!editor.GenerateTerrainHeights());
+        editor.Stop();
+        runFrames(2);
+        scene.GetRegistry().ViewOf<Terrain>().Each([&](Entity e, Terrain&) { editor.Select(e); }); // re-created by Stop
+        CHECK(editor.GenerateTerrainHeights());
+        editor.NewScene();
+        runFrames(2);
+        CHECK(!editor.TerrainGenerationBusy());
     }
     TerrainStore::Instance().Clear();
     fs::current_path(previous);

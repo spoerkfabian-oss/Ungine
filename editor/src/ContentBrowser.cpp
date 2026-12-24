@@ -1588,7 +1588,7 @@ void Editor::RelocateOpenDocuments(const fs::path& from, const fs::path& to, boo
             const auto moved = RelocateReference(path, from, to, directory);
             return moved ? std::optional<std::string>(PathToUtf8(*moved)) : std::nullopt;
         }))
-        m_TerrainCommitted.reset(); // the settings baseline holds the old paths
+        ResetTerrainEdit(); // the settings baseline holds the old paths
 }
 
 bool Editor::CloseDocumentsOf(const fs::path& target)

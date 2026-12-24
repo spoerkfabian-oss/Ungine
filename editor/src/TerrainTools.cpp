@@ -4,6 +4,7 @@
 #include "Editor/UiTheme.h"
 #include "Editor/FileDialog.h"
 #include "Editor/History.h"
+#include "Editor/TerrainGeneration.h"
 
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
@@ -47,13 +48,14 @@ TerrainData SettingsOf(const TerrainData& d)
     s.foliage         = d.foliage;
     s.triplanarSlope  = d.triplanarSlope;
     s.material        = d.material;
+    s.generator       = d.generator;
     return s;
 }
 
 bool SameSettings(const TerrainData& a, const TerrainData& b)
 {
     return a.size == b.size && a.heightScale == b.heightScale && a.triplanarSlope == b.triplanarSlope && a.layers == b.layers &&
-           a.foliage == b.foliage && a.material == b.material;
+           a.foliage == b.foliage && a.material == b.material && a.generator == b.generator;
 }
 
 // Geometry settings (size, height scale) need everything derived rebuilt; layer / foliage values
@@ -71,6 +73,7 @@ void ApplySettings(TerrainData& target, const TerrainData& settings)
     target.layers         = settings.layers;
     target.foliage        = settings.foliage;
     target.material       = settings.material;
+    target.generator      = settings.generator;
     SanitizeTerrain(target);
 }
 
@@ -154,8 +157,9 @@ void Editor::DiscardTerrainEdits()
         if (store.Dirty(t.data))
             store.Reload(t.data);
     });
-    m_TerrainCommitted.reset();
+    ResetTerrainEdit();
     m_TerrainEditPath.clear();
+    m_TerrainUndoGrids.clear(); // the history goes with the scene
 }
 
 // --- Strokes --------------------------------------------------------------------------------------
@@ -163,6 +167,7 @@ void Editor::DiscardTerrainEdits()
 void Editor::BeginTerrainStroke(Entity terrain)
 {
     m_TerrainStroke.reset();
+    FlushTerrainEdit(); // the stroke works on what is there now
     const Terrain* component = m_Ctx.scene.GetRegistry().TryGet<Terrain>(terrain);
     if (!component)
         return;
@@ -214,6 +219,8 @@ void Editor::EndTerrainStroke()
     m_TerrainStroke.reset();
     if (stroke.kinds == 0)
         return;
+    if ((stroke.kinds & (TerrainChangeHeights | TerrainChangeSplat)) && stroke.path == m_TerrainLivePath)
+        m_TerrainLivePath.clear(); // the live preview must not wipe the strokes
     const std::uint32_t layer  = m_TerrainBrush.tool == TerrainTool::Foliage ? m_TerrainBrush.layer : 0u;
     auto                before = std::make_shared<TerrainRegion>(CaptureTerrainRegion(stroke.before, stroke.kinds, stroke.rect, layer));
     auto                after  = std::make_shared<TerrainRegion>(CaptureTerrainRegion(*stroke.data, stroke.kinds, stroke.rect, layer));
@@ -236,8 +243,11 @@ void Editor::RebaseTerrainSettings(const std::string& path)
 {
     if (path != m_TerrainEditPath)
         return; // another terrain: its baseline is taken when the window shows it
-    if (const std::shared_ptr<TerrainData> data = TerrainStore::Instance().Get(path))
+    if (const std::shared_ptr<TerrainData> data = TerrainStore::Instance().Get(path)) {
         m_TerrainCommitted = SettingsOf(*data);
+        MarkTerrainGenerated(*data); // undone / redone heights come with their recipe: nothing to generate
+    }
+    m_TerrainGridBefore.reset();
 }
 
 bool Editor::ApplyTerrainStroke(std::span<const glm::vec3> worldPoints, float secondsPerPoint)
@@ -345,6 +355,7 @@ void Editor::HandleTerrainDialog(int purpose, const fs::path& file)
     std::string error;
     switch (static_cast<DialogPurpose>(purpose)) {
     case DialogPurpose::ImportHeightmap: {
+        FlushTerrainEdit();
         auto before = std::make_shared<std::vector<std::uint16_t>>(data->heights);
         if (!ImportHeightmap(*data, file, &error)) {
             m_Status = "Import failed: " + error;
@@ -359,6 +370,7 @@ void Editor::HandleTerrainDialog(int purpose, const fs::path& file)
             }
         };
         store.MarkDirty(component->data, TerrainChangeHeights);
+        m_TerrainLivePath.clear();
         PushCommand({.label = "Import heightmap", .undo = [apply, before] { apply(*before); }, .redo = [apply, after] { apply(*after); }});
         m_Status = "Imported " + PathToUtf8(file.filename());
         break;
@@ -367,7 +379,20 @@ void Editor::HandleTerrainDialog(int purpose, const fs::path& file)
         fs::path target = file;
         if (target.extension() != ".png" && target.extension() != ".raw" && target.extension() != ".r16")
             target += ".png";
-        m_Status = ExportHeightmap(*data, target, &error) ? "Exported " + PathToUtf8(target.filename()) : "Export failed: " + error;
+        m_Status = ExportHeightmap(*data, target, &error, static_cast<std::uint32_t>(m_TerrainExportSize)) ? "Exported " + PathToUtf8(target.filename()) : "Export failed: " + error;
+        break;
+    }
+    case DialogPurpose::ExportSplatmaps:
+        m_Status = ExportSplatmaps(*data, file, &error, static_cast<std::uint32_t>(m_TerrainExportSize))
+                       ? "Exported " + PathToUtf8(file.stem()) + "_0.png" + (data->layers.size() > 4 ? " and _1.png" : "")
+                       : "Export failed: " + error;
+        break;
+    case DialogPurpose::ExportTerrainObj: {
+        fs::path target = file;
+        if (target.extension() != ".obj")
+            target += ".obj";
+        m_Status = ExportTerrainObj(*data, target, &error, static_cast<std::uint32_t>(m_TerrainExportSize)) ? "Exported " + PathToUtf8(target.filename())
+                                                                                                          : "Export failed: " + error;
         break;
     }
     case DialogPurpose::TerrainAsset: { // a layer / foliage path (the settings commit records the undo step)
@@ -399,32 +424,93 @@ void Editor::CommitTerrainSettings()
     const Entity   e         = Selected();
     const Terrain* component = e != NullEntity ? m_Ctx.scene.GetRegistry().TryGet<Terrain>(e) : nullptr;
     std::shared_ptr<TerrainData> data = component ? TerrainStore::Instance().Get(component->data) : nullptr;
-    if (!data) {
+    const std::string path = data ? component->data : std::string{};
+    if (path != m_TerrainEditPath) { // another terrain: the new baseline
+        FlushTerrainEdit();
         m_TerrainCommitted.reset();
-        m_TerrainEditPath.clear();
+        m_TerrainGridBefore.reset();
+        m_TerrainEditPath = path;
+    }
+    if (!data)
+        return;
+    if (!m_TerrainCommitted) {
+        RebaseTerrainSettings(path);
         return;
     }
-    if (component->data != m_TerrainEditPath || !m_TerrainCommitted) {
-        m_TerrainEditPath  = component->data; // another terrain: the new baseline
-        m_TerrainCommitted = SettingsOf(*data);
+    UpdateTerrainGeneration(path, *data);
+    if (!ImGui::IsAnyItemActive() && !m_TerrainStroke && !m_TerrainGeneration->Busy() && !TerrainLivePending(path, *data))
+        CommitTerrainEdit();
+}
+
+void Editor::CommitTerrainEdit()
+{
+    const std::string            path = m_TerrainEditPath;
+    std::shared_ptr<TerrainData> data = m_TerrainCommitted ? TerrainStore::Instance().Get(path) : nullptr;
+    if (!data)
         return;
-    }
-    if (ImGui::IsAnyItemActive() || m_TerrainStroke || SameSettings(*m_TerrainCommitted, *data))
+    std::shared_ptr<TerrainGrid> gridBefore = std::exchange(m_TerrainGridBefore, nullptr), gridAfter;
+    if (gridBefore && gridBefore->heights.size() == data->heights.size() && gridBefore->splat.size() == data->splat.size())
+        gridAfter = CaptureTerrainGrid(*data);
+    const bool generated = gridAfter && gridAfter != gridBefore;
+    if (!generated && SameSettings(*m_TerrainCommitted, *data))
         return;
     auto       before = std::make_shared<TerrainData>(std::move(*m_TerrainCommitted));
     auto       after  = std::make_shared<TerrainData>(SettingsOf(*data));
-    const auto apply  = [this, path = component->data](const TerrainData& settings, const TerrainData& other) {
+    const auto apply  = [this, path, generated](const TerrainData& settings, const TerrainData& other, const TerrainGrid* grid) {
         std::shared_ptr<TerrainData> target = TerrainStore::Instance().Get(path);
         if (!target)
             return;
         ApplySettings(*target, settings);
-        TerrainStore::Instance().MarkDirty(path, SettingsKinds(settings, other) | TerrainChangeFoliage);
+        std::uint32_t kinds = SettingsKinds(settings, other) | TerrainChangeFoliage;
+        if (generated) {
+            if (grid->heights.size() == target->heights.size() && grid->splat.size() == target->splat.size()) {
+                target->heights = grid->heights;
+                target->splat   = grid->splat;
+                kinds |= TerrainChangeHeights | TerrainChangeSplat;
+            } else {
+                m_Status = "The old heights are no longer kept: only the settings changed";
+            }
+        }
+        TerrainStore::Instance().MarkDirty(path, kinds);
         RebaseTerrainSettings(path);
     };
-    PushCommand({.label = "Terrain settings",
-                 .undo  = [apply, before, after] { apply(*before, *after); },
-                 .redo  = [apply, before, after] { apply(*after, *before); }});
     m_TerrainCommitted = *after;
+    PushCommand({.label = generated ? "Generate terrain" : "Terrain settings",
+                 .undo  = [apply, before, after, gridBefore] { apply(*before, *after, gridBefore.get()); },
+                 .redo  = [apply, before, after, gridAfter] { apply(*after, *before, gridAfter.get()); }});
+}
+
+void Editor::FlushTerrainEdit()
+{
+    m_TerrainGeneration->Cancel();
+    CommitTerrainEdit();
+}
+
+void Editor::ResetTerrainEdit()
+{
+    m_TerrainGeneration->Cancel();
+    m_TerrainCommitted.reset();
+    m_TerrainGridBefore.reset();
+    m_TerrainStarted.reset();
+    m_TerrainLivePath.clear();
+}
+
+void Editor::PushTerrainState(std::string label, const std::string& path, std::shared_ptr<TerrainData> before)
+{
+    const std::shared_ptr<TerrainData> data = TerrainStore::Instance().Get(path);
+    if (!data)
+        return;
+    auto       after = std::make_shared<TerrainData>(*data);
+    const auto apply = [this, path](const TerrainData& state) {
+        if (std::shared_ptr<TerrainData> target = TerrainStore::Instance().Get(path)) {
+            *target = state;
+            TerrainStore::Instance().MarkDirty(path, TerrainChangeSettings);
+        }
+        RebaseTerrainSettings(path);
+    };
+    TerrainStore::Instance().MarkDirty(path, TerrainChangeSettings);
+    PushCommand({.label = std::move(label), .undo = [apply, before] { apply(*before); }, .redo = [apply, after] { apply(*after); }});
+    RebaseTerrainSettings(path);
 }
 
 // --- Window ---------------------------------------------------------------------------------------
@@ -470,7 +556,7 @@ void Editor::DrawTerrainTools()
     ImGui::SameLine();
     if (ImGui::Button("Revert")) {
         store.Reload(component->data);
-        m_TerrainCommitted.reset();
+        ResetTerrainEdit();
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -479,10 +565,32 @@ void Editor::DrawTerrainTools()
         m_FileDialog->Open("Import heightmap (16-bit PNG / RAW)", FileDialog::Mode::Open, ContentRoot(), {".png", ".raw", ".r16"});
     }
     ImGui::SameLine();
-    if (ImGui::Button("Export...")) {
-        m_DialogPurpose = DialogPurpose::ExportHeightmap;
-        m_FileDialog->Open("Export heightmap", FileDialog::Mode::Save, ContentRoot(), {".png", ".raw", ".r16"});
+    if (ImGui::Button("Export..."))
+        ImGui::OpenPopup("export terrain");
+    if (ImGui::BeginPopup("export terrain")) {
+        static constexpr int kSizes[] = {0, 512, 1024, 2048};
+        for (const int size : kSizes) {
+            if (ImGui::RadioButton(size == 0 ? "As the terrain" : std::format("{} x {}", size, size).c_str(), m_TerrainExportSize == size))
+                m_TerrainExportSize = size;
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Heightmap (16-bit PNG / RAW)...")) {
+            m_DialogPurpose = DialogPurpose::ExportHeightmap;
+            m_FileDialog->Open("Export heightmap", FileDialog::Mode::Save, ContentRoot(), {".png", ".raw", ".r16"});
+        }
+        if (ImGui::MenuItem("Layer weights (RGBA PNG)...")) {
+            m_DialogPurpose = DialogPurpose::ExportSplatmaps;
+            m_FileDialog->Open("Export layer weights", FileDialog::Mode::Save, ContentRoot(), {".png"});
+        }
+        if (ImGui::MenuItem("3D model (OBJ)...")) {
+            m_DialogPurpose = DialogPurpose::ExportTerrainObj;
+            m_FileDialog->Open("Export 3D model", FileDialog::Mode::Save, ContentRoot(), {".obj"});
+        }
+        ImGui::EndPopup();
     }
+
+    DrawTerrainMap(t, component->data);
+    DrawTerrainGenerator(t, component->data);
 
     // Brush.
     ImGui::SeparatorText("Brush");
@@ -580,6 +688,7 @@ void Editor::DrawTerrainTools()
         t.layers.push_back(TerrainLayer{.name = std::format("Layer {}", t.layers.size())});
     ImGui::EndDisabled();
     if (removeLayer >= 0) { // its weights go to layer 0 (or 1 when removing 0); higher layers move down
+        FlushTerrainEdit();
         auto       before = std::make_shared<TerrainData>(t);
         const auto index  = static_cast<std::uint32_t>(removeLayer);
         const std::uint32_t heir = index == 0 ? 1u : 0u;
@@ -592,17 +701,10 @@ void Editor::DrawTerrainTools()
         }
         t.layers.erase(t.layers.begin() + removeLayer);
         m_TerrainBrush.layer = std::min<std::uint32_t>(m_TerrainBrush.layer, static_cast<std::uint32_t>(t.layers.size() - 1));
-        auto       after = std::make_shared<TerrainData>(t);
-        const auto apply = [this, path = component->data](const TerrainData& state) {
-            if (std::shared_ptr<TerrainData> target = TerrainStore::Instance().Get(path)) {
-                *target = state;
-                TerrainStore::Instance().MarkDirty(path, TerrainChangeSettings);
-            }
-            RebaseTerrainSettings(path);
-        };
-        store.MarkDirty(component->data, TerrainChangeSettings);
-        PushCommand({.label = "Remove terrain layer", .undo = [apply, before] { apply(*before); }, .redo = [apply, after] { apply(*after); }});
-        m_TerrainCommitted = SettingsOf(t);
+        std::erase_if(t.generator.rules, [&](const TerrainRule& r) { return r.layer == index; });
+        for (TerrainRule& r : t.generator.rules)
+            r.layer -= r.layer > index ? 1u : 0u;
+        PushTerrainState("Remove terrain layer", component->data, std::move(before));
     }
 
     // Foliage layers (paint target = the selected one).
@@ -676,7 +778,19 @@ void Editor::DrawTerrainTools()
 
     // Size.
     ImGui::SeparatorText("Terrain");
-    ImGui::Text("%u x %u samples, splat %u x %u", t.resolution, t.resolution, t.splatResolution, t.splatResolution);
+    if (ImGui::BeginCombo("Resolution", std::format("{} x {}", t.resolution, t.resolution).c_str())) {
+        for (std::uint32_t cells = 128; cells <= 4096; cells *= 2)
+            if (ImGui::Selectable(std::format("{} x {}", cells + 1, cells + 1).c_str(), t.resolution == cells + 1) && t.resolution != cells + 1) {
+                FlushTerrainEdit();
+                auto before = std::make_shared<TerrainData>(t);
+                ResizeTerrain(t, cells + 1, cells);
+                PushTerrainState("Terrain resolution", component->data, std::move(before));
+                m_TerrainStarted.reset(); // a generated terrain gets the finer detail
+            }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Height samples per side; layer weights: %u x %u", t.splatResolution, t.splatResolution);
     ImGui::DragFloat("Size", &t.size, 0.5f, 1.0f, 100000.0f, "%.1f m");
     ImGui::DragFloat("Height scale", &t.heightScale, 0.1f, 0.1f, 10000.0f, "%.1f m");
     ImGui::SliderFloat("Triplanar from", &t.triplanarSlope, 0.0f, 90.0f, "%.0f deg");

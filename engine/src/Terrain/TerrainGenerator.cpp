@@ -661,9 +661,9 @@ void SetTerrainPreset(TerrainPreset preset, float size, TerrainRecipe& recipe, s
         layers.push_back(TerrainLayer{.name = name, .tint = tint, .roughness = roughness});
         return static_cast<std::uint32_t>(layers.size() - 1);
     };
-    const auto grass = [&] { return layer("Grass", {0.16f, 0.27f, 0.07f}, 0.95f); };
-    const auto rock  = [&] { return layer("Rock", {0.30f, 0.27f, 0.24f}, 0.85f); };
-    const auto sand  = [&] { return layer("Sand", {0.62f, 0.49f, 0.30f}, 0.95f); };
+    const auto grass = [&] { return layer("Grass", {0.09f, 0.17f, 0.04f}, 0.95f); };
+    const auto rock  = [&] { return layer("Rock", {0.18f, 0.16f, 0.14f}, 0.85f); };
+    const auto sand  = [&] { return layer("Sand", {0.48f, 0.36f, 0.20f}, 0.95f); };
     const auto snow  = [&] { return layer("Snow", {0.86f, 0.89f, 0.94f}, 0.55f); };
 
     recipe.fromCurrent = false;
