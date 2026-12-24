@@ -61,6 +61,8 @@ add_library(Engine STATIC
     src/Scene/Decals.cpp
     src/Terrain/TerrainData.cpp
     src/Terrain/TerrainBrush.cpp
+    src/Terrain/TerrainGenerator.cpp
+    src/Terrain/TerrainRecipe.cpp
     src/Scene/Prefab.cpp
     src/Scene/LevelStreaming.cpp
     src/Scene/SpatialIndex.cpp
