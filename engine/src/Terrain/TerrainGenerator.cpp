@@ -18,13 +18,12 @@ namespace {
 
 // --- Work sharing ---------------------------------------------------------------------------------
 
-// fn(row) for all rows. The caller works too and waits only for rows that were taken, never for a
+// fn(row) for all rows, `batch` at a time. The caller works too and waits only for rows that were taken, never for a
 // helper that has not started: safe on a pool thread. Helpers that come too late touch nothing.
 template <class F>
-void ParallelRows(ThreadPool* jobs, std::uint32_t rows, const F& fn)
+void ParallelRows(ThreadPool* jobs, std::uint32_t rows, const F& fn, std::uint32_t batch = 8)
 {
-    constexpr std::uint32_t kBatch = 8;
-    if (!jobs || rows < 4 * kBatch) {
+    if (!jobs || rows <= batch) {
         for (std::uint32_t row = 0; row < rows; ++row)
             fn(row);
         return;
@@ -37,12 +36,12 @@ void ParallelRows(ThreadPool* jobs, std::uint32_t rows, const F& fn)
         std::condition_variable    finished;
     };
     auto       shared = std::make_shared<Shared>();
-    const auto work   = [shared, rows, &fn] {
+    const auto work   = [shared, rows, batch, &fn] {
         for (;;) {
-            const std::uint32_t first = shared->next.fetch_add(kBatch);
+            const std::uint32_t first = shared->next.fetch_add(batch);
             if (first >= rows)
                 return;
-            const std::uint32_t end = std::min(first + kBatch, rows);
+            const std::uint32_t end = std::min(first + batch, rows);
             std::exception_ptr  failed;
             try {
                 for (std::uint32_t row = first; row < end; ++row)
@@ -58,7 +57,7 @@ void ParallelRows(ThreadPool* jobs, std::uint32_t rows, const F& fn)
                 shared->finished.notify_all();
         }
     };
-    const std::uint32_t helpers = std::min(jobs->ThreadCount(), rows / kBatch);
+    const std::uint32_t helpers = std::min(jobs->ThreadCount(), (rows - 1) / batch);
     for (std::uint32_t i = 0; i < helpers; ++i)
         jobs->Enqueue(work);
     work();
@@ -200,10 +199,15 @@ public:
 private:
     [[nodiscard]] std::size_t At(std::uint32_t x, std::uint32_t z) const { return static_cast<std::size_t>(z) * m_N + x; }
 
-    void Report(float part) // also where a cancel is noticed
+    void CheckCancel() const
     {
         if (m_Control.cancel && m_Control.cancel->load(std::memory_order_relaxed))
             throw Cancelled{};
+    }
+
+    void Report(float part)
+    {
+        CheckCancel();
         if (m_Control.progress)
             m_Control.progress->store(std::min((m_Done + m_Share * part) / m_Total, 1.0f), std::memory_order_relaxed);
     }
@@ -347,7 +351,9 @@ private:
     }
 
     // Raindrops run downhill, take ground along where they are fast and leave it where they slow
-    // down. One after the other: each one meets the bed of those before it.
+    // down. Each one meets the bed of those before it, so the terrain is worked on in tiles: tiles at
+    // the same time are so far apart that their drops never meet. That keeps the result independent
+    // of the threads. Many rounds with few drops each: no seams between the tiles.
     void Hydraulic(const TerrainStep& s)
     {
         constexpr float kInertia = 0.05f, kDeposit = 0.3f, kEvaporation = 0.015f, kGravity = 4.0f, kMinSlope = 0.01f;
@@ -374,16 +380,17 @@ private:
             b.weight /= weights;
 
         const int           last     = static_cast<int>(m_N) - 1;
-        const std::uint32_t lifetime = std::clamp(30u * m_N / 256u, 30u, 160u);
-        const auto          drops    = static_cast<std::uint64_t>(static_cast<double>(s.density) * static_cast<double>(m_H.size()));
+        const std::uint32_t lifetime = std::clamp(30u * m_N / 256u, 30u, 128u);
         const float         erode    = 0.6f * s.strength, capacityFactor = 8.0f * s.carry;
         const std::uint32_t seed     = m_Input.recipe.seed + s.seed;
-        for (std::uint64_t drop = 0; drop < drops; ++drop) {
-            if (drop % 2048 == 0)
-                Report(static_cast<float>(static_cast<double>(drop) / static_cast<double>(drops)));
-            const auto      id     = static_cast<std::int32_t>(static_cast<std::uint32_t>(drop));
-            const auto      random = [&](std::int32_t salt) { return static_cast<float>(Hash(id, salt, seed) >> 8) / 16777216.0f; };
-            glm::vec2       p      = glm::vec2(random(1), random(2)) * (static_cast<float>(last) - 0.001f);
+
+        constexpr std::uint32_t kRounds = 16;
+        const std::uint32_t     reach   = lifetime + static_cast<std::uint32_t>(kRadius) + 2; // how far a drop gets
+        const std::uint32_t     tiles   = std::max(m_N / (2 * reach), 1u);                    // per side
+        const float             tileSize = static_cast<float>(last) / static_cast<float>(tiles);
+        const double            perTile  = static_cast<double>(s.density) * static_cast<double>(m_H.size()) / (static_cast<double>(tiles) * tiles);
+
+        const auto runDrop = [&](glm::vec2 p) {
             glm::vec2       dir(0.0f);
             float           speed = 1.0f, water = 1.0f, sediment = 0.0f;
             for (std::uint32_t life = 0; life < lifetime; ++life) {
@@ -434,6 +441,27 @@ private:
                 }
                 speed = std::sqrt(std::max(speed * speed + fall * kGravity, 0.0f));
                 water *= 1.0f - kEvaporation;
+            }
+        };
+        for (std::uint32_t round = 0; round < kRounds; ++round) {
+            const auto first = static_cast<std::uint32_t>(perTile * round / kRounds), end = static_cast<std::uint32_t>(perTile * (round + 1) / kRounds);
+            for (std::uint32_t phase = 0; phase < 4; ++phase) {
+                Report(static_cast<float>(round * 4 + phase) / static_cast<float>(kRounds * 4));
+                std::vector<glm::uvec2> now;
+                for (std::uint32_t z = phase / 2; z < tiles; z += 2)
+                    for (std::uint32_t x = phase % 2; x < tiles; x += 2)
+                        now.emplace_back(x, z);
+                ParallelRows(m_Control.jobs, static_cast<std::uint32_t>(now.size()), [&](std::uint32_t t) {
+                    const std::uint32_t tileSeed = Hash(static_cast<std::int32_t>(now[t].x), static_cast<std::int32_t>(now[t].y), seed);
+                    for (std::uint32_t drop = first; drop < end; ++drop) {
+                        if (drop % 1024 == 0)
+                            CheckCancel();
+                        const auto random = [&](std::int32_t salt) {
+                            return static_cast<float>(Hash(static_cast<std::int32_t>(drop), salt, tileSeed) >> 8) / 16777216.0f;
+                        };
+                        runDrop(glm::min((glm::vec2(now[t]) + glm::vec2(random(1), random(2))) * tileSize, glm::vec2(static_cast<float>(last) - 0.001f)));
+                    }
+                }, 1);
             }
         }
         for (float& h : m_H)
