@@ -159,6 +159,12 @@ TEST_CASE(TerrainGenerator_RulesPaintLayers)
     const auto weights = [&](std::uint32_t x) { return &painted->splat[(32u * 64u + x) * kMaxTerrainLayers]; };
     CHECK(weights(8)[0] == 255 && weights(40)[1] == 255 && weights(62)[2] == 255);
 
+    // All rules off: nothing is painted (the layers stay as they are).
+    for (TerrainRule& r : input.recipe.rules)
+        r.enabled = false;
+    const auto off = GenerateTerrain(input);
+    CHECK(off && off->splat.empty());
+
     // Soft edges and moisture: every texel's weights still sum to 255.
     TerrainGeneratorInput soft = Input({kHills});
     soft.recipe.rules = {{.layer = 1, .minHeight = 0.3f, .maxHeight = 0.6f, .softness = 1.0f, .strength = 0.7f},

@@ -39,7 +39,7 @@ public:
     // Fire-and-forget. An escaping exception is logged and swallowed.
     void Enqueue(std::function<void()> job);
 
-    [[nodiscard]] std::uint32_t ThreadCount() const { return static_cast<std::uint32_t>(m_Workers.size()); }
+    [[nodiscard]] std::uint32_t ThreadCount() const { return m_ThreadCount; }
 
     // hardware_concurrency - 1 (the main thread keeps a core), at least 1.
     [[nodiscard]] static std::uint32_t DefaultThreadCount();
@@ -50,6 +50,7 @@ private:
     std::mutex                        m_Mutex;
     std::condition_variable_any       m_Wake;
     std::deque<std::function<void()>> m_Jobs;
+    std::uint32_t                     m_ThreadCount = 0; // fixed: jobs read it while the workers start and end
     std::vector<std::jthread>         m_Workers; // last member: joined before the queue dies
 };
 

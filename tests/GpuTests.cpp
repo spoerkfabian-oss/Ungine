@@ -7261,6 +7261,17 @@ TEST_CASE(Editor_TerrainGenerator)
         CHECK(editor.GenerateTerrainHeights() && finish() && data->heights != sculpted);
         CHECK(editor.Undo());
         CHECK(data->heights == sculpted);
+        data->generator.seed = 7; // back at the handmade heights: live stays off
+        CHECK(finish() && data->heights == sculpted && editor.Undo());
+
+        // Something else selected while it runs: it still arrives, as an undo step.
+        CHECK(editor.GenerateTerrainHeights());
+        editor.Select(NullEntity);
+        CHECK(finish() && data->heights != sculpted && editor.UndoLabel() == "Generate terrain");
+        CHECK(editor.Undo());
+        CHECK(data->heights == sculpted);
+        editor.Select(terrain);
+        runFrames(2);
 
         // The map's pixels: opaque, and every view shows something else.
         std::vector<std::vector<std::uint8_t>> views;

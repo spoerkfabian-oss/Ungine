@@ -225,6 +225,8 @@ void Editor::EndTerrainStroke()
     auto                before = std::make_shared<TerrainRegion>(CaptureTerrainRegion(stroke.before, stroke.kinds, stroke.rect, layer));
     auto                after  = std::make_shared<TerrainRegion>(CaptureTerrainRegion(*stroke.data, stroke.kinds, stroke.rect, layer));
     const auto apply = [this, path = stroke.path](const TerrainRegion& region) {
+        if ((region.kinds & (TerrainChangeHeights | TerrainChangeSplat)) && path == m_TerrainLivePath)
+            m_TerrainLivePath.clear();
         std::shared_ptr<TerrainData> data = TerrainStore::Instance().Get(path);
         if (!data || !RestoreTerrainRegion(*data, region)) {
             m_Status = "Terrain changed size: cannot undo the stroke";
@@ -248,6 +250,7 @@ void Editor::RebaseTerrainSettings(const std::string& path)
         MarkTerrainGenerated(*data); // undone / redone heights come with their recipe: nothing to generate
     }
     m_TerrainGridBefore.reset();
+    m_TerrainWasLive = path == m_TerrainLivePath;
 }
 
 bool Editor::ApplyTerrainStroke(std::span<const glm::vec3> worldPoints, float secondsPerPoint)
@@ -362,7 +365,9 @@ void Editor::HandleTerrainDialog(int purpose, const fs::path& file)
             return;
         }
         auto       after = std::make_shared<std::vector<std::uint16_t>>(data->heights);
-        const auto apply = [path = component->data](const std::vector<std::uint16_t>& heights) {
+        const auto apply = [this, path = component->data](const std::vector<std::uint16_t>& heights) {
+            if (path == m_TerrainLivePath)
+                m_TerrainLivePath.clear();
             std::shared_ptr<TerrainData> target = TerrainStore::Instance().Get(path);
             if (target && target->heights.size() == heights.size()) {
                 target->heights = heights;
@@ -424,8 +429,14 @@ void Editor::CommitTerrainSettings()
     const Entity   e         = Selected();
     const Terrain* component = e != NullEntity ? m_Ctx.scene.GetRegistry().TryGet<Terrain>(e) : nullptr;
     std::shared_ptr<TerrainData> data = component ? TerrainStore::Instance().Get(component->data) : nullptr;
-    const std::string path = data ? component->data : std::string{};
+    std::string                  path = data ? component->data : std::string{};
+    if (!data && m_TerrainCommitted && m_TerrainGeneration->Busy()) { // something else selected: the run goes on
+        path = m_TerrainEditPath;
+        data = TerrainStore::Instance().Get(path);
+    }
     if (path != m_TerrainEditPath) { // another terrain: the new baseline
+        if (m_TerrainGeneration->Busy())
+            m_Status = "Terrain generator stopped: another terrain was selected";
         FlushTerrainEdit();
         m_TerrainCommitted.reset();
         m_TerrainGridBefore.reset();
@@ -452,17 +463,23 @@ void Editor::CommitTerrainEdit()
     if (gridBefore && gridBefore->heights.size() == data->heights.size() && gridBefore->splat.size() == data->splat.size())
         gridAfter = CaptureTerrainGrid(*data);
     const bool generated = gridAfter && gridAfter != gridBefore;
+    const bool liveAfter = path == m_TerrainLivePath, liveBefore = std::exchange(m_TerrainWasLive, liveAfter);
     if (!generated && SameSettings(*m_TerrainCommitted, *data))
         return;
     auto       before = std::make_shared<TerrainData>(std::move(*m_TerrainCommitted));
     auto       after  = std::make_shared<TerrainData>(SettingsOf(*data));
-    const auto apply  = [this, path, generated](const TerrainData& settings, const TerrainData& other, const TerrainGrid* grid) {
+    const auto apply  = [this, path, generated](const TerrainData& settings, const TerrainData& other, const TerrainGrid* grid, bool live) {
         std::shared_ptr<TerrainData> target = TerrainStore::Instance().Get(path);
         if (!target)
             return;
         ApplySettings(*target, settings);
         std::uint32_t kinds = SettingsKinds(settings, other) | TerrainChangeFoliage;
         if (generated) {
+            // Back at handmade heights: the live preview must not wipe them.
+            if (live)
+                m_TerrainLivePath = path;
+            else if (path == m_TerrainLivePath)
+                m_TerrainLivePath.clear();
             if (grid->heights.size() == target->heights.size() && grid->splat.size() == target->splat.size()) {
                 target->heights = grid->heights;
                 target->splat   = grid->splat;
@@ -476,8 +493,8 @@ void Editor::CommitTerrainEdit()
     };
     m_TerrainCommitted = *after;
     PushCommand({.label = generated ? "Generate terrain" : "Terrain settings",
-                 .undo  = [apply, before, after, gridBefore] { apply(*before, *after, gridBefore.get()); },
-                 .redo  = [apply, before, after, gridAfter] { apply(*after, *before, gridAfter.get()); }});
+                 .undo  = [apply, before, after, gridBefore, liveBefore] { apply(*before, *after, gridBefore.get(), liveBefore); },
+                 .redo  = [apply, before, after, gridAfter, liveAfter] { apply(*after, *before, gridAfter.get(), liveAfter); }});
 }
 
 void Editor::FlushTerrainEdit()

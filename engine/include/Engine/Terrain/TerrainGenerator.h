@@ -36,7 +36,7 @@ struct TerrainGeneratorControl {
 
 struct GeneratedTerrain {
     std::vector<std::uint16_t> heights;
-    std::vector<std::uint8_t>  splat;           // empty without rules
+    std::vector<std::uint8_t>  splat;           // empty without enabled rules
     float                      clipped = 0.0f;  // part of the samples that were above / below the range
 };
 // nullopt: cancelled.

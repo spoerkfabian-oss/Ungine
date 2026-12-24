@@ -514,9 +514,13 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
         SetError(error, "'" + PathToUtf8(file) + "': invalid resolution");
         return std::nullopt;
     }
-    if (const auto it = j.find("generator"); it != j.end())
-        if (auto recipe = ParseTerrainRecipe(it->dump(-1, ' ', false, json::error_handler_t::replace)))
+    if (const auto it = j.find("generator"); it != j.end()) {
+        std::string why;
+        if (auto recipe = ParseTerrainRecipe(it->dump(-1, ' ', false, json::error_handler_t::replace), &why))
             t.generator = std::move(*recipe);
+        else
+            ENGINE_WARN("Terrain '{}': generator settings not loaded, saving drops them: {}", PathToUtf8(file), why);
+    }
     if (const auto it = j.find("layers"); it != j.end() && it->is_array())
         for (const json& l : *it) {
             TerrainLayer layer;

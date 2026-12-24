@@ -239,8 +239,9 @@ island, mesas or dunes, *Random* another one of the same kind. The steps below r
 (noise, island shape, terraces, erosion by water and sliding ground); the layer rules paint by height, slope
 and moisture. With *Live* on, the viewport follows every change. *Map* shows the terrain from above, also with
 contour lines. Sculpting goes on afterwards as usual; *On top of the terrain* applies the steps to what
-is there. The
-terrain collides, feeds the navmesh and is saved with the scene; Blueprint *Get Terrain Height* returns
+is there.
+
+The terrain collides, feeds the navmesh and is saved with the scene; Blueprint *Get Terrain Height* returns
 height and normal.
 
 ### Materials

@@ -319,8 +319,8 @@ bool Editor::TerrainLivePending(const std::string& path, const TerrainData& data
 
 void Editor::UpdateTerrainGeneration(const std::string& path, TerrainData& data)
 {
-    if (m_PlayState != PlayState::Edit)
-        return; // a finished run waits for the end of the game
+    if (m_PlayState != PlayState::Edit || m_TerrainStroke)
+        return; // a finished run waits for the end of the game; a held brush owns the heights
     if (std::optional<TerrainGeneration::Result> result = m_TerrainGeneration->Take();
         result && result->path == path && result->terrain.heights.size() == data.heights.size()) {
         if (!m_TerrainGridBefore)

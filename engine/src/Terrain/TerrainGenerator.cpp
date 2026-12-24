@@ -190,7 +190,7 @@ public:
             out.heights[i] = static_cast<std::uint16_t>(std::clamp(h, 0.0f, 1.0f) * 65535.0f + 0.5f);
         }
         out.clipped = static_cast<float>(clipped) / static_cast<float>(m_H.size());
-        if (!recipe.rules.empty())
+        if (std::ranges::any_of(recipe.rules, &TerrainRule::enabled))
             Paint(out);
         Report(1.0f);
         return out;

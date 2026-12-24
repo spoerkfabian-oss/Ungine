@@ -652,6 +652,7 @@ private:
     std::unique_ptr<TerrainGeneratorInput> m_TerrainStarted;     // the last run's input: live starts when it differs
     std::string                            m_TerrainLivePath;    // terrain whose heights are the generator's
     bool                                   m_TerrainLive = true;
+    bool                                   m_TerrainWasLive = false; // m_TerrainLivePath was this terrain at the last undo step
     std::shared_ptr<TerrainGrid>           m_TerrainGridBefore;  // before the generated heights that are not an undo step yet
     std::deque<std::shared_ptr<TerrainGrid>> m_TerrainUndoGrids; // all kept ones, oldest first
     int                                    m_TerrainExportSize = 0; // samples per side, 0: the terrain's
