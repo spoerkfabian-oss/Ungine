@@ -103,6 +103,7 @@ class ThreadToken;
 ThreadToken* prepare_thread(const char* name);
 /// Hot path: until the end of the block the current thread records into the token's buffer, then
 /// again as before. Null does nothing. Only one thread at a time may be in a scope of one token.
+/// Do not call register_thread inside a scope: open zones of the token would never end.
 class ThreadScope {
 public:
     explicit ThreadScope(ThreadToken* token) noexcept;
@@ -189,11 +190,14 @@ public:
 
 // The arguments are not evaluated, only looked at, so that names kept in variables count as used.
 #    define TS_ZONE(text) static_cast<void>(sizeof(text))
-#    define TS_ZONE_COLOR(text, r, g, b) static_cast<void>(sizeof(text) + sizeof(r) + sizeof(g) + sizeof(b))
+#    define TS_ZONE_COLOR(text, r, g, b) static_cast<void>(sizeof(text) + sizeof(static_cast<std::uint8_t>(r)) + \
+                                                        sizeof(static_cast<std::uint8_t>(g)) + \
+                                                        sizeof(static_cast<std::uint8_t>(b)))
 #    define TS_FRAME() static_cast<void>(0)
 #    define TS_FRAME_NAMED(text) static_cast<void>(sizeof(text))
-// The value is not evaluated: only its type is looked at, so variables count as used.
-#    define TS_COUNTER(text, value) static_cast<void>(sizeof(text) + sizeof(static_cast<double>(value)))
+// The value is not evaluated either. Not `sizeof`, because C++17 allows no lambda in it.
+#    define TS_COUNTER(text, value) \
+        (true ? static_cast<void>(sizeof(text)) : static_cast<void>(static_cast<double>(value)))
 
 #endif // ENABLE_TIMESAVER
 
@@ -559,6 +563,11 @@ struct ThreadSlot {
 };
 
 /// Trivially destructible: touching it on the hot path never allocates.
+#    if defined(__ELF__)
+// In a shared library that is loaded late, such as an audio plugin, the first access of a thread
+// would otherwise allocate, and that may be inside a callback.
+__attribute__((tls_model("initial-exec")))
+#    endif
 inline thread_local ThreadSlot t_slot;
 
 inline std::atomic<std::uint32_t> g_state{kFinished};

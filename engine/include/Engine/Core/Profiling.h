@@ -1,9 +1,10 @@
 #pragma once
 // Live profiling with Timesaver (https://github.com/spoerkfabian-oss/Timesaver).
 //
-// Build with -DENGINE_TIMESAVER=ON, start `trace-app live`, then run the editor, player or
-// sandbox with --profile. Without ENGINE_TIMESAVER the TS_* macros compile to nothing and
-// --profile only prints a warning: normal builds have zero overhead.
+// Built with -DENGINE_TIMESAVER=ON (the releases) the editor connects to Timesaver whenever that
+// runs on this computer, unless the user switched it off; the player and the sandbox only with
+// --profile. Without ENGINE_TIMESAVER the TS_* macros compile to nothing and --profile only
+// prints a warning.
 //
 // The measuring macros come from the vendored trace_client.hpp: TS_ZONE("Name") measures to the
 // end of the block, TS_FRAME() marks a frame, TS_COUNTER("Name", value) records a value. They
@@ -35,6 +36,11 @@ struct ProfileOptions {
 /// Takes --profile (live), --profile=FILE.trace and --profile-port N out of `args` (the program
 /// name at index 0 stays). Returns an error text for a bad port, else an empty one.
 [[nodiscard]] std::string TakeProfileOptions(std::vector<std::string>& args, ProfileOptions& options);
+
+/// The user's switch in `folder` (UserConfigDirectory()): whether the editor always offers itself to
+/// Timesaver. On unless it was switched off.
+[[nodiscard]] bool AlwaysProfile(const std::filesystem::path& folder);
+bool               SetAlwaysProfile(bool enabled, const std::filesystem::path& folder);
 
 /// Starts recording for its lifetime; Application holds one, so that every thread it starts is
 /// measured. Does nothing if the options are off or the build has no profiling.

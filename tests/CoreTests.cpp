@@ -2417,6 +2417,19 @@ TEST_CASE(Profiling_CommandLineOptions)
     }
 }
 
+TEST_CASE(Profiling_SwitchIsOnByDefault)
+{
+    const fs::path folder = fs::temp_directory_path() / std::format("ungine-profile-{}", std::random_device{}());
+    fs::create_directories(folder);
+    CHECK(AlwaysProfile(folder));
+    CHECK(SetAlwaysProfile(false, folder) && !AlwaysProfile(folder));
+    CHECK(SetAlwaysProfile(true, folder) && AlwaysProfile(folder));
+    std::ofstream(folder / "timesaver.json") << "{broken";
+    CHECK(AlwaysProfile(folder));
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+}
+
 TEST_CASE(Profiling_RecordsWorkersAndPhysicsIntoAFile)
 {
     const fs::path file = fs::temp_directory_path() / std::format("ungine-profile-{}.trace", std::random_device{}());

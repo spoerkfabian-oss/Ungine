@@ -226,6 +226,11 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
 
 - `--scene <file>` starts with another scene, `--screenshot <file.png>` (with `--frames N`) saves the last frame.
 
+## Monitoring with Timesaver
+
+*Edit > Timesaver monitoring* (on at first, in the downloads): the editor connects to Timesaver whenever that is open
+on this computer, for example to find a stutter. See [profiling.md](profiling.md).
+
 ## Remote control and command line
 
 *Edit > Remote control* lets `ungine-cli` and AI assistants work in the open editor (off at first); every change

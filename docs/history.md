@@ -58,6 +58,7 @@ Each phase was delivered as one or more commits and, from Phase 24 on, as one pu
 | 45b | Moving around: editor camera without a held button (WASD, arrows, wheel, orbit, pan, hint), playable figure in Play mode and games (Player Controller, Player Character), solid primitives; hardening of swapchain loss, presents at exit, upload tickets, handle generations and bindless limits |
 | 46 | Terrain generator: recipe of steps (noise, island, levels, terraces, smoothing, thermal and water erosion) and layer rules in the `.uterrain` file, live preview, 2D map, presets, resolution change, export of layer weights and OBJ |
 | 47 | Automation: one table of commands for the command line (`ungine-cli`), an MCP server and the remote control of the running editor; screenshots, `test_game`, player `--scene` / `--screenshot` |
+| 47b | The editor always connects to an open Timesaver (*Edit > Timesaver monitoring*) |
 
 Details of each phase's verification are in [verification.md](verification.md); decisions and lessons
 are in [MEMORY.md](../MEMORY.md).
