@@ -231,7 +231,15 @@ a 128 m terrain. The *Terrain* window (with a terrain selected) has brushes *Rai
 Flatten* (Shift+click picks the flatten height), *Paint* (choose the layer in the list), *Holes* and
 *Foliage*; Ctrl inverts; every stroke is one undo step. Layers have albedo/normal/ORM textures, tint and
 tiling; steep slopes are projected triplanar. Foliage layers are procedural grass blades, texture cards
-or meshes (density, size, wind, view distance). Heightmaps (16-bit PNG/RAW) via *Import/Export*. The
+or meshes (density, size, wind, view distance). Heightmaps (16-bit PNG/RAW) via *Import/Export*; the
+layer weights and an OBJ model can be exported too.
+
+The *Generator* section of the window builds whole landscapes: *Start from...* gives hills, mountains, an
+island, mesas or dunes, *Random* another one of the same kind. The steps below run from top to bottom
+(noise, island shape, terraces, erosion by water and sliding ground); the layer rules paint by height, slope
+and moisture. With *Live* on, the viewport follows every change. *Map* shows the terrain from above, also with
+contour lines. Sculpting goes on afterwards as usual; *On top of the terrain* applies the steps to what
+is there. The
 terrain collides, feeds the navmesh and is saved with the scene; Blueprint *Get Terrain Height* returns
 height and normal.
 

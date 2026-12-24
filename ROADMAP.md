@@ -50,8 +50,8 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 44h | Simpler Blueprint editor: simple mode, ranked node search with common / recent nodes, icon toolbar, clearer nodes | Merged (PR #31) |
 | 44g | Linux app package: `.deb` with menu entry, icon and self-update | Merged (PR #30) |
 | 45 | Live profiling with Timesaver (`ENGINE_TIMESAVER`, `--profile`) | Merged (PR #32) |
-| 45b | Moving around in the editor (camera without a held button, controls hint) and playing as a figure (Player Controller); five hardening points from an external bug list | In review |
-| 46 | Terrain generator in the editor: noise, thermal and hydraulic erosion, layer rules by height / slope / moisture, heightmap and splat map export | Next (owner decision 2026-12-23) |
+| 45b | Moving around in the editor (camera without a held button, controls hint) and playing as a figure (Player Controller); five hardening points from an external bug list | Merged (PR #33) |
+| 46 | Terrain generator in the editor: noise, thermal and hydraulic erosion, layer rules by height / slope / moisture, 2D map, heightmap / splat map / OBJ export (list of steps; node graph later) | In review |
 | 47 | AI logic: behavior trees and senses on top of the navigation | After 46 (owner decision 2026-12-23) |
 
 ## Candidates for future phases

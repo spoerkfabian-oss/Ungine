@@ -17,7 +17,34 @@ and keeps the raw data byte for byte.
 - Helpers: `MakeFlatTerrain`, `SanitizeTerrain`, `TerrainHeight / Normal / Hole` (terrain space =
   meters from the −X/−Z corner), `RaycastTerrain` (half-cell steps + bisection, holes skipped),
   `Save/LoadTerrain` (VFS), `Import/ExportHeightmap` (8/16-bit PNG via stb and an own 16-bit PNG
-  encoder; RAW/R16 little endian; other sizes are resampled bilinearly).
+  encoder; RAW/R16 little endian; other sizes are resampled bilinearly), `ResizeTerrain` (other sample
+  counts, same look), `ExportSplatmaps` (layers 1–4 as RGBA in `<name>_0.png`, 5–8 in `<name>_1.png`),
+  `ExportTerrainObj`.
+- `generator` (optional, JSON `generator`): the recipe the terrain was generated with; older versions
+  ignore it.
+
+## Generator (`Terrain/TerrainRecipe.h`, `Terrain/TerrainGenerator.h`)
+
+`GenerateTerrain(input, control)` is a pure function on copies: any thread, cancellable, progress. The
+same input gives the same terrain, whatever the number of threads (one compiler and CPU family; other ones may
+round differently).
+
+- `TerrainRecipe` = seed + up to 32 **steps** from top to bottom + up to 32 **layer rules**.
+  Heights are fractions of the height scale; lengths are meters, so noise looks alike at every resolution.
+- Steps: *Noise* (Perlin, simplex, ridged multifractal, billow; octaves, bend = domain warp; blends Add,
+  Subtract, Multiply, Max, Min), *Island*, *Levels*, *Terraces*, *Smooth*, *Thermal erosion* (loose ground slides
+  down to an angle; no ground is lost), *Water erosion* (raindrops that carry ground).
+- Water erosion works in tiles: those running at the same time are so far apart that their drops never
+  meet (4 phases, 16 rounds). That gives all cores work without changing the result. Release build on 4 cores:
+  257² under 0.1 s, 1025² about 2 s, 2049² about 8 s. It depends on the resolution (its streams are a few
+  samples wide): choose the resolution before the fine tuning.
+- Rules paint a layer where height, slope and moisture fit, soft edges, the last rule on top, layer 0
+  underneath. `TerrainMoisture`: rain flows to the lowest neighbor; 1 = where much water gathers.
+- `fromCurrent`: the steps change the heights as they are (erosion on a sculpted or imported terrain); each
+  run does it again. No steps: only the rules paint.
+- `SetTerrainPreset`: Hills, Mountains, Island, Mesas, Dunes; adds the layers Grass, Rock, Sand, Snow
+  (colors) or uses layers with these names.
+- Reading skips unknown steps and clamps every value; a recipe of a newer version is ignored.
 
 ## Component
 
@@ -83,20 +110,27 @@ rect)` (heights/splat/holes/foliage/settings; kinds 0 = only "edited" for live v
 
 ## Editor (`editor/src/TerrainTools.cpp`)
 
-- **Terrain** window (when a terrain is selected): Save/Revert (dirty indicator), Import/Export
-  heightmap, tools Select/Raise/Lower/Smooth/Flatten/Paint/Holes/Foliage (`TerrainBrush`: radius,
+- **Terrain** window (when a terrain is selected): Save/Revert (dirty indicator), Import heightmap, Export
+  (heightmap, layer weights, OBJ; 512/1024/2048 or the terrain's size), *Map*, *Generator*, tools Select/Raise/Lower/Smooth/Flatten/Paint/Holes/Foliage (`TerrainBrush`: radius,
   strength, falloff, layer, erase, flatten target; Shift+click picks the height, Ctrl inverts), layer
   list (selection = paint target, textures via "…" or drag & drop, tint/tiling/material, add/remove
   with weight redistribution), foliage list, size/height scale/triplanar settings.
 - Strokes: left-drag in the viewport (gizmo and selection off), brush circle on the surface. **One
   undo step per stroke** (`CaptureTerrainRegion` before/after in the touched rectangle); field edits
   commit one step when no widget is active.
+- **Generator** (`TerrainGeneratorPanel.cpp`, `TerrainGeneration` = background run): presets, seed, step and
+  rule lists (on/off, up/down, remove). *Live*: a changed recipe generates by itself, the viewport is the 3D
+  preview; runs over 0.5 s start over when a value changes. Live begins with the first Generate and ends with a
+  stroke or an import, so it never wipes handwork. Recipe, layers, heights and weights are **one undo step**
+  (kept up to 1 GB, the oldest heights go first). Undo, strokes and another selection stop a run; results wait while playing.
+- **Map**: 256² picture from above: layers, contour lines, height, slope, moisture.
+- *Resolution* (129–4097) resamples the terrain; a generated one is then generated again with the finer detail.
 - Saving the scene (or Save all) saves changed terrains; New/Open discard unsaved terrain edits.
   Hierarchy "Add → Terrain" (`CreateTerrain`: `Content/Terrains/Terrain*.uterrain`, 128 m, 257²,
   one layer + an empty grass layer), content type TER (Add → Terrain, double-click/drag & drop
   places it). Terrain editing is disabled while playing.
 - API: `CreateTerrain`, `PlaceTerrain`, `TerrainBrushSettings`, `SetTerrainToolEnabled`,
-  `TerrainToolActive`, `ApplyTerrainStroke`, `SaveTerrains`.
+  `TerrainToolActive`, `ApplyTerrainStroke`, `GenerateTerrainHeights`, `TerrainGenerationBusy`, `SaveTerrains`.
 
 ## Blueprint and cooker
 
