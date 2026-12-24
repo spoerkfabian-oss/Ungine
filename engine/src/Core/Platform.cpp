@@ -162,7 +162,8 @@ bool CreateChild(const fs::path& executable, const std::vector<std::string>& arg
     return true;
 }
 #else
-// 0 when it could not be started. quiet: no input, output discarded.
+// 0 when it could not be started. quiet: no input, output discarded, and a process group of its own (its id is the
+// returned one), so that programs it starts can be stopped with it.
 pid_t SpawnChild(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory, bool quiet)
 {
     std::vector<std::string> args{executable.string()};
@@ -183,8 +184,15 @@ pid_t SpawnChild(const fs::path& executable, const std::vector<std::string>& arg
         posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
         posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
     }
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    if (quiet) {
+        posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&attributes, 0);
+    }
     pid_t     pid    = 0;
-    const int result = posix_spawn(&pid, executable.c_str(), &actions, nullptr, argv.data(), environ);
+    const int result = posix_spawn(&pid, executable.c_str(), &actions, &attributes, argv.data(), environ);
+    posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
     if (result != 0) {
         ENGINE_ERROR("Cannot start '{}' (error {})", executable.string(), result);
@@ -196,7 +204,7 @@ pid_t SpawnChild(const fs::path& executable, const std::vector<std::string>& arg
 } // namespace
 
 bool LaunchProcess(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory,
-                   [[maybe_unused]] bool hidden)
+                   bool hidden)
 {
 #ifdef _WIN32
     PROCESS_INFORMATION process{};
@@ -208,7 +216,7 @@ bool LaunchProcess(const fs::path& executable, const std::vector<std::string>& a
     // Children that exited since the last launch are reaped (only ours, no zombies pile up).
     static std::vector<pid_t> children;
     std::erase_if(children, [](pid_t child) { return waitpid(child, nullptr, WNOHANG) == child; });
-    const pid_t pid = SpawnChild(executable, arguments, workingDirectory, false);
+    const pid_t pid = SpawnChild(executable, arguments, workingDirectory, hidden);
     if (pid == 0)
         return false;
     children.push_back(pid);
@@ -254,7 +262,7 @@ std::optional<int> RunProcess(const fs::path& executable, const std::vector<std:
             return std::nullopt;
         }
         if (cancelled()) {
-            kill(pid, SIGKILL);
+            kill(-pid, SIGKILL); // with everything it started (xvfb-run: the display and the game)
             waitpid(pid, nullptr, 0);
             return std::nullopt;
         }

@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <io.h>
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #endif
 
@@ -37,7 +38,7 @@ std::FILE* TakeStdout()
     _setmode(real, _O_BINARY);
     return _fdopen(real, "wb");
 #else
-    const int real = dup(1);
+    const int real = fcntl(1, F_DUPFD_CLOEXEC, 3); // not for the programs we start: a reader would wait for them
     dup2(2, 1);
     return fdopen(real, "wb");
 #endif

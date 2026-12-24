@@ -22,13 +22,14 @@ namespace Engine {
 [[nodiscard]] std::filesystem::path UserConfigDirectory();
 
 // Starts a program without waiting for it (arguments passed as they are, no shell).
-// workingDirectory empty: inherited. hidden: a console program gets no window (Windows). Returns
-// false if it could not be started.
+// workingDirectory empty: inherited. hidden: a console program gets no window (Windows); elsewhere its
+// output is discarded and it is independent of our terminal. Returns false if it could not be started.
 bool LaunchProcess(const std::filesystem::path& executable, const std::vector<std::string>& arguments,
                    const std::filesystem::path& workingDirectory = {}, bool hidden = false);
 
 // Runs a console program without a window, its output discarded, and waits for it. nullopt when it
-// could not be started, crashed, or was stopped because `cancelled` answered true (asked while waiting).
+// could not be started, crashed, or was stopped because `cancelled` answered true (asked while waiting;
+// on Linux with the programs it started itself).
 [[nodiscard]] std::optional<int> RunProcess(const std::filesystem::path& executable, const std::vector<std::string>& arguments,
                                             const std::filesystem::path& workingDirectory = {},
                                             const std::function<bool()>& cancelled = {});

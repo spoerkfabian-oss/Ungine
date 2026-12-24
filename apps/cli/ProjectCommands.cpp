@@ -301,7 +301,7 @@ Result OpenEditor(const Context& context, const json& a)
 {
     const Project  project = OpenProject(context, a);
     const fs::path editor  = SiblingExecutable("UngineEditor");
-    if (!fs::exists(editor) || !LaunchProcess(editor, {PathToUtf8(project.File())}))
+    if (!fs::exists(editor) || !LaunchProcess(editor, {PathToUtf8(project.File())}, {}, /*hidden=*/true)) // outlives us and our output
         throw CommandError("cannot start UngineEditor");
     return {{{"started", PathToUtf8(editor)}}, {}};
 }

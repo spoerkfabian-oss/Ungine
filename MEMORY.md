@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2026-12-23
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.45.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.47.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -56,7 +56,7 @@ project state materially changes.
   findings in the owner's other repositories belong to the sessions working there.
 - **Phase 46 terrain generator** (owner decision 2026-12-23): a window in the Ungine editor, in C++, not a
   separate Rust program. Layer list first, node graph later (owner
-  choice). Starts after phase 45b is merged. Then **phase 47 AI logic** (behavior trees, senses;
+  choice). Starts after phase 45b is merged. Then **phase 48 AI logic** (behavior trees, senses;
   owner choice 2026-12-23). No coder agents; one reviewer agent per phase before its PR.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
   with only the build number next to the program in every package: `bin/build.txt` since phase 45b.

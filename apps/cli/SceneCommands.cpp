@@ -31,7 +31,7 @@ struct ComponentInfo {
     const char* description;
 };
 
-// Every component key of scene files (Automation_ComponentListIsComplete compares it with the serializer).
+// Every component key of scene files (Cli_ComponentListIsComplete compares it with the serializer).
 constexpr ComponentInfo kComponents[] = {
     {"mesh", "A visible model. {\"model\": {\"primitive\": {\"shape\": \"box|sphere|capsule|plane\", \"size\": 1, \"baseColor\": "
              "[r,g,b,a], \"metallic\": 0, \"roughness\": 0.5}}, \"index\": 0} or {\"model\": {\"file\": \"Content/Models/X.glb\"}, "
@@ -42,6 +42,8 @@ constexpr ComponentInfo kComponents[] = {
     {"rigidBody", "type: static, kinematic or dynamic. Needs a collider"},
     {"collider", "shape: box, sphere, capsule or mesh; trigger: only reports touches; layer 0 to 15"},
     {"character", "Character controller. rotation: none, movement, camera or script"},
+    {"player", "Player Controller: walking and looking with keyboard, mouse or gamepad. Needs a character; speeds in m/s, "
+               "cameraDistance 0 is first person, fovY in radians"},
     {"joint", "type: fixed, hinge, slider, ball, distance, cone, swingTwist or sixDof; connectedBody is an entity id; motor: off, "
               "velocity or position; axes: free, limited or locked"},
     {"ragdoll", "Physics for a skinned model"},

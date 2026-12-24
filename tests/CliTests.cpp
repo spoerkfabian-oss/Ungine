@@ -176,7 +176,7 @@ TEST_CASE(Cli_TemplatesStayAsTheyAreAndPassTheCheck)
 
 TEST_CASE(Cli_ComponentListIsComplete)
 {
-    std::ifstream     in(PathFromUtf8(ENGINE_TEST_SOURCE_DIR) / "engine/src/Scene/SceneSerializer.cpp", std::ios::binary);
+    std::ifstream     in(PathFromUtf8(ENGINE_TEST_SOURCE_DIR) / "engine/src/Scene/SceneSerializer.cpp"); // text: CRLF on Windows
     const std::string source{std::istreambuf_iterator<char>(in), {}};
     const std::size_t start = source.find("json EntityToJson(const Registry& r, Entity e, ModelRefs& models)\n{");
     CHECK(start != std::string::npos);
