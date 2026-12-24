@@ -15,7 +15,7 @@ option(ENGINE_WARNINGS_AS_ERRORS "Treat warnings in the engine's own code as err
 option(ENGINE_TIMESAVER "Build with Timesaver profiling (--profile streams to trace-app live)" OFF)
 function(engine_set_warnings target)
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus /Zc:preprocessor /utf-8 /MP)
+        target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus /Zc:preprocessor /utf-8 /MP /bigobj) # /bigobj: GpuTests.cpp
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS) # getenv / fopen are fine here
         if(ENGINE_WARNINGS_AS_ERRORS)
             target_compile_options(${target} PRIVATE /WX)

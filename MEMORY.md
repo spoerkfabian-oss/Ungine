@@ -111,7 +111,8 @@ Build and CI
   member of the outer class, e.g. never name a local `settings` in `PhysicsWorld.cpp`), C4505 unused
   functions, `fs::path` has no implicit conversion to `std::string` (use UTF-8 strings + `PathFromUtf8`),
   non-`noexcept` moves of standard containers break the ECS component concept (use `FlatMap`), Windows
-  temp paths in short form (`RUNNER~1`) — compare paths with `fs::equivalent`. Before pushing, scan
+  temp paths in short form (`RUNNER~1`) — compare paths with `fs::equivalent`, `Json == std::string_view`
+  is ambiguous (compare as `std::string`). Before pushing, scan
   changed files with `-Wshadow` via `build/compile_commands.json`.
 - Smoke tests need `xvfb-run -a ctest …`; without a display they fail instantly.
 - Run `EngineGpuTests` from `build/`: editor tests without a project write into the working directory
