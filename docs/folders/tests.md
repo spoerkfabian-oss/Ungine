@@ -7,7 +7,7 @@ Test executables and CMake test scripts. How to build and run them is described 
 
 | Target | Sources | Needs |
 |---|---|---|
-| `EngineTests` | `CoreTests`, `ScriptTests`, `BlueprintTests` (incl. prefabs), `Blueprint2Tests`, `Blueprint3Tests`, `ProjectTests`, `AudioTests`, `AudioMixTests`, `LifecycleTests`, `StreamingTests`, `CookTests`, `PhysicsToolsTests`, `ParticleTests`, `NavigationTests`, `AnimationTests`, `RenderingTests`, `TerrainTests`, `MaterialTests`, `MorphTests`, `MalformedInputTests`, `CrashReport.cpp` | CPU only (audio uses the offline mixer or miniaudio's null device) |
+| `EngineTests` | `CoreTests`, `ScriptTests`, `BlueprintTests` (incl. prefabs), `Blueprint2Tests`, `Blueprint3Tests`, `ProjectTests`, `AudioTests`, `AudioMixTests`, `LifecycleTests`, `StreamingTests`, `CookTests`, `PhysicsToolsTests`, `ParticleTests`, `NavigationTests`, `AnimationTests`, `RenderingTests`, `TerrainTests`, `TerrainGeneratorTests`, `MaterialTests`, `MorphTests`, `MalformedInputTests`, `CrashReport.cpp` | CPU only (audio uses the offline mixer or miniaudio's null device) |
 | `EngineGpuTests` | `GpuTests.cpp`, `CrashReport.cpp` | A Vulkan device and a window (lavapipe + Xvfb in CI) |
 
 Both take an optional filter argument: only cases whose name contains it run

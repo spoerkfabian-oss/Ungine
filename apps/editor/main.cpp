@@ -104,7 +104,9 @@ protected:
                                                                  .navigation    = &m_Systems->Navigation(),
                                                                  .animation     = &m_Systems->Animation(),
                                                                  .updater       = &m_Updater,
-                                                                 .layoutFile    = m_Project.SavedDirectory() / "EditorLayout.ini"});
+                                                                 .layoutFile    = m_Project.SavedDirectory() / "EditorLayout.ini",
+                                                                 // Not in smoke tests.
+                                                                 .remoteControl = m_ExitAfterFrames == 0 ? UserConfigDirectory() : fs::path()});
         m_Editor->SetPlayFigure(true); // unless the layout file says otherwise
         std::error_code ec;
         if (const fs::path start = m_Project.StartScene(); !start.empty() && fs::exists(start, ec))
@@ -134,6 +136,8 @@ protected:
     }
 
     void OnRender(const FrameContext& frame, double alpha) override { m_Editor->Render(frame, static_cast<float>(alpha)); }
+
+    void OnIdle() override { m_Editor->Idle(); }
 
     void OnShutdown() override
     {

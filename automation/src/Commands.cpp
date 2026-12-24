@@ -205,6 +205,8 @@ std::vector<Command> BuildCommands()
          {"content", Object("The whole content")},
          {"force", Flag("Write it although the check finds errors")}},
         {"file", "content"}, AssetWrite);
+    add("asset_import", "Copies a file from anywhere into the project (.gltf with the files it needs)", Needs::Project, Write,
+        {{"source", Text("Absolute path of the file")}, {"folder", Text("Target folder (default Content)")}}, {"source"});
     add("asset_example", "A small valid asset of a kind: the format for asset_write", Needs::Project, Read,
         {{"kind", Choice("Kind of asset", {"blueprint", "material", "material_function", "material_instance", "particle_effect", "anim_graph",
                                            "sound_cue", "physics_material", "enum", "struct", "interface"})}},
@@ -214,6 +216,24 @@ std::vector<Command> BuildCommands()
          {"find", Text("Words in the name, category or description; without it only names are listed")},
          {"limit", Whole("At most this many with details (default 25)", 1, 500)}},
         {}, NodeList);
+    add("blueprint_edit",
+        "Changes a blueprint with a list of operations; if one fails, nothing changes. Answers with the ids of new nodes and the problems that are left. "
+        "Operations: {op:add_node, type, as?, param?, defaults?:{pin:value}, function?, x?, y?} | {op:remove_node, node} | {op:move_node, node, x, y} | "
+        "{op:set_param, node, param} | {op:set_default, node, pin, value} | {op:connect, from, from_pin, to, to_pin} | "
+        "{op:disconnect, node, pin, output:true|false} | {op:add_variable, name, type, value?, exposed?} | {op:remove_variable, name} | "
+        "{op:add_function, name, inputs?:[{name,type}], outputs?, pure?} | {op:remove_function, name} | {op:add_event|add_dispatcher, name, params?} | "
+        "{op:remove_event|remove_dispatcher, name} | {op:set_parent, parent}. Nodes are named by id, or by the `as` of an add_node in the same call",
+        Needs::Project, Write,
+        {{"file", Text("Blueprint, e.g. Content/Scripts/Door.ugraph")},
+         {"operations", List("The operations in order", {{"type", "object"}})},
+         {"create", Flag("Make the file if there is none")}},
+        {"file", "operations"}, BlueprintEdit);
+    add("test_game", "Plays the saved game in its own window for some frames, then closes it: messages, errors and a picture of the last frame",
+        Needs::Project, Write,
+        {{"frames", Whole("How many frames (default 120, about 2 seconds)", 1, 100000)},
+         {"start", Text("Scene to start with (default: the start scene)")},
+         {"timeout", Whole("Seconds after which it is stopped (default 120)", 1, 3600)}},
+        {}, TestGame);
     add("package", "Builds the game: a folder that runs without Ungine", Needs::Project, Write,
         {{"output", Text("Output folder (outside the project's Content)")},
          {"mode", Choice("game (default), patch: only what changed since the game in that folder, dlc: one folder of Content/DLC",
@@ -227,13 +247,14 @@ std::vector<Command> BuildCommands()
     add("pause", "Pauses the running game", Needs::Editor, Write,
         {{"steps", Whole("Then run this many physics steps (1/60 s each)", 1, 600)}});
     add("stop", "Stops the game; the scene is as it was before play", Needs::Editor, Write, {});
-    add("screenshot", "Picture of the viewport without the editor's own drawings. While playing: what the player sees", Needs::Editor, Read,
-        {{"width", Whole("Width in pixels (default 1024, at most the viewport's)", 64, 4096)},
+    add("screenshot", "Picture of the viewport without icons and handles. While playing: what the player sees", Needs::Editor, Read,
+        {{"width", Whole("Width in pixels (default 1024, at most what is on the screen)", 64, 4096)},
+         {"window", Flag("The whole editor window with all panels instead")},
          {"file", Text("Also save it here (PNG, relative to the project folder)")}});
     add("camera", "Shows or moves the editor's camera", Needs::Editor, Write,
         {{"position", Vector("Where it is")},
          {"lookAt", Vector("Point it looks at")},
-         {"focus", Text("Entity to show in full")}});
+         {"focus", Text("Entity to show in full; with position: seen from there")}});
     add("select", "Selects entities in the editor", Needs::Editor, Write, {{"entities", List("Ids or names; empty: none", {{"type", "string"}})}},
         {"entities"});
     add("undo", "Takes back the last changes in the editor", Needs::Editor, Write, {{"steps", Whole("How many (default 1)", 1, 100)}});
@@ -242,8 +263,6 @@ std::vector<Command> BuildCommands()
         {{"level", Choice("Only this and worse (default info)", {"info", "warning", "error"})},
          {"after", Whole("Only messages after this number (an earlier answer's `last`)", 0, 2000000000)},
          {"limit", Whole("At most this many (default 50)", 1, 500)}});
-    add("asset_import", "Copies a file from anywhere into the project (.gltf with the files it needs)", Needs::Editor, Write,
-        {{"source", Text("Absolute path of the file")}, {"folder", Text("Target folder (default Content)")}}, {"source"});
     add("asset_move", "Moves or renames a file or folder; everything that uses it follows", Needs::Editor, Write,
         {{"file", Text("File or folder")}, {"target", Text("Its new path")}}, {"file", "target"});
     add("asset_delete", "Moves a file or folder to the project's trash (undo brings it back)", Needs::Editor, Overwrite,

@@ -28,6 +28,7 @@ void SetCurrentThreadName(std::uint32_t index)
 ThreadPool::ThreadPool(std::uint32_t threadCount)
 {
     const std::uint32_t count = threadCount > 0 ? threadCount : DefaultThreadCount();
+    m_ThreadCount             = count;
     m_Workers.reserve(count);
     for (std::uint32_t i = 0; i < count; ++i) {
         m_Workers.emplace_back([this, i](std::stop_token stop) {

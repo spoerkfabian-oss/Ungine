@@ -1,4 +1,6 @@
 #pragma once
+#include "Engine/Terrain/TerrainRecipe.h"
+
 #include <glm/glm.hpp>
 
 #include <cstddef>
@@ -79,6 +81,7 @@ struct TerrainData {
     std::vector<FoliageLayer> foliage;   // <= kMaxFoliageLayers
     float triplanarSlope = 40.0f;        // degrees where triplanar mapping starts (90 = off)
     std::string material{};              // .umat / .uminst instead of the layers' look (Terrain nodes read them)
+    TerrainRecipe generator{};           // how the terrain generator made it (empty: by hand)
 
     [[nodiscard]] float CellSize() const { return size / static_cast<float>(resolution - 1); }
     [[nodiscard]] float HeightAtSample(std::uint32_t x, std::uint32_t z) const
@@ -96,6 +99,8 @@ struct TerrainData {
                                           float height = 0.0f /* meters */);
 // Resizes the arrays to the resolutions (fills new data), clamps values. Call after edits from outside.
 void SanitizeTerrain(TerrainData& terrain);
+// Other sample counts, same place and look: heights, weights, holes and densities are resampled.
+void ResizeTerrain(TerrainData& terrain, std::uint32_t resolution, std::uint32_t splatResolution);
 
 // Queries in terrain space: local = (x, z) in [0, size] from the -X/-Z corner.
 [[nodiscard]] float              TerrainHeight(const TerrainData& terrain, glm::vec2 local); // bilinear, meters
@@ -116,9 +121,17 @@ void SanitizeTerrain(TerrainData& terrain);
                                                                                std::string_view settings);
 
 // Heightmap exchange: 8/16-bit grayscale PNG or square little-endian 16-bit RAW (.raw/.r16), resampled
-// to the terrain's resolution on import. Export writes 16-bit PNG or RAW at the terrain resolution.
+// to the terrain's resolution on import. Export writes 16-bit PNG or RAW with `size` samples per side (0: the terrain's own).
 [[nodiscard]] bool ImportHeightmap(TerrainData& terrain, const std::filesystem::path& file, std::string* error = nullptr);
-[[nodiscard]] bool ExportHeightmap(const TerrainData& terrain, const std::filesystem::path& file, std::string* error = nullptr);
+[[nodiscard]] bool ExportHeightmap(const TerrainData& terrain, const std::filesystem::path& file, std::string* error = nullptr,
+                                   std::uint32_t size = 0);
+// Layer weights as RGBA PNGs: "<file>_0.png" holds layers 1-4 in R, G, B, A, "<file>_1.png" layers 5-8
+// (only with more than four layers). size 0: the splat resolution.
+[[nodiscard]] bool ExportSplatmaps(const TerrainData& terrain, const std::filesystem::path& file, std::string* error = nullptr,
+                                   std::uint32_t size = 0);
+// Wavefront OBJ (meters, Y up, centered, holes left out) with at most `size` samples per side (0: all).
+[[nodiscard]] bool ExportTerrainObj(const TerrainData& terrain, const std::filesystem::path& file, std::string* error = nullptr,
+                                    std::uint32_t size = 0);
 
 // --- Shared runtime copies --------------------------------------------------------------------------
 

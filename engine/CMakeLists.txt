@@ -37,6 +37,7 @@ add_library(Engine STATIC
     src/Renderer/TerrainRenderer.cpp
     src/Renderer/RangeAllocator.cpp
     src/Renderer/Renderer.cpp
+    src/Renderer/FrameCapture.cpp
     src/Renderer/RenderQuality.cpp
     src/Renderer/SceneRenderer.cpp
     src/Renderer/TextOverlay.cpp
@@ -61,6 +62,8 @@ add_library(Engine STATIC
     src/Scene/Decals.cpp
     src/Terrain/TerrainData.cpp
     src/Terrain/TerrainBrush.cpp
+    src/Terrain/TerrainGenerator.cpp
+    src/Terrain/TerrainRecipe.cpp
     src/Scene/Prefab.cpp
     src/Scene/LevelStreaming.cpp
     src/Scene/SpatialIndex.cpp

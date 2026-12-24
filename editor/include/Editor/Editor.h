@@ -21,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -58,17 +59,20 @@ struct CookReport;
 class ImGuiLayer;
 class PhysicsWorld;
 class Project;
+class RemoteControl;
 class Scene;
 class SceneRenderer;
 class ScriptGraphEditor;
 class ScriptSystem;
 class SelfUpdater;
+class TerrainGeneration;
 class TextOverlay;
 class Window;
 struct ScriptComponent;
 enum class LightType : std::uint8_t;
 enum class PrimitiveShape : std::uint8_t;
 struct EditCommand;
+struct TerrainGeneratorInput;
 
 struct EditorContext {
     Window&        window;
@@ -105,6 +109,9 @@ struct EditorContext {
     SelfUpdater* updater = nullptr;
     // ImGui layout file (empty: not saved).
     std::filesystem::path layoutFile = "editor.ini";
+    // Optional: remote control for the command line and AI assistants (Edit > Remote control). The
+    // user's configuration folder: the switch and what tells programs of this editor are stored there.
+    std::filesystem::path remoteControl{};
 };
 
 enum class PlayState : std::uint8_t { Edit, Playing, Paused };
@@ -129,6 +136,9 @@ public:
     // Scene into the viewport texture, then the UI into the swapchain image. physicsAlpha: time
     // since the last fixed step / fixed step (PhysicsWorld::Interpolate while playing).
     void Render(const FrameContext& frame, float physicsAlpha = 1.0f);
+
+    // Instead of Update and Render while the window is minimized: keeps answering remote control.
+    void Idle();
 
     // Once per frame, before Update: moves the editor camera (viewport navigation) or, while playing,
     // the scene's Player Controller figure. Shows / hides the mouse cursor.
@@ -250,6 +260,10 @@ public:
     [[nodiscard]] bool TerrainToolActive() const; // enabled, editing, a terrain selected
     // One brush stroke on the selected terrain through world points (as if dragged), one undo step.
     bool ApplyTerrainStroke(std::span<const glm::vec3> worldPoints, float secondsPerPoint = 0.1f);
+    // Generates the selected terrain from its recipe (TerrainData::generator) in the background; the
+    // result is one undo step. False: no terrain, no recipe or playing.
+    bool               GenerateTerrainHeights();
+    [[nodiscard]] bool TerrainGenerationBusy() const;
     // Writes every edited (dirty) terrain used by the scene; false if one failed.
     bool SaveTerrains();
     // Window close request: true if the application may quit now; with unsaved changes it asks
@@ -287,6 +301,7 @@ public:
     bool DeleteContent(const std::filesystem::path& target);
     static constexpr int kTrashDays = 7;
     [[nodiscard]] const std::string& Status() const { return m_Status; } // last file operation
+    void ShowRemoteControl(); // Edit > Remote control
     // Part of a streamed sub-level (preview or play): shown read-only, never saved.
     [[nodiscard]] bool IsStreamed(Entity entity) const;
 
@@ -306,6 +321,7 @@ public:
     bool RunPrefabOp(PrefabOp op, Entity entity, const std::string& key = {}, std::size_t level = 0);
     // Frames the selection in the editor camera (F; an undo step of the editor view).
     void FocusSelected();
+    void FrameSelection(); // the same without the undo step
 
     // A new variant of the prefab `base` next to it ("<name>_Variant.uprefab"); empty on failure.
     std::filesystem::path CreatePrefabVariantOf(const std::filesystem::path& base);
@@ -314,6 +330,8 @@ public:
     std::filesystem::path CreateChildBlueprint(const std::filesystem::path& parent);
 
 private:
+    friend class RemoteControl; // runs the commands of other programs
+
     enum class GizmoOperation { Translate, Rotate, Scale };
     struct ViewportOptions { // [Viewport][Controls] in the layout file
         bool  hint     = true;  // the controls are written in the viewport
@@ -392,6 +410,22 @@ private:
     void TerrainDab(const glm::vec3& world, float dt);
     void EndTerrainStroke();
     void CommitTerrainSettings(); // layer / foliage / size edits of the window -> one undo step
+    void CommitTerrainEdit();     // the open edit (settings, generated heights) of m_TerrainEditPath -> an undo step
+    void FlushTerrainEdit();      // the same at once: stops the generator (undo, a stroke, another terrain)
+    void ResetTerrainEdit();      // forgets the open edit (data replaced: revert, scene change, moved files)
+    void PushTerrainState(std::string label, const std::string& path, std::shared_ptr<TerrainData> before); // whole data
+    struct TerrainGrid {          // undo of generated terrains; empty: dropped (memory budget)
+        std::vector<std::uint16_t> heights;
+        std::vector<std::uint8_t>  splat;
+    };
+    std::shared_ptr<TerrainGrid> CaptureTerrainGrid(const TerrainData& data);
+    void DrawTerrainGenerator(TerrainData& data, const std::string& path);
+    void DrawTerrainMap(const TerrainData& data, const std::string& path);
+    void ReleaseTerrainMap();
+    void MarkTerrainGenerated(const TerrainData& data); // its heights are up to date with its recipe
+    void StartTerrainGeneration(const std::string& path, const TerrainData& data);
+    void UpdateTerrainGeneration(const std::string& path, TerrainData& data); // takes results, live preview
+    [[nodiscard]] bool TerrainLivePending(const std::string& path, const TerrainData& data) const;
     void RebaseTerrainSettings(const std::string& path); // undo / redo / strokes changed it: the new baseline
     void DiscardTerrainEdits();   // unsaved terrain edits go (scene change)
     void HandleTerrainDialog(int purpose, const std::filesystem::path& file); // import / export / layer paths / assign
@@ -483,6 +517,7 @@ private:
     bool DrawParticleOverlay(float x, float y, float width, float height, bool clicked);
     bool DrawBoneOverlay(float x, float y, float width, float height, bool clicked);
     void   DestroyByUuids(std::span<const std::uint64_t> uuids);
+    void   DeleteEntities(std::span<const Entity> roots); // + undo; none of them below another
     [[nodiscard]] std::uint64_t UuidOf(Entity entity) const;
 
     // Scene files
@@ -497,9 +532,13 @@ private:
     std::unique_ptr<History>    m_History;
     std::unique_ptr<FileDialog> m_FileDialog;
     std::unique_ptr<ScriptGraphEditor> m_Graphs;
+    std::unique_ptr<TerrainGeneration> m_TerrainGeneration;
     std::unique_ptr<ParticleEditor>    m_ParticleEditor;
     std::unique_ptr<AnimGraphEditor>   m_AnimGraphEditor;
     std::unique_ptr<MaterialEditor>    m_MaterialEditor;
+
+    std::unique_ptr<RemoteControl>     m_Remote; // null without EditorContext::remoteControl
+    std::function<void(CapturedFrame)> m_ViewportCapture; // wanted picture of the next drawn viewport
 
     // Viewport render target (RGBA8 sRGB, sampled by ImGui).
     Image         m_ViewportImage;
@@ -625,6 +664,24 @@ private:
     std::optional<glm::vec3>     m_TerrainCursor;    // brush center on the surface (world)
     std::string                  m_TerrainEditPath;  // terrain the window shows
     std::optional<TerrainData>   m_TerrainCommitted; // its settings (without the big arrays) as of the last undo step
+    std::unique_ptr<TerrainGeneratorInput> m_TerrainStarted;     // the last run's input: live starts when it differs
+    std::string                            m_TerrainLivePath;    // terrain whose heights are the generator's
+    bool                                   m_TerrainLive = true;
+    bool                                   m_TerrainWasLive = false; // m_TerrainLivePath was this terrain at the last undo step
+    std::shared_ptr<TerrainGrid>           m_TerrainGridBefore;  // before the generated heights that are not an undo step yet
+    std::deque<std::shared_ptr<TerrainGrid>> m_TerrainUndoGrids; // all kept ones, oldest first
+    int                                    m_TerrainExportSize = 0; // samples per side, 0: the terrain's
+    struct TerrainMap {
+        int                       mode = 0;
+        Image                     image, pending; // pending: uploading
+        std::uint64_t             ticket  = 0;    // UploadTicket
+        std::uint64_t             texture = 0;    // ImTextureID
+        double                    time    = -1.0;
+        std::string               shownPath;
+        std::uint64_t             shownRevision = 0;
+        int                       shownMode     = -1;
+        std::vector<TerrainLayer> shownLayers;
+    } m_TerrainMap;
     std::uint32_t                m_TerrainAssetSlot = 0; // file dialog target: kind (high byte) + index
     float                        m_TerrainPlaneY    = 0.0f; // brush height over holes (no surface to hit)
     bool m_NavShowTiles        = false;
@@ -651,6 +708,7 @@ private:
     std::string                                       m_ContentFilter;
     std::filesystem::path                             m_ContentSelected;
     std::filesystem::path                             m_ImportTargetDir;
+    std::filesystem::path                             m_ImportFile; // of the last import, below m_ImportTargetDir
     std::filesystem::path                             m_MoveTarget;
     std::jthread                                      m_ImportWorker;
     std::atomic<std::uint64_t>                        m_ImportBytes{0}, m_ImportTotal{0};
@@ -680,7 +738,7 @@ private:
     std::string                 m_Status; // last file operation, shown in the menu bar
     std::function<void()>       m_PendingSceneChange; // waiting for "discard changes?"
     bool                        m_ConfirmDiscard = false;
-    enum class DialogPurpose { None, OpenScene, SaveScene, LoadModel, NewScript, AssignScript, AssignSound, Package, PackagePatch, PackageDlc, CreatePrefab, ImportContent, MoveContent, AssignLevel, PreviewLevel, AssignPhysicsMaterial, AssignCueSound, AssignEffect, AssignAnimGraph, ImportHeightmap, ExportHeightmap, TerrainAsset, AssignTerrain } m_DialogPurpose = DialogPurpose::None;
+    enum class DialogPurpose { None, OpenScene, SaveScene, LoadModel, NewScript, AssignScript, AssignSound, Package, PackagePatch, PackageDlc, CreatePrefab, ImportContent, MoveContent, AssignLevel, PreviewLevel, AssignPhysicsMaterial, AssignCueSound, AssignEffect, AssignAnimGraph, ImportHeightmap, ExportHeightmap, ExportSplatmaps, ExportTerrainObj, TerrainAsset, AssignTerrain } m_DialogPurpose = DialogPurpose::None;
     Entity                      m_LevelTarget  = NullEntity; // entity whose streaming volume the dialog fills
     std::unique_ptr<GameOptions> m_PlayOptions;   // user options while playing (Options nodes)
     std::unique_ptr<CookReport>  m_PackageReport; // last packaging

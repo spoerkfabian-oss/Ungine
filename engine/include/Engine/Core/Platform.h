@@ -29,7 +29,8 @@ bool LaunchProcess(const std::filesystem::path& executable, const std::vector<st
                    const std::filesystem::path& workingDirectory = {}, bool hidden = false);
 
 // Runs a console program without a window, its output discarded, and waits for it. nullopt when it
-// could not be started, crashed, or was stopped because `cancelled` answered true (asked while waiting).
+// could not be started, crashed, or was stopped because `cancelled` answered true (asked while waiting;
+// on Linux with the programs it started itself).
 [[nodiscard]] std::optional<int> RunProcess(const std::filesystem::path& executable, const std::vector<std::string>& arguments,
                                             const std::filesystem::path& workingDirectory = {},
                                             const std::function<bool()>& cancelled = {});

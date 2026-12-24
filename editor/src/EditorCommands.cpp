@@ -190,6 +190,7 @@ bool Editor::Undo()
         return false;
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
+    FlushTerrainEdit(); // an edit still open is the step to undo
     const bool done = m_History->Undo();
     ValidateSelection();
     m_Ctx.scene.UpdateTransforms();
@@ -202,6 +203,7 @@ bool Editor::Redo()
         return false;
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
+    FlushTerrainEdit();
     const bool done = m_History->Redo();
     ValidateSelection();
     m_Ctx.scene.UpdateTransforms();
@@ -352,8 +354,12 @@ void Editor::DeleteSelection()
 {
     std::vector<Entity> roots = SelectionRoots();
     std::erase_if(roots, [&](Entity e) { return IsStreamed(e); }); // streamed levels are read-only
-    if (roots.empty())
-        return;
+    if (!roots.empty())
+        DeleteEntities(roots);
+}
+
+void Editor::DeleteEntities(std::span<const Entity> roots)
+{
     std::vector<std::uint64_t> uuids;
     for (Entity e : roots)
         uuids.push_back(UuidOf(e));
@@ -666,6 +672,8 @@ void Editor::DrawDialogs()
         case DialogPurpose::AssignAnimGraph: (void)AssignAnimGraph(m_AnimGraphTarget, *path); break;
         case DialogPurpose::ImportHeightmap:
         case DialogPurpose::ExportHeightmap:
+        case DialogPurpose::ExportSplatmaps:
+        case DialogPurpose::ExportTerrainObj:
         case DialogPurpose::TerrainAsset:
         case DialogPurpose::AssignTerrain:
             HandleTerrainDialog(static_cast<int>(purposeOf), *path);

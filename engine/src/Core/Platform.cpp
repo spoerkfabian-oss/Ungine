@@ -163,7 +163,8 @@ bool CreateChild(const fs::path& executable, const std::vector<std::string>& arg
     return true;
 }
 #else
-// 0 when it could not be started. quiet: no input, output discarded.
+// 0 when it could not be started. quiet: no input, output discarded, and a process group of its own (its id is the
+// returned one), so that programs it starts can be stopped with it. detached: a session of its own as well.
 pid_t SpawnChild(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory, bool quiet,
                  [[maybe_unused]] bool detached = false)
 {
@@ -187,10 +188,17 @@ pid_t SpawnChild(const fs::path& executable, const std::vector<std::string>& arg
     }
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
+    bool ownSession = false;
 #ifdef POSIX_SPAWN_SETSID
-    if (detached) // stays when the terminal or the program that started us goes away
+    if (detached) { // stays when the terminal or the program that started us goes away
         posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
+        ownSession = true;
+    }
 #endif
+    if (quiet && !ownSession) {
+        posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&attributes, 0);
+    }
     pid_t     pid    = 0;
     const int result = posix_spawn(&pid, executable.c_str(), &actions, &attributes, argv.data(), environ);
     posix_spawnattr_destroy(&attributes);
@@ -215,7 +223,7 @@ bool LaunchProcess(const fs::path& executable, const std::vector<std::string>& a
 #else
     // Children that exited since the last launch are reaped (only ours, no zombies pile up).
     static std::vector<pid_t> children;
-    std::erase_if(children, [](pid_t child) { return waitpid(child, nullptr, WNOHANG) == child; });
+    std::erase_if(children, [](pid_t child) { return waitpid(child, nullptr, WNOHANG) != 0; });
     const pid_t pid = SpawnChild(executable, arguments, workingDirectory, hidden, hidden);
     if (pid == 0)
         return false;
@@ -262,7 +270,7 @@ std::optional<int> RunProcess(const fs::path& executable, const std::vector<std:
             return std::nullopt;
         }
         if (cancelled()) {
-            kill(pid, SIGKILL);
+            kill(-pid, SIGKILL); // with everything it started (xvfb-run: the display and the game)
             waitpid(pid, nullptr, 0);
             return std::nullopt;
         }
@@ -291,8 +299,12 @@ bool ProcessRunning(std::uint64_t id)
     CloseHandle(process);
     return running;
 #else
-    return id > 0 && id <= static_cast<std::uint64_t>(std::numeric_limits<pid_t>::max()) &&
-           (kill(static_cast<pid_t>(id), 0) == 0 || errno == EPERM);
+    if (id == 0 || id > static_cast<std::uint64_t>(std::numeric_limits<pid_t>::max()))
+        return false;
+    const pid_t pid = static_cast<pid_t>(id);
+    if (waitpid(pid, nullptr, WNOHANG) == pid) // our own child has ended: it would count as running until then
+        return false;
+    return kill(pid, 0) == 0 || errno == EPERM;
 #endif
 }
 

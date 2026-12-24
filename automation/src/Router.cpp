@@ -108,7 +108,7 @@ Json Router::Run(const std::string& name, Json arguments)
         arguments["scene"] = PathToUtf8(m_Options.scene);
     const Target target = Find(wanted);
     if (target.editor && target.editor->port != 0) {
-        const bool slow = command->name == "package" || command->name == "asset_import";
+        const bool slow = command->name == "package" || command->name == "asset_import" || command->name == "test_game";
         return CallEditor(*target.editor, command->name, arguments, slow ? 7200s : 180s);
     }
     if (target.editor && (!command->readOnly || command->needs == Needs::Editor))

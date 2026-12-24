@@ -1167,6 +1167,7 @@ void Editor::ImportContentFile(const fs::path& source)
         m_ImportResult.clear();
         m_ImportSuccess = false;
     }
+    m_ImportFile = target;
     m_Status = "Importing " + PathToUtf8(source.filename());
     m_ImportWorker = std::jthread([this, copies = std::move(copies), bundleRoot, gltfBundle, target, total](std::stop_token stop) {
         std::string result;
@@ -1588,7 +1589,7 @@ void Editor::RelocateOpenDocuments(const fs::path& from, const fs::path& to, boo
             const auto moved = RelocateReference(path, from, to, directory);
             return moved ? std::optional<std::string>(PathToUtf8(*moved)) : std::nullopt;
         }))
-        m_TerrainCommitted.reset(); // the settings baseline holds the old paths
+        ResetTerrainEdit(); // the settings baseline holds the old paths
 }
 
 bool Editor::CloseDocumentsOf(const fs::path& target)
@@ -1616,7 +1617,7 @@ bool Editor::CloseDocumentsOf(const fs::path& target)
             dirty.push_back(PathToUtf8(file.filename()));
     });
     if (!dirty.empty()) {
-        m_Status = "'" + dirty.front() + "' is open with unsaved changes: save or revert it before deleting";
+        m_Status = "'" + dirty.front() + "' is open with unsaved changes: save or revert it first";
         return false;
     }
     for (std::size_t i = m_Graphs->Count(); i-- > 0;)

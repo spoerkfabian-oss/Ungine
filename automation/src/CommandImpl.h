@@ -29,7 +29,11 @@ Reply AssetRead(Host& host, const Json& args);
 Reply AssetCheck(Host& host, const Json& args);
 Reply AssetWrite(Host& host, const Json& args);
 Reply AssetExample(Host& host, const Json& args);
+// Checks and writes the text of an asset; a Failure when it has errors (force: only when it cannot be read).
+Json  WriteAsset(Host& host, const std::filesystem::path& file, const std::string& text, bool force);
+Reply BlueprintEdit(Host& host, const Json& args);
 Reply NodeList(Host& host, const Json& args);
 Reply PackageGame(Host& host, const Json& args);
+Reply TestGame(Host& host, const Json& args);
 
 } // namespace Engine::Automation

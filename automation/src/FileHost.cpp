@@ -12,7 +12,10 @@
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Script/ScriptRegistry.h"
 
+#include <algorithm>
+#include <charconv>
 #include <format>
+#include <iterator>
 #include <system_error>
 #include <utility>
 
@@ -27,6 +30,73 @@ Json ParseFile(const fs::path& file)
     const std::optional<std::string> text = Vfs::ReadText(file);
     Json document = text ? Json::parse(*text, nullptr, false) : Json();
     return document.is_object() ? std::move(document) : Json::object();
+}
+
+// "%20" -> " "; as it is when that is no valid encoding.
+std::string DecodeUri(const std::string& uri)
+{
+    std::string out;
+    for (std::size_t i = 0; i < uri.size(); ++i) {
+        unsigned value = 0;
+        if (uri[i] == '%' && i + 2 < uri.size() && std::from_chars(uri.data() + i + 1, uri.data() + i + 3, value, 16).ptr == uri.data() + i + 3) {
+            out += static_cast<char>(value);
+            i += 2;
+        } else {
+            out += uri[i];
+        }
+    }
+    return out;
+}
+
+// The files a .gltf needs, relative to its folder. A Failure when one is missing or elsewhere.
+std::vector<fs::path> GltfFiles(const fs::path& source)
+{
+    std::vector<fs::path> files;
+    const Json            gltf = ParseFile(source);
+    for (const char* section : {"buffers", "images"}) {
+        const auto entries = gltf.find(section);
+        if (entries == gltf.end() || !entries->is_array())
+            continue;
+        for (const Json& entry : *entries) {
+            const auto uri = entry.is_object() ? entry.find("uri") : entry.end();
+            if (!entry.is_object() || uri == entry.end() || !uri->is_string() || uri->get_ref<const std::string&>().starts_with("data:"))
+                continue;
+            const fs::path  file = PathFromUtf8(DecodeUri(uri->get<std::string>())).lexically_normal();
+            std::error_code ec;
+            if (file.empty() || file.is_absolute() || *file.begin() == ".." || !fs::is_regular_file(source.parent_path() / file, ec))
+                throw Failure("the model needs '" + uri->get<std::string>() + "', which is missing or outside its folder");
+            if (std::ranges::find(files, file) == files.end())
+                files.push_back(file);
+        }
+    }
+    return files;
+}
+
+Json ImportFile(const Project& project, const Json& arguments)
+{
+    const fs::path  source = PathFromUtf8(arguments.at("source").get<std::string>());
+    std::error_code ec;
+    if (!source.is_absolute() || !fs::is_regular_file(source, ec))
+        throw Failure("'source' must be the absolute path of a file");
+    fs::path       folder = arguments.contains("folder") ? ProjectPath(project, arguments["folder"].get<std::string>()) : project.ContentDirectory();
+    const fs::path below  = folder.lexically_relative(project.ContentDirectory());
+    if (below.empty() || *below.begin() == "..")
+        throw Failure("'folder' must be Content or a folder below it");
+    std::vector<fs::path> files{source.filename()};
+    if (AssetKind(source) == "model" && source.extension() != ".glb") { // with its files in a folder of its own
+        std::ranges::move(GltfFiles(source), std::back_inserter(files));
+        folder /= source.stem();
+    }
+    for (const fs::path& file : files)
+        if (fs::exists(folder / file, ec))
+            throw Failure("'" + project.Relative(folder / file) + "' exists already");
+    for (const fs::path& file : files) {
+        fs::create_directories((folder / file).parent_path(), ec);
+        fs::copy_file(source.parent_path() / file, folder / file, ec);
+        if (ec)
+            throw Failure("'" + PathToUtf8(file) + "' could not be copied: " + ec.message());
+    }
+    return {{"file", project.Relative(folder / files.front())}, {"kind", AssetKind(source)}};
 }
 
 } // namespace
@@ -244,8 +314,10 @@ Reply FileHost::Package(const PackageRequest& request)
     return {{{"output", PathToUtf8(file)}, {"nothingChanged", file.empty()}, {"megabytes", report.pakBytes / 1048576.0}, {"warnings", report.warnings}}};
 }
 
-Reply FileHost::EditorCommand(const std::string& name, const Json&)
+Reply FileHost::EditorCommand(const std::string& name, const Json& arguments)
 {
+    if (name == "asset_import")
+        return {ImportFile(m_Project, arguments)};
     throw Failure("'" + name + "' needs the open editor (editor_open starts it)");
 }
 
