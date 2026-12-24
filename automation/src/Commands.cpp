@@ -8,6 +8,7 @@
 #include <cmath>
 #include <format>
 #include <initializer_list>
+#include <limits>
 #include <utility>
 
 namespace Engine::Automation {
@@ -125,7 +126,7 @@ std::vector<Command> BuildCommands()
          {"discard", Flag("Editor: throw away unsaved changes of the open scene")}},
         {}, SceneNew);
     add("scene_save", "Editor: saves the open scene. Without the editor every change is saved at once, and `file` makes a copy", Needs::Scene,
-        Write, {{"file", Text("Save under this name")}}, {}, SceneSave);
+        Overwrite, {{"file", Text("Save under this name")}, {"overwrite", Flag("Replace another scene of that name")}}, {}, SceneSave);
     add("scene_set", "Changes renderer or physics settings of the scene (scene_info shows them). Renderer settings need the editor", Needs::Scene,
         Write, {{"renderer", Object("Only what changes")}, {"physics", Object("Only what changes, e.g. {\"gravity\":[0,-9.81,0]}")}}, {}, SceneSet);
 
@@ -234,7 +235,7 @@ std::vector<Command> BuildCommands()
          {"start", Text("Scene to start with (default: the start scene)")},
          {"timeout", Whole("Seconds after which it is stopped (default 120)", 1, 3600)}},
         {}, TestGame);
-    add("package", "Builds the game: a folder that runs without Ungine", Needs::Project, Write,
+    add("package", "Builds the game: a folder that runs without Ungine. An open editor saves everything first", Needs::Project, Overwrite,
         {{"output", Text("Output folder (outside the project's Content)")},
          {"mode", Choice("game (default), patch: only what changed since the game in that folder, dlc: one folder of Content/DLC",
                          {"game", "patch", "dlc"})},
@@ -250,7 +251,7 @@ std::vector<Command> BuildCommands()
     add("screenshot", "Picture of the viewport without icons and handles. While playing: what the player sees", Needs::Editor, Read,
         {{"width", Whole("Width in pixels (default 1024, at most what is on the screen)", 64, 4096)},
          {"window", Flag("The whole editor window with all panels instead")},
-         {"file", Text("Also save it here (PNG, relative to the project folder)")}});
+         {"file", Text("Also save it here: a .png below Saved/")}});
     add("camera", "Shows or moves the editor's camera", Needs::Editor, Write,
         {{"position", Vector("Where it is")},
          {"lookAt", Vector("Point it looks at")},
@@ -268,7 +269,7 @@ std::vector<Command> BuildCommands()
     add("asset_delete", "Moves a file or folder to the project's trash (undo brings it back)", Needs::Editor, Overwrite,
         {{"file", Text("File or folder")}}, {"file"});
     add("navigation_bake", "Builds the navigation mesh of the open scene and saves it", Needs::Editor, Write, {});
-    add("run_game", "Saves everything and starts the game in its own window", Needs::Editor, Write, {});
+    add("run_game", "Saves everything and starts the game in its own window", Needs::Editor, Overwrite, {});
     return all;
 }
 
@@ -311,6 +312,16 @@ void CheckValue(const Json& schema, Json& value, const std::string& name)
     }
 }
 
+// The engine stores floats: 1e39 would become infinity.
+void CheckNumbers(const Json& value, const std::string& name)
+{
+    if (value.is_number_float() && !(std::abs(value.get<double>()) <= static_cast<double>(std::numeric_limits<float>::max())))
+        throw Failure("a number in '" + name + "' is too large");
+    if (value.is_structured())
+        for (const Json& item : value)
+            CheckNumbers(item, name);
+}
+
 } // namespace
 
 const std::vector<Command>& Commands()
@@ -347,6 +358,7 @@ void CheckArguments(const Command& command, Json& arguments)
             continue;
         }
         CheckValue(*schema, *it, it.key());
+        CheckNumbers(*it, it.key());
         ++it;
     }
     if (const auto required = command.parameters.find("required"); required != command.parameters.end())
@@ -376,10 +388,15 @@ Reply Run(Host& host, std::string_view name, Json arguments)
 
 void RequireApplied(const Json& patch, const Json& result, const std::string& path)
 {
+    if (patch.is_array() && result.is_array() && patch.size() == result.size()) {
+        for (std::size_t i = 0; i < patch.size(); ++i)
+            RequireApplied(patch[i], result[i], std::format("{}[{}]", path, i));
+        return;
+    }
     if (!patch.is_object()) {
         const bool same = patch.is_number() && result.is_number()
                               ? std::abs(patch.get<double>() - result.get<double>()) <= 1e-4 * std::max(1.0, std::abs(patch.get<double>()))
-                              : patch.is_array() || patch == result; // lists: checked by their readers
+                              : patch == result;
         if (!same)
             throw Failure(std::format("'{}' cannot be {} (it stays {})", path, patch.dump(), result.dump()));
         return;

@@ -120,7 +120,10 @@ private:
     {
         ScriptValue result = ScriptValueFromJson(value, type);
         try {
-            RequireApplied(value, ScriptValueToJson(result), what);
+            const Json read = ScriptValueToJson(result);
+            if (type.container == PinContainer::Map && value.is_array() && value.size() == read.size())
+                return result; // pairs, sorted by their key
+            RequireApplied(value, read, what);
         } catch (const Failure& e) {
             throw Failure(std::string(e.what()) + ": " + ToString(type) + " is needed");
         }
@@ -237,7 +240,6 @@ Reply BlueprintEdit(Host& host, const Json& args)
     const fs::path file    = ProjectPath(project, args.at("file").get<std::string>());
     if (AssetKind(file) != "blueprint")
         throw Failure("the name of a blueprint ends with .ugraph");
-    host.BeforeAssetWrite(file);
     host.LoadScriptTypes();
     ScriptGraph     graph;
     std::error_code ec;

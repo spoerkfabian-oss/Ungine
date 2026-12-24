@@ -98,7 +98,7 @@ Claude Code and other AI assistants use the same commands:
 
 1. Run `ungine-cli setup-claude` once (Windows and archives: the command shown in *Edit > Remote control*).
 2. In the editor, switch on *Edit > Remote control*. It is off at first, only programs of your own account on this
-   computer get in, and every change can be undone.
+   computer get in. Changes to the scene can be undone; files it writes (Blueprints, materials) cannot.
 3. Start a new Claude Code session and ask, for example, "put a lamp above the table in Ungine".
 
 `ungine-cli help` lists all commands; more in [docs/automation.md](docs/automation.md).

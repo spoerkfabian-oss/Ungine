@@ -63,7 +63,7 @@ std::vector<fs::path> GltfFiles(const fs::path& source)
                 continue;
             const fs::path  file = PathFromUtf8(DecodeUri(uri->get<std::string>())).lexically_normal();
             std::error_code ec;
-            if (file.empty() || file.is_absolute() || *file.begin() == ".." || !fs::is_regular_file(source.parent_path() / file, ec))
+            if (file.empty() || file.has_root_path() || *file.begin() == ".." || !fs::is_regular_file(source.parent_path() / file, ec))
                 throw Failure("the model needs '" + uri->get<std::string>() + "', which is missing or outside its folder");
             if (std::ranges::find(files, file) == files.end())
                 files.push_back(file);
@@ -90,11 +90,15 @@ Json ImportFile(const Project& project, const Json& arguments)
     for (const fs::path& file : files)
         if (fs::exists(folder / file, ec))
             throw Failure("'" + project.Relative(folder / file) + "' exists already");
-    for (const fs::path& file : files) {
-        fs::create_directories((folder / file).parent_path(), ec);
-        fs::copy_file(source.parent_path() / file, folder / file, ec);
-        if (ec)
-            throw Failure("'" + PathToUtf8(file) + "' could not be copied: " + ec.message());
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        fs::create_directories((folder / files[i]).parent_path(), ec);
+        fs::copy_file(source.parent_path() / files[i], folder / files[i], ec);
+        if (ec) {
+            const std::string why = ec.message();
+            for (std::size_t copied = 0; copied <= i; ++copied) // all or nothing
+                fs::remove(folder / files[copied], ec);
+            throw Failure("'" + PathToUtf8(files[i]) + "' could not be copied: " + why);
+        }
     }
     return {{"file", project.Relative(folder / files.front())}, {"kind", AssetKind(source)}};
 }
@@ -133,6 +137,7 @@ Scene& FileHost::GetScene()
 {
     if (!m_Scene) {
         const fs::path file = ScenePath();
+        LoadScriptTypes(); // without them the fields of struct variables would be lost
         m_Scene.emplace();
         try {
             m_Models = LoadSceneFile(file, *m_Scene, nullptr);
@@ -228,6 +233,7 @@ void FileHost::NewScene(const fs::path& file, bool)
 {
     if (file.empty())
         throw Failure("without the editor a new scene needs 'file'");
+    LoadScriptTypes();
     m_Scene.emplace();
     m_Document  = Json::object();
     m_ScenePath = file;

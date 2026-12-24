@@ -411,7 +411,11 @@ Reply SceneNew(Host& host, const Json& args)
 Reply SceneSave(Host& host, const Json& args)
 {
     const std::string path = args.value("file", std::string());
-    host.SaveScene(path.empty() ? fs::path() : SceneFile(host, path));
+    const fs::path    file = path.empty() ? fs::path() : SceneFile(host, path);
+    std::error_code   ec;
+    if (!file.empty() && fs::exists(file, ec) && !args.value("overwrite", false) && file != host.ScenePath().lexically_normal())
+        throw Failure("'" + host.GetProject().Relative(file) + "' exists already (overwrite replaces it)");
+    host.SaveScene(file);
     return {{{"saved", host.GetProject().Relative(host.ScenePath())}}};
 }
 

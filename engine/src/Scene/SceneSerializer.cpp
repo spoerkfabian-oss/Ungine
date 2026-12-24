@@ -108,7 +108,7 @@ std::optional<glm::vec<N, float, glm::defaultp>> ReadVector(const json& j, const
     glm::vec<N, float, glm::defaultp> v;
     for (glm::length_t i = 0; i < N; ++i) {
         const auto c = As<float>((*it)[static_cast<std::size_t>(i)]);
-        if (!c)
+        if (!c || !std::isfinite(*c)) // 1e39 in a file
             return std::nullopt;
         v[i] = *c;
     }

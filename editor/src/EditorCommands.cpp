@@ -564,6 +564,7 @@ void Editor::RequestSceneChange(std::function<void()> action)
 
 void Editor::NewScene()
 {
+    ++m_SceneNumber;
     DiscardTerrainEdits(); // asked before (RequestSceneChange); the files keep their saved state
     if (m_Ctx.streaming)
         m_Ctx.streaming->Reset(); // previews go with the scene

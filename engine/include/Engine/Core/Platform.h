@@ -38,7 +38,7 @@ bool LaunchProcess(const std::filesystem::path& executable, const std::vector<st
 [[nodiscard]] std::uint64_t CurrentProcessId();
 [[nodiscard]] bool          ProcessRunning(std::uint64_t id);
 
-// A program of the PATH, empty if there is none (not used on Windows: see SystemDirectory).
+// A program of the PATH, empty if there is none (Windows: `name`.exe; the system's own tools: SystemDirectory).
 [[nodiscard]] std::filesystem::path FindProgram(const std::string& name);
 #ifdef _WIN32
 [[nodiscard]] std::filesystem::path SystemDirectory(); // C:/Windows/System32
