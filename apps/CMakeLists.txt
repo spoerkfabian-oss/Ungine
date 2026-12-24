@@ -15,6 +15,12 @@ target_link_libraries(UngineCook PRIVATE Engine)
 engine_set_warnings(UngineCook)
 set_target_properties(UngineCook PROPERTIES FOLDER "Apps")
 
+# Command line and MCP server (docs/automation.md); a console tool, no window.
+add_executable(UngineCli cli/main.cpp)
+target_link_libraries(UngineCli PRIVATE Automation)
+engine_set_warnings(UngineCli)
+set_target_properties(UngineCli PROPERTIES FOLDER "Apps")
+
 foreach(app UngineEditor UnginePlayer Sandbox)
     engine_set_warnings(${app})
     set_target_properties(${app} PROPERTIES FOLDER "Apps" VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
@@ -33,8 +39,8 @@ foreach(app UngineEditor UnginePlayer Sandbox)
 endforeach()
 
 # --- Install layout (relative, so the tools find their data next to the executables) ---
-#   bin/UngineEditor, bin/UnginePlayer, bin/UngineCook, bin/shaders/*.spv, bin/templates/, bin/samples/, bin/resources/
-install(TARGETS UngineEditor UnginePlayer UngineCook RUNTIME DESTINATION bin)
+#   bin/UngineEditor, bin/UnginePlayer, bin/UngineCook, bin/UngineCli, bin/shaders/*.spv, bin/templates/, bin/samples/, bin/resources/
+install(TARGETS UngineEditor UnginePlayer UngineCook UngineCli RUNTIME DESTINATION bin)
 install(DIRECTORY "${ENGINE_SHADER_OUTPUT_DIR}/" DESTINATION bin/shaders FILES_MATCHING PATTERN "*.spv")
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/engine/shaders/" DESTINATION bin/shaders/source) # runtime material shaders
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/templates/" DESTINATION bin/templates)
