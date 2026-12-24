@@ -249,8 +249,53 @@ struct PlayerController {
     float cameraDistance   = 0.0f;  // 0: first person, else that far behind the figure
     float mouseSensitivity = 0.12f; // degrees per pixel
     float fovY             = 1.2217305f; // radians (70 degrees)
+    float noise            = 1.0f;  // how far enemies hear its steps (0: silent; crouching is silent anyway)
+    float attackDamage     = 0.0f;  // left mouse button / gamepad RB hits what stands in front (0: no attack)
+    float attackRange      = 2.0f;  // m
+    bool  showHealth       = true;  // a bar on the screen while it has Health
 
     bool operator==(const PlayerController&) const = default;
+};
+
+// --- Enemies and life (AiWorld; docs/ai.md) ---
+
+inline constexpr std::int32_t kTeamNeutral = -1; // nobody attacks it
+inline constexpr std::int32_t kTeamPlayer  = 0;
+inline constexpr std::int32_t kTeamEnemies = 1;
+
+// Hit points. At 0 the entity is dead: its behavior stops, the player's figure stands still.
+struct Health {
+    float        max     = 100.0f;
+    float        current = 100.0f;
+    std::int32_t team    = kTeamPlayer; // enemies are entities of another team (kTeamNeutral: of nobody)
+    float        removeAfter  = 0.0f;   // s after death the entity is removed (0: it stays)
+    float        respawnAfter = 0.0f;   // s after death it is back at its first place (0: never)
+    bool         fallOver     = false;  // a dead CharacterController falls over (not the player's figure)
+
+    bool operator==(const Health&) const = default;
+};
+
+// What an entity with a BehaviorTree notices of the entities of other teams.
+struct AiSenses {
+    float sightRange = 15.0f; // m
+    float sightAngle = 1.9198622f; // radians, the whole cone (110 degrees); walls block it
+    float eyeHeight  = 1.6f;  // m above the entity
+    float reaction   = 0.3f;  // s something must be in sight before it is noticed
+    float hearing    = 1.0f;  // times the range of a noise (0: deaf)
+    float proximity  = 1.5f;  // m: notices everything this close, also behind it
+    float memory     = 8.0f;  // s it knows where a target was that it lost
+    float alertRange = 10.0f; // m: tells its team in this range what it sees (0: nobody)
+
+    bool operator==(const AiSenses&) const = default;
+};
+
+// Decides what the entity does (AiWorld). `file`: a .ubehavior, absolute in memory, relative in
+// scene files. It walks with its NavAgent on the navmesh, else straight ahead.
+struct BehaviorTree {
+    std::string file{};
+    bool        enabled = true;
+
+    bool operator==(const BehaviorTree&) const = default;
 };
 
 // --- Joints (constraints between two bodies, simulated by PhysicsWorld) ---

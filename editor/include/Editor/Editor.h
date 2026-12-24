@@ -54,6 +54,7 @@ class MaterialEditor;
 class AnimationSystem;
 class ParticleWorld;
 class NavigationWorld;
+class AiWorld;
 class GameOptions;
 struct CookReport;
 class ImGuiLayer;
@@ -102,6 +103,8 @@ struct EditorContext {
     // Optional: navigation. Edit mode: tiles follow the scene (auto rebuild), baked next to the scene
     // file when it is saved; play mode: crowd agents move. Settings come from the project.
     NavigationWorld* navigation = nullptr;
+    // Optional: enemies and life (AiSenses, BehaviorTree, Health). Run while playing.
+    AiWorld* ai = nullptr;
     // Optional: animation graphs (AnimationController). Run while playing (Reset on Play / Stop);
     // the animation graph window edits them live.
     AnimationSystem* animation = nullptr;

@@ -3,6 +3,7 @@
 // packaged game that finds the .ungineproj next to the executable.
 // Keys: Esc opens/closes the pause menu, F11 toggles fullscreen. Open Level loads the next scene in
 // the background behind a loading screen; streaming volumes / Load Stream Level add sub-levels.
+#include "Engine/AI/AiWorld.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Audio/AudioSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
@@ -188,6 +189,7 @@ protected:
         Particles().Reset();
         Navigation().Reset();
         Animation().Reset();
+        Ai().Reset();
         m_SceneRenderer->ResetHistory(); // camera cut
         const std::vector<ModelHandle> previous = std::exchange(m_Models, {}); // released after the new level holds its models
         try {
@@ -310,6 +312,7 @@ protected:
         Audio().Update(m_Scene, static_cast<float>(dt), &view);
         // Agents after the scripts gave their orders (characters: input for the next physics steps).
         if (!m_Paused) {
+            Ai().Update(m_Scene, static_cast<float>(dt));
             Navigation().Update(m_Scene, static_cast<float>(dt));
             UpdateDecals(m_Scene, static_cast<float>(dt)); // lifetimes
         }
@@ -337,7 +340,7 @@ protected:
             return;
         }
         const float sensitivity = m_Scene.GetRegistry().Get<PlayerController>(figure).mouseSensitivity;
-        (void)m_Figure.Update(m_Scene, Physics(), PlayerControl::Read(GetInput(), sensitivity, {.mouse = look, .menu = menu}, dt), dt);
+        (void)m_Figure.Update(m_Scene, Physics(), PlayerControl::Read(GetInput(), sensitivity, {.mouse = look, .menu = menu}, dt), dt, &Ai());
     }
 
     void OnRender(const FrameContext& frame, double alpha) override
@@ -410,6 +413,7 @@ private:
     [[nodiscard]] ParticleWorld&   Particles() { return m_Systems->Particles(); }
     [[nodiscard]] NavigationWorld& Navigation() { return m_Systems->Navigation(); }
     [[nodiscard]] AnimationSystem& Animation() { return m_Systems->Animation(); }
+    [[nodiscard]] AiWorld&         Ai() { return m_Systems->Ai(); }
 
     // Window, renderer, mixer and key bindings from the user's options.
     void ApplyOptions(const GameOptions& options)

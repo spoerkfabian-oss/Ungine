@@ -26,6 +26,8 @@ add_library(Engine STATIC
     src/Core/ThreadPool.cpp
     src/Core/Window.cpp
     src/Events/EventBus.cpp
+    src/AI/AiWorld.cpp
+    src/AI/Behavior.cpp
     src/Game/GameSystems.cpp
     src/Game/PlayerControl.cpp
     src/Renderer/Environment.cpp

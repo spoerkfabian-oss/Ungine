@@ -4,6 +4,7 @@
 #include "Engine/Core/Profiling.h"
 #include "ViewportProjector.h"
 #include "Editor/AnimGraphEditor.h"
+#include "Engine/AI/AiWorld.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Editor/ParticleEditor.h"
 #include "Editor/TerrainGeneration.h"
@@ -379,6 +380,9 @@ void Editor::Update(float dt)
         const CameraData view = m_Ctx.camera.GetData(ViewportAspect());
         m_Ctx.audio->Update(m_Ctx.scene, dt, &view);
     }
+    // Enemies decide after the scripts and before the agents walk.
+    if (m_Ctx.ai && m_PlayState == PlayState::Playing && !(m_Ctx.scripts && m_Ctx.scripts->DebugPaused()))
+        m_Ctx.ai->Update(m_Ctx.scene, static_cast<float>(dt));
     // Navigation: edit mode keeps the tiles up to date (no agents); playing moves the crowd;
     // pause / breakpoints hold it.
     if (m_Ctx.navigation) {

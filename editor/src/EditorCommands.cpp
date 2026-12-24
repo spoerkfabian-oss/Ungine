@@ -2,6 +2,7 @@
 #include "Editor/UiTheme.h"
 #include "Editor/Editor.h"
 #include "Editor/AnimGraphEditor.h"
+#include "Engine/AI/AiWorld.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Editor/FileDialog.h"
@@ -574,6 +575,8 @@ void Editor::NewScene()
     m_Ctx.sceneRenderer.ResetHistory(); // camera cut: TAA / reflections / fog start over
     if (m_Ctx.animation)
         m_Ctx.animation->Reset();
+    if (m_Ctx.ai)
+        m_Ctx.ai->Reset();
     ReleaseModelRefs();
     m_History->Clear();
     m_Selection.clear();
@@ -1003,6 +1006,8 @@ void Editor::Play()
     m_Ctx.sceneRenderer.ResetHistory(); // camera cut: TAA / reflections / fog start over
     if (m_Ctx.animation)
         m_Ctx.animation->Reset(); // graphs start at their entry states
+    if (m_Ctx.ai)
+        m_Ctx.ai->Reset();
     if (m_Ctx.scripts) {
         m_Graphs->ProvideTo(*m_Ctx.scripts); // unsaved graph edits run too
         if (m_Ctx.project) {
@@ -1055,6 +1060,8 @@ bool Editor::PlayLevel(const std::filesystem::path& scene)
     m_Ctx.sceneRenderer.ResetHistory(); // camera cut: TAA / reflections / fog start over
     if (m_Ctx.animation)
         m_Ctx.animation->Reset();
+    if (m_Ctx.ai)
+        m_Ctx.ai->Reset();
     m_Selection.clear();
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
@@ -1138,6 +1145,8 @@ void Editor::Stop()
     m_Ctx.sceneRenderer.ResetHistory(); // camera cut: TAA / reflections / fog start over
     if (m_Ctx.animation)
         m_Ctx.animation->Reset(); // the restored bones show the edit pose
+    if (m_Ctx.ai)
+        m_Ctx.ai->Reset();
     if (std::exchange(m_NavOtherLevel, false))
         LoadNavigation(m_ScenePath); // back to the edit scene's navmesh
     for (ModelHandle h : std::exchange(m_PlayModels, {}))

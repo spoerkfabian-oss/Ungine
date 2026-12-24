@@ -365,6 +365,15 @@ json CharacterToJson(const CharacterController& c)
             {"movingPlatforms", c.movingPlatforms}};
 }
 
+// A number of a file within limits; 1e999 keeps the default.
+void ReadLimited(const json& j, const char* key, float& value, float low, float high)
+{
+    float loaded = value;
+    Read(j, key, loaded);
+    if (std::isfinite(loaded))
+        value = std::clamp(loaded, low, high);
+}
+
 json PlayerToJson(const PlayerController& p)
 {
     return {{"walkSpeed", p.walkSpeed},
@@ -372,25 +381,82 @@ json PlayerToJson(const PlayerController& p)
             {"eyeHeight", p.eyeHeight},
             {"cameraDistance", p.cameraDistance},
             {"mouseSensitivity", p.mouseSensitivity},
-            {"fovY", p.fovY}};
+            {"fovY", p.fovY},
+            {"noise", p.noise},
+            {"attackDamage", p.attackDamage},
+            {"attackRange", p.attackRange},
+            {"showHealth", p.showHealth}};
 }
 
 PlayerController PlayerFromJson(const json& j)
 {
     PlayerController p;
-    const auto       read = [&](const char* key, float& value, float low, float high) {
-        float loaded = value;
-        Read(j, key, loaded);
-        if (std::isfinite(loaded)) // 1e999 in a file
-            value = std::clamp(loaded, low, high);
-    };
+    const auto       read = [&](const char* key, float& value, float low, float high) { ReadLimited(j, key, value, low, high); };
     read("walkSpeed", p.walkSpeed, 0.0f, 100.0f);
     read("sprintSpeed", p.sprintSpeed, 0.0f, 100.0f);
     read("eyeHeight", p.eyeHeight, 0.0f, 20.0f);
     read("cameraDistance", p.cameraDistance, 0.0f, 100.0f);
     read("mouseSensitivity", p.mouseSensitivity, 0.0f, 10.0f);
     read("fovY", p.fovY, 0.1f, 2.8f);
+    read("noise", p.noise, 0.0f, 100.0f);
+    read("attackDamage", p.attackDamage, 0.0f, 1e6f);
+    read("attackRange", p.attackRange, 0.0f, 100.0f);
+    Read(j, "showHealth", p.showHealth);
     return p;
+}
+
+json HealthToJson(const Health& h)
+{
+    return {{"max", h.max},
+            {"current", h.current},
+            {"team", h.team},
+            {"removeAfter", h.removeAfter},
+            {"respawnAfter", h.respawnAfter},
+            {"fallOver", h.fallOver}};
+}
+
+Health HealthFromJson(const json& j)
+{
+    Health h;
+    ReadLimited(j, "max", h.max, 0.0f, 1e9f);
+    h.current = h.max; // a file may give the maximum only
+    ReadLimited(j, "current", h.current, 0.0f, 1e9f);
+    Read(j, "team", h.team);
+    h.team = std::clamp(h.team, kTeamNeutral, 1000);
+    ReadLimited(j, "removeAfter", h.removeAfter, 0.0f, 3600.0f);
+    ReadLimited(j, "respawnAfter", h.respawnAfter, 0.0f, 3600.0f);
+    Read(j, "fallOver", h.fallOver);
+    return h;
+}
+
+json AiSensesToJson(const AiSenses& s)
+{
+    return {{"sightRange", s.sightRange}, {"sightAngle", s.sightAngle}, {"eyeHeight", s.eyeHeight}, {"reaction", s.reaction},
+            {"hearing", s.hearing},       {"proximity", s.proximity},   {"memory", s.memory},       {"alertRange", s.alertRange}};
+}
+
+AiSenses AiSensesFromJson(const json& j)
+{
+    AiSenses s;
+    ReadLimited(j, "sightRange", s.sightRange, 0.0f, 10000.0f);
+    ReadLimited(j, "sightAngle", s.sightAngle, 0.0f, glm::two_pi<float>());
+    ReadLimited(j, "eyeHeight", s.eyeHeight, 0.0f, 100.0f);
+    ReadLimited(j, "reaction", s.reaction, 0.0f, 60.0f);
+    ReadLimited(j, "hearing", s.hearing, 0.0f, 100.0f);
+    ReadLimited(j, "proximity", s.proximity, 0.0f, 1000.0f);
+    ReadLimited(j, "memory", s.memory, 0.0f, 3600.0f);
+    ReadLimited(j, "alertRange", s.alertRange, 0.0f, 10000.0f);
+    return s;
+}
+
+json BehaviorTreeToJson(const BehaviorTree& b) { return {{"file", b.file}, {"enabled", b.enabled}}; }
+
+BehaviorTree BehaviorTreeFromJson(const json& j)
+{
+    BehaviorTree b;
+    Read(j, "file", b.file);
+    Read(j, "enabled", b.enabled);
+    return b;
 }
 
 CharacterController CharacterFromJson(const json& j)
@@ -1019,6 +1085,12 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
         j["character"] = CharacterToJson(*character);
     if (const auto* player = r.TryGet<PlayerController>(e))
         j["player"] = PlayerToJson(*player);
+    if (const auto* health = r.TryGet<Health>(e))
+        j["health"] = HealthToJson(*health);
+    if (const auto* senses = r.TryGet<AiSenses>(e))
+        j["aiSenses"] = AiSensesToJson(*senses);
+    if (const auto* behavior = r.TryGet<BehaviorTree>(e))
+        j["behaviorTree"] = BehaviorTreeToJson(*behavior);
     if (const auto* joint = r.TryGet<Joint>(e))
         j["joint"] = JointToJson(*joint);
     if (const auto* ragdoll = r.TryGet<Ragdoll>(e))
@@ -1219,6 +1291,9 @@ void ApplyComponents(Scene& scene, Entity e, const json& stored, ModelRefs& mode
     });
     ApplyOptional<CharacterController>(r, e, j, "character", CharacterFromJson);
     ApplyOptional<PlayerController>(r, e, j, "player", PlayerFromJson);
+    ApplyOptional<Health>(r, e, j, "health", HealthFromJson);
+    ApplyOptional<AiSenses>(r, e, j, "aiSenses", AiSensesFromJson);
+    ApplyOptional<BehaviorTree>(r, e, j, "behaviorTree", BehaviorTreeFromJson);
     ApplyOptional<Joint>(r, e, j, "joint", JointFromJson);
     ApplyOptional<Ragdoll>(r, e, j, "ragdoll", [](const json& d) {
         Ragdoll ragdoll;
@@ -2155,7 +2230,8 @@ std::string ComponentReferenceText()
     for (const char* key : {"light", "animator", "uiCanvas", "uiWidget", "rigidBody", "collider", "character", "player", "joint", "ragdoll",
                             "cameraComponent", "script", "audioSource", "audioListener", "decal", "fogVolume", "materialOverrides",
                             "terrain", "particleSystem", "animationController", "reverbZone", "navMeshBounds", "navArea", "navLink",
-                            "navObstacle", "navAgent", "levelStreamingVolume", "streamingSource"})
+                            "navObstacle", "navAgent", "levelStreamingVolume", "streamingSource", "health", "aiSenses",
+                            "behaviorTree"})
         all[key] = json::object();
     Scene        scene;
     const Entity e = scene.CreateEntity("Entity");

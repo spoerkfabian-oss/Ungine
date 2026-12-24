@@ -1,5 +1,6 @@
 #include "Engine/Game/PlayerControl.h"
 
+#include "Engine/AI/AiWorld.h"
 #include "Engine/Core/Input.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Scene/Components.h"
@@ -20,6 +21,8 @@ constexpr float kKeyLook     = glm::radians(110.0f); // per second (arrow keys)
 constexpr float kStickLook   = glm::radians(160.0f);
 constexpr float kDeadZone    = 0.18f;
 constexpr float kCrouchTime  = 0.12f; // seconds the eyes take down / up
+constexpr float kAttackTime  = 0.5f;  // seconds between two hits
+constexpr float kPainTime    = 0.5f;  // seconds the screen stays red after a hit
 constexpr float kCameraRadius = 0.2f; // of the third-person camera, against walls
 
 float Stick(float value)
@@ -68,6 +71,7 @@ PlayerInput PlayerControl::Read(const Input& input, float degreesPerPixel, const
     if (devices.mouse) {
         const glm::vec2 d = input.MouseDelta() * glm::radians(Limit(degreesPerPixel, 0.0f, 10.0f, 0.12f));
         out.look += glm::vec2(d.x, -d.y);
+        out.attack = input.IsMouseDown(MouseButton::Left) || input.WasMousePressed(MouseButton::Left);
     }
     out.move += glm::vec2(Stick(input.GamepadAxisValue(GamepadAxis::LeftX)), -Stick(input.GamepadAxisValue(GamepadAxis::LeftY)));
     out.look += glm::vec2(Stick(input.GamepadAxisValue(GamepadAxis::RightX)), -Stick(input.GamepadAxisValue(GamepadAxis::RightY))) *
@@ -75,15 +79,18 @@ PlayerInput PlayerControl::Read(const Input& input, float degreesPerPixel, const
     out.jump |= !devices.menu && input.IsGamepadButtonDown(GamepadButton::South);
     out.sprint |= input.IsGamepadButtonDown(GamepadButton::LeftBumper);
     out.crouch |= input.IsGamepadButtonDown(GamepadButton::East);
+    out.attack |= !devices.menu && input.IsGamepadButtonDown(GamepadButton::RightBumper);
     return out;
 }
 
-bool PlayerControl::Update(Scene& scene, PhysicsWorld& physics, const PlayerInput& input, float dt)
+bool PlayerControl::Update(Scene& scene, PhysicsWorld& physics, const PlayerInput& input, float dt, AiWorld* ai)
 {
     const Entity figure = Find(scene, m_Figure);
     if (figure != m_Figure) {
         Halt(physics); // the previous one stops walking
         const Entity camera = m_Camera, replaced = m_Replaced;
+        if (scene.GetRegistry().Valid(m_Screen))
+            scene.DestroyEntity(m_Screen);
         *this      = {};
         m_Figure   = figure;
         m_Camera   = camera;
@@ -115,17 +122,72 @@ bool PlayerControl::Update(Scene& scene, PhysicsWorld& physics, const PlayerInpu
     const float step = std::max(dt, 0.0f) / kCrouchTime;
     m_Crouch         = std::clamp(m_Crouch + (input.crouch ? step : -step), 0.0f, 1.0f);
 
-    glm::vec2 move = input.move;
+    const bool alive = AiWorld::Alive(scene, figure);
+    glm::vec2  move  = alive ? input.move : glm::vec2(0.0f);
     if (const float length = glm::length(move); length > 1.0f)
         move /= length;
     const glm::vec3 forward(std::sin(m_Yaw), 0.0f, -std::cos(m_Yaw));
     const glm::vec3 right(std::cos(m_Yaw), 0.0f, std::sin(m_Yaw));
     const float     speed = Limit(input.sprint ? player.sprintSpeed : player.walkSpeed, 0.0f, 100.0f, 3.0f);
-    physics.SetCharacterInput(figure, (right * move.x + forward * move.y) * speed, input.jump);
+    physics.SetCharacterInput(figure, (right * move.x + forward * move.y) * speed, alive && input.jump);
     physics.SetCharacterCrouch(figure, input.crouch);
     physics.SetCharacterYaw(figure, -m_Yaw); // about +Y; for CharacterRotation::Script
+    m_NextAttack = std::max(m_NextAttack - std::max(dt, 0.0f), 0.0f);
+    if (ai && input.attack && player.attackDamage > 0.0f && m_NextAttack <= 0.0f && alive) {
+        m_NextAttack = kAttackTime;
+        (void)ai->Strike(scene, figure, forward, player.attackRange, player.attackDamage);
+    }
+    ShowHealth(scene, dt);
     UpdateView(scene, physics);
     return true;
+}
+
+void PlayerControl::ShowHealth(Scene& scene, float dt)
+{
+    Registry&               registry = scene.GetRegistry();
+    const PlayerController* player   = registry.TryGet<PlayerController>(m_Figure);
+    const Health*           found    = registry.TryGet<Health>(m_Figure);
+    if (!player || !found || !player->showHealth) {
+        if (registry.Valid(m_Screen))
+            scene.DestroyEntity(m_Screen);
+        m_Screen = NullEntity;
+        return;
+    }
+    const Health health = *found;
+    if (!registry.Valid(m_Screen) || !registry.Valid(m_HealthBar) || !registry.Valid(m_Pain)) {
+        if (registry.Valid(m_Screen))
+            scene.DestroyEntity(m_Screen);
+        m_Screen = scene.CreateEntity("Player Screen");
+        registry.Emplace<UiCanvas>(m_Screen, UiCanvas{.sortOrder = -100}); // below the game's own
+        const auto widget = [&](const char* name, UiWidget w) {
+            const Entity e = scene.CreateEntity(name, m_Screen);
+            w.interactable = false;
+            registry.Emplace<UiWidget>(e, std::move(w));
+            return e;
+        };
+        m_Pain       = widget("Pain", UiWidget{.type = UiWidgetType::Panel, .anchorMax = {1.0f, 1.0f}, .offsetMax = {0.0f, 0.0f}});
+        m_HealthBar  = widget("Health", UiWidget{.type      = UiWidgetType::ProgressBar,
+                                                 .anchorMin = {0.0f, 1.0f},
+                                                 .anchorMax = {0.0f, 1.0f},
+                                                 .offsetMin = {32.0f, -56.0f},
+                                                 .offsetMax = {332.0f, -32.0f}});
+        m_LastHealth = health.current;
+        m_PainLeft   = 0.0f;
+    }
+    const bool dead = !(health.current > 0.0f);
+    if (health.current < m_LastHealth)
+        m_PainLeft = 1.0f;
+    m_LastHealth = health.current;
+
+    const float fraction = health.max > 0.0f && health.current > 0.0f ? std::min(health.current / health.max, 1.0f) : 0.0f;
+    UiWidget&   bar      = registry.Get<UiWidget>(m_HealthBar);
+    bar.value            = fraction;
+    bar.color            = glm::mix(glm::vec4(0.85f, 0.12f, 0.1f, 1.0f), glm::vec4(0.25f, 0.75f, 0.3f, 1.0f), fraction);
+    bar.background       = {0.05f, 0.05f, 0.06f, 0.7f};
+    UiWidget& pain       = registry.Get<UiWidget>(m_Pain);
+    pain.background      = {0.5f, 0.0f, 0.0f, dead ? 0.45f : 0.35f * m_PainLeft};
+    pain.visible         = pain.background.a > 0.0f;
+    m_PainLeft           = std::max(m_PainLeft - std::max(dt, 0.0f) / kPainTime, 0.0f);
 }
 
 void PlayerControl::Halt(PhysicsWorld& physics)
@@ -138,6 +200,8 @@ void PlayerControl::Leave(Scene& scene, PhysicsWorld& physics)
 {
     Halt(physics);
     Registry& registry = scene.GetRegistry();
+    if (registry.Valid(m_Screen))
+        scene.DestroyEntity(m_Screen);
     if (registry.Valid(m_Camera)) {
         const bool shown = scene.FindPrimaryCamera() == m_Camera;
         scene.DestroyEntity(m_Camera);

@@ -1,4 +1,5 @@
 #include "Engine/Script/ScriptNodes.h"
+#include "Engine/AI/AiWorld.h"
 #include "Engine/Terrain/TerrainData.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Primitives.h"
@@ -582,6 +583,15 @@ std::vector<NodeDesc> BuildRegistry()
               "A joint on this entity (or connecting it) exceeded its break force / torque"));
     add(Event("Event.AnimNotify", "On Anim Notify", {Out("Name", P::String), Out("State", P::String), Out("Location", P::Vec3)},
               "A state of the animation graph on this entity or below it passed a notify (Location: its bone, else the entity)"));
+    add(Event("Event.Damaged", "On Damaged", {Out("From", P::Entity), Out("Amount", P::Float)},
+              "This entity lost hit points (Health)"));
+    add(Event("Event.Died", "On Died", {Out("From", P::Entity)}, "This entity's Health reached 0"));
+    add(Event("Event.Respawned", "On Respawned", {}, "This entity is back at its first place after its death (Health: Respawn after)"));
+    add(Event("Event.TargetSeen", "On Target Seen", {Out("Target", P::Entity)},
+              "This entity's AI Senses noticed a target: saw it, was hit by it or was told by its team"));
+    add(Event("Event.TargetLost", "On Target Lost", {Out("Target", P::Entity)}, "This entity forgot its target, or it is dead"));
+    add(Event("Event.AiAttack", "On AI Attack", {Out("Target", P::Entity), Out("Damage", P::Float)},
+              "The behavior of this entity begins an attack (play the animation or sound here)"));
     add(Event("Event.LevelLoaded", "On Level Loaded", {Out("Level", P::String)},
               "A streamed level was added to the scene (Level: its file, relative to the project)"));
     add(Event("Event.LevelUnloaded", "On Level Unloaded", {Out("Level", P::String)},
@@ -1836,6 +1846,68 @@ std::vector<NodeDesc> BuildRegistry()
                        return c.Error("Target has no Nav Obstacle");
                    o->enabled = c.InBool(3);
                }, "Cuts the obstacle out of the navmesh (enabled) or gives the area back"));
+
+    // Enemies and life (AiWorld).
+    const auto ai = [](ScriptContext& c) {
+        if (!c.Ai())
+            c.Error("AI is not available here");
+        return c.Ai();
+    };
+    add(WithDefaults(Action("AI.MakeNoise", "Make Noise", "AI", {In("Location", P::Vec3), In("Range", P::Float), In("Source", P::Entity)},
+                            [ai](ScriptContext& c) {
+                                if (AiWorld* world = ai(c))
+                                    world->ReportNoise(c.GetScene(), c.InVec3(2), c.InFloat(3), c.Connected(4) ? c.InEntity(4) : c.Self());
+                            }, "Enemies of Source (unconnected: this entity) within Range metres hear it; walls shorten the range"),
+                     {{"Range", 15.0f}}));
+    add(Pure("AI.GetTarget", "Get AI Target", "AI",
+             {In("Target", P::Entity), Out("Enemy", P::Entity), Out("Known", P::Bool), Out("Sees", P::Bool)},
+             [](ScriptContext& c) {
+                 const Entity e     = c.InEntity(0);
+                 const Entity enemy = c.Ai() ? c.Ai()->Target(e) : NullEntity;
+                 c.Out(1, enemy);
+                 c.Out(2, enemy != NullEntity);
+                 c.Out(3, c.Ai() && c.Ai()->SeesTarget(e));
+             }, "The enemy an entity with AI Senses knows of"));
+    add(WithParam(Action("AI.SetValue", "Set AI Value", "AI", {In("Target", P::Entity), In("Value", P::Float)}, [ai](ScriptContext& c) {
+            if (const auto e = Target(c, 2); e && ai(c))
+                c.Ai()->SetValue(c.GetScene(), *e, c.Param(), c.InFloat(3));
+        }, "A number the entity's behavior remembers (its Value conditions)"), ParamKind::Text, "Name", ""));
+    add(WithParam(Pure("AI.GetValue", "Get AI Value", "AI", {In("Target", P::Entity), Out("Value", P::Float)}, [](ScriptContext& c) {
+            c.Out(1, c.Ai() ? c.Ai()->Value(c.InEntity(0), c.Param()) : 0.0f);
+        }, "A number the entity's behavior remembers (0 when it was never set)"), ParamKind::Text, "Name", ""));
+    add(Action("AI.SetBehaviorEnabled", "Set Behavior Enabled", "AI", {In("Target", P::Entity), In("Enabled", P::Bool)},
+               [](ScriptContext& c) {
+                   const auto    e = Target(c, 2);
+                   BehaviorTree* b = e ? c.GetScene().GetRegistry().TryGet<BehaviorTree>(*e) : nullptr;
+                   if (!b)
+                       return c.Error("Target has no Behavior Tree");
+                   b->enabled = c.InBool(3);
+               }, "Switches the entity's behavior on or off"));
+    add(WithDefaults(Action("Health.ApplyDamage", "Apply Damage", "Health",
+                            {In("Target", P::Entity), In("Amount", P::Float), In("From", P::Entity), Out("Applied", P::Bool)},
+                            [ai](ScriptContext& c) {
+                                bool applied = false;
+                                if (const auto e = Target(c, 2); e && ai(c))
+                                    applied = c.Ai()->ApplyDamage(c.GetScene(), *e, c.InFloat(3), c.Connected(4) ? c.InEntity(4) : c.Self());
+                                c.Out(5, applied);
+                            }, "Takes hit points from an entity with Health. From (unconnected: this entity): an enemy with AI Senses "
+                               "turns against it"),
+                     {{"Amount", 10.0f}}));
+    add(WithDefaults(Action("Health.Heal", "Heal", "Health", {In("Target", P::Entity), In("Amount", P::Float)}, [ai](ScriptContext& c) {
+            if (const auto e = Target(c, 2); e && ai(c) && c.InFloat(3) > 0.0f)
+                (void)c.Ai()->ApplyDamage(c.GetScene(), *e, -c.InFloat(3));
+        }, "Gives hit points back, up to the maximum (not to the dead)"), {{"Amount", 25.0f}}));
+    add(Pure("Health.Get", "Get Health", "Health",
+             {In("Target", P::Entity), Out("Current", P::Float), Out("Max", P::Float), Out("Fraction", P::Float), Out("Alive", P::Bool)},
+             [](ScriptContext& c) {
+                 const Entity    e = c.InEntity(0);
+                 const Registry& r = c.GetScene().GetRegistry();
+                 const Health*   h = r.Valid(e) ? r.TryGet<Health>(e) : nullptr;
+                 c.Out(1, h ? h->current : 0.0f);
+                 c.Out(2, h ? h->max : 0.0f);
+                 c.Out(3, h && h->max > 0.0f ? h->current / h->max : 0.0f);
+                 c.Out(4, h && h->current > 0.0f);
+             }, "Hit points of an entity (Fraction 0..1, for a progress bar)"));
 
     // Functions (created by the editor's function list; their nodes are not in the palette).
     {

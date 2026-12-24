@@ -1,4 +1,5 @@
 #include "Engine/Script/ScriptSystem.h"
+#include "Engine/AI/AiWorld.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Profiling.h"
@@ -439,6 +440,7 @@ struct ScriptSystem::Impl {
         LevelStreamer*     Streaming() override { return m_Impl.streamer; }
         ParticleWorld*     Particles() override { return m_Impl.particles; }
         NavigationWorld*   Navigation() override { return m_Impl.navigation; }
+        AiWorld*           Ai() override { return m_Impl.ai; }
         AnimationSystem*   Animation() override { return m_Impl.animation; }
         GameOptions*       Options() override { return m_Impl.options; }
         const Input*       GetInput() override { return m_Impl.acceptInput ? m_Impl.input : nullptr; }
@@ -755,6 +757,11 @@ struct ScriptSystem::Impl {
         notifySub = events.Subscribe<AnimNotifyEvent>([this](const AnimNotifyEvent& e) {
             if (running)
                 animNotifies.push_back(e);
+            return false;
+        });
+        aiSub = events.Subscribe<AiEvent>([this](const AiEvent& e) {
+            if (running)
+                aiEvents.push_back(e);
             return false;
         });
         levelSub = events.Subscribe<LevelStreamedEvent>([this](const LevelStreamedEvent& e) {
@@ -1724,13 +1731,16 @@ struct ScriptSystem::Impl {
     Subscription  persistSub;
     Subscription  jointSub;
     Subscription  notifySub;
+    Subscription  aiSub;
     std::vector<JointBrokenEvent> brokenJoints; // since the last update
     std::vector<AnimNotifyEvent>  animNotifies; // since the last update
+    std::vector<AiEvent>          aiEvents;     // since the last update
     Subscription  levelSub;
     LevelStreamer*                  streamer = nullptr;
     ParticleWorld*                  particles = nullptr;
     NavigationWorld*                navigation = nullptr;
     AnimationSystem*                animation  = nullptr;
+    AiWorld*                        ai         = nullptr;
     GameOptions*                    options  = nullptr;
     std::vector<LevelStreamedEvent> levelEvents; // since the last update
 
@@ -1963,6 +1973,30 @@ void ScriptSystem::Update(Scene& scene, float dt, bool acceptInput)
                     out[2] = e.state;
                     out[3] = e.position;
                 });
+
+    const std::vector<AiEvent> aiEvents = std::exchange(w.aiEvents, {});
+    for (const AiEvent& e : aiEvents) {
+        const auto it = w.instances.find(static_cast<std::uint64_t>(e.entity));
+        if (it == w.instances.end())
+            continue;
+        const auto fire = [&](const char* type) {
+            w.Fire(scene, *it->second, type, nullptr, [&](const CompiledNode& node, std::vector<ScriptValue>& out) {
+                if (node.pins.size() > 1)
+                    out[1] = e.other;
+                if (node.pins.size() > 2)
+                    out[2] = e.amount;
+            });
+        };
+        switch (e.type) {
+        case AiEvent::Type::Damaged: fire("Event.Damaged"); break;
+        case AiEvent::Type::Died: fire("Event.Died"); break;
+        case AiEvent::Type::Respawned: fire("Event.Respawned"); break;
+        case AiEvent::Type::TargetSeen: fire("Event.TargetSeen"); break;
+        case AiEvent::Type::TargetLost: fire("Event.TargetLost"); break;
+        case AiEvent::Type::Attack: fire("Event.AiAttack"); break;
+        case AiEvent::Type::Custom: w.CallCustomEvent(scene, *it->second, e.name); break;
+        }
+    }
 
     // Streamed levels added / removed since the last update: entity variables that were waiting
     // for their target, then Level Loaded / Unloaded.
@@ -2215,6 +2249,7 @@ void ScriptSystem::SetLevelStreamer(LevelStreamer* streamer) { m_Impl->streamer 
 void ScriptSystem::SetParticleWorld(ParticleWorld* particles) { m_Impl->particles = particles; }
 void ScriptSystem::SetNavigationWorld(NavigationWorld* navigation) { m_Impl->navigation = navigation; }
 void ScriptSystem::SetAnimationSystem(AnimationSystem* animation) { m_Impl->animation = animation; }
+void ScriptSystem::SetAiWorld(AiWorld* ai) { m_Impl->ai = ai; }
 void ScriptSystem::SetGameOptions(GameOptions* options) { m_Impl->options = options; }
 
 void ScriptSystem::EndPlayFor(Scene& scene, std::span<const Entity> roots)

@@ -5,6 +5,7 @@
 
 namespace Engine {
 
+class AiWorld;
 class Input;
 class PhysicsWorld;
 class Scene;
@@ -16,6 +17,7 @@ struct PlayerInput {
     bool      jump   = false; // held: jumps as soon as the figure stands
     bool      sprint = false;
     bool      crouch = false;
+    bool      attack = false; // held: hits again and again
 };
 
 // Drives the PlayerController figure of a scene (game player, editor Play mode): input to the
@@ -49,8 +51,9 @@ public:
     void Leave(Scene& scene, PhysicsWorld& physics);
 
     // The figure walks and looks as `input` says; false without a figure. A new figure starts
-    // looking where its entity faces (-Z).
-    bool Update(Scene& scene, PhysicsWorld& physics, const PlayerInput& input, float dt);
+    // looking where its entity faces (-Z). With an AiWorld it can attack. Dead (Health at 0) it only
+    // looks around.
+    bool Update(Scene& scene, PhysicsWorld& physics, const PlayerInput& input, float dt, AiWorld* ai = nullptr);
     // Stands still (pause, focus lost) but keeps the view.
     void Halt(PhysicsWorld& physics);
     void Reset() { *this = {}; } // another scene
@@ -62,9 +65,17 @@ public:
     void SetView(float yaw, float pitch); // radians, as FlyCamera; after the first Update
 
 private:
+    void ShowHealth(Scene& scene, float dt);
+
     Entity m_Figure = NullEntity;
     Entity m_Camera = NullEntity;
     Entity m_Replaced = NullEntity; // the primary camera before
+    Entity m_Screen   = NullEntity; // canvas with the health bar
+    Entity m_HealthBar = NullEntity;
+    Entity m_Pain      = NullEntity; // red over the whole screen
+    float  m_LastHealth = 0.0f;
+    float  m_PainLeft   = 0.0f; // 1 .. 0 after a hit
+    float  m_NextAttack = 0.0f; // s until it can hit again
     float  m_Yaw    = 0.0f; // FlyCamera convention: 0 = -Z, positive turns right
     float  m_Pitch  = 0.0f;
     float  m_Crouch = 0.0f; // 0 standing .. 1 crouching (the eyes follow smoothly)

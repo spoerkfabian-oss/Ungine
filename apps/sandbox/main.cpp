@@ -1,5 +1,6 @@
 #include "Editor/Editor.h"
 #include "Editor/ScriptGraphEditor.h"
+#include "Engine/AI/AiWorld.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Primitives.h"
 #include "Engine/Audio/AudioSystem.h"
@@ -144,6 +145,7 @@ protected:
             const Engine::CameraData view = m_Camera.GetData(1.0f);
             Audio().Update(m_Scene, static_cast<float>(dt), &view);
             Animation().Update(m_Scene, static_cast<float>(dt));
+            Ai().Update(m_Scene, static_cast<float>(dt));
             Navigation().Update(m_Scene, static_cast<float>(dt));
             Engine::UpdateDecals(m_Scene, static_cast<float>(dt));
             Particles().Update(m_Scene, static_cast<float>(dt));
@@ -232,6 +234,7 @@ private:
     [[nodiscard]] Engine::ParticleWorld&   Particles() { return m_Systems->Particles(); }
     [[nodiscard]] Engine::NavigationWorld& Navigation() { return m_Systems->Navigation(); }
     [[nodiscard]] Engine::AnimationSystem& Animation() { return m_Systems->Animation(); }
+    [[nodiscard]] Engine::AiWorld&         Ai() { return m_Systems->Ai(); }
 
     // F1 toggles between the editor (dockable panels, scene in a viewport) and the plain game view.
     void SetEditorEnabled(bool enabled)
@@ -257,6 +260,7 @@ private:
                 .streaming     = &Streamer(),
                 .particles     = &Particles(),
                 .navigation    = &Navigation(),
+                .ai            = &Ai(),
                 .animation     = &Animation()});
         } else {
             m_Editor.reset(); // waits for the GPU once

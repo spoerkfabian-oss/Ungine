@@ -91,6 +91,7 @@ void EntityPaths(Json& entity, Visit& visit)
     Leaf(At(entity, {"script", "graph"}), kFile, visit);
     Leaf(At(entity, {"audioSource", "sound"}), kFile, visit);
     Leaf(At(entity, {"particleSystem", "effect"}), kFile, visit);
+    Leaf(At(entity, {"behaviorTree", "file"}), kFile, visit);
     Leaf(At(entity, {"decal", "albedo"}), kColor, visit);
     Leaf(At(entity, {"decal", "normal"}), kNormal, visit);
     Leaf(At(entity, {"decal", "mask"}), kLinear, visit);

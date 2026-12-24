@@ -188,7 +188,7 @@ bool Editor::UpdateFigure(Input& input, float dt)
     const bool     keyboard = (captured || (m_ViewportFocused && !io.WantTextInput && !ImGui::IsAnyItemActive())) && !m_NavKeysBlocked;
     const float    sensitivity = m_Ctx.scene.GetRegistry().Get<PlayerController>(figure).mouseSensitivity;
     const PlayerInput wish     = PlayerControl::Read(input, sensitivity, {.mouse = look, .keyboard = keyboard, .menu = blocked}, dt);
-    (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, wish, dt);
+    (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, wish, dt, m_Ctx.ai);
 
     if (figure == m_PlayFigure) {
         const glm::vec3 position = m_Ctx.scene.GetTransform(figure).position;
@@ -250,7 +250,8 @@ void Editor::SpawnPlayFigure()
     t.position         = m_PlayFigureSpawn;
     t.rotation         = glm::angleAxis(-m_FigureFrom.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
     registry.Emplace<CharacterController>(m_PlayFigure);
-    registry.Emplace<PlayerController>(m_PlayFigure);
+    registry.Emplace<PlayerController>(m_PlayFigure, PlayerController{.attackDamage = 25.0f});
+    registry.Emplace<Health>(m_PlayFigure, Health{.respawnAfter = 3.0f});
     m_Ctx.scene.UpdateTransforms();
     m_Ctx.physics->Sync(m_Ctx.scene);
     (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, {}, 0.0f);

@@ -3,6 +3,7 @@
 // the project browser first (recent projects, new project from a template, open).
 #include "Editor/Editor.h"
 #include "Editor/ProjectLauncher.h"
+#include "Engine/AI/AiWorld.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Audio/AudioSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
@@ -102,6 +103,7 @@ protected:
                                                                  .streaming     = &m_Systems->Streamer(),
                                                                  .particles     = &m_Systems->Particles(),
                                                                  .navigation    = &m_Systems->Navigation(),
+                                                                 .ai            = &m_Systems->Ai(),
                                                                  .animation     = &m_Systems->Animation(),
                                                                  .updater       = &m_Updater,
                                                                  .layoutFile    = m_Project.SavedDirectory() / "EditorLayout.ini",
