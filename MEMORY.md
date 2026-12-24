@@ -4,9 +4,9 @@ Leading handover file: current state, decisions, lessons and priorities. Technic
 [docs/](docs/README.md); working rules in [CLAUDE.md](CLAUDE.md). Update this file whenever the
 project state materially changes.
 
-- Last updated: 2026-12-23
+- Last updated: 2026-12-24
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.45.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.46.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–45, the debug pass and the one-click release are merged
-  (last: PR #32, 7e6b24b; see [docs/history.md](docs/history.md)).
+- Phases 1–45b, the debug pass and the one-click release are merged
+  (last: PR #33, c3471c2; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -48,16 +48,19 @@ project state materially changes.
   nodes, beginner mode): simple mode on by default, see [docs/scripting.md](docs/scripting.md).
 - **Phase 45 profiling** (owner request 2026-12-23): Timesaver client, off by default in own
   builds, on in the releases (owner decision), see [docs/profiling.md](docs/profiling.md). Fix the vendored header in the Timesaver repository, then copy it.
-- **Phase 45b moving around** (owner request 2026-12-23, "Beides" + "Alle fünf"; its own PR after phase 45, owner decision):
+- **Phase 45b moving around** (owner request 2026-12-23, "Beides" + "Alle fünf"; merged, PR #33):
   moving around in the editor and playing as a figure ([docs/editor.md](docs/editor.md)), plus an external bug
   list (static analysis, U-xx). Verdicts: U-08 (presents at exit) and U-09 (failed swapchain) were real but
   rare; U-01 (shared upload tickets), U-02 (handle generation overflow), U-07 (bindless limits) theoretical;
   all five are secured. U-03 (dedicated transfer queue) stays unverified: no such hardware in CI. The list's
   findings in the owner's other repositories belong to the sessions working there.
-- **Phase 46 terrain generator** (owner decision 2026-12-23): a window in the Ungine editor, in C++, not a
-  separate Rust program. Layer list first, node graph later (owner
-  choice). Starts after phase 45b is merged. Then **phase 47 AI logic** (behavior trees, senses;
-  owner choice 2026-12-23). No coder agents; one reviewer agent per phase before its PR.
+- **Phase 46 terrain generator** (owner decision 2026-12-23): in the *Terrain* window of the editor, in C++, not a
+  separate Rust program; list of steps first, node graph later (owner choice). Built, its PR is in review; see
+  [docs/terrain.md](docs/terrain.md). Open ideas: node graph, contour lines in the 3D view, glTF export,
+  noise / erosion brushes, foliage rules.
+- Then **phase 47 AI logic** (behavior trees, senses; owner choice 2026-12-23). No coder agents; one reviewer agent
+  per phase before its PR. PR #34 (another session, command line and MCP server) also calls itself phase 47:
+  the owner decides the numbers.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
   with only the build number next to the program in every package: `bin/build.txt` since phase 45b.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The

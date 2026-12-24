@@ -192,6 +192,7 @@ bool Editor::Undo()
         return false;
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
+    FlushTerrainEdit(); // an edit still open is the step to undo
     const bool done = m_History->Undo();
     ValidateSelection();
     m_Ctx.scene.UpdateTransforms();
@@ -204,6 +205,7 @@ bool Editor::Redo()
         return false;
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
+    FlushTerrainEdit();
     const bool done = m_History->Redo();
     ValidateSelection();
     m_Ctx.scene.UpdateTransforms();
@@ -680,6 +682,8 @@ void Editor::DrawDialogs()
         case DialogPurpose::AssignAnimGraph: (void)AssignAnimGraph(m_AnimGraphTarget, *path); break;
         case DialogPurpose::ImportHeightmap:
         case DialogPurpose::ExportHeightmap:
+        case DialogPurpose::ExportSplatmaps:
+        case DialogPurpose::ExportTerrainObj:
         case DialogPurpose::TerrainAsset:
         case DialogPurpose::AssignTerrain:
             HandleTerrainDialog(static_cast<int>(purposeOf), *path);

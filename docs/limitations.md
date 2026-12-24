@@ -220,13 +220,13 @@ reload by polling (1 s).
 
 ## Terrain
 
-One square grid per terrain (no tiled worlds or terrain streaming, no rotation/scale); resolution fixed
-at creation (import resamples heights only); 16-bit heights, 8 splat layers, no height/slope-based
-material rules (only triplanar), no virtual texturing/splat mips; CDLOD without normal geomorphing,
+One square grid per terrain (no tiled worlds or terrain streaming, no rotation/scale); 16-bit heights, 8 splat layers, height/slope/moisture rules only
+paint the weights when generating (not live in the shader), no virtual texturing/splat mips; CDLOD without normal geomorphing,
 per-node min/max scans, holes per cell (single-cell holes are solid in physics), velocity without LOD
 morph motion; CPU foliage scatter (rescatter on density/seed changes), mesh foliage without LOD/
 impostors/collision, no grass interaction or translucency, global wind, thinning by the LOD camera;
-brushes without noise/erosion/stamps, undo stores the touched rectangle per stroke, removing a layer
+brushes without noise/erosion/stamps; the generator is a list (no node graph yet), CPU only, its water
+erosion depends on the resolution, contour lines only on the 2D map, OBJ but no glTF export; undo stores the touched rectangle per stroke, removing a layer
 stores full copies; no terrain editing in Play.
 
 ## Materials
