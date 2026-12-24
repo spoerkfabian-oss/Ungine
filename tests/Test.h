@@ -38,12 +38,25 @@ struct Registrar {
     Registrar(const char* name, void (*fn)()) { Cases().push_back({name, fn}); }
 };
 
-// Runs every case (or only those containing `filter`); returns the process exit code.
+// Whether `name` contains one of the comma-separated texts of `filter`.
+inline bool Wanted(std::string_view name, std::string_view filter)
+{
+    while (!filter.empty()) {
+        const std::size_t      comma = filter.find(',');
+        const std::string_view text  = filter.substr(0, comma);
+        if (!text.empty() && name.find(text) != std::string_view::npos)
+            return true;
+        filter.remove_prefix(comma == std::string_view::npos ? filter.size() : comma + 1);
+    }
+    return false;
+}
+
+// Runs every case (or only those containing `filter`, see Wanted); returns the process exit code.
 inline int RunAll(std::string_view filter = {})
 {
     int failedCases = 0;
     for (const Case& c : Cases()) {
-        if (!filter.empty() && std::string_view{c.name}.find(filter) == std::string_view::npos)
+        if (!filter.empty() && !Wanted(c.name, filter))
             continue;
         const int before = Failures();
         CurrentCase()    = c.name;

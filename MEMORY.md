@@ -114,6 +114,8 @@ Build and CI
   temp paths in short form (`RUNNER~1`) — compare paths with `fs::equivalent`, `Json == std::string_view`
   is ambiguous (compare as `std::string`). Before pushing, scan
   changed files with `-Wshadow` via `build/compile_commands.json`.
+- CI runs all GPU cases in one process: a case that changes the window size must set 320 x 240 again. To check
+  the order, name several cases at once: `EngineGpuTests Editor_RemoteControl,Render_CustomMaterials`.
 - Smoke tests need `xvfb-run -a ctest …`; without a display they fail instantly.
 - Run `EngineGpuTests` from `build/`: editor tests without a project write into the working directory
   (e.g. `Terrains/`), which pollutes the repository root.

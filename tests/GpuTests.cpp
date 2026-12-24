@@ -3963,6 +3963,8 @@ TEST_CASE(Editor_RemoteControl)
         const Json log = send("log", {{"level", "warning"}, {"limit", 5}});
         CHECK(log.dump().find("Remote control test message") != std::string::npos);
         CHECK(send("scene_open", {{"file", project->Relative(main)}, {"discard", true}}).contains("file") && total() == before + 2);
+        glfwSetWindowSize(F().window->Native(), 320, 240); // the next tests count on it
+        CHECK(send("status").contains("play"));
     }
     CHECK(Automation::EditorSessions(sessions).empty()); // the editor signed off
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);

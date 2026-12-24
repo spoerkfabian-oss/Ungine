@@ -88,7 +88,7 @@ Running them (Linux, headless):
 ninja -C build
 build/tests/EngineTests [filter]
 VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT \
-  xvfb-run -a build/tests/EngineGpuTests [filter]
+  xvfb-run -a build/tests/EngineGpuTests [filter]   # texts from case names: Editor_,Render_Material
 cd build && xvfb-run -a ctest -E "^Engine(Gpu)?Tests$" -j3   # smokes need a display
 ```
 
