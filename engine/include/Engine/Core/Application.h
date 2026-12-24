@@ -47,6 +47,7 @@ protected:
     virtual void OnFixedUpdate(double /*dt*/) {}
     virtual void OnUpdate(double /*dt*/) {}
     virtual void OnRender(const FrameContext& /*frame*/, double /*interpolationAlpha*/) {}
+    virtual void OnIdle() {} // minimized: no updates or frames, about ten times a second
     virtual void OnShutdown() {}
 
     [[nodiscard]] EventBus&      GetEvents()   { return m_Events; }

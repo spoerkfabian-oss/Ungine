@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdio>
 #include <format>
 #include <string>
@@ -13,8 +14,9 @@ enum class Level { Trace, Info, Warn, Error };
 inline std::FILE* g_File = nullptr;
 // Everything to stderr: programs whose stdout is their result or a protocol (UngineCli).
 inline bool g_ConsoleToStderr = false;
-// Also gets every message, on the thread that logs it (the editor's remote control). Set like g_File.
-inline void (*g_Tap)(Level level, const std::string& message) = nullptr;
+// Also gets every message, on the thread that logs it (the editor's remote control).
+using Tap = void (*)(Level level, const std::string& message);
+inline std::atomic<Tap> g_Tap{nullptr};
 bool OpenFile(const char* utf8Path); // Platform.cpp
 void CloseFile();
 
@@ -30,8 +32,8 @@ void Write(Level level, std::format_string<Args...> fmt, Args&&... args)
         if (level >= Level::Warn)
             std::fflush(g_File);
     }
-    if (g_Tap)
-        g_Tap(level, msg);
+    if (const Tap tap = g_Tap.load(std::memory_order_acquire))
+        tap(level, msg);
 }
 
 } // namespace Engine::Log

@@ -524,12 +524,18 @@ Reply AssetWrite(Host& host, const Json& args)
                                                      "sound_cue", "physics_material", "enum",       "struct",            "interface"};
     if (std::ranges::find(kWritable, kind) == std::end(kWritable))
         throw Failure("the extension of '" + project.Relative(file) + "' is not one of an asset that can be written (asset_example shows them)");
+    return {WriteAsset(host, file, args.at("content").dump(), args.value("force", false))};
+}
+
+Json WriteAsset(Host& host, const fs::path& file, const std::string& text, bool force)
+{
+    const Project& project  = host.GetProject();
     const fs::path relative = file.lexically_relative(project.ContentDirectory());
     if (relative.empty() || *relative.begin() == "..")
         throw Failure("assets belong below Content/");
-    const Checked checked = CheckText(host, file, kind, args.at("content").dump());
+    const Checked checked = CheckText(host, file, AssetKind(file), text);
     Json          result{{"file", project.Relative(file)}, {"problems", checked.problems.list}};
-    if (checked.text.empty() || (checked.problems.errors && !args.value("force", false))) {
+    if (checked.text.empty() || (checked.problems.errors && !force)) {
         std::string message = "not written:";
         for (const Json& p : checked.problems.list)
             message += "\n- " + p["severity"].get<std::string>() + ": " + p["message"].get<std::string>() +
@@ -544,7 +550,7 @@ Reply AssetWrite(Host& host, const Json& args)
     if (std::string error; !WriteFileAtomic(file, checked.text, &error))
         throw Failure(error);
     host.AssetWritten(file);
-    return {result};
+    return result;
 }
 
 Reply AssetExample(Host&, const Json& args)

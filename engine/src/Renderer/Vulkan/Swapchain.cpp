@@ -41,12 +41,18 @@ void Swapchain::Rebuild(VkExtent2D extent, const SwapchainDesc& desc)
 
 void Swapchain::Create(VkExtent2D extent, VkSwapchainKHR oldSwapchain)
 {
+    // For Renderer::CaptureFrame; drivers need not offer it, and the game runs without.
+    VkSurfaceCapabilitiesKHR capabilities{};
+    VK_CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_Ctx.PhysicalDevice(), m_Ctx.Surface(), &capabilities));
+    m_CanCopyFrom = (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+
     vkb::SwapchainBuilder builder{m_Ctx.VkbDevice()};
     builder.set_desired_format({VK_FORMAT_B8G8R8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
            .add_fallback_format({VK_FORMAT_R8G8B8A8_SRGB, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
            .set_desired_extent(extent.width, extent.height)
            .set_desired_min_image_count(vkb::SwapchainBuilder::TRIPLE_BUFFERING)
-           .set_image_usage_flags(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+           .set_image_usage_flags(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                  (m_CanCopyFrom ? VkImageUsageFlags{VK_IMAGE_USAGE_TRANSFER_SRC_BIT} : 0u))
            .set_old_swapchain(oldSwapchain);
 
     if (m_Desc.vsync) {

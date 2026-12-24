@@ -189,6 +189,12 @@ void Renderer::EndFrame(const FrameContext& frame)
 {
     assert(m_FrameActive && "EndFrame without BeginFrame");
     FrameData& f = m_Frames[frame.frameIndex];
+    if (std::function<void(CapturedFrame)> done = std::exchange(m_Capture, nullptr)) {
+        if (m_Swapchain->CanCopyFrom())
+            CaptureImage(f.cmd, frame.image, frame.format, frame.extent, std::move(done));
+        else
+            ENGINE_WARN("This graphics driver cannot copy frames of the window: no capture");
+    }
 
     CmdImageBarrier(f.cmd, {.image     = frame.image,
                             .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

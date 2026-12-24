@@ -43,6 +43,7 @@ void Application::Run()
             m_Window->WaitEvents(0.1);
             m_Renderer->GetUploader().Flush();
             m_Assets->Update();
+            OnIdle();
             previous = Clock::now(); // don't count minimized time as a frame
             continue;
         }

@@ -354,8 +354,12 @@ void Editor::DeleteSelection()
 {
     std::vector<Entity> roots = SelectionRoots();
     std::erase_if(roots, [&](Entity e) { return IsStreamed(e); }); // streamed levels are read-only
-    if (roots.empty())
-        return;
+    if (!roots.empty())
+        DeleteEntities(roots);
+}
+
+void Editor::DeleteEntities(std::span<const Entity> roots)
+{
     std::vector<std::uint64_t> uuids;
     for (Entity e : roots)
         uuids.push_back(UuidOf(e));

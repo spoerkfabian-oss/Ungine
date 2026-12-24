@@ -108,6 +108,7 @@ public:
     virtual void BeforeAssetWrite(const std::filesystem::path&) {}  // throws a Failure: open with unsaved changes
     virtual void AssetWritten(const std::filesystem::path&) {}
     [[nodiscard]] virtual Reply Package(const PackageRequest& request) = 0;
+    // Commands without a function of their own: those only an editor has, and asset_import.
     [[nodiscard]] virtual Reply EditorCommand(const std::string& name, const Json& arguments) = 0;
     virtual void Finish() {} // after a command that ran without a Failure
 };
