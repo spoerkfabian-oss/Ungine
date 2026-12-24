@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–45b, the debug pass and the one-click release are merged
-  (last: PR #33, c3471c2; see [docs/history.md](docs/history.md)).
+- Phases 1–46, the debug pass and the one-click release are merged
+  (last: PR #35, 32e02d1; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -55,7 +55,7 @@ project state materially changes.
   all five are secured. U-03 (dedicated transfer queue) stays unverified: no such hardware in CI. The list's
   findings in the owner's other repositories belong to the sessions working there.
 - **Phase 46 terrain generator** (owner decision 2026-12-23): in the *Terrain* window of the editor, in C++, not a
-  separate Rust program; list of steps first, node graph later (owner choice). Built, its PR is in review; see
+  separate Rust program; list of steps first, node graph later (owner choice). Merged (PR #35); see
   [docs/terrain.md](docs/terrain.md). Open ideas: node graph, contour lines in the 3D view, glTF export,
   noise / erosion brushes, foliage rules.
 - **Phase 47 command line, MCP and remote control** (owner request 2026-12-24: "add full cli/mcp support"; choices:
