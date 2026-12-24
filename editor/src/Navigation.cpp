@@ -31,9 +31,10 @@ void Editor::BakeNavigation()
     if (!m_Ctx.navigation)
         return;
     m_Ctx.navigation->Build(m_Ctx.scene);
+    m_Status = HasNavMeshBounds(m_Ctx.scene) ? "Navigation baked" : "No navigation: add a Nav Mesh Bounds volume around static colliders";
     if (!m_ScenePath.empty()) {
         SaveNavigation(m_ScenePath);
-    } else {
+    } else if (HasNavMeshBounds(m_Ctx.scene)) {
         m_Status = "Navigation baked (save the scene to keep it)";
     }
     UpdateNavigationTestPath();

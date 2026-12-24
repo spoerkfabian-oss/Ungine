@@ -138,8 +138,13 @@ private:
     void AddNode()
     {
         const std::string type = Text("type");
-        if (!FindScriptNodeType(type))
-            throw Failure("there is no node type '" + type + "' (node_list shows them)");
+        if (!FindScriptNodeType(type)) {
+            std::string similar; // "BeginPlay" for "Event.BeginPlay"
+            for (const NodeDesc& desc : ScriptNodeTypes())
+                if (type.size() > 2 && desc.type.find(type) != std::string::npos && similar.size() < 200)
+                    similar += (similar.empty() ? "; did you mean " : ", ") + desc.type;
+            throw Failure("there is no node type '" + type + "' (node_list shows them" + similar + ")");
+        }
         const std::string function = TextOr("function", {});
         if (!function.empty() && !m_Graph.HasScope(function))
             throw Failure("there is no function '" + function + "'");
