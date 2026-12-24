@@ -83,9 +83,9 @@ std::optional<Json> McpServer::Handle(const Json& message)
     const auto         result     = [&](Json value) { return Json{{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(value)}}; };
 
     if (name == "initialize") {
-        const Json        wanted    = parameters.is_object() ? parameters.value("protocolVersion", Json()) : Json();
-        const bool        supported = std::ranges::any_of(kVersions, [&](std::string_view v) { return wanted == v; });
-        const std::string version   = supported ? wanted.get<std::string>() : std::string(kVersions.front());
+        const Json        wanted  = parameters.is_object() ? parameters.value("protocolVersion", Json()) : Json();
+        const std::string asked   = wanted.is_string() ? wanted.get<std::string>() : std::string();
+        const std::string version = std::ranges::find(kVersions, asked) != kVersions.end() ? asked : std::string(kVersions.front());
         return result({{"protocolVersion", version},
                        {"capabilities", {{"tools", Json::object()}}},
                        {"serverInfo", {{"name", "ungine"}, {"title", "Ungine"}, {"version", UNGINE_VERSION}}},
