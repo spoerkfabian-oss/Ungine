@@ -90,6 +90,19 @@ options: [docs/build-and-test.md](docs/build-and-test.md).
 6. The player renders through the primary **Camera** component of the start scene (*File → Project
    settings…*). In the editor, *Game* (top right of the viewport) shows that view.
 
+### Command line and AI assistants
+
+`ungine-cli` does in a terminal what the editor does with the mouse: create projects, place and change entities,
+write Blueprints, play, take pictures, package. It works in the open editor, or on the files when none is open.
+Claude Code and other AI assistants use the same commands:
+
+1. Run `ungine-cli setup-claude` once (Windows and archives: the command shown in *Edit > Remote control*).
+2. In the editor, switch on *Edit > Remote control*. It is off at first, only programs of your own account on this
+   computer get in, and every change can be undone.
+3. Start a new Claude Code session and ask, for example, "put a lamp above the table in Ungine".
+
+`ungine-cli help` lists all commands; more in [docs/automation.md](docs/automation.md).
+
 ### Blueprints (visual scripting)
 
 - **Basics:** in the *Blueprint* tab, right-click searches nodes (*Common* and *Recent* at the top;

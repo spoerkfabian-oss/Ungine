@@ -233,7 +233,7 @@ TEST_CASE(Platform_StartedProgramsAreStoppedAndDetached)
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
     CHECK(!fs::exists(dir / "survived"));
 
-    REQUIRE(LaunchProcess("/bin/sh", {"-c", "readlink /proc/$$/fd/1 > part; mv part output"}, dir, /*hidden=*/true));
+    REQUIRE(LaunchProcess("/bin/sh", {"-c", "out=$(readlink /proc/$$/fd/1); echo \"$out\" > part; mv part output"}, dir, /*hidden=*/true));
     for (int i = 0; i < 500 && !fs::exists(dir / "output"); ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     std::ifstream in(dir / "output");
