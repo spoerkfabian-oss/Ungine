@@ -12,7 +12,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <fstream>
+#include <iterator>
 #include <limits>
 
 namespace Engine {
@@ -88,19 +90,10 @@ void PngChunk(std::vector<std::uint8_t>& png, const char type[4], const std::vec
     PutBigEndian32(png, Crc32(std::span(png).subspan(start)));
 }
 
-// 16-bit grayscale PNG with stored (uncompressed) deflate blocks: no zlib dependency.
-std::vector<std::uint8_t> EncodePng16(const std::vector<std::uint16_t>& samples, std::uint32_t width, std::uint32_t height)
+// PNG with stored (uncompressed) deflate blocks: no zlib dependency. raw: rows with a leading 0 (filter: none).
+std::vector<std::uint8_t> EncodePng(const std::vector<std::uint8_t>& raw, std::uint32_t width, std::uint32_t height,
+                                    std::uint8_t bits, std::uint8_t colorType)
 {
-    std::vector<std::uint8_t> raw;
-    raw.reserve(static_cast<std::size_t>(height) * (1 + width * 2));
-    for (std::uint32_t y = 0; y < height; ++y) {
-        raw.push_back(0); // filter: none
-        for (std::uint32_t x = 0; x < width; ++x) {
-            const std::uint16_t v = samples[static_cast<std::size_t>(y) * width + x];
-            raw.push_back(static_cast<std::uint8_t>(v >> 8));
-            raw.push_back(static_cast<std::uint8_t>(v));
-        }
-    }
     std::vector<std::uint8_t> z{0x78, 0x01};
     for (std::size_t offset = 0; offset < raw.size() || raw.empty();) {
         const std::size_t   n    = std::min<std::size_t>(65535, raw.size() - offset);
@@ -125,11 +118,64 @@ std::vector<std::uint8_t> EncodePng16(const std::vector<std::uint16_t>& samples,
     std::vector<std::uint8_t> ihdr;
     PutBigEndian32(ihdr, width);
     PutBigEndian32(ihdr, height);
-    ihdr.insert(ihdr.end(), {16, 0, 0, 0, 0}); // 16 bit, grayscale, deflate, no filter, no interlace
+    ihdr.insert(ihdr.end(), {bits, colorType, 0, 0, 0}); // deflate, no filter, no interlace
     PngChunk(png, "IHDR", ihdr);
     PngChunk(png, "IDAT", z);
     PngChunk(png, "IEND", {});
     return png;
+}
+
+std::vector<std::uint8_t> EncodePng16(const std::vector<std::uint16_t>& samples, std::uint32_t width, std::uint32_t height)
+{
+    std::vector<std::uint8_t> raw;
+    raw.reserve(static_cast<std::size_t>(height) * (1 + static_cast<std::size_t>(width) * 2));
+    for (std::uint32_t y = 0; y < height; ++y) {
+        raw.push_back(0);
+        for (std::uint32_t x = 0; x < width; ++x) {
+            const std::uint16_t v = samples[static_cast<std::size_t>(y) * width + x];
+            raw.push_back(static_cast<std::uint8_t>(v >> 8));
+            raw.push_back(static_cast<std::uint8_t>(v));
+        }
+    }
+    return EncodePng(raw, width, height, 16, 0); // grayscale
+}
+
+// Bilinear resample of a square 8-bit texel map (texel centers) with `channels` values per texel.
+std::vector<std::uint8_t> ResampleTexels(const std::vector<std::uint8_t>& src, std::uint32_t srcSize, std::uint32_t dstSize,
+                                         std::uint32_t channels)
+{
+    std::vector<std::uint8_t> dst(static_cast<std::size_t>(dstSize) * dstSize * channels);
+    const float scale = static_cast<float>(srcSize) / static_cast<float>(dstSize), last = static_cast<float>(srcSize - 1);
+    for (std::uint32_t y = 0; y < dstSize; ++y)
+        for (std::uint32_t x = 0; x < dstSize; ++x) {
+            const float fx = std::clamp((static_cast<float>(x) + 0.5f) * scale - 0.5f, 0.0f, last);
+            const float fy = std::clamp((static_cast<float>(y) + 0.5f) * scale - 0.5f, 0.0f, last);
+            const auto  x0 = static_cast<std::uint32_t>(fx), y0 = static_cast<std::uint32_t>(fy);
+            const std::uint32_t x1 = std::min(x0 + 1, srcSize - 1), y1 = std::min(y0 + 1, srcSize - 1);
+            const float         tx = fx - static_cast<float>(x0), ty = fy - static_cast<float>(y0);
+            for (std::uint32_t c = 0; c < channels; ++c) {
+                const auto at = [&](std::uint32_t px, std::uint32_t py) {
+                    return static_cast<float>(src[(static_cast<std::size_t>(py) * srcSize + px) * channels + c]);
+                };
+                const float v = (at(x0, y0) * (1 - tx) + at(x1, y0) * tx) * (1 - ty) + (at(x0, y1) * (1 - tx) + at(x1, y1) * tx) * ty;
+                dst[(static_cast<std::size_t>(y) * dstSize + x) * channels + c] = static_cast<std::uint8_t>(v + 0.5f);
+            }
+        }
+    return dst;
+}
+
+std::vector<std::uint8_t> ResampleSplat(const std::vector<std::uint8_t>& src, std::uint32_t srcSize, std::uint32_t dstSize)
+{
+    std::vector<std::uint8_t> dst = ResampleTexels(src, srcSize, dstSize, kMaxTerrainLayers);
+    for (std::size_t i = 0; i < dst.size(); i += kMaxTerrainLayers) { // rounding: the weights sum to 255 again
+        const auto texel = std::span(dst).subspan(i, kMaxTerrainLayers);
+        int        sum   = 0;
+        for (std::uint8_t w : texel)
+            sum += w;
+        std::uint8_t& most = *std::ranges::max_element(texel);
+        most               = static_cast<std::uint8_t>(std::clamp(most + 255 - sum, 0, 255));
+    }
+    return dst;
 }
 
 // Bilinear resample of a square 16-bit grid.
@@ -160,6 +206,35 @@ bool LowerExtension(const fs::path& file, std::initializer_list<const char*> ext
 }
 
 } // namespace
+
+void ResizeTerrain(TerrainData& t, std::uint32_t resolution, std::uint32_t splatResolution)
+{
+    SanitizeTerrain(t);
+    resolution      = std::clamp(resolution, kMinTerrainResolution, kMaxTerrainResolution);
+    splatResolution = std::clamp(splatResolution, 16u, 4096u);
+    if (resolution != t.resolution) {
+        t.heights = Resample(t.heights, t.resolution, resolution);
+        if (!t.holes.empty()) { // per cell, not blended
+            std::vector<std::uint8_t> holes(static_cast<std::size_t>(resolution) * resolution, 0);
+            for (std::uint32_t z = 0; z + 1 < resolution; ++z)
+                for (std::uint32_t x = 0; x + 1 < resolution; ++x) {
+                    const auto cell = [&](std::uint32_t i) {
+                        return static_cast<std::uint32_t>((2ull * i + 1) * (t.resolution - 1) / (2ull * (resolution - 1)));
+                    };
+                    holes[static_cast<std::size_t>(z) * resolution + x] = t.holes[static_cast<std::size_t>(cell(z)) * t.resolution + cell(x)];
+                }
+            t.holes = std::move(holes);
+        }
+        t.resolution = resolution;
+    }
+    if (splatResolution != t.splatResolution) {
+        t.splat = ResampleSplat(t.splat, t.splatResolution, splatResolution);
+        for (FoliageLayer& f : t.foliage)
+            f.densityMap = ResampleTexels(f.densityMap, t.splatResolution, splatResolution, 1);
+        t.splatResolution = splatResolution;
+    }
+    SanitizeTerrain(t);
+}
 
 TerrainData MakeFlatTerrain(std::uint32_t resolution, float size, float heightScale, float height)
 {
@@ -354,6 +429,8 @@ bool SaveTerrain(const fs::path& file, const TerrainData& input, std::string* er
                                 {"alignToNormal", f.alignToNormal},
                                 {"castShadows", f.castShadows},
                                 {"seed", f.seed}});
+    if (!t.generator.Empty()) // optional: older versions ignore it
+        j["generator"] = json::parse(TerrainRecipeText(t.generator));
     const std::string text = j.dump();
     return WriteFileAtomic(file, [&](std::ostream& out) {
         const std::uint32_t version = kFileVersion, jsonSize = static_cast<std::uint32_t>(text.size());
@@ -437,6 +514,9 @@ std::optional<TerrainData> LoadTerrain(const fs::path& file, std::string* error)
         SetError(error, "'" + PathToUtf8(file) + "': invalid resolution");
         return std::nullopt;
     }
+    if (const auto it = j.find("generator"); it != j.end())
+        if (auto recipe = ParseTerrainRecipe(it->dump(-1, ' ', false, json::error_handler_t::replace)))
+            t.generator = std::move(*recipe);
     if (const auto it = j.find("layers"); it != j.end() && it->is_array())
         for (const json& l : *it) {
             TerrainLayer layer;
@@ -605,12 +685,83 @@ bool ImportHeightmap(TerrainData& terrain, const fs::path& file, std::string* er
     return true;
 }
 
-bool ExportHeightmap(const TerrainData& terrain, const fs::path& file, std::string* error)
+bool ExportHeightmap(const TerrainData& terrain, const fs::path& file, std::string* error, std::uint32_t size)
 {
+    size = size == 0 ? terrain.resolution : std::clamp(size, 2u, 8192u);
+    std::vector<std::uint16_t> resampled;
+    if (size != terrain.resolution)
+        resampled = Resample(terrain.heights, terrain.resolution, size);
+    const std::vector<std::uint16_t>& heights = resampled.empty() ? terrain.heights : resampled;
     if (LowerExtension(file, {".raw", ".r16"}))
-        return WriteFileAtomic(file, std::as_bytes(std::span(terrain.heights)), error);
-    const std::vector<std::uint8_t> png = EncodePng16(terrain.heights, terrain.resolution, terrain.resolution);
+        return WriteFileAtomic(file, std::as_bytes(std::span(heights)), error);
+    const std::vector<std::uint8_t> png = EncodePng16(heights, size, size);
     return WriteFileAtomic(file, std::as_bytes(std::span(png)), error);
+}
+
+bool ExportSplatmaps(const TerrainData& terrain, const fs::path& file, std::string* error, std::uint32_t size)
+{
+    size = size == 0 ? terrain.splatResolution : std::clamp(size, 2u, 8192u);
+    std::vector<std::uint8_t> resampled;
+    if (size != terrain.splatResolution)
+        resampled = ResampleSplat(terrain.splat, terrain.splatResolution, size);
+    const std::vector<std::uint8_t>& splat = resampled.empty() ? terrain.splat : resampled;
+    for (std::uint32_t map = 0; map * 4 < std::max<std::size_t>(terrain.layers.size(), 1); ++map) {
+        std::vector<std::uint8_t> raw;
+        raw.reserve(static_cast<std::size_t>(size) * (1 + static_cast<std::size_t>(size) * 4));
+        for (std::uint32_t y = 0; y < size; ++y) {
+            raw.push_back(0);
+            for (std::uint32_t x = 0; x < size; ++x) {
+                const std::uint8_t* w = &splat[(static_cast<std::size_t>(y) * size + x) * kMaxTerrainLayers + map * 4];
+                raw.insert(raw.end(), w, w + 4);
+            }
+        }
+        fs::path target = file.parent_path() / file.stem();
+        target += "_" + std::to_string(map) + ".png";
+        const std::vector<std::uint8_t> png = EncodePng(raw, size, size, 8, 6); // RGBA
+        if (!WriteFileAtomic(target, std::as_bytes(std::span(png)), error))
+            return false;
+    }
+    return true;
+}
+
+bool ExportTerrainObj(const TerrainData& terrain, const fs::path& file, std::string* error, std::uint32_t size)
+{
+    size = size == 0 ? terrain.resolution : std::clamp(size, 2u, terrain.resolution);
+    return WriteFileAtomic(file, [&](std::ostream& out) {
+        const float step = terrain.size / static_cast<float>(size - 1), half = 0.5f * terrain.size;
+        std::string text = "# Ungine terrain, meters, Y up\n";
+        const auto  flush = [&](std::size_t limit) {
+            if (text.size() > limit) {
+                out.write(text.data(), static_cast<std::streamsize>(text.size()));
+                text.clear();
+            }
+        };
+        const auto each = [&](std::uint32_t count, const auto& line) {
+            for (std::uint32_t z = 0; z < count; ++z)
+                for (std::uint32_t x = 0; x < count; ++x) {
+                    line(x, z, glm::vec2(x, z) * step);
+                    flush(1u << 20);
+                }
+        };
+        // std::format: a decimal point whatever the system's language.
+        each(size, [&](std::uint32_t, std::uint32_t, glm::vec2 p) {
+            std::format_to(std::back_inserter(text), "v {:.4f} {:.4f} {:.4f}\n", p.x - half, TerrainHeight(terrain, p), p.y - half);
+        });
+        each(size, [&](std::uint32_t, std::uint32_t, glm::vec2 p) {
+            std::format_to(std::back_inserter(text), "vt {:.6f} {:.6f}\n", p.x / terrain.size, 1.0f - p.y / terrain.size);
+        });
+        each(size, [&](std::uint32_t, std::uint32_t, glm::vec2 p) {
+            const glm::vec3 n = TerrainNormal(terrain, p);
+            std::format_to(std::back_inserter(text), "vn {:.4f} {:.4f} {:.4f}\n", n.x, n.y, n.z);
+        });
+        each(size - 1, [&](std::uint32_t x, std::uint32_t z, glm::vec2 p) {
+            if (TerrainHole(terrain, p + 0.5f * step))
+                return;
+            const std::uint64_t a = std::uint64_t{z} * size + x + 1, b = a + 1, c = a + size, d = c + 1;
+            std::format_to(std::back_inserter(text), "f {0}/{0}/{0} {1}/{1}/{1} {2}/{2}/{2}\nf {2}/{2}/{2} {1}/{1}/{1} {3}/{3}/{3}\n", a, c, b, d);
+        });
+        flush(0);
+    }, error);
 }
 
 // --- TerrainStore ---------------------------------------------------------------------------------

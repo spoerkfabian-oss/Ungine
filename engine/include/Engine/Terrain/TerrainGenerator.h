@@ -18,13 +18,13 @@ class ThreadPool;
 // any thread. The same input gives the same terrain, whatever the number of threads.
 
 struct TerrainGeneratorInput {
-    TerrainRecipe              recipe;
+    TerrainRecipe              recipe{};
     std::uint32_t              resolution      = 257;
     float                      size            = 256.0f; // meters
     float                      heightScale     = 64.0f;  // meters
     std::uint32_t              splatResolution = 256;
     std::uint32_t              layers          = 1;      // rules of layers beyond are skipped
-    std::vector<std::uint16_t> current;                  // TerrainRecipe::fromCurrent: resolution^2 heights
+    std::vector<std::uint16_t> current{};                // TerrainRecipe::fromCurrent: resolution^2 heights
 };
 [[nodiscard]] TerrainGeneratorInput MakeGeneratorInput(const TerrainData& terrain); // with its recipe
 
