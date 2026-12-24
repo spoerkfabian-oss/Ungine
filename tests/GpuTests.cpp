@@ -11,6 +11,7 @@
 #include "Editor/MaterialEditor.h"
 #include "Editor/UiTheme.h"
 #include "Editor/TerrainGeneration.h"
+#include "Automation/Remote.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Assets/Animation.h"
@@ -60,6 +61,7 @@
 #include <stb_image_write.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -73,6 +75,7 @@
 #include <iterator>
 #include <memory>
 #include <random>
+#include <thread>
 #include <vector>
 
 using namespace Engine;
@@ -3800,6 +3803,160 @@ TEST_CASE(Editor_ContentDeleteGoesToTrashAndUndoes)
         CHECK(editor.Redo() && editor.Undo()); // the command stays usable once the name is free
         CHECK(fs::exists(content / "Stuff" / "notes.txt"));
     }
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+    fs::remove_all(root, ec);
+}
+
+TEST_CASE(Editor_RemoteControl)
+{
+    // Commands of another program (UngineCli, an AI assistant's MCP server), once the user switched it on:
+    // every change is an undo step, the game can be played, and pictures show the viewport.
+    using Automation::Json;
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+    const fs::path  root = fs::temp_directory_path() / std::format("ungine_remote_{}", std::random_device{}());
+    const fs::path  sessions = root / "config" / "editors";
+    std::error_code ec;
+    fs::create_directories(sessions, ec);
+    CHECK(Automation::SetRemoteControlEnabled(true, root / "config" / "remote_control.json")); // Edit > Remote control
+    const auto templates = ProjectTemplates();
+    const auto blank     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Blank"; });
+    CHECK(blank != templates.end());
+    if (blank == templates.end())
+        return;
+    std::optional<Project> project = Project::Create(root, "RemoteGame", *blank);
+    CHECK(project.has_value());
+    if (!project)
+        return;
+    const fs::path main = project->StartScene();
+    {
+        Scene         scene;
+        PhysicsWorld  physics(*F().jobs, F().events);
+        SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+        sceneRenderer.shadows.resolution = 512;
+        FlyCamera                camera;
+        std::vector<ModelHandle> modelRefs;
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .physics       = &physics,
+                       .project       = &*project,
+                       .layoutFile    = {},
+                       .remoteControl = root / "config"});
+        CHECK(editor.OpenScene(main));
+        // Sends one command from another thread while the editor runs; {"refused": why} when it fails.
+        const auto send = [&](const char* command, const Json& arguments = Json::object()) {
+            Json              answer;
+            std::atomic<bool> done{false};
+            std::jthread      program([&] {
+                try {
+                    Automation::Router router({.project = project->File(), .scene = {}, .sessions = sessions, .workingDirectory = root});
+                    answer = router.Run(command, arguments);
+                } catch (const std::exception& e) {
+                    answer = {{"refused", e.what()}};
+                }
+                done.store(true, std::memory_order_release);
+            });
+            while (!done.load(std::memory_order_acquire)) {
+                F().window->PollEvents();
+                F().events.Flush();
+                editor.FixedUpdate(1.0f / 60.0f);
+                F().assets->Update();
+                editor.Update(1.0f / 60.0f);
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame);
+                    F().renderer->EndFrame(*frame);
+                }
+            }
+            return answer;
+        };
+        const auto refused = [&](const Json& answer, const char* why) {
+            const bool ok = answer.contains("refused") && answer["refused"].get<std::string>().find(why) != std::string::npos;
+            if (!ok)
+                std::fprintf(stderr, "  expected '%s': %s\n", why, answer.dump().substr(0, 400).c_str());
+            return ok;
+        };
+        const auto total = [&] { return send("entity_list").value("total", -1); };
+
+        const Json status = send("status");
+        CHECK(status.value("mode", "") == "editor" && status.value("play", "") == "stopped" && !status.value("unsavedChanges", true));
+        const int before = total();
+
+        // Each edit is one undo step, a tree of entities too; the file changes with scene_save only.
+        const Json box = send("entity_create", {{"name", "Falling"},
+                                                {"kind", "cube"},
+                                                {"position", {0, 5, 0}},
+                                                {"components", {{"rigidBody", {{"type", "dynamic"}}}}},
+                                                {"children", {{{"name", "Below"}, {"kind", "point_light"}}}}});
+        CHECK(box.contains("id") && editor.UndoLabel() == "Create Falling");
+        const std::string id = box.value("id", std::string("0"));
+        const Entity      e  = scene.FindByUuid(std::stoull(id));
+        CHECK(e != NullEntity && editor.HasUnsavedChanges() && total() == before + 2);
+        CHECK(send("entity_set", {{"entity", id}, {"components", {{"transform", {{"position", {0, 8, 0}}}}}}}).contains("components"));
+        CHECK(scene.GetTransform(e).position.y == 8.0f);
+        CHECK(send("undo")["undone"][0] == "Edit Falling");
+        CHECK(scene.GetTransform(scene.FindByUuid(std::stoull(id))).position.y == 5.0f);
+        CHECK(send("undo").contains("undone") && total() == before);
+        CHECK(send("redo").contains("redone") && total() == before + 2);
+        // A refused change leaves no trace, not even an undo step.
+        CHECK(refused(send("entity_set", {{"entity", id}, {"components", {{"collider", {{"shape", "blob"}}}}}}), "blob"));
+        CHECK(editor.UndoLabel() == "Create Falling");
+        CHECK(send("entity_delete", {{"entities", {id, "Below"}}}).contains("deleted") && total() == before);
+        CHECK(send("undo").contains("undone") && total() == before + 2);
+
+        // Settings, tracked like changes in the Renderer window.
+        const float exposure = sceneRenderer.post.exposure;
+        CHECK(send("scene_set", {{"renderer", {{"post", {{"exposure", exposure + 1.0}}}}}}).contains("renderer"));
+        CHECK(std::abs(sceneRenderer.post.exposure - exposure - 1.0f) < 1e-4f);
+        CHECK(refused(send("scene_set", {{"renderer", {{"post", {{"exposure", exposure}}}, {"nope", 1}}}}), "nope"));
+        CHECK(std::abs(sceneRenderer.post.exposure - exposure - 1.0f) < 1e-4f);
+        CHECK(send("undo").contains("undone") && std::abs(sceneRenderer.post.exposure - exposure) < 1e-4f);
+
+        // Unsaved changes are not thrown away unasked.
+        CHECK(refused(send("scene_new"), "unsaved"));
+        CHECK(send("scene_save")["saved"] == project->Relative(main) && !editor.HasUnsavedChanges());
+
+        // Play: the box falls; after stop everything is as before.
+        const Json playing = send("play", {{"seconds", 0.3}});
+        CHECK(playing.value("play", "") == "playing");
+        CHECK(scene.GetTransform(scene.FindByUuid(std::stoull(id))).position.y < 5.0f);
+        CHECK(refused(send("undo"), "running") && refused(send("scene_save"), "running"));
+        CHECK(send("pause", {{"steps", 2}}).value("play", "") == "paused");
+        CHECK(send("stop").value("play", "") == "stopped");
+        CHECK(scene.GetTransform(scene.FindByUuid(std::stoull(id))).position.y == 5.0f && !editor.HasUnsavedChanges());
+
+        // The camera is moved without an undo step; the picture shows the viewport, not one color.
+        const Json view = send("camera", {{"focus", id}, {"position", {4, 7, 6}}});
+        CHECK(view.contains("position") && glm::dot(camera.Forward(), glm::normalize(glm::vec3(0.0f, 5.0f, 0.0f) - camera.position)) > 0.95f);
+        CHECK(!editor.HasUnsavedChanges());
+        const Json shot = send("screenshot", {{"width", 320}, {"file", "Saved/view.png"}});
+        CHECK(shot.value("width", 0) == 320 && fs::file_size(project->Root() / "Saved" / "view.png", ec) > 2000);
+        const Json window = send("screenshot", {{"window", true}, {"width", 4096}});
+        CHECK(window.value("width", 0) == static_cast<int>(F().renderer->GetSwapchain().Extent().width));
+        CHECK(refused(send("screenshot", {{"file", "Saved/view.jpg"}}), ".png"));
+
+        // Files of the project: import (with undoable delete), and the log.
+        const Json imported = send("asset_import", {{"source", PathToUtf8(fs::path(ENGINE_ASSET_DIR) / "models" / "BoxTextured.glb")}, {"folder", "Content/Models"}});
+        CHECK(imported.value("file", "") == "Content/Models/BoxTextured.glb");
+        const Json placed = send("entity_create", {{"model", "Content/Models/BoxTextured.glb"}, {"name", "Placed"}, {"position", {3, 0, 0}}});
+        CHECK(placed.value("name", "") == "Placed" && editor.UndoLabel() == "Place Placed");
+        CHECK(send("asset_move", {{"file", "Content/Models/BoxTextured.glb"}, {"target", "Content/Things/Box.glb"}}).value("moved", "") == "Content/Things/Box.glb");
+        CHECK(send("asset_delete", {{"file", "Content/Things/Box.glb"}}).contains("deleted") && !fs::exists(project->Root() / "Content/Things/Box.glb"));
+        CHECK(send("undo").contains("undone") && fs::exists(project->Root() / "Content/Things/Box.glb"));
+        const Json written = send("blueprint_edit", {{"file", "Content/Scripts/Hi.ugraph"},
+                                                     {"create", true},
+                                                     {"operations", {{{"op", "add_node"}, {"type", "Event.BeginPlay"}}}}});
+        CHECK(written.contains("newNodes") && fs::exists(project->Root() / "Content/Scripts/Hi.ugraph"));
+        ENGINE_WARN("Remote control test message");
+        const Json log = send("log", {{"level", "warning"}, {"limit", 5}});
+        CHECK(log.dump().find("Remote control test message") != std::string::npos);
+        CHECK(send("scene_open", {{"file", project->Relative(main)}, {"discard", true}}).contains("file") && total() == before + 2);
+    }
+    CHECK(Automation::EditorSessions(sessions).empty()); // the editor signed off
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
     fs::remove_all(root, ec);
 }

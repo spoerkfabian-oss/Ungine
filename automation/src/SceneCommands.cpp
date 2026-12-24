@@ -70,13 +70,26 @@ void VisitReferences(Json& components, Visit&& visit)
                 visit(variable["uuid"]);
 }
 
+// The shorter of the two ways to write a rotation: half a turn around y is 0 180 0, not 180 0 180.
+glm::vec3 RotationDegrees(const glm::quat& rotation)
+{
+    const auto wrap = [](float degrees) {
+        const float turned = degrees - 360.0f * std::floor((degrees + 180.0f) / 360.0f);
+        return turned < -179.999f ? turned + 360.0f : turned;
+    };
+    const auto sum = [](const glm::vec3& v) { return std::abs(v.x) + std::abs(v.y) + std::abs(v.z); };
+    const glm::vec3 e = glm::degrees(glm::eulerAngles(rotation));
+    const glm::vec3 one(wrap(e.x), wrap(e.y), wrap(e.z)), other(wrap(e.x + 180.0f), wrap(180.0f - e.y), wrap(e.z + 180.0f));
+    return (sum(other) < sum(one) - 0.01f ? other : one) + glm::vec3(0.0f); // (no -0)
+}
+
 // Ids are texts outside: JavaScript clients cannot hold 64-bit numbers.
 Json ComponentsOf(Host& host, Entity entity)
 {
     Json j = Json::parse(EntityFileText(host.GetScene(), host.Assets(), entity, host.GetProject().Root()));
     j.erase("uuid");
     VisitReferences(j, [](Json& id) { id = id.is_number_unsigned() && id.get<std::uint64_t>() != 0 ? std::to_string(id.get<std::uint64_t>()) : ""; });
-    const glm::vec3 degrees = glm::degrees(glm::eulerAngles(host.GetScene().GetTransform(entity).rotation)) + glm::vec3(0.0f);
+    const glm::vec3 degrees = RotationDegrees(host.GetScene().GetTransform(entity).rotation);
     j["transform"].erase("rotation");
     j["transform"]["rotationDegrees"] = {degrees.x, degrees.y, degrees.z};
     Tidy(j);
@@ -255,6 +268,21 @@ Json Describe(Host& host, Entity entity)
         if (const auto keys = PrefabOverriddenKeys(host.GetScene(), host.Assets(), entity); !keys.empty())
             j["prefab"]["changed"] = keys;
     }
+    return j;
+}
+
+// After a change: only the components it was about (entity_get shows all).
+Json DescribeChange(Host& host, Entity entity, const Json& args)
+{
+    Json       j       = Describe(host, entity);
+    const auto changed = args.find("components");
+    const bool moved   = !TransformArguments(args).empty();
+    for (auto it = j["components"].begin(); it != j["components"].end();) {
+        const bool wanted = (changed != args.end() && changed->contains(it.key())) || (moved && it.key() == "transform");
+        it                = wanted ? std::next(it) : j["components"].erase(it);
+    }
+    if (j["components"].empty())
+        j.erase("components");
     return j;
 }
 
@@ -503,7 +531,7 @@ Reply EntityCreate(Host& host, const Json& args)
             }
             const Entity roots[] = {root};
             host.Created("Place " + NameOf(host.GetScene(), root), roots);
-            return WithNotes(Describe(host, root), notes);
+            return WithNotes(DescribeChange(host, root, args), notes);
         });
     }
     Json spec = args;
@@ -512,7 +540,7 @@ Reply EntityCreate(Host& host, const Json& args)
     const Entity             entity  = CreateOne(host, spec, parent, notes);
     const Entity             roots[] = {entity};
     host.Created("Create " + NameOf(scene, entity), roots);
-    return {WithNotes(Describe(host, entity), notes)};
+    return {WithNotes(DescribeChange(host, entity, args), notes)};
 }
 
 Reply EntitySet(Host& host, const Json& args)
@@ -523,7 +551,7 @@ Reply EntitySet(Host& host, const Json& args)
     const std::string              before = SnapshotEntityState(scene, entity);
     const std::vector<std::string> notes  = PatchEntity(host, entity, args.at("components"));
     host.Changed("Edit " + NameOf(scene, entity), scene.GetRegistry().Get<Uuid>(entity).value, before);
-    return {WithNotes(Describe(host, entity), notes)};
+    return {WithNotes(DescribeChange(host, entity, args), notes)};
 }
 
 Reply EntityDelete(Host& host, const Json& args)
@@ -562,7 +590,7 @@ Reply EntityDuplicate(Host& host, const Json& args)
     if (args.contains("position"))
         scene.EditTransform(copies.front()).position = ToVector(args["position"], "position");
     host.Created("Duplicate " + NameOf(scene, source), copies);
-    return {Describe(host, copies.front())};
+    return {DescribeChange(host, copies.front(), args)};
 }
 
 Reply EntityParent(Host& host, const Json& args)
@@ -578,7 +606,7 @@ Reply EntityParent(Host& host, const Json& args)
     scene.UpdateTransforms(); // it keeps its place in the world
     if (scene.GetRegistry().Get<Hierarchy>(entity).parent != parent)
         host.Reparent(entity, parent);
-    return {Describe(host, entity)};
+    return {DescribeChange(host, entity, Json{{"position", nullptr}})}; // its new local transform
 }
 
 Reply PrefabCreate(Host& host, const Json& args)
@@ -619,7 +647,7 @@ Reply PrefabPlace(Host& host, const Json& args)
         scene.GetRegistry().Get<Name>(root).value = args["name"].get<std::string>();
     const Entity roots[] = {root};
     host.Created("Place " + PathToUtf8(file.stem()), roots);
-    return {Describe(host, root)};
+    return {DescribeChange(host, root, args)};
 }
 
 Reply PrefabEdit(Host& host, const Json& args)
@@ -638,7 +666,7 @@ Reply PrefabEdit(Host& host, const Json& args)
                     args.value("component", std::string()), level);
     const auto   uuid  = ParseId(id);
     const Entity again = uuid ? scene.FindByUuid(*uuid) : NullEntity; // rebuilt with the same id
-    return {again != NullEntity ? Describe(host, again) : Json{{"done", action}}};
+    return {again != NullEntity ? DescribeChange(host, again, args) : Json{{"done", action}}};
 }
 
 } // namespace Engine::Automation
