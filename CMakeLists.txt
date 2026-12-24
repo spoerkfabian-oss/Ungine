@@ -44,6 +44,7 @@ include(cmake/Dependencies.cmake)
 include(cmake/Shaders.cmake)
 
 add_subdirectory(engine)
+add_subdirectory(automation)
 add_subdirectory(editor)
 add_subdirectory(apps)
 add_subdirectory(tools)
