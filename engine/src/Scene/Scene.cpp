@@ -1,6 +1,7 @@
 #include "Engine/Scene/Scene.h"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtx/matrix_decompose.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -168,6 +169,26 @@ bool Scene::SetParent(Entity child, Entity parent, std::size_t siblingIndex)
     if (parent != NullEntity) {
         auto& children = m_Registry.Get<Hierarchy>(parent).children;
         children.insert(children.begin() + static_cast<std::ptrdiff_t>(std::min(siblingIndex, children.size())), child);
+    }
+    return true;
+}
+
+bool Scene::SetParentKeepWorld(Entity child, Entity parent)
+{
+    if (!m_Registry.Has<WorldTransform>(child) || (parent != NullEntity && !m_Registry.Has<WorldTransform>(parent)))
+        return false;
+    const glm::mat4 childWorld  = m_Registry.Get<WorldTransform>(child).matrix;
+    const glm::mat4 parentWorld = parent != NullEntity ? m_Registry.Get<WorldTransform>(parent).matrix : glm::mat4(1.0f);
+    if (!SetParent(child, parent))
+        return false;
+    glm::vec3 scale, translation, skew;
+    glm::vec4 perspective;
+    glm::quat rotation;
+    if (glm::decompose(glm::inverse(parentWorld) * childWorld, scale, rotation, translation, skew, perspective)) {
+        Transform& t = EditTransform(child);
+        t.position   = translation;
+        t.rotation   = glm::normalize(rotation);
+        t.scale      = scale;
     }
     return true;
 }
