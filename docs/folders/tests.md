@@ -35,7 +35,8 @@ two frames.
   a `PASS_REGULAR_EXPRESSION` ignore the exit code, so errors (validation included) fail only through
   these patterns.
 - Project runs built by fixtures:
-  - `SmokeProjectSetup` (Physics template) → `UngineEditorSmoke`, `UnginePlayerSmoke`
+  - `SmokeProjectSetup` (Physics template) → `UngineEditorSmoke`, `UnginePlayerSmoke`, `UngineCliSmoke`
+    (`UngineCli test-game`)
   - `SmokeBasicProjectSetup` (Basic template) → `UnginePlayerBasicSmoke`
   - `SmokeLevelSwitchProjectSetup` (Basic + level switch + textured model) →
     `UnginePlayerLevelSwitchSmoke`, then `SmokePackageSetup` (`UngineCook`) →
@@ -54,7 +55,7 @@ Smokes need a display: run CTest under `xvfb-run -a` on headless Linux.
 - `PackageSmoke.cmake` — checks an installed or unpacked package:
   `cmake -DINSTALL=<package root> -DWORK=<scratch dir> [-DRUN_PLAYER=ON] -P PackageSmoke.cmake`. It
   verifies the layout (executables, ≥ 10 SPIR-V files, shader sources, templates, samples), builds a
-  level-switch project from the packaged Basic template, cooks it with the packaged `UngineCook` and
+  level-switch project from the packaged Basic template, adds an entity with the packaged `UngineCli`, cooks it with the packaged `UngineCook` and
   optionally runs the cooked game (200 frames, must reach the Annex level without errors). Used by the
   release workflow.
 - `PatchSmoke.cmake` — writes a content change into a project and adds a patch to its package:

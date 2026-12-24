@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2026-12-24
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.46.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.47.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -58,9 +58,12 @@ project state materially changes.
   separate Rust program; list of steps first, node graph later (owner choice). Built, its PR is in review; see
   [docs/terrain.md](docs/terrain.md). Open ideas: node graph, contour lines in the 3D view, glTF export,
   noise / erosion brushes, foliage rules.
-- Then **phase 47 AI logic** (behavior trees, senses; owner choice 2026-12-23). No coder agents; one reviewer agent
-  per phase before its PR. PR #34 (another session, command line and MCP server) also calls itself phase 47:
-  the owner decides the numbers.
+- **Phase 47 command line, MCP and remote control** (owner request 2026-12-24: "add full cli/mcp support"; choices:
+  open editor and files, switch in the editor that is off at first). See [docs/automation.md](docs/automation.md).
+  Takes the player options, frame capture and `blueprint_edit` from PR #34 (a file-only version by another session),
+  which is no longer needed.
+- Then **phase 48 AI logic** (behavior trees, senses; owner choice 2026-12-23). Agents only when necessary, then
+  Sonnet (owner rule 2026-12-24); one reviewer per phase before its PR is enough.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
   with only the build number next to the program in every package: `bin/build.txt` since phase 45b.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The

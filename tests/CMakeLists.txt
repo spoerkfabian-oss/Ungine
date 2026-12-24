@@ -44,6 +44,10 @@ if(ENGINE_GPU_TESTS)
     # The exit code alone misses logged errors (a start scene that does not load, a failed asset): any fails.
     set_tests_properties(UngineEditorSmoke UnginePlayerSmoke PROPERTIES FIXTURES_REQUIRED smoke_project RESOURCE_LOCK smoke_project
                          FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
+    # The command line plays the same project in a window of its own and reports the result.
+    add_test(NAME UngineCliSmoke COMMAND UngineCli test-game --project ${smoke_project} --frames 60)
+    set_tests_properties(UngineCliSmoke PROPERTIES FIXTURES_REQUIRED smoke_project RESOURCE_LOCK smoke_project
+                         PASS_REGULAR_EXPRESSION "\"ok\": true" FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
     # Basic template: streamed music + a 3D looping source (audio through the AssetManager).
     set(smoke_basic "${CMAKE_BINARY_DIR}/smoke_basic")
     add_test(NAME SmokeBasicProjectSetup COMMAND ${CMAKE_COMMAND} -DTEMPLATE=${CMAKE_SOURCE_DIR}/templates/Basic

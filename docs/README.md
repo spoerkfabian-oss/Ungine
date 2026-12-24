@@ -20,6 +20,7 @@ project state and lessons learned are in [MEMORY.md](../MEMORY.md); planned work
 | [terrain.md](terrain.md) | Terrain data, CDLOD rendering, foliage, physics/navigation, sculpting tools |
 | [materials.md](materials.md) | Node-graph materials, code generation, runtime shader compilation, per-material pipelines |
 | [editor.md](editor.md) | Editor, project browser, player, cook tool, projects, options, undo |
+| [automation.md](automation.md) | Command line `ungine-cli`, MCP server for AI assistants, remote control of the running editor |
 | [profiling.md](profiling.md) | Live profiling with Timesaver: `ENGINE_TIMESAVER`, `--profile`, what is measured, rules for new zones |
 | [build-and-test.md](build-and-test.md) | Building, apps and command lines, sandbox, test suites, CI, release workflow |
 | [verification.md](verification.md) | What was verified per phase, and how |

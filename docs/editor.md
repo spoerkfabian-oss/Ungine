@@ -224,6 +224,13 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
   pause menu has Graphics/Audio/Controls tabs (key capture, conflict hint, paging, resets). Editor
   Play applies only the input part. Blueprint nodes in categories Options and Input.
 
+- `--scene <file>` starts with another scene, `--screenshot <file.png>` (with `--frames N`) saves the last frame.
+
+## Remote control and command line
+
+*Edit > Remote control* lets `ungine-cli` and AI assistants work in the open editor (off at first); every change is
+an undo step. See [automation.md](automation.md).
+
 ## UngineCook (`apps/cook`)
 
 **Package DLC** lists the folders below `Content/DLC/` and writes `DLC_<name>.upak` into a chosen folder.
