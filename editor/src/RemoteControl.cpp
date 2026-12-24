@@ -149,7 +149,7 @@ void RemoteControl::DrawWindow()
                 m_Problem = "The choice could not be saved: it is forgotten when the editor closes.";
         }
         ImGui::TextUnformatted("AI assistants such as Claude Code and the command line tool ungine-cli can then change the open scene, play it "
-                               "and take pictures. Every change can be undone (Ctrl+Z).");
+                               "and take pictures. Changes to the scene can be undone (Ctrl+Z); files they write, such as Blueprints, cannot.");
         ImGui::TextDisabled("%s", "Only programs of your own user account get in; nothing is reachable from the network. "
                                   "The choice is kept for the next start.");
         if (!m_Problem.empty())
@@ -274,7 +274,9 @@ Reply RemoteControl::PlaceModel(const fs::path& file, Entity parent, std::functi
     const ModelHandle handle = m_Editor.m_Ctx.assets.LoadModel(file);
     Models().push_back(handle);
     const std::uint64_t below = parent != NullEntity ? m_Editor.UuidOf(parent) : 0;
-    return {{}, [this, handle, below, name = PathToUtf8(file.filename()), placed = std::move(placed)](Json& result) {
+    return {{}, [this, handle, below, scene = m_Editor.m_SceneNumber, playing = m_Editor.m_PlayState != PlayState::Edit, name = PathToUtf8(file.filename()), placed = std::move(placed)](Json& result) {
+                if (scene != m_Editor.m_SceneNumber || playing != (m_Editor.m_PlayState != PlayState::Edit))
+                    throw Failure("another scene was opened, or the game started or stopped, before '" + name + "' was loaded");
                 AssetManager& assets = m_Editor.m_Ctx.assets;
                 switch (assets.State(handle)) {
                 case AssetState::Ready: break;
@@ -502,7 +504,14 @@ Reply RemoteControl::Pause(int steps)
     if (steps == 0)
         return {Status()};
     RequireVisible("the game");
-    return {{}, [this, left = steps](Json& result) mutable {
+    const auto atBreakpoint = [this] { return m_Editor.m_Ctx.scripts && m_Editor.m_Ctx.scripts->DebugPaused(); };
+    if (atBreakpoint())
+        throw Failure("a Blueprint breakpoint holds the game: continue in the Blueprint editor first");
+    return {{}, [this, atBreakpoint, left = steps](Json& result) mutable {
+                if (atBreakpoint()) { // reached by one of the steps
+                    result = Status();
+                    return true;
+                }
                 if (m_Editor.m_StepRequested && m_Editor.m_PlayState == PlayState::Paused && !m_Minimized)
                     return false; // the step before
                 if (left-- > 0 && m_Editor.m_PlayState == PlayState::Paused && !m_Minimized) {
@@ -522,6 +531,9 @@ Reply RemoteControl::Screenshot(const Json& arguments)
         copy = Automation::ProjectPath(GetProject(), arguments["file"].get<std::string>());
         if (copy.extension() != ".png")
             throw Failure("'file' must end with .png");
+        const fs::path below = copy.lexically_relative(GetProject().SavedDirectory());
+        if (below.empty() || *below.begin() == "..") // never over a texture of the game
+            throw Failure("pictures are saved below Saved/ (asset_import copies one into the project)");
     }
     struct Shot {
         int                                           frames = 0; // drawn since the request

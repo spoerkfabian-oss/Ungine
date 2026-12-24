@@ -10,6 +10,7 @@
 #include "Engine/Core/Project.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/SceneSerializer.h"
+#include "Engine/Script/ScriptRegistry.h"
 
 #include <atomic>
 #include <cmath>
@@ -211,6 +212,9 @@ TEST_CASE(Automation_RefusedChangesLeaveTheFileAlone)
     CHECK(!w.Refused("asset_write", {{"file", kMain}, {"content", Json::object()}}).empty());
     CHECK(Has(w.Refused("play"), "editor"));
     CHECK(Has(w.Refused("scene_set", {{"physics", {{"gravty", 1}}}}), "gravty"));
+    CHECK(Has(w.Refused("scene_set", {{"physics", {{"gravity", {0, -1e39, 0}}}}}), "too large")); // infinite as a float
+    CHECK(!w.Refused("scene_set", {{"physics", {{"gravity", {0, -1}}}}}).empty());
+    CHECK(Has(w.Refused("entity_duplicate", {{"entity", "A"}, {"position", {1e39, 0, 0}}}), "too large"));
     CHECK(w.Text(kMain) == before);
     for (const fs::directory_entry& e : fs::directory_iterator(w.File("Content/Scenes"))) // no temporary files left
         CHECK(e.path().filename() == "Main.scene.json");
@@ -307,7 +311,37 @@ TEST_CASE(Automation_ScenesAndProjectSettings)
     CHECK(Project::Load(w.File("Game.ungineproj"))->settings.startScene == "Content/Scenes/Two.scene.json");
     const std::string before = w.Text("Game.ungineproj");
     CHECK(Has(w.Refused("project_set", {{"settings", {{"startSceen", "x"}}}}), "startSceen"));
+    CHECK(!w.Refused("project_set", {{"settings", {{"input", {{"actions", {{{"name", "Jump"}, {"kyes", {"Space"}}}}}}}}}}).empty()); // inside a list
     CHECK(w.Text("Game.ungineproj") == before);
+    (void)w.Run("project_set", {{"settings", {{"input", {{"actions", {{{"name", "Jump"}, {"keys", {"Space"}}}}}}}}}});
+    CHECK(Project::Load(w.File("Game.ungineproj"))->settings.input.actions.size() == 1);
+
+    // Another scene is not overwritten by accident.
+    const std::string two = w.Text("Content/Scenes/Two.scene.json");
+    CHECK(Has(w.Refused("scene_save", {{"scene", kMain}, {"file", "Content/Scenes/Two"}}), "exists"));
+    CHECK(w.Text("Content/Scenes/Two.scene.json") == two);
+    CHECK(w.Run("scene_save", {{"scene", kMain}, {"file", "Content/Scenes/Two"}, {"overwrite", true}})["saved"] == "Content/Scenes/Two.scene.json");
+    CHECK(w.Text("Content/Scenes/Two.scene.json") != two);
+}
+
+// Variables of the project's own struct types survive changes to other entities.
+TEST_CASE(Automation_StructVariablesAreKept)
+{
+    Workspace   w("automation_structs");
+    const char* blueprint = "Content/Scripts/Bag.ugraph";
+    (void)w.Run("asset_write", {{"file", "Content/Types/Item.ustruct"}, {"content", w.Run("asset_example", {{"kind", "struct"}})["content"]}});
+    (void)w.Run("blueprint_edit", {{"file", blueprint},
+                                   {"create", true},
+                                   {"operations", {{{"op", "add_variable"}, {"name", "First"}, {"type", "struct:Item"}, {"exposed", true}}}}});
+    const Json made = w.Run("entity_create", {{"name", "Bag"},
+                                              {"components", {{"script", {{"graph", blueprint},
+                                                                          {"variables", {{"First", {{"type", "struct:Item"}, {"value", {{"Count", 7}}}}}}}}}}}});
+    CHECK(made["components"]["script"]["variables"]["First"]["value"]["Count"] == 7);
+    ScriptRegistry::Clear(); // a new program
+    (void)w.Run("entity_create", {{"name", "Other"}});
+    const Json bag = w.Run("entity_get", {{"entity", "Bag"}});
+    CHECK(bag["components"]["script"]["variables"]["First"]["value"].value("Count", 0) == 7);
+    ScriptRegistry::Clear();
 }
 
 TEST_CASE(Automation_AssetExamplesAreValid)

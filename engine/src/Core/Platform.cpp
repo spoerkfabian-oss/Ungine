@@ -311,7 +311,17 @@ bool ProcessRunning(std::uint64_t id)
 fs::path FindProgram(const std::string& name)
 {
 #ifdef _WIN32
-    (void)name;
+    const DWORD  size = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    std::wstring list(size, L'\0');
+    list.resize(GetEnvironmentVariableW(L"PATH", list.data(), size));
+    for (std::size_t begin = 0; begin <= list.size();) {
+        const std::size_t end       = std::min(list.find(L';', begin), list.size());
+        const fs::path    candidate = fs::path(list.substr(begin, end - begin)) / (name + ".exe");
+        std::error_code   ec;
+        if (candidate.is_absolute() && fs::is_regular_file(candidate, ec))
+            return candidate;
+        begin = end + 1;
+    }
     return {};
 #else
     const char*       path = std::getenv("PATH");

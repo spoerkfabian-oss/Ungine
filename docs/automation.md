@@ -24,7 +24,7 @@ Any other MCP client starts `ungine-cli` with the argument `mcp` (`--project <fo
 
 | Situation | What happens |
 |---|---|
-| An editor has the project open, remote control on | The command runs in the editor, visible at once, each change one undo step |
+| An editor has the project open, remote control on | The command runs in the editor, visible at once. Each change to the scene is one undo step; files that are written (`asset_write`, `blueprint_edit`, a prefab, a saved scene) are not undone |
 | An editor has it open, remote control off | Reading works on the saved files; changes are refused with the hint where the switch is |
 | No editor | The command works on the project files (`FileHost`: no window, no GPU). Every change is saved at once, there is no undo |
 

@@ -24,15 +24,15 @@ namespace fs = std::filesystem;
 
 namespace {
 
-Json ReadLog(const fs::path& file, Json& errors)
+Json ReadLog(const fs::path& file, Json& errors, std::size_t& errorCount)
 {
-    constexpr std::size_t   kMaxLines = 200;
+    constexpr std::size_t   kMaxLines = 200, kMaxErrors = 50;
     std::deque<std::string> lines;
     std::ifstream           in(file, std::ios::binary);
     for (std::string line; std::getline(in, line);) {
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
-        if (line.starts_with("[ERROR]"))
+        if (line.starts_with("[ERROR]") && errorCount++ < kMaxErrors)
             errors.push_back(line);
         lines.push_back(std::move(line));
         if (lines.size() > kMaxLines)
@@ -96,8 +96,10 @@ Reply TestGame(Host& host, const Json& args)
     return {{}, [run, log, image, unsaved](Json& result) {
                 if (!run->ended.load(std::memory_order_acquire))
                     return false;
-                Json errors = Json::array(), lines = ReadLog(log, errors);
+                std::size_t errorCount = 0;
+                Json        errors = Json::array(), lines = ReadLog(log, errors, errorCount);
                 result = {{"ok", run->code == 0 && errors.empty()},
+                          {"errorCount", errorCount},
                           {"exitCode", run->code ? Json(*run->code) : Json(nullptr)},
                           {"seconds", std::chrono::duration_cast<std::chrono::milliseconds>(GameProcess::Clock::now() - run->start).count() / 1000.0},
                           {"errors", std::move(errors)},

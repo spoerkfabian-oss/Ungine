@@ -228,8 +228,8 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
 
 ## Remote control and command line
 
-*Edit > Remote control* lets `ungine-cli` and AI assistants work in the open editor (off at first); every change is
-an undo step. See [automation.md](automation.md).
+*Edit > Remote control* lets `ungine-cli` and AI assistants work in the open editor (off at first); every change
+to the scene is an undo step. See [automation.md](automation.md).
 
 ## UngineCook (`apps/cook`)
 

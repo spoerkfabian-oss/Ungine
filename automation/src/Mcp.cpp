@@ -17,7 +17,7 @@ constexpr std::array<std::string_view, 4> kVersions{"2025-11-25", "2025-06-18", 
 
 constexpr const char* kInstructions =
     "Ungine is a 3D game engine with an editor. These tools work on the project that is open in the running editor (the user sees every change "
-    "at once and can undo it), or on the project's files when no editor is running. Start with `status`. Paths are relative to the project "
+    "at once; changes to the scene can be undone, written files cannot), or on the project's files when no editor is running. Start with `status`. Paths are relative to the project "
     "folder, entities are named by id or name, positions are meters with y up, forward is -z.\n"
     "Building a scene: component_list explains the components, entity_create and entity_set make and change entities, entity_list and "
     "entity_get show them. In the editor, look at the result with `camera` and `screenshot`, and save with scene_save.\n"

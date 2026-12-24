@@ -3951,6 +3951,14 @@ TEST_CASE(Editor_RemoteControl)
                                                      {"create", true},
                                                      {"operations", {{{"op", "add_node"}, {"type", "Event.BeginPlay"}}}}});
         CHECK(written.contains("newNodes") && fs::exists(project->Root() / "Content/Scripts/Hi.ugraph"));
+        // A Blueprint in its window shows the new content afterwards; one with unsaved changes is left alone.
+        const fs::path hi = project->Root() / "Content/Scripts/Hi.ugraph";
+        editor.OpenAsset(hi);
+        const Json print = {{{"op", "add_node"}, {"type", "Debug.Print"}}};
+        CHECK(send("blueprint_edit", {{"file", "Content/Scripts/Hi.ugraph"}, {"operations", print}}).contains("newNodes"));
+        CHECK(editor.Blueprints().Count() == 1 && editor.Blueprints().DocumentPath(0).filename() == hi.filename());
+        // Pictures do not replace files of the game.
+        CHECK(refused(send("screenshot", {{"file", "Content/Texture.png"}}), "Saved/"));
         ENGINE_WARN("Remote control test message");
         const Json log = send("log", {{"level", "warning"}, {"limit", 5}});
         CHECK(log.dump().find("Remote control test message") != std::string::npos);

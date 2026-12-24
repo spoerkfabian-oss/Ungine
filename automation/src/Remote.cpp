@@ -359,12 +359,16 @@ std::size_t Server::Poll(const Handler& handler)
     if (!Enabled())
         return 0;
     std::size_t started = 0;
-    for (;;) {
+    for (std::size_t accepted = 0; accepted < kMaxClients; ++accepted) { // the others next time
         Socket socket(accept(m_Impl->listener.Get(), nullptr, nullptr));
         if (!socket)
             break;
-        if (m_Impl->clients.size() >= kMaxClients)
-            continue; // closed
+        if (m_Impl->clients.size() >= kMaxClients) { // instead of the oldest that has not said anything useful yet
+            const auto silent = std::ranges::find_if(m_Impl->clients, [](const Impl::Client& c) { return !c.waiting && !c.done; });
+            if (silent == m_Impl->clients.end())
+                continue; // closed
+            m_Impl->clients.erase(silent);
+        }
         Prepare(socket.Get());
         m_Impl->clients.push_back({});
         m_Impl->clients.back().socket = std::move(socket);

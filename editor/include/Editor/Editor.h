@@ -735,6 +735,7 @@ private:
 
     // Scene file + dialogs
     std::filesystem::path       m_ScenePath;
+    std::uint64_t               m_SceneNumber = 0; // another one after every scene change
     std::string                 m_Status; // last file operation, shown in the menu bar
     std::function<void()>       m_PendingSceneChange; // waiting for "discard changes?"
     bool                        m_ConfirmDiscard = false;
