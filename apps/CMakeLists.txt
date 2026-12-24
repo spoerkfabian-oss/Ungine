@@ -54,6 +54,9 @@ install(DIRECTORY "${CMAKE_SOURCE_DIR}/templates/" DESTINATION bin/templates)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/models" "${CMAKE_SOURCE_DIR}/assets/scripts" "${CMAKE_SOURCE_DIR}/assets/sounds"
         DESTINATION bin/samples)
 install(FILES "${CMAKE_SOURCE_DIR}/resources/ungine.png" "${CMAKE_SOURCE_DIR}/resources/ungine.ico" DESTINATION bin/resources)
+# Tells launchers (the owner's Creative Hub) which release build is installed: only the number.
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/build.txt" CONTENT "${ENGINE_BUILD_NUMBER}\n" @ONLY NEWLINE_STYLE UNIX)
+install(FILES "${CMAKE_BINARY_DIR}/build.txt" DESTINATION bin)
 # Licenses: Ungine's two next to bin/, those of the libraries and fonts in licenses/.
 install(FILES "${CMAKE_SOURCE_DIR}/LICENSE-MIT" "${CMAKE_SOURCE_DIR}/LICENSE-APACHE" DESTINATION .)
 install(FILES "${CMAKE_SOURCE_DIR}/resources/fonts/LICENSE-Roboto.txt" "${CMAKE_SOURCE_DIR}/resources/fonts/LICENSE-MaterialIcons.txt"

@@ -78,7 +78,7 @@ the executables, on Windows the Microsoft C++ runtime DLLs (also copied into pac
 
 | Suite | Contents |
 |---|---|
-| `EngineTests` (CPU) | `CoreTests`, `ScriptTests`, `BlueprintTests` (incl. prefabs), `Blueprint2Tests`, `Blueprint3Tests`, `ProjectTests`, `AudioTests`, `AudioMixTests`, `LifecycleTests` (randomized lifecycle audits), `StreamingTests`, `CookTests`, `PhysicsToolsTests`, `ParticleTests`, `NavigationTests`, `AnimationTests`, `RenderingTests`, `TerrainTests`, `MaterialTests`, `MalformedInputTests` (crafted files, allocation limits via `AllocationProbe`) |
+| `EngineTests` (CPU) | `CoreTests`, `ScriptTests`, `BlueprintTests` (incl. prefabs), `Blueprint2Tests`, `Blueprint3Tests`, `ProjectTests`, `AudioTests`, `AudioMixTests`, `LifecycleTests` (randomized lifecycle audits), `StreamingTests`, `CookTests`, `PhysicsToolsTests`, `PlayerTests` (camera navigation, player figure), `ParticleTests`, `NavigationTests`, `AnimationTests`, `RenderingTests`, `TerrainTests`, `MaterialTests`, `MalformedInputTests` (crafted files, allocation limits via `AllocationProbe`) |
 | `EngineGpuTests` | Real Vulkan device + window: rendering, culling, shadows, assets, editor workflows, UI automation |
 | Smokes (CTest) | `SandboxSmoke`, `SandboxEditorSmoke`, `SandboxLightsSmoke`, `SandboxInstancesSmoke`, `SandboxPhysicsSmoke`, `SandboxPhysicsEditorSmoke`, `SandboxCpuCullingSmoke`, `SandboxHotReloadSmoke`, `UngineEditorSmoke`, `UnginePlayerSmoke`, `UnginePlayerBasicSmoke`, `UnginePlayerLevelSwitchSmoke`, `UnginePackagedPlayerSmoke`, `UnginePatchedPlayerSmoke` with setup fixtures from `tests/MakeProject.cmake` and `tests/PatchSmoke.cmake` |
 

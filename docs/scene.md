@@ -31,6 +31,23 @@
 `CameraFromWorld`. The player renders through the primary camera, otherwise through the saved editor
 camera.
 
+### Player Controller
+
+`PlayerController{walkSpeed, sprintSpeed, eyeHeight, cameraDistance, mouseSensitivity, fovY}` on an entity
+with a `CharacterController`: the figure the user controls, without any Blueprint. `cameraDistance` 0 is
+first person; otherwise the camera stays that far behind the eyes and moves in front of walls (sphere cast).
+JSON key `player`; values out of range are clamped when read.
+
+`PlayerControl` (`Engine/Game/PlayerControl.h`) drives it in UnginePlayer and in the editor's Play mode:
+`Read` (WASD, mouse or arrow keys, Space, Shift, C; gamepad sticks, South, left bumper, East), `Update`
+before the physics step, `UpdateView` after `PhysicsWorld::Interpolate`. It creates a "Player Camera" entity
+at run time and makes it the primary camera, so rendering, sound, streaming and Blueprint camera nodes follow
+the figure; *Set Active Camera* can switch to another camera and back, also in BeginPlay (`Begin` runs before the
+scripts). With several figures the lowest UUID
+is played; one that is streamed in later does not take over. A visible clickable widget
+(`UiSystem::HasInteractive`) frees the mouse for the game's menu, which then also gets the arrow keys, Space
+and gamepad South.
+
 ## Prefabs
 
 - A `.uprefab` is the scene format of one subtree (paths relative to the prefab, root transform

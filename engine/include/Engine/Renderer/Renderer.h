@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <concepts>
 #include <cstdint>
 #include <cstring>
@@ -122,6 +123,12 @@ public:
     // used from worker threads. Everything else, DeferRelease/DeferCall included: main thread.
     [[nodiscard]] const VulkanContext& GetContext() const { return m_Ctx; }
     [[nodiscard]] const Swapchain&   GetSwapchain() const { return *m_Swapchain; }
+    // Tests: the next `count` swapchain (re)creations fail; recreates it before the next frame.
+    void InjectSwapchainFailuresForTesting(std::uint32_t count)
+    {
+        m_InjectSwapchainFailures = count;
+        m_ResizePending           = true;
+    }
     // Present mode (FIFO when on): takes effect with the next frame (the swapchain is recreated).
     void               SetVSync(bool vsync);
     [[nodiscard]] bool VSync() const { return m_VSync; }
@@ -272,6 +279,10 @@ private:
 
     std::uint32_t m_FrameIndex    = 0;
     bool          m_ResizePending = false;
+    bool          m_SwapchainLost = false; // the last (re)creation failed: no frames until one succeeds
+    std::uint32_t m_SwapchainAttempts = 0;  // since then
+    std::uint32_t m_InjectSwapchainFailures = 0;
+    std::chrono::steady_clock::time_point m_SwapchainLostAt{};
     bool          m_FrameActive   = false;
 
     Subscription m_ResizeSub; // last member: unsubscribes before anything else is torn down

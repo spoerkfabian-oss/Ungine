@@ -15,6 +15,10 @@ struct AssetHandle {
     friend bool operator==(AssetHandle, AssetHandle) = default;
 };
 
+// Generation of a slot after its asset is gone. 0: the counter is used up and the slot must be
+// retired; starting over would make handles from long ago valid again.
+[[nodiscard]] constexpr std::uint32_t NextHandleGeneration(std::uint32_t generation) noexcept { return generation + 1; }
+
 struct Model;
 struct Texture;
 struct SoundData;

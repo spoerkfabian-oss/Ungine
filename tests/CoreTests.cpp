@@ -2439,7 +2439,7 @@ TEST_CASE(Profiling_RecordsWorkersAndPhysicsIntoAFile)
     std::error_code ec;
     fs::remove(file, ec);
     CHECK(!text.empty() == kProfilingBuilt);
-    if (kProfilingBuilt) {
+    if constexpr (kProfilingBuilt) {
         for (const char* name : {"Worker 0", "Job", "Physics step (Jolt)"}) // names are stored uncompressed
             CHECK(text.find(name) != std::string::npos);
     }

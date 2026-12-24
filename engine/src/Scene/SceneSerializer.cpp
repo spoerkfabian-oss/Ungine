@@ -362,6 +362,34 @@ json CharacterToJson(const CharacterController& c)
             {"movingPlatforms", c.movingPlatforms}};
 }
 
+json PlayerToJson(const PlayerController& p)
+{
+    return {{"walkSpeed", p.walkSpeed},
+            {"sprintSpeed", p.sprintSpeed},
+            {"eyeHeight", p.eyeHeight},
+            {"cameraDistance", p.cameraDistance},
+            {"mouseSensitivity", p.mouseSensitivity},
+            {"fovY", p.fovY}};
+}
+
+PlayerController PlayerFromJson(const json& j)
+{
+    PlayerController p;
+    const auto       read = [&](const char* key, float& value, float low, float high) {
+        float loaded = value;
+        Read(j, key, loaded);
+        if (std::isfinite(loaded)) // 1e999 in a file
+            value = std::clamp(loaded, low, high);
+    };
+    read("walkSpeed", p.walkSpeed, 0.0f, 100.0f);
+    read("sprintSpeed", p.sprintSpeed, 0.0f, 100.0f);
+    read("eyeHeight", p.eyeHeight, 0.0f, 20.0f);
+    read("cameraDistance", p.cameraDistance, 0.0f, 100.0f);
+    read("mouseSensitivity", p.mouseSensitivity, 0.0f, 10.0f);
+    read("fovY", p.fovY, 0.1f, 2.8f);
+    return p;
+}
+
 CharacterController CharacterFromJson(const json& j)
 {
     CharacterController c;
@@ -947,6 +975,8 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
     }
     if (const auto* character = r.TryGet<CharacterController>(e))
         j["character"] = CharacterToJson(*character);
+    if (const auto* player = r.TryGet<PlayerController>(e))
+        j["player"] = PlayerToJson(*player);
     if (const auto* joint = r.TryGet<Joint>(e))
         j["joint"] = JointToJson(*joint);
     if (const auto* ragdoll = r.TryGet<Ragdoll>(e))
@@ -1146,6 +1176,7 @@ void ApplyComponents(Scene& scene, Entity e, const json& stored, ModelRefs& mode
         return ColliderFromJson(c);
     });
     ApplyOptional<CharacterController>(r, e, j, "character", CharacterFromJson);
+    ApplyOptional<PlayerController>(r, e, j, "player", PlayerFromJson);
     ApplyOptional<Joint>(r, e, j, "joint", JointFromJson);
     ApplyOptional<Ragdoll>(r, e, j, "ragdoll", [](const json& d) {
         Ragdoll ragdoll;

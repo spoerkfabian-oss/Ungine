@@ -307,6 +307,14 @@ UploadTicket UploadQueue::CombineTicket(UploadTicket ticket, std::uint64_t value
     return (span << kTicketValueBits) | last;
 }
 
+void UploadQueue::RaiseTicket(UploadTicket& ticket, std::uint64_t value) noexcept
+{
+    std::atomic_ref<UploadTicket> shared(ticket);
+    UploadTicket                  seen = shared.load(std::memory_order_relaxed);
+    while (!shared.compare_exchange_weak(seen, CombineTicket(seen, value), std::memory_order_acq_rel, std::memory_order_relaxed)) {
+    }
+}
+
 std::uint64_t UploadQueue::FirstValue(UploadTicket ticket) noexcept
 {
     const std::uint64_t span = ticket >> kTicketValueBits;
@@ -363,7 +371,7 @@ Buffer UploadQueue::CreateBuffer(std::span<const std::byte> data, VkBufferUsageF
         const VkBufferCopy region{offset, 0, size};
         vkCmdCopyBuffer(cmd, src, dst, 1, &region);
     });
-    ticket = CombineTicket(ticket, t);
+    RaiseTicket(ticket, t);
     return buffer;
 }
 
@@ -375,7 +383,7 @@ void UploadQueue::WriteBuffer(VkBuffer dst, VkDeviceSize dstOffset, std::span<co
         const VkBufferCopy region{offset, dstOffset, size};
         vkCmdCopyBuffer(cmd, src, dst, 1, &region);
     });
-    ticket = CombineTicket(ticket, t);
+    RaiseTicket(ticket, t);
 }
 
 Image UploadQueue::CreateTexture2D(const TextureDesc& desc, UploadTicket& ticket)
@@ -420,7 +428,7 @@ Image UploadQueue::CreateTexture2D(const TextureDesc& desc, UploadTicket& ticket
         copy.imageExtent      = {desc.width, desc.height, 1};
         vkCmdCopyBufferToImage(cmd, src, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
     });
-    ticket = CombineTicket(ticket, t);
+    RaiseTicket(ticket, t);
     return image;
 }
 
@@ -454,7 +462,7 @@ Image UploadQueue::CreateTexture(VkFormat format, std::uint32_t width, std::uint
             regions[i].bufferOffset = offset + mips[i].offset;
         vkCmdCopyBufferToImage(cmd, src, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
     });
-    ticket = CombineTicket(ticket, t);
+    RaiseTicket(ticket, t);
     return image;
 }
 

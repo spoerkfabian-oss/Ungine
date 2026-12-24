@@ -14,7 +14,8 @@ allocator is registered and released before it is.
   material.
 - `CharacterController`: radius, height, max slope, step height, jump speed (feet = entity
   position; takes precedence over a RigidBody), rotation mode (None/Movement/Camera/Script) + turn
-  speed, crouch height, mass, push strength, slide on steep slopes, moving platforms.
+  speed, crouch height, mass, push strength, slide on steep slopes, moving platforms. With a
+  `PlayerController` the user walks it ([scene.md](scene.md#player-controller)).
 - `Joint` + `JointMotor`, `Ragdoll` + `RagdollBone` (see below).
 - All components implement `operator==` (change detection) and are serialized and part of undo
   snapshots.

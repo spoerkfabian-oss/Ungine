@@ -23,6 +23,18 @@ static_assert(static_cast<std::uint32_t>(DefaultSampler::Count) == ENGINE_SAMPLE
 
 inline constexpr std::uint32_t kPushConstantSize = 128; // guaranteed minimum on every device
 
+// Sizes of the descriptor arrays. The images of one descriptor type share a device limit; the cube,
+// array and volume arrays get a small part of it and textures / storage images the rest, so every
+// kind keeps some room however low a (non-conforming) limit is. Vulkan 1.3 devices report at least
+// 500000 and get the full sizes.
+struct BindlessCapacities {
+    std::uint32_t sampledImages = 0, cubeTextures = 0, volumeTextures = 0;
+    std::uint32_t storageImages = 0, storageArrays = 0, storageVolumes = 0;
+    std::uint32_t samplers = 0;
+};
+[[nodiscard]] BindlessCapacities FitBindlessCapacities(std::uint32_t sampledLimit, std::uint32_t storageLimit,
+                                                       std::uint32_t samplerLimit);
+
 // One global descriptor set (set 0) shared by every pipeline:
 //   binding 0: texture2D[]    binding 1: sampler[]   binding 2: image2D[] (storage, rgba16f)
 //   binding 3: textureCube[]  binding 4: image2DArray[] (storage, rgba16f; cube faces from compute)
