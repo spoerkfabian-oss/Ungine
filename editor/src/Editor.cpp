@@ -1,5 +1,7 @@
 #include "Editor/Editor.h"
 #include "RemoteControl.h"
+
+#include "Engine/Core/Profiling.h"
 #include "ViewportProjector.h"
 #include "Editor/AnimGraphEditor.h"
 #include "Engine/Animation/AnimationSystem.h"
@@ -143,6 +145,7 @@ Editor::Editor(const EditorContext& context)
         m_Ctx.streaming->volumesEnabled = false; // edit mode: previews only
     if (m_Ctx.project && !m_Ctx.remoteControl.empty())
         m_Remote = std::make_unique<RemoteControl>(*this, m_Ctx.remoteControl);
+    m_AlwaysProfile = kProfilingBuilt && !m_Ctx.remoteControl.empty() && AlwaysProfile(m_Ctx.remoteControl);
 }
 
 void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
@@ -602,6 +605,19 @@ void Editor::DrawMenuBar()
             ImGui::Separator();
             if (ImGui::MenuItem("Remote control...", nullptr, m_Remote->Enabled()))
                 m_Remote->ShowWindow();
+            if (ImGui::MenuItem("Timesaver monitoring", nullptr, m_AlwaysProfile, kProfilingBuilt)) {
+                if (SetAlwaysProfile(!m_AlwaysProfile, m_Ctx.remoteControl)) {
+                    m_AlwaysProfile = !m_AlwaysProfile;
+                    m_Status        = std::format("Timesaver monitoring is {} from the next start on", m_AlwaysProfile ? "on" : "off");
+                } else {
+                    m_Status = "The choice could not be saved";
+                }
+            }
+            static constexpr const char* kHint = kProfilingBuilt ? "Shows in Timesaver what this editor does, for example to find a stutter.\n"
+                                                                   "Records only while Timesaver is open on this computer; nothing leaves it."
+                                                                 : "This build has no Timesaver support (the downloads have it)";
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", kHint);
         }
         ImGui::EndMenu();
     }
@@ -695,7 +711,7 @@ void Editor::DrawStatusBar()
                                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
         const char* state = m_PlayState == PlayState::Playing ? "Playing" : m_PlayState == PlayState::Paused ? "Paused" : "Ready";
         ImGui::TextDisabled("%s", m_Status.empty() ? state : m_Status.c_str());
-        const std::string fps = std::format("{}{:.0f} FPS   {:.1f} ms", m_Remote && m_Remote->Enabled() ? "Remote control on     " : "", ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 0.01f));
+        const std::string fps = std::format("{}{:.0f} FPS   {:.1f} ms", (timesaver::is_connected() ? "Timesaver connected     " : "") + std::string(m_Remote && m_Remote->Enabled() ? "Remote control on     " : ""), ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 0.01f));
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(fps.c_str()).x - 12.0f);
         ImGui::TextDisabled("%s", fps.c_str());
     }

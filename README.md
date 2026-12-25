@@ -103,6 +103,12 @@ Claude Code and other AI assistants use the same commands:
 
 `ungine-cli help` lists all commands; more in [docs/automation.md](docs/automation.md).
 
+### Monitoring with Timesaver
+
+The downloads contain [Timesaver](https://github.com/spoerkfabian-oss/Timesaver) monitoring. When Timesaver is open on this
+computer, the editor connects to it and shows what every thread does; nothing is sent anywhere else, and nothing is recorded
+while it is closed. Switch it off with *Edit > Timesaver monitoring*. More in [docs/profiling.md](docs/profiling.md).
+
 ### Blueprints (visual scripting)
 
 - **Basics:** in the *Blueprint* tab, right-click searches nodes (*Common* and *Recent* at the top;

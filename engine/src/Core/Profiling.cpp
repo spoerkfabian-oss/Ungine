@@ -1,10 +1,15 @@
 #include "Engine/Core/Profiling.h"
 
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/SelfUpdate.h"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <charconv>
+#include <optional>
 #include <system_error>
 
 namespace Engine {
@@ -44,10 +49,26 @@ std::string TakeProfileOptions(std::vector<std::string>& args, ProfileOptions& o
     return error;
 }
 
+bool AlwaysProfile(const std::filesystem::path& folder)
+{
+    const std::optional<std::string> text = Vfs::ReadText(folder / "timesaver.json");
+    const nlohmann::json             j    = text ? nlohmann::json::parse(*text, nullptr, false) : nlohmann::json();
+    return !(j.is_object() && j.contains("enabled") && j["enabled"] == false);
+}
+
+bool SetAlwaysProfile(bool enabled, const std::filesystem::path& folder)
+{
+    return WriteFileAtomic(folder / "timesaver.json", nlohmann::json{{"enabled", enabled}}.dump(2) + '\n');
+}
+
 ProfilingSession::ProfilingSession(const ProfileOptions& options)
 {
     if (!options.Enabled())
         return;
+    if (!options.program.empty()) {
+        const std::string build = EngineBuildNumber() ? std::to_string(EngineBuildNumber()) : std::string();
+        timesaver::set_program(options.program.c_str(), build.c_str());
+    }
     if constexpr (!kProfilingBuilt) {
         // An else branch, not an early return: MSVC would call the rest unreachable (C4702).
         ENGINE_WARN("Profiling: this build has no Timesaver support (configure with -DENGINE_TIMESAVER=ON)");
@@ -60,7 +81,7 @@ ProfilingSession::ProfilingSession(const ProfileOptions& options)
     } else {
         m_Active = timesaver::start_live(options.port);
         if (m_Active)
-            ENGINE_INFO("Profiling: streaming to trace-app live on 127.0.0.1:{} (connects once it runs)", options.port);
+            ENGINE_INFO("Profiling: ready for Timesaver on 127.0.0.1:{} (records only while it is open)", options.port);
         else
             ENGINE_WARN("Profiling: live streaming could not start");
     }

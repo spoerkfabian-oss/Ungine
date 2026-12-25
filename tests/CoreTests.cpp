@@ -2417,11 +2417,25 @@ TEST_CASE(Profiling_CommandLineOptions)
     }
 }
 
+TEST_CASE(Profiling_SwitchIsOnByDefault)
+{
+    const fs::path folder = fs::temp_directory_path() / std::format("ungine-profile-{}", std::random_device{}());
+    fs::create_directories(folder);
+    CHECK(AlwaysProfile(folder));
+    CHECK(SetAlwaysProfile(false, folder) && !AlwaysProfile(folder));
+    CHECK(SetAlwaysProfile(true, folder) && AlwaysProfile(folder));
+    std::ofstream(folder / "timesaver.json") << "{broken";
+    CHECK(AlwaysProfile(folder));
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+}
+
 TEST_CASE(Profiling_RecordsWorkersAndPhysicsIntoAFile)
 {
     const fs::path file = fs::temp_directory_path() / std::format("ungine-profile-{}.trace", std::random_device{}());
     ProfileOptions options;
-    options.file = file;
+    options.file    = file;
+    options.program = "Ungine test program";
     {
         ProfilingSession session(options);
         CHECK(session.Active() == kProfilingBuilt); // a normal build only warns
@@ -2440,7 +2454,7 @@ TEST_CASE(Profiling_RecordsWorkersAndPhysicsIntoAFile)
     fs::remove(file, ec);
     CHECK(!text.empty() == kProfilingBuilt);
     if constexpr (kProfilingBuilt) {
-        for (const char* name : {"Worker 0", "Job", "Physics step (Jolt)"}) // names are stored uncompressed
+        for (const char* name : {"Ungine test program", "Worker 0", "Job", "Physics step (Jolt)"}) // names are stored uncompressed
             CHECK(text.find(name) != std::string::npos);
     }
 }

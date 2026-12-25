@@ -11,6 +11,7 @@
 // nothing and the functions are empty inline stubs: a normal build has zero overhead and needs
 // no #ifdef at the call sites.
 //
+//     timesaver::set_program("My game", "1.4"); // name and build for the viewer (optional)
 //     timesaver::start_live();                 // or timesaver::start_file("run.trace")
 //     timesaver::register_thread("Main");      // setup: once per thread, before its loop
 //     while (running) {
@@ -77,6 +78,10 @@ namespace detail {
 struct Ring;
 }
 
+/// Tells the viewer which program this is and which build, such as "1.4.2". Both are UTF-8.
+/// Setup only: call it once, before start_file or start_live; later calls count for later
+/// sessions. Without it the viewer shows the name of the executable file.
+void set_program(const char* name, const char* build = "");
 /// Starts recording into the file at `path` (replaced if it exists). False if the file cannot be
 /// created or a session is already running.
 /// `path` is UTF-8 on every system.
@@ -103,6 +108,7 @@ class ThreadToken;
 ThreadToken* prepare_thread(const char* name);
 /// Hot path: until the end of the block the current thread records into the token's buffer, then
 /// again as before. Null does nothing. Only one thread at a time may be in a scope of one token.
+/// Do not call register_thread inside a scope: open zones of the token would never end.
 class ThreadScope {
 public:
     explicit ThreadScope(ThreadToken* token) noexcept;
@@ -167,6 +173,7 @@ private:
 
 #else // ENABLE_TIMESAVER: zero overhead
 
+inline void        set_program(const char*, const char* = "") {}
 inline bool        start_file(const char*, const Config& = Config{}) { return false; }
 inline bool        start_live(std::uint16_t = kDefaultPort, const Config& = Config{}) { return false; }
 inline bool        finish() { return true; }
@@ -189,11 +196,14 @@ public:
 
 // The arguments are not evaluated, only looked at, so that names kept in variables count as used.
 #    define TS_ZONE(text) static_cast<void>(sizeof(text))
-#    define TS_ZONE_COLOR(text, r, g, b) static_cast<void>(sizeof(text) + sizeof(r) + sizeof(g) + sizeof(b))
+#    define TS_ZONE_COLOR(text, r, g, b) static_cast<void>(sizeof(text) + sizeof(static_cast<std::uint8_t>(r)) + \
+                                                        sizeof(static_cast<std::uint8_t>(g)) + \
+                                                        sizeof(static_cast<std::uint8_t>(b)))
 #    define TS_FRAME() static_cast<void>(0)
 #    define TS_FRAME_NAMED(text) static_cast<void>(sizeof(text))
-// The value is not evaluated: only its type is looked at, so variables count as used.
-#    define TS_COUNTER(text, value) static_cast<void>(sizeof(text) + sizeof(static_cast<double>(value)))
+// The value is not evaluated either. Not `sizeof`, because C++17 allows no lambda in it.
+#    define TS_COUNTER(text, value) \
+        (true ? static_cast<void>(sizeof(text)) : static_cast<void>(static_cast<double>(value)))
 
 #endif // ENABLE_TIMESAVER
 
@@ -213,6 +223,7 @@ public:
 #    include <chrono>
 #    include <condition_variable>
 #    include <cstdio>
+#    include <cstdlib>
 #    include <cstring>
 #    include <deque>
 #    include <map>
@@ -254,12 +265,13 @@ namespace detail {
 
 constexpr std::uint8_t  kMagic[8]          = {0x89, 'T', 'R', 'C', '\r', '\n', 0x1a, '\n'};
 constexpr std::uint16_t kFormatMajor       = 1;
-constexpr std::uint16_t kFormatMinor       = 0;
+constexpr std::uint16_t kFormatMinor       = 1;
 constexpr std::uint32_t kHeaderLen         = 16;
 constexpr std::uint16_t kTagStrings        = 1;
 constexpr std::uint16_t kTagThreads        = 2;
 constexpr std::uint16_t kTagEvents         = 3;
 constexpr std::uint16_t kTagEnd            = 4;
+constexpr std::uint16_t kTagProgram        = 5;
 constexpr std::uint8_t  kKindZoneBegin     = 1;
 constexpr std::uint8_t  kKindZoneEnd       = 2;
 constexpr std::uint8_t  kKindFrameMark     = 3;
@@ -329,6 +341,11 @@ public:
     virtual bool Flush() { return true; }
 };
 
+struct Program {
+    std::string name;
+    std::string build;
+};
+
 struct StringDef {
     std::uint32_t id;
     std::string   text;
@@ -362,6 +379,16 @@ public:
     }
 
     bool ok() const noexcept { return m_ok; }
+
+    /// Says which program is measured. Belongs at the start.
+    bool WriteProgram(const Program& program)
+    {
+        m_raw.clear();
+        PutText(m_raw, program.name);
+        PutText(m_raw, program.build);
+        FlushChunk(kTagProgram);
+        return m_ok;
+    }
 
     bool WriteStrings(const StringDef* defs, std::size_t count)
     {
@@ -559,6 +586,11 @@ struct ThreadSlot {
 };
 
 /// Trivially destructible: touching it on the hot path never allocates.
+#    if defined(__ELF__)
+// In a shared library that is loaded late, such as an audio plugin, the first access of a thread
+// would otherwise allocate, and that may be inside a callback.
+__attribute__((tls_model("initial-exec")))
+#    endif
 inline thread_local ThreadSlot t_slot;
 
 inline std::atomic<std::uint32_t> g_state{kFinished};
@@ -751,12 +783,13 @@ public:
     static constexpr std::size_t kEventsPerBlock = 8192;
 
     /// A file session: `file` is open. A live session: `file` is null.
-    Drainer(std::unique_ptr<Output> file, std::uint16_t port) : m_port(port), m_live(file == nullptr)
+    Drainer(std::unique_ptr<Output> file, std::uint16_t port, Program program)
+        : m_program(std::move(program)), m_port(port), m_live(file == nullptr)
     {
         if (!m_live) {
             m_output  = std::move(file);
             m_encoder = std::make_unique<Encoder>(*m_output);
-            m_failed  = !m_encoder->ok();
+            m_failed  = !m_encoder->WriteProgram(m_program);
         }
     }
     ~Drainer()
@@ -781,6 +814,16 @@ public:
         m_sources.clear();
     }
     bool Connected() const noexcept { return m_encoder != nullptr; }
+
+    /// How long the background thread may sleep. While nobody watches there is nothing to empty, so
+    /// it does not wake the computer before the next connection attempt.
+    std::chrono::milliseconds Pause(std::chrono::steady_clock::time_point now) const
+    {
+        const std::chrono::milliseconds poll{10};
+        if (!m_live || m_failed || Connected() || !m_hasAttempted)
+            return poll;
+        return std::max(poll, std::chrono::duration_cast<std::chrono::milliseconds>(m_nextAttempt - now));
+    }
 
     void Add(Ring* ring)
     {
@@ -854,11 +897,12 @@ private:
         if (output == nullptr)
             return;
         auto encoder = std::make_unique<Encoder>(*output);
-        // Each connection is a whole trace: every thread and, before their first use, every name.
+        // Each connection is a whole trace: the program, every thread and, before their first
+        // use, every name.
         std::vector<ThreadDef> threads;
         for (const Source& source : m_sources)
             threads.push_back(ThreadDef{source.ring->thread, source.ring->name});
-        if (!encoder->ok() || !encoder->WriteThreads(threads.data(), threads.size()))
+        if (!encoder->WriteProgram(m_program) || !encoder->WriteThreads(threads.data(), threads.size()))
             return;
         m_written = 0;
         for (Source& source : m_sources)
@@ -981,6 +1025,7 @@ private:
             ring->Release();
     }
 
+    const Program                           m_program;
     const std::uint16_t                     m_port;
     const bool                              m_live;
     std::unique_ptr<Output>                 m_output;
@@ -1049,6 +1094,37 @@ inline std::unique_ptr<Output> OpenFile(const char* path)
     return std::make_unique<FileOutput>(file);
 }
 
+/// The name of the executable file, or nothing if the system does not tell.
+inline std::string ExecutableName()
+{
+#    if defined(_WIN32)
+    std::wstring wide(32768, L'\0');
+    wide.resize(GetModuleFileNameW(nullptr, &wide[0], static_cast<DWORD>(wide.size())));
+    const int   size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0,
+                                           nullptr, nullptr);
+    std::string path(static_cast<std::size_t>(std::max(size, 0)), '\0');
+    if (size > 0)
+        WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), &path[0], size, nullptr,
+                            nullptr);
+    std::string name = path.substr(path.find_last_of("\\/") + 1);
+    if (name.size() > 4 && (name.compare(name.size() - 4, 4, ".exe") == 0 ||
+                            name.compare(name.size() - 4, 4, ".EXE") == 0))
+        name.resize(name.size() - 4);
+    return name;
+#    elif defined(__APPLE__)
+    const char* name = getprogname();
+    return name != nullptr ? name : "";
+#    else
+    std::string   path(4096, '\0');
+    const ssize_t size = readlink("/proc/self/exe", &path[0], path.size());
+    path.resize(size > 0 ? static_cast<std::size_t>(size) : 0);
+    return path.substr(path.find_last_of('/') + 1);
+#    endif
+}
+
+/// What set_program was told. Guarded by g_control; never destroyed, like g_running.
+inline Program* g_program = nullptr;
+
 /// Records into the file at `path`, or live to `port` if `path` is null.
 inline bool Start(const char* path, std::uint16_t port, const Config& config)
 {
@@ -1062,7 +1138,8 @@ inline bool Start(const char* path, std::uint16_t port, const Config& config)
         return false;
     auto session      = std::make_unique<Session>();
     session->capacity = RingCapacity(config.events_per_thread);
-    session->drainer  = std::make_unique<Drainer>(std::move(file), port);
+    session->drainer  = std::make_unique<Drainer>(
+        std::move(file), port, g_program != nullptr ? *g_program : Program{ExecutableName(), ""});
     if (session->drainer->Failed())
         return false;
     g_start.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1090,8 +1167,9 @@ inline bool Start(const char* path, std::uint16_t port, const Config& config)
                         // stays, so that later threads still register and are let go.
                         s->drainer->MarkFailed();
                     }
+                    const auto pause = s->drainer->Pause(std::chrono::steady_clock::now());
                     wait.lock();
-                    s->wake.wait_for(wait, std::chrono::milliseconds(10), [s] { return s->stop; });
+                    s->wake.wait_for(wait, pause, [s] { return s->stop; });
                 }
                 wait.unlock();
                 s->result = s->drainer->Finish(Now());
@@ -1109,6 +1187,15 @@ inline bool Start(const char* path, std::uint16_t port, const Config& config)
 }
 
 } // namespace detail
+
+void set_program(const char* name, const char* build)
+{
+    const auto text = [](const char* given) { return std::string(given != nullptr ? given : ""); };
+    std::lock_guard<std::mutex> lock(detail::g_control);
+    delete detail::g_program;
+    detail::g_program = nullptr;
+    detail::g_program = new detail::Program{text(name), text(build)};
+}
 
 bool start_file(const char* path, const Config& config)
 {
