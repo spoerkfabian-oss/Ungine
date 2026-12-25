@@ -247,6 +247,7 @@ int main(int argc, char** argv)
         desc.pipelineCache = project->SavedDirectory() / "pipelines.bin";
         desc.assets.textures.cacheDirectory = project->SavedDirectory() / "Cache" / "Textures";
         desc.profile       = profile;
+        desc.profile.program = "Ungine";
         if constexpr (kProfilingBuilt)
             desc.profile.live |= frames == 0 && !profile.Enabled() && AlwaysProfile(UserConfigDirectory()); // not in smoke tests
         EditorApp app(desc, std::move(*project), frames, updater);

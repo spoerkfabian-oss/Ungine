@@ -3,6 +3,7 @@
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/SelfUpdate.h"
 
 #include <nlohmann/json.hpp>
 
@@ -64,6 +65,10 @@ ProfilingSession::ProfilingSession(const ProfileOptions& options)
 {
     if (!options.Enabled())
         return;
+    if (!options.program.empty()) {
+        const std::string build = EngineBuildNumber() ? std::to_string(EngineBuildNumber()) : std::string();
+        timesaver::set_program(options.program.c_str(), build.c_str());
+    }
     if constexpr (!kProfilingBuilt) {
         // An else branch, not an early return: MSVC would call the rest unreachable (C4702).
         ENGINE_WARN("Profiling: this build has no Timesaver support (configure with -DENGINE_TIMESAVER=ON)");
