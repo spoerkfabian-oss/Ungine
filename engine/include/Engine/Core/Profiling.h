@@ -29,6 +29,7 @@ struct ProfileOptions {
     bool                  live = false; // stream to `trace-app live` on 127.0.0.1
     std::filesystem::path file;         // or record into this .trace file
     std::uint16_t         port = timesaver::kDefaultPort;
+    std::string           program;      // name in the viewer (empty: the executable's), with the build number
 
     [[nodiscard]] bool Enabled() const { return live || !file.empty(); }
 };

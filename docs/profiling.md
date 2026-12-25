@@ -18,7 +18,8 @@ Everything goes through `Engine/Core/Profiling.h`.
 configuration folder). Games made with Ungine never connect by themselves.
 
 Without an open Timesaver nothing is recorded: a zone costs one check, each measured thread keeps a buffer of
-2 MiB, and a background thread wakes up every 10 ms. Timesaver shows one program at a time, the first that connects.
+2 MiB, and a background thread wakes up once a second. Timesaver lists the programs by name and build
+(`ProfileOptions::program`): the editor as "Ungine", a game under its project's name.
 
 | Option | Meaning |
 |---|---|
