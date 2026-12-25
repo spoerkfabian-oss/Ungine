@@ -12,13 +12,6 @@
 #include <system_error>
 #include <unordered_map>
 
-#ifndef _WIN32
-#include <cerrno>
-#include <cstring>
-#include <fcntl.h>
-#include <unistd.h>
-#endif
-
 namespace Engine {
 
 namespace fs = std::filesystem;
@@ -558,57 +551,6 @@ fs::path PakKeyFile(const PakPublicKey& publicKey)
 {
     return UserConfigDirectory() / "keys" / PathFromUtf8(HexString(publicKey) + ".key");
 }
-
-namespace {
-
-// A new file that only the user can read: created 0600 (no window in which it is world-readable),
-// never over an existing file. On failure nothing is left behind.
-bool WritePrivateFile(const fs::path& file, const std::string& text, std::string* error)
-{
-#ifdef _WIN32
-    std::error_code ec;
-    if (fs::exists(file, ec)) {
-        SetError(error, "'" + PathToUtf8(file) + "' already exists");
-        return false;
-    }
-    {
-        std::ofstream out(file, std::ios::binary | std::ios::trunc);
-        out << text;
-        out.close();
-        if (!out.fail())
-            return true;
-    }
-    fs::remove(file, ec);
-    SetError(error, "cannot write '" + PathToUtf8(file) + "'");
-    return false;
-#else
-    const int fd = ::open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0) {
-        SetError(error, "cannot create '" + PathToUtf8(file) + "': " + std::strerror(errno));
-        return false;
-    }
-    bool        ok      = true;
-    std::size_t written = 0;
-    while (ok && written < text.size()) {
-        const ssize_t n = ::write(fd, text.data() + written, text.size() - written);
-        if (n < 0 && errno == EINTR)
-            continue;
-        ok = n > 0;
-        if (ok)
-            written += static_cast<std::size_t>(n);
-    }
-    const int writeErrno = errno;
-    ok                   = ok && ::fsync(fd) == 0;
-    ok                   = ::close(fd) == 0 && ok;
-    if (!ok) {
-        ::unlink(file.c_str());
-        SetError(error, "cannot write '" + PathToUtf8(file) + "': " + std::strerror(written < text.size() ? writeErrno : errno));
-    }
-    return ok;
-#endif
-}
-
-} // namespace
 
 bool CreatePakSigningKey(Project& project, std::string* error)
 {

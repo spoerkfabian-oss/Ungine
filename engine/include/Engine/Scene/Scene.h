@@ -44,6 +44,9 @@ public:
     // siblingIndex: position among the parent's children (clamped; roots have no order).
     // Returns false (and changes nothing) for invalid entities or a cycle (parent inside child's subtree).
     bool   SetParent(Entity child, Entity parent, std::size_t siblingIndex = kAppend);
+    // The same, but the child stays where it is in the world (its local transform changes; a sheared
+    // result keeps the closest one). Uses the world matrices of the last UpdateTransforms.
+    bool   SetParentKeepWorld(Entity child, Entity parent);
     [[nodiscard]] std::size_t SiblingIndex(Entity entity) const; // 0 for roots
 
     [[nodiscard]] Entity FindByUuid(std::uint64_t uuid) const; // NullEntity if unknown

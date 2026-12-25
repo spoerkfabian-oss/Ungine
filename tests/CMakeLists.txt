@@ -1,6 +1,6 @@
-add_executable(EngineTests AllocationProbe.cpp AllocationProbe.h CoreTests.cpp MalformedInputTests.cpp ScriptTests.cpp LifecycleTests.cpp StreamingTests.cpp CookTests.cpp PhysicsToolsTests.cpp PlayerTests.cpp AudioMixTests.cpp ParticleTests.cpp NavigationTests.cpp AnimationTests.cpp RenderingTests.cpp TerrainTests.cpp TerrainGeneratorTests.cpp MaterialTests.cpp MorphTests.cpp MorphTestUtil.h ProjectTests.cpp SelfUpdateTests.cpp AudioTests.cpp BlueprintTests.cpp Blueprint2Tests.cpp Blueprint3Tests.cpp BlueprintTestUtil.h Test.h CrashReport.cpp)
+add_executable(EngineTests AllocationProbe.cpp AllocationProbe.h AutomationTests.cpp CoreTests.cpp MalformedInputTests.cpp ScriptTests.cpp LifecycleTests.cpp StreamingTests.cpp CookTests.cpp PhysicsToolsTests.cpp PlayerTests.cpp AudioMixTests.cpp ParticleTests.cpp NavigationTests.cpp AnimationTests.cpp RenderingTests.cpp TerrainTests.cpp TerrainGeneratorTests.cpp MaterialTests.cpp MorphTests.cpp MorphTestUtil.h ProjectTests.cpp SelfUpdateTests.cpp AudioTests.cpp BlueprintTests.cpp Blueprint2Tests.cpp Blueprint3Tests.cpp BlueprintTestUtil.h Test.h CrashReport.cpp)
 target_compile_definitions(EngineTests PRIVATE ENGINE_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-target_link_libraries(EngineTests PRIVATE Engine stb nlohmann_json::nlohmann_json)
+target_link_libraries(EngineTests PRIVATE Engine Automation stb nlohmann_json::nlohmann_json)
 target_compile_definitions(EngineTests PRIVATE ENGINE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
 engine_set_warnings(EngineTests)
 set_target_properties(EngineTests PROPERTIES FOLDER "Tests")
@@ -10,7 +10,7 @@ add_test(NAME EngineTests COMMAND EngineTests)
 option(ENGINE_GPU_TESTS "Register GPU integration tests with CTest" OFF)
 
 add_executable(EngineGpuTests GpuTests.cpp Test.h CrashReport.cpp)
-target_link_libraries(EngineGpuTests PRIVATE Engine Editor imgui stb)
+target_link_libraries(EngineGpuTests PRIVATE Engine Editor Automation imgui stb)
 target_compile_definitions(EngineGpuTests PRIVATE ENGINE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
 engine_set_warnings(EngineGpuTests)
 set_target_properties(EngineGpuTests PROPERTIES FOLDER "Tests")
@@ -44,6 +44,10 @@ if(ENGINE_GPU_TESTS)
     # The exit code alone misses logged errors (a start scene that does not load, a failed asset): any fails.
     set_tests_properties(UngineEditorSmoke UnginePlayerSmoke PROPERTIES FIXTURES_REQUIRED smoke_project RESOURCE_LOCK smoke_project
                          FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
+    # The command line plays the same project in a window of its own and reports the result.
+    add_test(NAME UngineCliSmoke COMMAND UngineCli test-game --project ${smoke_project} --frames 60)
+    set_tests_properties(UngineCliSmoke PROPERTIES FIXTURES_REQUIRED smoke_project RESOURCE_LOCK smoke_project
+                         PASS_REGULAR_EXPRESSION "\"ok\": true" FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
     # Basic template: streamed music + a 3D looping source (audio through the AssetManager).
     set(smoke_basic "${CMAKE_BINARY_DIR}/smoke_basic")
     add_test(NAME SmokeBasicProjectSetup COMMAND ${CMAKE_COMMAND} -DTEMPLATE=${CMAKE_SOURCE_DIR}/templates/Basic

@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -162,8 +163,10 @@ bool CreateChild(const fs::path& executable, const std::vector<std::string>& arg
     return true;
 }
 #else
-// 0 when it could not be started. quiet: no input, output discarded.
-pid_t SpawnChild(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory, bool quiet)
+// 0 when it could not be started. quiet: no input, output discarded, and a process group of its own (its id is the
+// returned one), so that programs it starts can be stopped with it. detached: a session of its own as well.
+pid_t SpawnChild(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory, bool quiet,
+                 [[maybe_unused]] bool detached = false)
 {
     std::vector<std::string> args{executable.string()};
     args.insert(args.end(), arguments.begin(), arguments.end());
@@ -183,8 +186,22 @@ pid_t SpawnChild(const fs::path& executable, const std::vector<std::string>& arg
         posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
         posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
     }
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    bool ownSession = false;
+#ifdef POSIX_SPAWN_SETSID
+    if (detached) { // stays when the terminal or the program that started us goes away
+        posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
+        ownSession = true;
+    }
+#endif
+    if (quiet && !ownSession) {
+        posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&attributes, 0);
+    }
     pid_t     pid    = 0;
-    const int result = posix_spawn(&pid, executable.c_str(), &actions, nullptr, argv.data(), environ);
+    const int result = posix_spawn(&pid, executable.c_str(), &actions, &attributes, argv.data(), environ);
+    posix_spawnattr_destroy(&attributes);
     posix_spawn_file_actions_destroy(&actions);
     if (result != 0) {
         ENGINE_ERROR("Cannot start '{}' (error {})", executable.string(), result);
@@ -195,8 +212,7 @@ pid_t SpawnChild(const fs::path& executable, const std::vector<std::string>& arg
 #endif
 } // namespace
 
-bool LaunchProcess(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory,
-                   [[maybe_unused]] bool hidden)
+bool LaunchProcess(const fs::path& executable, const std::vector<std::string>& arguments, const fs::path& workingDirectory, bool hidden)
 {
 #ifdef _WIN32
     PROCESS_INFORMATION process{};
@@ -207,8 +223,8 @@ bool LaunchProcess(const fs::path& executable, const std::vector<std::string>& a
 #else
     // Children that exited since the last launch are reaped (only ours, no zombies pile up).
     static std::vector<pid_t> children;
-    std::erase_if(children, [](pid_t child) { return waitpid(child, nullptr, WNOHANG) == child; });
-    const pid_t pid = SpawnChild(executable, arguments, workingDirectory, false);
+    std::erase_if(children, [](pid_t child) { return waitpid(child, nullptr, WNOHANG) != 0; });
+    const pid_t pid = SpawnChild(executable, arguments, workingDirectory, hidden, hidden);
     if (pid == 0)
         return false;
     children.push_back(pid);
@@ -254,7 +270,7 @@ std::optional<int> RunProcess(const fs::path& executable, const std::vector<std:
             return std::nullopt;
         }
         if (cancelled()) {
-            kill(pid, SIGKILL);
+            kill(-pid, SIGKILL); // with everything it started (xvfb-run: the display and the game)
             waitpid(pid, nullptr, 0);
             return std::nullopt;
         }
@@ -273,10 +289,39 @@ std::uint64_t CurrentProcessId()
 #endif
 }
 
+bool ProcessRunning(std::uint64_t id)
+{
+#ifdef _WIN32
+    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(id));
+    if (!process)
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    const bool running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    return running;
+#else
+    if (id == 0 || id > static_cast<std::uint64_t>(std::numeric_limits<pid_t>::max()))
+        return false;
+    const pid_t pid = static_cast<pid_t>(id);
+    if (waitpid(pid, nullptr, WNOHANG) == pid) // our own child has ended: it would count as running until then
+        return false;
+    return kill(pid, 0) == 0 || errno == EPERM;
+#endif
+}
+
 fs::path FindProgram(const std::string& name)
 {
 #ifdef _WIN32
-    (void)name;
+    const DWORD  size = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+    std::wstring list(size, L'\0');
+    list.resize(GetEnvironmentVariableW(L"PATH", list.data(), size));
+    for (std::size_t begin = 0; begin <= list.size();) {
+        const std::size_t end       = std::min(list.find(L';', begin), list.size());
+        const fs::path    candidate = fs::path(list.substr(begin, end - begin)) / (name + ".exe");
+        std::error_code   ec;
+        if (candidate.is_absolute() && fs::is_regular_file(candidate, ec))
+            return candidate;
+        begin = end + 1;
+    }
     return {};
 #else
     const char*       path = std::getenv("PATH");

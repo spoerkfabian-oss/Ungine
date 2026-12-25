@@ -97,6 +97,14 @@ struct FrameContext {
     std::uint32_t   imageIndex = 0; // swapchain image index
 };
 
+// A finished picture on the CPU.
+struct CapturedFrame {
+    std::uint32_t             width = 0, height = 0;
+    std::vector<std::uint8_t> rgba; // sRGB, 8 bits per channel, rows from the top, alpha 255
+};
+[[nodiscard]] CapturedFrame ScaledDown(const CapturedFrame& frame, std::uint32_t width); // unchanged when not wider
+[[nodiscard]] std::string   EncodePng(const CapturedFrame& frame);                       // empty: failed
+
 class Renderer {
 public:
     Renderer(VulkanContext& ctx, Window& window, EventBus& events, const RendererDesc& desc);
@@ -108,6 +116,13 @@ public:
     // Returns nullopt when the frame must be skipped (swapchain out of date).
     [[nodiscard]] std::optional<FrameContext> BeginFrame();
     void EndFrame(const FrameContext& frame);
+
+    // Copies the frame being recorded (call between BeginFrame and EndFrame) and hands it over once
+    // the GPU is done with it: in a later BeginFrame or, at the latest, in the destructor.
+    void CaptureFrame(std::function<void(CapturedFrame)> done) { m_Capture = std::move(done); }
+    // The same for an image drawn in this frame: RGBA8 / BGRA8, created with TRANSFER_SRC usage,
+    // written as a color attachment and in COLOR_ATTACHMENT_OPTIMAL (before and after).
+    void CaptureImage(VkCommandBuffer cmd, VkImage image, VkFormat format, VkExtent2D extent, std::function<void(CapturedFrame)> done);
 
     // Threading: bindless registry, upload queue, geometry pool (see their docs) and DefaultTextureIndex may be
     // used from worker threads. Everything else, DeferRelease/DeferCall included: main thread.
@@ -263,6 +278,8 @@ private:
     std::uint64_t                 m_SwapchainId  = 0;
     std::uint64_t                 m_FrameCounter = 0;
     bool                          m_PresentFences = false;
+
+    std::function<void(CapturedFrame)> m_Capture; // of the frame being recorded
 
     std::uint32_t m_FrameIndex    = 0;
     bool          m_ResizePending = false;

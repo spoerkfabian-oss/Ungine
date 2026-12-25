@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Engine VERSION 0.46.0 LANGUAGES C CXX)
+project(Engine VERSION 0.47.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,7 +15,7 @@ option(ENGINE_WARNINGS_AS_ERRORS "Treat warnings in the engine's own code as err
 option(ENGINE_TIMESAVER "Build with Timesaver profiling (--profile streams to trace-app live)" OFF)
 function(engine_set_warnings target)
     if(MSVC)
-        target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus /Zc:preprocessor /utf-8 /MP)
+        target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus /Zc:preprocessor /utf-8 /MP /bigobj) # /bigobj: GpuTests.cpp
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS) # getenv / fopen are fine here
         if(ENGINE_WARNINGS_AS_ERRORS)
             target_compile_options(${target} PRIVATE /WX)
@@ -44,6 +44,7 @@ include(cmake/Dependencies.cmake)
 include(cmake/Shaders.cmake)
 
 add_subdirectory(engine)
+add_subdirectory(automation)
 add_subdirectory(editor)
 add_subdirectory(apps)
 add_subdirectory(tools)

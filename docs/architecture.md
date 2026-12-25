@@ -72,8 +72,10 @@ engine/shaders/           GLSL sources (+ include/*.glsl); also shipped as sourc
 editor/include/Editor/    Editor, ScriptGraphEditor, ParticleEditor, AnimGraphEditor, MaterialEditor,
                           ProjectLauncher, FileDialog, History, ImGuiLayer
 editor/src/               editor library `Editor` (panels, content browser, tools, windows)
+automation/               library `Automation`: commands for programs outside the editor (see automation.md)
 apps/editor/              UngineEditor (project browser + editor)
 apps/player/              UnginePlayer (runs a project or a packaged game; OptionsMenu.h)
+apps/cli/                 UngineCli (command line and MCP server)
 apps/cook/                UngineCook (command-line packaging)
 apps/sandbox/             Sandbox (developer demo)
 templates/                project templates (see docs/folders/templates.md)

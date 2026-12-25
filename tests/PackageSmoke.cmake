@@ -12,7 +12,7 @@ set(exe "${CMAKE_EXECUTABLE_SUFFIX}")
 if(CMAKE_HOST_WIN32)
     set(exe ".exe")
 endif()
-foreach(required UngineEditor${exe} UnginePlayer${exe} UngineCook${exe} templates/Basic/Content shaders/source samples/models/BoxTextured.glb)
+foreach(required UngineEditor${exe} UnginePlayer${exe} UngineCook${exe} UngineCli${exe} templates/Basic/Content shaders/source samples/models/BoxTextured.glb)
     if(NOT EXISTS "${bin}/${required}")
         message(FATAL_ERROR "Package is missing bin/${required}")
     endif()
@@ -45,6 +45,14 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -DTEMPLATE=${bin}/templates/Basic -DD
                 RESULT_VARIABLE result)
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "Making the project failed (${result})")
+endif()
+# The command line changes the project's files (no editor runs here).
+execute_process(COMMAND "${bin}/UngineCli${exe}" entity-create --project "${WORK}/project" --scene Content/Scenes/Main.scene.json
+                        --name FromCli --kind cube --position 0,3,0
+                RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE err)
+file(READ "${WORK}/project/Content/Scenes/Main.scene.json" scene)
+if(NOT result EQUAL 0 OR NOT out MATCHES "\"name\": \"FromCli\"" OR NOT scene MATCHES "FromCli")
+    message(FATAL_ERROR "UngineCli failed (${result}):\n${out}\n${err}")
 endif()
 execute_process(COMMAND "${bin}/UngineCook${exe}" "${WORK}/project/SmokeGame.ungineproj" "${WORK}/game"
                 RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE err)

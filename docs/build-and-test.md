@@ -42,7 +42,8 @@ Sanitizer runs (debug pass, 2026-11-17; repeat after threading or lifetime chang
 | Command | Purpose |
 |---|---|
 | `UngineEditor [project.ungineproj] [--frames N]` | Editor; without a project the project browser opens. Editor, player and sandbox also take `--profile`, see [profiling.md](profiling.md) |
-| `UnginePlayer [project.ungineproj] [--frames N]` | Runs a project; without an argument the project next to the executable (packaged game, mounts `Content.upak`) |
+| `UnginePlayer [project.ungineproj] [--frames N] [--scene <file>] [--screenshot <png>]` | Runs a project; without an argument the project next to the executable (packaged game, mounts `Content.upak`) |
+| `UngineCli <command> ...` | Commands on a project or the running editor, MCP server (`mcp`); see [automation.md](automation.md) |
 | `UngineCook <project> <out> [--pak-only \| --patch \| --dlc <name>] [--key <file>]` | Cooks and packages a game (or a patch against the game in `<out>`, or one DLC); exit 0 ok, 1 arguments/project, 2 cooking |
 | `Sandbox …` | Developer demo (below) |
 | `MakeSounds <dir>` | Regenerates the sample WAVs (`tools/`, not built by default) |
@@ -87,7 +88,7 @@ Running them (Linux, headless):
 ninja -C build
 build/tests/EngineTests [filter]
 VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT \
-  xvfb-run -a build/tests/EngineGpuTests [filter]
+  xvfb-run -a build/tests/EngineGpuTests [filter]   # texts from case names: Editor_,Render_Material
 cd build && xvfb-run -a ctest -E "^Engine(Gpu)?Tests$" -j3   # smokes need a display
 ```
 

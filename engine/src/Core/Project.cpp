@@ -71,104 +71,79 @@ bool SameFile(const fs::path& a, const fs::path& b)
 
 // --- Project ------------------------------------------------------------------------------------
 
-std::optional<Project> Project::Load(const fs::path& file, std::string* error)
+namespace {
+
+// Everything but the name. The problem, empty when the settings are fine. Throws json::exception.
+std::string SettingsFromJson(const json& root, ProjectSettings& s)
 {
-    const std::optional<json> root = ReadJson(file, error);
-    if (!root)
-        return std::nullopt;
-    try {
-        const int version = root->value("version", 0);
-        if (version < 1 || version > kProjectVersion) {
-            SetError(error, "unsupported project version " + std::to_string(version));
-            return std::nullopt;
-        }
-        Project project;
-        std::error_code ec;
-        project.m_File                 = fs::absolute(file, ec).lexically_normal();
-        ProjectSettings& s             = project.settings;
-        s.name                         = root->value("name", PathToUtf8(project.m_File.stem()));
-        if (!IsValidProjectName(s.name)) { // a path component of packaged games and their save folders
-            const std::string stem = PathToUtf8(project.m_File.stem());
-            if (!IsValidProjectName(stem)) {
-                SetError(error, "invalid project name '" + s.name + "' (letters, digits, '_', '-', spaces)");
-                return std::nullopt;
-            }
-            ENGINE_WARN("Project '{}': invalid name '{}', using '{}'", PathToUtf8(file), s.name, stem);
-            s.name = stem;
-        }
-        s.startScene                   = root->value("startScene", std::string());
-        s.loadingScreen                = root->value("loadingScreen", std::string());
-        s.saveVersion                  = std::max(root->value("saveVersion", 1u), 1u);
-        s.pakPublicKey                 = root->value("pakPublicKey", std::string());
-        if (!s.pakPublicKey.empty() && !ParsePakKeyHex(s.pakPublicKey)) {
-            SetError(error, "pakPublicKey is not a 64-digit hex key");
-            return std::nullopt;
-        }
-        if (const auto w = root->find("window"); w != root->end()) {
-            s.windowWidth  = std::clamp(w->value("width", s.windowWidth), 320u, 16384u);
-            s.windowHeight = std::clamp(w->value("height", s.windowHeight), 200u, 16384u);
-            s.fullscreen   = w->value("fullscreen", s.fullscreen);
-            s.vsync        = w->value("vsync", s.vsync);
-        }
-        if (const auto a = root->find("audio"); a != root->end() && a->is_object()) {
-            if (const auto buses = a->find("buses"); buses != a->end() && buses->is_object())
-                for (std::size_t i = 0; i < kAudioBusCount; ++i)
-                    if (const auto b = buses->find(ToString(static_cast<AudioBus>(i))); b != buses->end()) {
-                        s.audio.volume[i] = std::clamp(b->value("volume", s.audio.volume[i]), 0.0f, 4.0f);
-                        s.audio.muted[i]  = b->value("muted", s.audio.muted[i]);
-                    }
-            s.audio.occlusion         = a->value("occlusion", s.audio.occlusion);
-            s.audio.occlusionStrength = std::clamp(a->value("occlusionStrength", s.audio.occlusionStrength), 0.0f, 1.0f);
-            s.audio.occlusionRays     = std::min(a->value("occlusionRays", s.audio.occlusionRays), 4096u);
-            s.audio.occlusionRaysPerSource = std::clamp(a->value("occlusionRaysPerSource", s.audio.occlusionRaysPerSource), 1u, 16u);
-            s.audio.occlusionSpread        = std::clamp(a->value("occlusionSpread", s.audio.occlusionSpread), 0.0f, 10.0f);
-            s.audio.voiceLimitMode =
-                VoiceLimitModeFromString(a->value("voiceLimitMode", std::string("steal"))).value_or(VoiceLimitMode::Steal);
-            if (const auto buses = a->find("buses"); buses != a->end() && buses->is_object())
-                for (std::size_t i = 0; i < kAudioBusCount; ++i)
-                    if (const auto b = buses->find(ToString(static_cast<AudioBus>(i))); b != buses->end())
-                        s.audio.voiceLimit[i] = std::min(b->value("voiceLimit", 0u), 4096u);
-            for (const json& snap : a->value("snapshots", json::array())) {
-                AudioSnapshot snapshot;
-                snapshot.name        = snap.value("name", std::string());
-                snapshot.fadeSeconds = std::max(snap.value("fade", snapshot.fadeSeconds), 0.0f);
-                if (const auto v = snap.find("volume"); v != snap.end() && v->is_object())
-                    for (std::size_t i = 0; i < kAudioBusCount; ++i)
-                        snapshot.volume[i] = std::clamp(v->value(ToString(static_cast<AudioBus>(i)), 1.0f), 0.0f, 4.0f);
-                if (!snapshot.name.empty())
-                    s.audio.snapshots.push_back(std::move(snapshot));
-            }
-            for (const json& d : a->value("ducking", json::array())) {
-                DuckingRule rule;
-                rule.source    = AudioBusFromString(d.value("source", std::string())).value_or(rule.source);
-                rule.target    = AudioBusFromString(d.value("target", std::string())).value_or(rule.target);
-                rule.depth     = std::clamp(d.value("depth", rule.depth), 0.0f, 1.0f);
-                rule.threshold = std::max(d.value("threshold", rule.threshold), 0.0f);
-                rule.attack    = std::max(d.value("attack", rule.attack), 0.0f);
-                rule.release   = std::max(d.value("release", rule.release), 0.0f);
-                s.audio.ducking.push_back(rule);
-            }
-        }
-        if (const auto in = root->find("input"); in != root->end() && in->is_object()) {
-            for (const json& a : in->value("actions", json::array()))
-                s.input.actions.push_back({a.at("name").get<std::string>(), a.value("keys", std::vector<std::string>{})});
-            for (const json& a : in->value("axes", json::array())) {
-                InputAxisBinding axis{a.at("name").get<std::string>(), {}};
-                for (const json& k : a.value("keys", json::array()))
-                    axis.keys.push_back({k.at("key").get<std::string>(), k.value("scale", 1.0f)});
-                s.input.axes.push_back(std::move(axis));
-            }
-        }
-        if (const auto nav = root->find("navigation"); nav != root->end() && nav->is_object())
-            NavSettingsFromJson(*nav, s.navigation);
-        return project;
-    } catch (const json::exception& e) {
-        SetError(error, "'" + PathToUtf8(file) + "': " + e.what());
-        return std::nullopt;
+    s.startScene                   = root.value("startScene", std::string());
+    s.loadingScreen                = root.value("loadingScreen", std::string());
+    s.saveVersion                  = std::max(root.value("saveVersion", 1u), 1u);
+    s.pakPublicKey                 = root.value("pakPublicKey", std::string());
+    if (!s.pakPublicKey.empty() && !ParsePakKeyHex(s.pakPublicKey)) {
+        return "pakPublicKey is not a 64-digit hex key";
     }
+    if (const auto w = root.find("window"); w != root.end()) {
+        s.windowWidth  = std::clamp(w->value("width", s.windowWidth), 320u, 16384u);
+        s.windowHeight = std::clamp(w->value("height", s.windowHeight), 200u, 16384u);
+        s.fullscreen   = w->value("fullscreen", s.fullscreen);
+        s.vsync        = w->value("vsync", s.vsync);
+    }
+    if (const auto a = root.find("audio"); a != root.end() && a->is_object()) {
+        if (const auto buses = a->find("buses"); buses != a->end() && buses->is_object())
+            for (std::size_t i = 0; i < kAudioBusCount; ++i)
+                if (const auto b = buses->find(ToString(static_cast<AudioBus>(i))); b != buses->end()) {
+                    s.audio.volume[i] = std::clamp(b->value("volume", s.audio.volume[i]), 0.0f, 4.0f);
+                    s.audio.muted[i]  = b->value("muted", s.audio.muted[i]);
+                }
+        s.audio.occlusion         = a->value("occlusion", s.audio.occlusion);
+        s.audio.occlusionStrength = std::clamp(a->value("occlusionStrength", s.audio.occlusionStrength), 0.0f, 1.0f);
+        s.audio.occlusionRays     = std::min(a->value("occlusionRays", s.audio.occlusionRays), 4096u);
+        s.audio.occlusionRaysPerSource = std::clamp(a->value("occlusionRaysPerSource", s.audio.occlusionRaysPerSource), 1u, 16u);
+        s.audio.occlusionSpread        = std::clamp(a->value("occlusionSpread", s.audio.occlusionSpread), 0.0f, 10.0f);
+        s.audio.voiceLimitMode =
+            VoiceLimitModeFromString(a->value("voiceLimitMode", std::string("steal"))).value_or(VoiceLimitMode::Steal);
+        if (const auto buses = a->find("buses"); buses != a->end() && buses->is_object())
+            for (std::size_t i = 0; i < kAudioBusCount; ++i)
+                if (const auto b = buses->find(ToString(static_cast<AudioBus>(i))); b != buses->end())
+                    s.audio.voiceLimit[i] = std::min(b->value("voiceLimit", 0u), 4096u);
+        for (const json& snap : a->value("snapshots", json::array())) {
+            AudioSnapshot snapshot;
+            snapshot.name        = snap.value("name", std::string());
+            snapshot.fadeSeconds = std::max(snap.value("fade", snapshot.fadeSeconds), 0.0f);
+            if (const auto v = snap.find("volume"); v != snap.end() && v->is_object())
+                for (std::size_t i = 0; i < kAudioBusCount; ++i)
+                    snapshot.volume[i] = std::clamp(v->value(ToString(static_cast<AudioBus>(i)), 1.0f), 0.0f, 4.0f);
+            if (!snapshot.name.empty())
+                s.audio.snapshots.push_back(std::move(snapshot));
+        }
+        for (const json& d : a->value("ducking", json::array())) {
+            DuckingRule rule;
+            rule.source    = AudioBusFromString(d.value("source", std::string())).value_or(rule.source);
+            rule.target    = AudioBusFromString(d.value("target", std::string())).value_or(rule.target);
+            rule.depth     = std::clamp(d.value("depth", rule.depth), 0.0f, 1.0f);
+            rule.threshold = std::max(d.value("threshold", rule.threshold), 0.0f);
+            rule.attack    = std::max(d.value("attack", rule.attack), 0.0f);
+            rule.release   = std::max(d.value("release", rule.release), 0.0f);
+            s.audio.ducking.push_back(rule);
+        }
+    }
+    if (const auto in = root.find("input"); in != root.end() && in->is_object()) {
+        for (const json& a : in->value("actions", json::array()))
+            s.input.actions.push_back({a.at("name").get<std::string>(), a.value("keys", std::vector<std::string>{})});
+        for (const json& a : in->value("axes", json::array())) {
+            InputAxisBinding axis{a.at("name").get<std::string>(), {}};
+            for (const json& k : a.value("keys", json::array()))
+                axis.keys.push_back({k.at("key").get<std::string>(), k.value("scale", 1.0f)});
+            s.input.axes.push_back(std::move(axis));
+        }
+    }
+    if (const auto nav = root.find("navigation"); nav != root.end() && nav->is_object())
+        NavSettingsFromJson(*nav, s.navigation);
+    return {};
 }
 
-bool Project::Save(std::string* error) const
+json SettingsToJson(const ProjectSettings& settings)
 {
     json buses = json::object();
     for (std::size_t i = 0; i < kAudioBusCount; ++i)
@@ -194,7 +169,7 @@ bool Project::Save(std::string* error) const
             keys.push_back({{"key", k.key}, {"scale", k.scale}});
         axes.push_back({{"name", a.name}, {"keys", std::move(keys)}});
     }
-    const json root{{"version", kProjectVersion},
+    return json{{"version", kProjectVersion},
                     {"engine", "Ungine"},
                     {"name", settings.name},
                     {"startScene", settings.startScene},
@@ -218,7 +193,70 @@ bool Project::Save(std::string* error) const
                       {"ducking", std::move(ducking)}}},
                     {"input", {{"actions", std::move(actions)}, {"axes", std::move(axes)}}},
                     {"navigation", NavSettingsToJson(settings.navigation)}};
-    return WriteText(m_File, root.dump(2), error);
+}
+
+} // namespace
+
+std::optional<Project> Project::Load(const fs::path& file, std::string* error)
+{
+    const std::optional<json> root = ReadJson(file, error);
+    if (!root)
+        return std::nullopt;
+    try {
+        const int version = root->value("version", 0);
+        if (version < 1 || version > kProjectVersion) {
+            SetError(error, "unsupported project version " + std::to_string(version));
+            return std::nullopt;
+        }
+        Project project;
+        std::error_code ec;
+        project.m_File                 = fs::absolute(file, ec).lexically_normal();
+        ProjectSettings& s             = project.settings;
+        s.name                         = root->value("name", PathToUtf8(project.m_File.stem()));
+        if (!IsValidProjectName(s.name)) { // a path component of packaged games and their save folders
+            const std::string stem = PathToUtf8(project.m_File.stem());
+            if (!IsValidProjectName(stem)) {
+                SetError(error, "invalid project name '" + s.name + "' (letters, digits, '_', '-', spaces)");
+                return std::nullopt;
+            }
+            ENGINE_WARN("Project '{}': invalid name '{}', using '{}'", PathToUtf8(file), s.name, stem);
+            s.name = stem;
+        }
+        if (std::string problem = SettingsFromJson(*root, s); !problem.empty()) {
+            SetError(error, std::move(problem));
+            return std::nullopt;
+        }
+        return project;
+    } catch (const json::exception& e) {
+        SetError(error, "'" + PathToUtf8(file) + "': " + e.what());
+        return std::nullopt;
+    }
+}
+
+bool Project::Save(std::string* error) const { return WriteText(m_File, SettingsToJson(settings).dump(2), error); }
+
+std::string ProjectSettingsText(const ProjectSettings& settings) { return SettingsToJson(settings).dump(); }
+
+bool ApplyProjectSettingsText(ProjectSettings& settings, const std::string& text, std::string* error)
+{
+    try {
+        const json      root = json::parse(text);
+        ProjectSettings next;
+        next.name = root.value("name", settings.name);
+        if (!IsValidProjectName(next.name)) {
+            SetError(error, "invalid project name (letters, digits, '_', '-', spaces)");
+            return false;
+        }
+        if (std::string problem = SettingsFromJson(root, next); !problem.empty()) {
+            SetError(error, std::move(problem));
+            return false;
+        }
+        settings = std::move(next);
+        return true;
+    } catch (const json::exception& e) {
+        SetError(error, e.what());
+        return false;
+    }
 }
 
 std::optional<Project> Project::Create(const fs::path& location, const std::string& name,

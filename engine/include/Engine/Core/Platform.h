@@ -22,20 +22,23 @@ namespace Engine {
 [[nodiscard]] std::filesystem::path UserConfigDirectory();
 
 // Starts a program without waiting for it (arguments passed as they are, no shell).
-// workingDirectory empty: inherited. hidden: a console program gets no window (Windows). Returns
-// false if it could not be started.
+// workingDirectory empty: inherited. hidden: no console window (Windows) / no input, output discarded
+// and a session of its own (elsewhere): nothing of it reaches our terminal. Returns false if it
+// could not be started.
 bool LaunchProcess(const std::filesystem::path& executable, const std::vector<std::string>& arguments,
                    const std::filesystem::path& workingDirectory = {}, bool hidden = false);
 
 // Runs a console program without a window, its output discarded, and waits for it. nullopt when it
-// could not be started, crashed, or was stopped because `cancelled` answered true (asked while waiting).
+// could not be started, crashed, or was stopped because `cancelled` answered true (asked while waiting;
+// on Linux with the programs it started itself).
 [[nodiscard]] std::optional<int> RunProcess(const std::filesystem::path& executable, const std::vector<std::string>& arguments,
                                             const std::filesystem::path& workingDirectory = {},
                                             const std::function<bool()>& cancelled = {});
 
 [[nodiscard]] std::uint64_t CurrentProcessId();
+[[nodiscard]] bool          ProcessRunning(std::uint64_t id);
 
-// A program of the PATH, empty if there is none (not used on Windows: see SystemDirectory).
+// A program of the PATH, empty if there is none (Windows: `name`.exe; the system's own tools: SystemDirectory).
 [[nodiscard]] std::filesystem::path FindProgram(const std::string& name);
 #ifdef _WIN32
 [[nodiscard]] std::filesystem::path SystemDirectory(); // C:/Windows/System32

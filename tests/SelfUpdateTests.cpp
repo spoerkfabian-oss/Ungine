@@ -220,6 +220,29 @@ TEST_CASE(SelfUpdate_OnlyManagedCopiesGoOnline)
     CHECK(!fs::exists(dir / "work/failed.txt"));
 }
 
+#ifndef _WIN32
+// A stopped program takes along what it started (xvfb-run: the display and the game), and a hidden one does
+// not hold our output (an editor started by the MCP server outlives it).
+TEST_CASE(Platform_StartedProgramsAreStoppedAndDetached)
+{
+    const fs::path dir = fs::temp_directory_path() / "ungine_tests" / "started_programs";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    CHECK(!RunProcess("/bin/sh", {"-c", "(sleep 1; touch survived) & touch started; wait"}, dir, [&] { return fs::exists(dir / "started"); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    CHECK(!fs::exists(dir / "survived"));
+
+    REQUIRE(LaunchProcess("/bin/sh", {"-c", "out=$(readlink /proc/$$/fd/1); echo \"$out\" > part; mv part output"}, dir, /*hidden=*/true));
+    for (int i = 0; i < 500 && !fs::exists(dir / "output"); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::ifstream in(dir / "output");
+    std::string   output;
+    std::getline(in, output);
+    CHECK(output == "/dev/null");
+}
+#endif
+
 TEST_CASE(SelfUpdate_RunProcess)
 {
 #ifdef _WIN32

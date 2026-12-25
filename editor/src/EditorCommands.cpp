@@ -28,8 +28,6 @@
 
 #include <imgui.h>
 
-#include <glm/gtx/matrix_decompose.hpp>
-
 #include <algorithm>
 #include <exception>
 #include <format>
@@ -356,8 +354,12 @@ void Editor::DeleteSelection()
 {
     std::vector<Entity> roots = SelectionRoots();
     std::erase_if(roots, [&](Entity e) { return IsStreamed(e); }); // streamed levels are read-only
-    if (roots.empty())
-        return;
+    if (!roots.empty())
+        DeleteEntities(roots);
+}
+
+void Editor::DeleteEntities(std::span<const Entity> roots)
+{
     std::vector<std::uint64_t> uuids;
     for (Entity e : roots)
         uuids.push_back(UuidOf(e));
@@ -390,19 +392,7 @@ void Editor::Reparent(Entity child, Entity parent)
     };
     const Place before = place(child);
 
-    // Keep the world transform (world matrices are from the last UpdateTransforms).
-    const glm::mat4 childWorld  = registry.Get<WorldTransform>(child).matrix;
-    const glm::mat4 parentWorld = parent != NullEntity ? registry.Get<WorldTransform>(parent).matrix : glm::mat4(1.0f);
-    m_Ctx.scene.SetParent(child, parent);
-    glm::vec3 scale, translation, skew;
-    glm::vec4 perspective;
-    glm::quat rotation;
-    if (glm::decompose(glm::inverse(parentWorld) * childWorld, scale, rotation, translation, skew, perspective)) {
-        Transform& t = m_Ctx.scene.EditTransform(child);
-        t.position   = translation;
-        t.rotation   = glm::normalize(rotation);
-        t.scale      = scale;
-    }
+    m_Ctx.scene.SetParentKeepWorld(child, parent);
     const Place after = place(child);
 
     const std::uint64_t uuid  = UuidOf(child);
@@ -574,6 +564,7 @@ void Editor::RequestSceneChange(std::function<void()> action)
 
 void Editor::NewScene()
 {
+    ++m_SceneNumber;
     DiscardTerrainEdits(); // asked before (RequestSceneChange); the files keep their saved state
     if (m_Ctx.streaming)
         m_Ctx.streaming->Reset(); // previews go with the scene

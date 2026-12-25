@@ -242,3 +242,9 @@ without shadows, SSR, AO or decals; WPO velocity uses current-frame parameters, 
 normals or physics/navmesh geometry, culling relies on `maxDisplacement`; masked/translucent graphs run
 fully in prepass and shadows; hot reload by polling; the material window's undo is separate; the canvas
 has no box selection, copy or minimap; the instance window loads the parent chain synchronously.
+
+## Automation
+
+Single steps only for scenes and Blueprints; terrains, animation graphs and materials are written as whole files; one
+command at a time per MCP server; without the editor no undo, no renderer settings and no pictures except from
+`test_game`. See [automation.md](automation.md#limits).

@@ -1,4 +1,5 @@
 #include "Editor/Editor.h"
+#include "RemoteControl.h"
 #include "ViewportProjector.h"
 #include "Editor/AnimGraphEditor.h"
 #include "Engine/Animation/AnimationSystem.h"
@@ -140,6 +141,8 @@ Editor::Editor(const EditorContext& context)
     }
     if (m_Ctx.streaming) // its wiring to the scripts belongs to the owner (GameSystems)
         m_Ctx.streaming->volumesEnabled = false; // edit mode: previews only
+    if (m_Ctx.project && !m_Ctx.remoteControl.empty())
+        m_Remote = std::make_unique<RemoteControl>(*this, m_Ctx.remoteControl);
 }
 
 void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
@@ -202,6 +205,7 @@ std::vector<std::string> Editor::ReloadScriptRegistry()
 
 Editor::~Editor()
 {
+    m_Remote.reset();
     if (m_ImportWorker.joinable()) {
         m_ImportWorker.request_stop();
         m_ImportWorker.join();
@@ -313,9 +317,13 @@ void Editor::Update(float dt)
     if (m_Ctx.updater)
         Ui::DrawUpdateWindow(*m_Ctx.updater, m_Ctx.window);
     DrawDialogs();
+    if (m_Remote)
+        m_Remote->DrawWindow();
 
     HandleHotkeys();
     ApplyPendingEdits();
+    if (m_Remote)
+        m_Remote->Poll(/*minimized=*/false);
     TrackSettings();
     UpdatePendingInstances();
     UpdateContentImport(); // also with the content browser closed
@@ -396,6 +404,18 @@ void Editor::Update(float dt)
     UpdateSelectionOverlay();
 }
 
+void Editor::Idle()
+{
+    if (m_Remote)
+        m_Remote->Poll(/*minimized=*/true);
+}
+
+void Editor::ShowRemoteControl()
+{
+    if (m_Remote)
+        m_Remote->ShowWindow();
+}
+
 void Editor::Render(const FrameContext& frame, float physicsAlpha)
 {
     // Paused: the fixed tick keeps running without steps, so show the last step as it is.
@@ -434,6 +454,9 @@ void Editor::Render(const FrameContext& frame, float physicsAlpha)
         m_UiSystem.SyncAssets(m_Ctx.scene, m_Ctx.assets);
         m_UiSystem.Draw(m_Ctx.scene, *m_UiOverlay);
         m_UiOverlay->Render(frame, m_ViewportImage.View(), kViewportFormat, m_ViewportImage.Extent2D());
+        if (m_ViewportCapture)
+            m_Ctx.renderer.CaptureImage(cmd, m_ViewportImage.Handle(), kViewportFormat, m_ViewportImage.Extent2D(),
+                                        std::exchange(m_ViewportCapture, nullptr));
         CmdImageBarrier(cmd, {.image     = m_ViewportImage.Handle(),
                               .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                               .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -462,7 +485,7 @@ void Editor::EnsureViewportTarget(std::uint32_t width, std::uint32_t height)
     m_ViewportImage   = Image(m_Ctx.renderer.GetContext(),
                               {.extent    = {width, height, 1},
                                .format    = kViewportFormat,
-                               .usage     = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                               .usage     = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                                .debugName = "EditorViewport"});
     m_ViewportTexture = m_ImGui->AddTexture(m_ViewportImage.View(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
@@ -575,6 +598,11 @@ void Editor::DrawMenuBar()
             DeleteSelection();
         if (ImGui::MenuItem("Select none", nullptr, false, !m_Selection.empty()))
             Select(NullEntity);
+        if (m_Remote) {
+            ImGui::Separator();
+            if (ImGui::MenuItem("Remote control...", nullptr, m_Remote->Enabled()))
+                m_Remote->ShowWindow();
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {
@@ -667,7 +695,7 @@ void Editor::DrawStatusBar()
                                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
         const char* state = m_PlayState == PlayState::Playing ? "Playing" : m_PlayState == PlayState::Paused ? "Paused" : "Ready";
         ImGui::TextDisabled("%s", m_Status.empty() ? state : m_Status.c_str());
-        const std::string fps = std::format("{:.0f} FPS   {:.1f} ms", ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 0.01f));
+        const std::string fps = std::format("{}{:.0f} FPS   {:.1f} ms", m_Remote && m_Remote->Enabled() ? "Remote control on     " : "", ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 0.01f));
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(fps.c_str()).x - 12.0f);
         ImGui::TextDisabled("%s", fps.c_str());
     }
@@ -1938,10 +1966,18 @@ void Editor::HandleHotkeys()
 
 void Editor::FocusSelected()
 {
+    if (Selected() == NullEntity)
+        return;
+    const CameraPose before = CaptureCameraPose();
+    FrameSelection();
+    PushCameraJump("Focus", before);
+}
+
+void Editor::FrameSelection()
+{
     const Entity primary = Selected();
     if (primary == NullEntity)
         return;
-    const CameraPose before = CaptureCameraPose();
     // Frame the selection's bounds (keeping the viewing direction); without meshes, the pivot.
     glm::vec3 target   = glm::vec3(m_Ctx.scene.GetRegistry().Get<WorldTransform>(primary).matrix[3]);
     float     distance = std::clamp(glm::length(target - m_Ctx.camera.position), 1.0f, 10.0f);
@@ -1953,7 +1989,6 @@ void Editor::FocusSelected()
     }
     m_Ctx.camera.position = target - m_Ctx.camera.Forward() * distance;
     m_Ctx.camera.LookAt(target);
-    PushCameraJump("Focus", before);
 }
 
 // --- Selection --------------------------------------------------------------------------------

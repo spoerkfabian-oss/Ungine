@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes the Debian package (Ubuntu, Zorin, Mint, Debian) out of an unpacked Linux package (the .tar.gz
-# cpack writes): Ungine in /opt/ungine, the command `ungine`, the entry with its icon in the app menu and
+# cpack writes): Ungine in /opt/ungine, the commands `ungine` and `ungine-cli`, the entry with its icon in the app menu and
 # the .ungineproj file type.
 # Usage: make-deb.sh <unpacked folder> <version> <output .deb>      (needs dpkg-deb)
 set -eu
@@ -22,6 +22,7 @@ rm -f "$root/opt/ungine/bin/install-desktop-integration.sh"
 # Tells the self-updater that the package manager owns this copy (DetectInstall, SelfUpdate.cpp).
 echo deb > "$root/opt/ungine/package"
 ln -s /opt/ungine/bin/UngineEditor "$root/usr/bin/ungine"
+ln -s /opt/ungine/bin/UngineCli "$root/usr/bin/ungine-cli"
 sed "s|@BIN@|/opt/ungine/bin|g" "$here/ungine-editor.desktop.in" > "$share/applications/ungine-editor.desktop"
 cp "$here/ungine-mime.xml" "$share/mime/packages/ungine.xml"
 cp "$here/ungine.metainfo.xml" "$share/metainfo/io.github.spoerkfabian_oss.Ungine.metainfo.xml"

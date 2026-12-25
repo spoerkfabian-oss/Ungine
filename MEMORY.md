@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2026-12-24
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.46.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.47.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–45b, the debug pass and the one-click release are merged
-  (last: PR #33, c3471c2; see [docs/history.md](docs/history.md)).
+- Phases 1–46, the debug pass and the one-click release are merged
+  (last: PR #35, 32e02d1; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -55,12 +55,15 @@ project state materially changes.
   all five are secured. U-03 (dedicated transfer queue) stays unverified: no such hardware in CI. The list's
   findings in the owner's other repositories belong to the sessions working there.
 - **Phase 46 terrain generator** (owner decision 2026-12-23): in the *Terrain* window of the editor, in C++, not a
-  separate Rust program; list of steps first, node graph later (owner choice). Built, its PR is in review; see
+  separate Rust program; list of steps first, node graph later (owner choice). Merged (PR #35); see
   [docs/terrain.md](docs/terrain.md). Open ideas: node graph, contour lines in the 3D view, glTF export,
   noise / erosion brushes, foliage rules.
-- Then **phase 47 AI logic** (behavior trees, senses; owner choice 2026-12-23). No coder agents; one reviewer agent
-  per phase before its PR. PR #34 (another session, command line and MCP server) also calls itself phase 47:
-  the owner decides the numbers.
+- **Phase 47 command line, MCP and remote control** (owner request 2026-12-24: "add full cli/mcp support"; choices:
+  open editor and files, switch in the editor that is off at first). See [docs/automation.md](docs/automation.md).
+  Takes the player options, frame capture and `blueprint_edit` from PR #34 (a file-only version by another session),
+  which is no longer needed.
+- Then **phase 48 AI logic** (behavior trees, senses; owner choice 2026-12-23). Agents only when necessary, then
+  Sonnet (owner rule 2026-12-24); one reviewer per phase before its PR is enough.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
   with only the build number next to the program in every package: `bin/build.txt` since phase 45b.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
@@ -108,8 +111,11 @@ Build and CI
   member of the outer class, e.g. never name a local `settings` in `PhysicsWorld.cpp`), C4505 unused
   functions, `fs::path` has no implicit conversion to `std::string` (use UTF-8 strings + `PathFromUtf8`),
   non-`noexcept` moves of standard containers break the ECS component concept (use `FlatMap`), Windows
-  temp paths in short form (`RUNNER~1`) — compare paths with `fs::equivalent`. Before pushing, scan
+  temp paths in short form (`RUNNER~1`) — compare paths with `fs::equivalent`, `Json == std::string_view`
+  is ambiguous (compare as `std::string`). Before pushing, scan
   changed files with `-Wshadow` via `build/compile_commands.json`.
+- CI runs all GPU cases in one process: a case that changes the window size must set 320 x 240 again. To check
+  the order, name several cases at once: `EngineGpuTests Editor_RemoteControl,Render_CustomMaterials`.
 - Smoke tests need `xvfb-run -a ctest …`; without a display they fail instantly.
 - Run `EngineGpuTests` from `build/`: editor tests without a project write into the working directory
   (e.g. `Terrains/`), which pollutes the repository root.
