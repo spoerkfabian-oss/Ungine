@@ -4,6 +4,7 @@
 #include "Editor/MaterialEditor.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Editor/AnimGraphEditor.h"
+#include "Engine/AI/AiWorld.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
@@ -276,6 +277,10 @@ void Editor::DrawHierarchy()
             Select(CreatePlayerEntity());
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("A figure that Play and the finished game control with WASD, mouse and gamepad");
+        if (ImGui::MenuItem("Enemy"))
+            Select(CreateEnemyEntity());
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Patrols, and chases and attacks the player's figure when it sees or hears it");
         if (ImGui::MenuItem("Point Light"))
             Select(CreateLight(LightType::Point, NullEntity));
         if (ImGui::MenuItem("Spot Light"))
@@ -950,11 +955,18 @@ void Editor::DrawInspector()
         PropertyRow("Field of view");
         ImGui::SliderAngle("##v", &player->fovY, 20.0f, 120.0f);
         ImGui::PopID();
+        DragFloatRow("Attack damage", &player->attackDamage, 0.5f, 0.0f, 1e6f, player->attackDamage > 0.0f ? "%.1f" : "cannot attack");
+        if (player->attackDamage > 0.0f)
+            DragFloatRow("Attack range", &player->attackRange, 0.05f, 0.0f, 100.0f, "%.2f m");
+        DragFloatRow("Loudness", &player->noise, 0.01f, 0.0f, 100.0f, player->noise > 0.0f ? "%.2fx" : "silent");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How far enemies hear its steps: about 7 m walking, 13 m running, nothing crouching (at 1x)");
+        CheckboxRow("Show health", &player->showHealth);
         ImGui::EndTable();
         if (!registry.Has<CharacterController>(e))
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "Needs a Character Controller on the same entity.");
         else
-            ImGui::TextDisabled("WASD, mouse, Space, Shift, C (crouch) or gamepad.");
+            ImGui::TextDisabled("WASD, mouse, Space, Shift, C (crouch)%s or gamepad.", player->attackDamage > 0.0f ? ", left mouse button (attack)" : "");
         if (ImGui::Button("Remove player controller"))
             registry.Remove<PlayerController>(e);
     }
@@ -1518,6 +1530,7 @@ void Editor::DrawInspector()
             registry.Remove<StreamingSource>(e);
     }
 
+    DrawAiInspector(e);
     DrawNavigationInspector(e);
     DrawTerrainInspector(e);
 
@@ -1623,6 +1636,15 @@ void Editor::DrawInspector()
         if (ImGui::MenuItem("Streaming Source", nullptr, false, !registry.Has<StreamingSource>(e)))
             registry.Emplace<StreamingSource>(e);
         ImGui::Separator();
+        if (ImGui::MenuItem("Health", nullptr, false, !registry.Has<Health>(e)))
+            registry.Emplace<Health>(e, Health{.team = registry.Has<AiSenses>(e) ? kTeamEnemies : kTeamPlayer});
+        if (ImGui::MenuItem("Behavior (enemy AI)", nullptr, false, !registry.Has<BehaviorTree>(e))) {
+            registry.Emplace<BehaviorTree>(e);
+            if (!registry.Has<AiSenses>(e))
+                registry.Emplace<AiSenses>(e);
+        }
+        if (ImGui::MenuItem("AI Senses", nullptr, false, !registry.Has<AiSenses>(e)))
+            registry.Emplace<AiSenses>(e);
         if (ImGui::MenuItem("Nav Agent", nullptr, false, !registry.Has<NavAgent>(e)))
             registry.Emplace<NavAgent>(e);
         if (ImGui::MenuItem("Nav Mesh Bounds", nullptr, false, !registry.Has<NavMeshBounds>(e)))
@@ -2932,6 +2954,91 @@ void Editor::ReleaseTexturePreviews(bool all)
             m_ImGui->RemoveTexture(p.texture);
         return stale;
     });
+}
+
+void Editor::DrawAiInspector(Entity e)
+{
+    Registry& registry = m_Ctx.scene.GetRegistry();
+    if (Health* health = registry.TryGet<Health>(e);
+        health && Ui::Header("Health", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("health")) {
+        DragFloatRow("Maximum", &health->max, 0.5f, 0.0f, 1e9f, "%.0f");
+        DragFloatRow("Current", &health->current, 0.5f, 0.0f, std::max(health->max, 0.0f), "%.0f");
+        PropertyRow("Team");
+        const std::string other = "Team " + std::to_string(health->team);
+        const char* preview = health->team == kTeamPlayer ? "Player" : health->team == kTeamEnemies ? "Enemies" : health->team == kTeamNeutral ? "Neutral" : other.c_str();
+        if (ImGui::BeginCombo("##team", preview)) {
+            if (ImGui::Selectable("Player", health->team == kTeamPlayer))
+                health->team = kTeamPlayer;
+            if (ImGui::Selectable("Enemies", health->team == kTeamEnemies))
+                health->team = kTeamEnemies;
+            if (ImGui::Selectable("Neutral", health->team == kTeamNeutral))
+                health->team = kTeamNeutral;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Enemies leave it alone (crates, doors)");
+            for (int team = 2; team <= 5; ++team)
+                if (ImGui::Selectable(("Team " + std::to_string(team)).c_str(), health->team == team))
+                    health->team = team;
+            ImGui::EndCombo();
+        }
+        ImGui::PopID();
+        DragFloatRow("Respawn after", &health->respawnAfter, 0.05f, 0.0f, 3600.0f, health->respawnAfter > 0.0f ? "%.1f s" : "never");
+        if (!(health->respawnAfter > 0.0f))
+            DragFloatRow("Remove after", &health->removeAfter, 0.05f, 0.0f, 3600.0f, health->removeAfter > 0.0f ? "%.1f s" : "stays");
+        CheckboxRow("Falls over", &health->fallOver);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Dead, an entity with a Character Controller falls over (not the player's figure)");
+        ImGui::EndTable();
+        if (ImGui::Button("Remove health"))
+            registry.Remove<Health>(e);
+    }
+    if (AiSenses* senses = registry.TryGet<AiSenses>(e);
+        senses && Ui::Header("AI Senses", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("aisenses")) {
+        const auto row = [](const char* label, float* value, float speed, float high, const char* format, const char* help) {
+            DragFloatRow(label, value, speed, 0.0f, high, format);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", help);
+        };
+        row("Sees up to", &senses->sightRange, 0.1f, 10000.0f, "%.1f m", "Walls block the view");
+        PropertyRow("Sight angle");
+        ImGui::SliderAngle("##v", &senses->sightAngle, 0.0f, 360.0f);
+        ImGui::PopID();
+        row("Eye height", &senses->eyeHeight, 0.01f, 100.0f, "%.2f m", "Above the entity");
+        row("Reaction time", &senses->reaction, 0.01f, 60.0f, "%.2f s", "How long something must be in sight before it is noticed");
+        row("Hearing", &senses->hearing, 0.01f, 100.0f, senses->hearing > 0.0f ? "%.2fx" : "deaf", "Times the range of a noise");
+        row("Notices within", &senses->proximity, 0.05f, 1000.0f, "%.2f m", "Everything this close, also behind it");
+        row("Memory", &senses->memory, 0.05f, 3600.0f, "%.1f s", "How long it knows where a lost target was");
+        row("Alerts within", &senses->alertRange, 0.1f, 10000.0f, senses->alertRange > 0.0f ? "%.1f m" : "nobody", "Tells its team this near what it sees");
+        if (m_Ctx.ai && m_PlayState != PlayState::Edit) {
+            const Entity target = m_Ctx.ai->Target(e);
+            PropertyRow("Target");
+            ImGui::TextUnformatted(registry.Valid(target) ? (registry.Get<Name>(target).value + (m_Ctx.ai->SeesTarget(e) ? " (sees it)" : " (remembers)")).c_str() : "none");
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+        if (ImGui::Button("Remove senses"))
+            registry.Remove<AiSenses>(e);
+    }
+    if (BehaviorTree* behavior = registry.TryGet<BehaviorTree>(e); behavior && Ui::Header("Behavior", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##behavior", "path/to/enemy.ubehavior", &behavior->file);
+        if (ImGui::Button("Browse...##behavior")) {
+            m_BehaviorTarget = e;
+            m_DialogPurpose  = DialogPurpose::AssignBehavior;
+            m_FileDialog->Open("Choose behavior", FileDialog::Mode::Open,
+                               behavior->file.empty() ? ContentRoot() : PathFromUtf8(behavior->file).parent_path(), {std::string(kBehaviorExtension)});
+        }
+        if (!behavior->file.empty()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Edit##behavior"))
+                OpenAsset(PathFromUtf8(behavior->file));
+        }
+        ImGui::SameLine();
+        ImGui::Checkbox("Enabled##behavior", &behavior->enabled);
+        if (!registry.Has<AiSenses>(e))
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "Without AI Senses it notices nobody.");
+        if (ImGui::Button("Remove behavior"))
+            registry.Remove<BehaviorTree>(e);
+    }
 }
 
 void Editor::DrawNavigationInspector(Entity e)

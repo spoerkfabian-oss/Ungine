@@ -10,6 +10,7 @@ add_custom_command(OUTPUT "${editor_font_source}"
     COMMENT "Embedding the editor fonts" VERBATIM)
 add_library(Editor STATIC
     "${editor_font_source}"
+    src/Behavior.cpp
     src/ContentBrowser.cpp
     src/Editor.cpp
     src/EditorCommands.cpp

@@ -300,6 +300,7 @@ void Editor::Update(float dt)
     bool assetFocus = m_ShowTypes && DrawBlueprintTypes();
     assetFocus |= m_ShowPhysicsMaterial && DrawPhysicsMaterial();
     assetFocus |= m_ShowSoundCue && DrawSoundCue();
+    assetFocus |= m_ShowBehavior && DrawBehavior();
     m_AssetWindowFocused = assetFocus;
     m_ParticleEditor->Draw(dt);
     m_AnimGraphEditor->Draw(dt);
@@ -913,6 +914,8 @@ void Editor::DrawViewport()
     }
     if (m_ShowVolumes)
         DrawStreamingOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
+    if (m_ShowAi)
+        DrawAiOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
     if (m_Ctx.navigation && m_ShowNavMesh)
         DrawNavigationOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
     // Navigation test path: a click places its start / end on the surface under the cursor.
@@ -1079,6 +1082,7 @@ void Editor::DrawViewport()
         };
         toggle("Lights", &m_ShowLightIcons, "Light icons");
         toggle("Audio", &m_ShowAudio, "Audio sources and their distances");
+        toggle("Enemies", &m_ShowAi, "What the selected enemy can see; while playing, what every enemy knows");
         toggle("Effects", &m_ShowParticles, "Particle system icons");
         toggle("Volumes", &m_ShowVolumes, nullptr);
         if (m_Ctx.physics)

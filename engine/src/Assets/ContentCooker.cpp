@@ -1,3 +1,4 @@
+#include "Engine/AI/Behavior.h"
 #include "Engine/Assets/ContentCooker.h"
 #include "Engine/Assets/AssetPaths.h"
 #include "Engine/Terrain/TerrainData.h"
@@ -742,6 +743,10 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                 report.warnings.push_back(std::format("'{}': '{}' is outside Content/ or in another DLC and not packaged", entryPath(file), variant.sound));
         }
     }
+
+    for (const fs::path& file : files)
+        if (std::string error; IsBehaviorFile(file) && !LoadBehavior(file, &error))
+            report.warnings.push_back(error);
 
     // Particle effects: sprite textures are color textures; textures and meshes must be packaged.
     for (const fs::path& file : files) {

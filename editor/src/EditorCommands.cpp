@@ -59,6 +59,7 @@ Editor::ViewState Editor::CaptureView() const
     v.colliders  = m_ShowColliders;
     v.audio      = m_ShowAudio;
     v.particles  = m_ShowParticles;
+    v.enemies    = m_ShowAi;
     v.volumes    = m_ShowVolumes;
     v.navMesh    = m_ShowNavMesh;
     v.bones      = m_ShowBones;
@@ -75,6 +76,7 @@ void Editor::ApplyView(const ViewState& v)
     m_ShowColliders  = v.colliders;
     m_ShowAudio      = v.audio;
     m_ShowParticles  = v.particles;
+    m_ShowAi         = v.enemies;
     m_ShowVolumes    = v.volumes;
     m_ShowNavMesh    = v.navMesh;
     m_ShowBones      = v.bones;
@@ -308,30 +310,36 @@ Entity Editor::CreatePrimitiveEntity(PrimitiveShape shape)
     return e;
 }
 
+void Editor::AddFigureBody(Entity figure, const CharacterController& character, const glm::vec4& body, const glm::vec4& visor)
+{
+    const auto part = [&](const char* name, const PrimitiveDesc& desc, const glm::vec3& position, const glm::vec3& scale) {
+        const ModelHandle handle = m_Ctx.assets.CreatePrimitive(desc);
+        m_Ctx.modelRefs.push_back(handle);
+        const Entity e = m_Ctx.scene.CreateEntity(name, figure);
+        Transform&   t = m_Ctx.scene.EditTransform(e);
+        t.position     = position;
+        t.scale        = scale;
+        m_Ctx.scene.GetRegistry().Emplace<MeshRenderer>(e, MeshRenderer{.model = handle, .meshIndex = 0});
+    };
+    const float width = 2.0f * character.radius;
+    part("Body", {.shape = PrimitiveShape::Capsule, .size = width, .baseColor = body}, {0.0f, 0.5f * character.height, 0.0f},
+         {1.0f, character.height / (2.0f * width), 1.0f});
+    part("Visor", {.shape = PrimitiveShape::Box, .size = 1.0f, .baseColor = visor, .roughness = 0.25f},
+         {0.0f, 0.82f * character.height, -0.8f * character.radius}, {0.36f, 0.13f, 0.2f});
+}
+
 Entity Editor::CreatePlayerEntity()
 {
     Registry&  registry = m_Ctx.scene.GetRegistry();
     const bool another  = PlayerControl::Find(m_Ctx.scene) != NullEntity;
-    // Feet on the surface in view; behind it, a body to look at (made of primitives, replace it freely).
+    // Feet on the surface in view; behind it, a body to look at.
     const CharacterController character{.rotation = CharacterRotation::Movement};
     const Entity              player = m_Ctx.scene.CreateEntity("Player");
     m_Ctx.scene.EditTransform(player).position = PlacementPoint(std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f);
     registry.Emplace<CharacterController>(player, character);
-    registry.Emplace<PlayerController>(player, PlayerController{.cameraDistance = 4.0f});
-    const auto part = [&](const char* name, const PrimitiveDesc& desc, const glm::vec3& position, const glm::vec3& scale) {
-        const ModelHandle handle = m_Ctx.assets.CreatePrimitive(desc);
-        m_Ctx.modelRefs.push_back(handle);
-        const Entity e = m_Ctx.scene.CreateEntity(name, player);
-        Transform&   t = m_Ctx.scene.EditTransform(e);
-        t.position     = position;
-        t.scale        = scale;
-        registry.Emplace<MeshRenderer>(e, MeshRenderer{.model = handle, .meshIndex = 0});
-    };
-    const float width = 2.0f * character.radius;
-    part("Body", {.shape = PrimitiveShape::Capsule, .size = width, .baseColor = glm::vec4(0.85f, 0.87f, 0.9f, 1.0f)},
-         {0.0f, 0.5f * character.height, 0.0f}, {1.0f, character.height / (2.0f * width), 1.0f});
-    part("Visor", {.shape = PrimitiveShape::Box, .size = 1.0f, .baseColor = glm::vec4(0.05f, 0.35f, 0.9f, 1.0f), .roughness = 0.25f},
-         {0.0f, 0.82f * character.height, -0.8f * character.radius}, {0.36f, 0.13f, 0.2f}); // shows where it faces
+    registry.Emplace<PlayerController>(player, PlayerController{.cameraDistance = 4.0f, .attackDamage = 25.0f});
+    registry.Emplace<Health>(player, Health{.respawnAfter = 3.0f});
+    AddFigureBody(player, character, {0.85f, 0.87f, 0.9f, 1.0f}, {0.05f, 0.35f, 0.9f, 1.0f});
     const Entity roots[] = {player};
     PushCreated("Create player character", roots);
     m_Status = another ? "The scene has more than one player character: Play controls only one of them" : "Play (Ctrl+P) controls the player character";
@@ -673,6 +681,7 @@ void Editor::DrawDialogs()
         case DialogPurpose::AssignScript: AssignScript(m_ScriptTarget, *path); break;
         case DialogPurpose::AssignSound: AssignSound(m_SoundTarget, *path); break;
         case DialogPurpose::AssignEffect: AssignEffect(m_EffectTarget, *path); break;
+        case DialogPurpose::AssignBehavior: AssignBehavior(m_BehaviorTarget, *path); break;
         case DialogPurpose::AssignAnimGraph: (void)AssignAnimGraph(m_AnimGraphTarget, *path); break;
         case DialogPurpose::ImportHeightmap:
         case DialogPurpose::ExportHeightmap:

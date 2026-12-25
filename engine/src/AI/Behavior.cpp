@@ -11,6 +11,7 @@
 #include <cctype>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
 namespace Engine {
 
@@ -190,6 +191,62 @@ const char* ToString(BehaviorCheck check) { return kChecks[std::min(static_cast<
 const char* ToString(BehaviorCompare compare)
 {
     return kCompares[std::min(static_cast<std::size_t>(compare), kCompares.size() - 1)];
+}
+
+const BehaviorNode* FindBehaviorNode(const BehaviorNode& root, const BehaviorPath& path)
+{
+    const BehaviorNode* node = &root;
+    for (const std::size_t i : path) {
+        if (i >= node->children.size())
+            return nullptr;
+        node = &node->children[i];
+    }
+    return node;
+}
+
+BehaviorNode* FindBehaviorNode(BehaviorNode& root, const BehaviorPath& path)
+{
+    return const_cast<BehaviorNode*>(FindBehaviorNode(std::as_const(root), path));
+}
+
+std::optional<BehaviorPath> InsertBehaviorNode(BehaviorNode& root, const BehaviorPath& group, std::size_t index, BehaviorNode node)
+{
+    BehaviorNode* parent = FindBehaviorNode(root, group);
+    if (!parent || !IsBehaviorGroup(parent->kind))
+        return std::nullopt;
+    index = std::min(index, parent->children.size());
+    parent->children.insert(parent->children.begin() + static_cast<std::ptrdiff_t>(index), std::move(node));
+    BehaviorPath path = group;
+    path.push_back(index);
+    return path;
+}
+
+bool RemoveBehaviorNode(BehaviorNode& root, const BehaviorPath& path)
+{
+    if (path.empty() || !FindBehaviorNode(root, path))
+        return false;
+    BehaviorNode& parent = *FindBehaviorNode(root, BehaviorPath(path.begin(), path.end() - 1));
+    parent.children.erase(parent.children.begin() + static_cast<std::ptrdiff_t>(path.back()));
+    return true;
+}
+
+std::optional<BehaviorPath> MoveBehaviorNode(BehaviorNode& root, const BehaviorPath& from, BehaviorPath group, std::size_t index)
+{
+    const BehaviorNode* node   = FindBehaviorNode(root, from);
+    const BehaviorNode* target = FindBehaviorNode(root, group);
+    if (from.empty() || !node || !target || !IsBehaviorGroup(target->kind) ||
+        (group.size() >= from.size() && std::equal(from.begin(), from.end(), group.begin())))
+        return std::nullopt;
+    BehaviorNode moved = *node;
+    (void)RemoveBehaviorNode(root, from);
+    // Everything behind the old place moved up by one.
+    const std::size_t level = from.size() - 1;
+    if (group.size() >= level && std::equal(from.begin(), from.end() - 1, group.begin())) {
+        std::size_t& behind = group.size() == level ? index : group[level];
+        if (behind > from.back())
+            --behind;
+    }
+    return InsertBehaviorNode(root, group, index, std::move(moved));
 }
 
 std::size_t CountBehaviorNodes(const BehaviorNode& node)

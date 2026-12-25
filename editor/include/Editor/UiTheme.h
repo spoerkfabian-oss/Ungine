@@ -70,6 +70,7 @@ inline constexpr const char* Terrain          = "\xEE\x95\xA4"; // terrain
 inline constexpr const char* Material         = "\xEE\x8F\xBA"; // lens
 inline constexpr const char* MaterialInstance = "\xEE\x90\xA9"; // tune
 inline constexpr const char* MaterialFunction = "\xEE\xA1\xAF"; // code
+inline constexpr const char* Behavior         = Local; // a target
 inline constexpr const char* File             = "\xEE\x89\x8D"; // insert_drive_file
 inline constexpr const char* Light            = "\xEE\x83\xB0"; // lightbulb
 inline constexpr const char* Entity           = "\xEE\x86\xBD"; // widgets

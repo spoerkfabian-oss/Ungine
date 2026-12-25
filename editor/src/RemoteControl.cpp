@@ -403,7 +403,7 @@ bool RemoteControl::OpenInWindow(const fs::path& file) const
         if (SameFile(m_Editor.m_Graphs->DocumentPath(i), file))
             return true;
     return open(*m_Editor.m_MaterialEditor) || open(*m_Editor.m_ParticleEditor) || open(*m_Editor.m_AnimGraphEditor) || open(m_Editor.m_BlueprintType) ||
-           open(m_Editor.m_PhysicsMaterial) || open(m_Editor.m_SoundCue);
+           open(m_Editor.m_PhysicsMaterial) || open(m_Editor.m_SoundCue) || open(m_Editor.m_Behavior);
 }
 
 void RemoteControl::BeforeAssetWrite(const fs::path& file)

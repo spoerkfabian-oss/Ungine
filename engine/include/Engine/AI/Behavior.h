@@ -103,6 +103,17 @@ struct BehaviorFields {
 [[nodiscard]] const char* ToString(BehaviorCheck check);
 [[nodiscard]] const char* ToString(BehaviorCompare compare); // "<", "<=", ...
 
+// A place in the list: the numbers of the entries on the way from the root ({} is the root).
+using BehaviorPath = std::vector<std::size_t>;
+[[nodiscard]] BehaviorNode*       FindBehaviorNode(BehaviorNode& root, const BehaviorPath& path); // null: no such place
+[[nodiscard]] const BehaviorNode* FindBehaviorNode(const BehaviorNode& root, const BehaviorPath& path);
+// Puts the entry before the `index`th of the group (at its end when there are fewer); where it is now.
+std::optional<BehaviorPath> InsertBehaviorNode(BehaviorNode& root, const BehaviorPath& group, std::size_t index, BehaviorNode node);
+bool                        RemoveBehaviorNode(BehaviorNode& root, const BehaviorPath& path); // not the root
+// Takes the entry (with what is below it) to another place, given as the list is before; where it is
+// now. Not into itself.
+std::optional<BehaviorPath> MoveBehaviorNode(BehaviorNode& root, const BehaviorPath& from, BehaviorPath group, std::size_t index);
+
 // Entries of the list, the root included.
 [[nodiscard]] std::size_t CountBehaviorNodes(const BehaviorNode& node);
 

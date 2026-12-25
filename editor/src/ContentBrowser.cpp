@@ -1,4 +1,5 @@
 #include "Editor/Editor.h"
+#include "AssetWindow.h"
 #include "Editor/UiTheme.h"
 #include "Engine/Terrain/TerrainData.h"
 #include "Editor/AnimGraphEditor.h"
@@ -99,6 +100,7 @@ ImU32 KindColor(int kind)
     case 13: return Ui::Rgb(102, 217, 102); // material
     case 14: return Ui::Rgb(64, 166, 89); // material instance
     case 15: return Ui::Rgb(153, 153, 242); // material function
+    case 16: return Ui::Rgb(255, 107, 97); // behavior
     default: return Ui::Rgb(166, 166, 166);
     }
 }
@@ -107,10 +109,10 @@ ImU32 KindColor(int kind)
 constexpr const char* kKindIcons[] = {Ui::Icon::Folder, Ui::Icon::Scene, Ui::Icon::Blueprint, Ui::Icon::Prefab, Ui::Icon::Model, Ui::Icon::Texture,
                                       Ui::Icon::Sound, Ui::Icon::Type, Ui::Icon::Physics, Ui::Icon::SoundCue, Ui::Icon::Particles,
                                       Ui::Icon::AnimGraph, Ui::Icon::Terrain, Ui::Icon::Material, Ui::Icon::MaterialInstance,
-                                      Ui::Icon::MaterialFunction, Ui::Icon::File};
+                                      Ui::Icon::MaterialFunction, Ui::Icon::Behavior, Ui::Icon::File};
 constexpr const char* kKindNames[] = {"Folder", "Scene", "Blueprint", "Prefab", "Model", "Texture", "Sound", "Blueprint type", "Physics material",
                                       "Sound cue", "Particle effect", "Animation graph", "Terrain", "Material", "Material instance",
-                                      "Material function", "File"};
+                                      "Material function", "Behavior", "File"};
 static_assert(std::size(kKindIcons) == std::size(kKindNames));
 
 
@@ -555,6 +557,8 @@ bool Editor::SaveAll()
         ok = SavePhysicsMaterialWindow() && ok;
     if (m_SoundCue.Dirty())
         ok = SaveSoundCueWindow() && ok;
+    if (m_Behavior.Dirty())
+        ok = SaveBehaviorWindow() && ok;
     if (m_Ctx.project && m_ProjectDirty) {
         std::string error;
         if (m_Ctx.project->Save(&error))
@@ -571,7 +575,7 @@ bool Editor::ConfirmQuit()
 {
     if (m_QuitConfirmed || (!HasUnsavedChanges() && !m_Graphs->AnyDirty() && !m_ProjectDirty && !m_ParticleEditor->Dirty() &&
                            !m_AnimGraphEditor->Dirty() && !m_MaterialEditor->Dirty() && !m_BlueprintType.Dirty() &&
-                           !m_PhysicsMaterial.Dirty() && !m_SoundCue.Dirty()))
+                           !m_PhysicsMaterial.Dirty() && !m_SoundCue.Dirty() && !m_Behavior.Dirty()))
         return true;
     m_AskQuit = true;
     return false;
@@ -782,41 +786,6 @@ bool CanOpenIn(const Document& document, const fs::path& file, std::string& stat
     return false;
 }
 
-// End of a small asset window: undo / redo buttons, the undo step of finished edits and the
-// shortcuts of the focused window. Returns whether it has the keyboard focus.
-template <class Document, class Save>
-bool FinishAssetWindow(Document& document, const Save& save)
-{
-    const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    if (ImGui::IsAnyItemActive())
-        return focused;
-    document.Commit();
-    const ImGuiIO& io = ImGui::GetIO();
-    if (focused && io.KeyCtrl && !io.WantTextInput) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
-            (void)(io.KeyShift ? document.Redo() : document.Undo());
-        if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
-            (void)document.Redo();
-        if (ImGui::IsKeyPressed(ImGuiKey_S, false) && document.Dirty())
-            (void)save();
-    }
-    return focused;
-}
-
-template <class Document>
-void UndoRedoButtons(Document& document)
-{
-    ImGui::BeginDisabled(!document.CanUndo());
-    if (ImGui::Button("Undo"))
-        (void)document.Undo();
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!document.CanRedo());
-    if (ImGui::Button("Redo"))
-        (void)document.Redo();
-    ImGui::EndDisabled();
-}
-
 } // namespace
 
 void Editor::OpenAsset(const fs::path& file)
@@ -877,6 +846,18 @@ void Editor::OpenAsset(const fs::path& file)
         } else {
             m_Status = error;
         }
+    } else if (IsBehaviorFile(file)) {
+        std::string error;
+        if (!CanOpenIn(m_Behavior, file, m_Status)) {
+            m_ShowBehavior = true;
+        } else if (const auto behavior = LoadBehavior(file, &error)) {
+            m_Behavior.Open(NormalFile(file), *behavior);
+            m_BehaviorEntry.clear();
+            m_ShowBehavior = true;
+        } else {
+            m_Status = error;
+        }
+        ImGui::SetWindowFocus("###behavior");
     } else if (EndsWith(name, kTerrainExtension)) { // double-click: placed centered under the camera
         if (m_PlayState == PlayState::Edit) {
             const glm::vec3 at = PlacementPoint(std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f);
@@ -977,6 +958,8 @@ void Editor::RefreshContent()
             item.kind = ContentItem::Kind::MaterialInstance;
         else if (IsMaterialFunctionFile(path))
             item.kind = ContentItem::Kind::MaterialFunction;
+        else if (IsBehaviorFile(path))
+            item.kind = ContentItem::Kind::Behavior;
         m_ContentItems.push_back(std::move(item));
     }
     std::ranges::sort(m_ContentItems, [](const ContentItem& a, const ContentItem& b) {
@@ -1580,6 +1563,8 @@ void Editor::RelocateOpenDocuments(const fs::path& from, const fs::path& to, boo
             for (SoundCueVariant& variant : cue.variants)
                 movePath(variant.sound);
         });
+    if (m_Behavior.IsOpen())
+        m_Behavior.Relocate(newFile(m_Behavior.File()).value_or(m_Behavior.File()), [](BehaviorAsset&) {});
     if (m_BlueprintType.IsOpen()) {
         const fs::path file = newFile(m_BlueprintType.File()).value_or(m_BlueprintType.File());
         m_BlueprintType.Relocate(file, [&](BlueprintTypeDef& def) { std::visit([&](auto& type) { type.file = file; }, def); });
@@ -1612,6 +1597,7 @@ bool Editor::CloseDocumentsOf(const fs::path& target)
     smallDocument(m_BlueprintType);
     smallDocument(m_PhysicsMaterial);
     smallDocument(m_SoundCue);
+    smallDocument(m_Behavior);
     m_Ctx.scene.GetRegistry().ViewOf<Terrain>().Each([&](Entity, Terrain& terrain) {
         if (const fs::path file = PathFromUtf8(terrain.data); TerrainStore::Instance().Dirty(terrain.data) && affected(file))
             dirty.push_back(PathToUtf8(file.filename()));
@@ -1638,6 +1624,10 @@ bool Editor::CloseDocumentsOf(const fs::path& target)
     if (m_SoundCue.IsOpen() && affected(m_SoundCue.File())) {
         m_SoundCue.Close();
         m_ShowSoundCue = false;
+    }
+    if (m_Behavior.IsOpen() && affected(m_Behavior.File())) {
+        m_Behavior.Close();
+        m_ShowBehavior = false;
     }
     return true;
 }
@@ -1874,6 +1864,16 @@ void Editor::DrawContentBrowser()
                 m_Status = error;
             }
         }
+        if (ImGui::MenuItem("Behavior (enemy AI)")) {
+            const fs::path file = UniquePath(m_ContentDir, "NewBehavior", std::string(kBehaviorExtension));
+            std::string    error;
+            if (SaveBehavior(file, DefaultBehavior(), &error)) {
+                RefreshContent();
+                OpenAsset(file);
+            } else {
+                m_Status = error;
+            }
+        }
         if (ImGui::MenuItem("Particle effect")) {
             const fs::path file = UniquePath(m_ContentDir, "NewParticleEffect", std::string(kParticleEffectExtension));
             std::string    error;
@@ -2098,6 +2098,8 @@ void Editor::DrawContentBrowser()
                         if (Selected() != NullEntity && ImGui::MenuItem("Assign to selection"))
                             AssignEffect(Selected(), item.path);
                     }
+                    if (item.kind == ContentItem::Kind::Behavior && Selected() != NullEntity && ImGui::MenuItem("Assign to selection"))
+                        AssignBehavior(Selected(), item.path);
                     if (ImGui::MenuItem("Rename...")) {
                         m_RenameTarget = item.path;
                         m_RenameText   = item.label;

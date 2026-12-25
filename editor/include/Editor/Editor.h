@@ -3,6 +3,7 @@
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/Assets/Texture.h"
 #include "Engine/ECS/Entity.h"
+#include "Engine/AI/Behavior.h"
 #include "Engine/Audio/SoundCue.h"
 #include "Engine/Game/PlayerControl.h"
 #include "Engine/Navigation/NavTypes.h"
@@ -184,6 +185,9 @@ public:
 
     // Edit operations (menu / hotkeys), all undoable.
     Entity CreatePrimitiveEntity(PrimitiveShape shape); // Add menu: with a static collider
+    // Body and visor of a figure, made of primitives (replace it freely); the visor shows where it faces.
+    void   AddFigureBody(Entity figure, const CharacterController& character, const glm::vec4& body, const glm::vec4& visor);
+    Entity CreateEnemyEntity();                         // Add > Enemy: patrols, chases and attacks the player's figure
     Entity CreatePlayerEntity();                        // Add > Player Character: a Player Controller with a body
     void DuplicateSelection(); // Ctrl+D
     void DeleteSelection();    // Del
@@ -232,6 +236,7 @@ public:
     // The documents of the small asset windows (tests, scripted tools).
     [[nodiscard]] AssetDocument<PhysicsMaterialData>& PhysicsMaterialWindow() { return m_PhysicsMaterial; }
     [[nodiscard]] AssetDocument<SoundCue>&            SoundCueWindow() { return m_SoundCue; }
+    [[nodiscard]] AssetDocument<BehaviorAsset>&       BehaviorWindow() { return m_Behavior; }
     [[nodiscard]] AssetDocument<BlueprintTypeDef, BlueprintTypeEqual>& BlueprintTypeWindow() { return m_BlueprintType; }
 
     // Project: Content browser root (the project's Content/, else the working directory), Build &
@@ -457,6 +462,13 @@ private:
     bool DrawBlueprintTypes();
     bool DrawPhysicsMaterial();
     bool DrawSoundCue();
+    bool DrawBehavior(); // the list of a .ubehavior; while playing, what its entries do
+    void DrawBehaviorList(const std::vector<std::uint8_t>& status);
+    void DrawBehaviorEntry(BehaviorNode& node, bool root);
+    bool SaveBehaviorWindow();
+    void AssignBehavior(Entity entity, const std::filesystem::path& behavior);
+    void DrawAiInspector(Entity entity); // Health, AI Senses, Behavior
+    void DrawAiOverlay(float x, float y, float width, float height); // what enemies see and know
     bool SaveBlueprintType();
     bool SavePhysicsMaterialWindow();
     bool SaveSoundCueWindow();
@@ -479,7 +491,7 @@ private:
     // Compared every frame after the panels; a change becomes one step once no widget is active.
     struct ViewState {
         bool          lights = true, bvh = false, colliders = true, audio = true, particles = true;
-        bool          volumes = true, navMesh = true, gameCamera = false, bones = false;
+        bool          volumes = true, navMesh = true, enemies = true, gameCamera = false, bones = false;
         int           bvhDepth  = 8;
         std::uint32_t debugView = 0;
         bool          operator==(const ViewState&) const = default;
@@ -592,6 +604,7 @@ private:
     bool                m_ShowColliders   = true;
     bool                m_EditJointAnchor = false; // the gizmo moves the selected joint's anchor
     bool                m_ShowAudio       = true; // audio source icons / ranges, reverb zones
+    bool                m_ShowAi          = true; // enemies: sight of the selected one, what they know while playing
     bool                m_ShowBones       = false; // skeletons of selected model instances
     std::size_t         m_DrawnBones      = 0;
     bool                m_ShowParticles   = true; // particle system icons / bounds
@@ -648,6 +661,11 @@ private:
     AssetDocument<PhysicsMaterialData> m_PhysicsMaterial;
     bool                  m_ShowSoundCue = false; // sound cue (.ucue) editor
     AssetDocument<SoundCue> m_SoundCue;
+    bool                    m_ShowBehavior = false; // behavior (.ubehavior) window
+    AssetDocument<BehaviorAsset> m_Behavior;
+    BehaviorPath            m_BehaviorEntry; // the selected one
+    Entity                  m_BehaviorWatched = NullEntity; // whose run the window shows
+    Entity                  m_BehaviorTarget  = NullEntity; // entity whose behavior the file dialog chooses
     bool                  m_AssetWindowFocused = false; // one of the small asset windows has the keyboard focus
     std::size_t           m_SoundCueVariant = 0; // variant whose sound the file dialog chooses
     bool m_ShowLevels          = true;  // Levels window (with a level streamer)
@@ -705,7 +723,7 @@ private:
     struct ContentItem {
         std::filesystem::path path;
         std::string           label;
-        enum class Kind { Folder, Scene, Blueprint, Prefab, Model, Texture, Sound, Type, PhysicsMaterial, SoundCue, ParticleEffect, AnimGraph, Terrain, Material, MaterialInstance, MaterialFunction, Other } kind = Kind::Other;
+        enum class Kind { Folder, Scene, Blueprint, Prefab, Model, Texture, Sound, Type, PhysicsMaterial, SoundCue, ParticleEffect, AnimGraph, Terrain, Material, MaterialInstance, MaterialFunction, Behavior, Other } kind = Kind::Other;
     };
     std::filesystem::path                             m_ContentDir;     // shown directory
     std::vector<ContentItem>                          m_ContentItems;
@@ -744,7 +762,7 @@ private:
     std::string                 m_Status; // last file operation, shown in the menu bar
     std::function<void()>       m_PendingSceneChange; // waiting for "discard changes?"
     bool                        m_ConfirmDiscard = false;
-    enum class DialogPurpose { None, OpenScene, SaveScene, LoadModel, NewScript, AssignScript, AssignSound, Package, PackagePatch, PackageDlc, CreatePrefab, ImportContent, MoveContent, AssignLevel, PreviewLevel, AssignPhysicsMaterial, AssignCueSound, AssignEffect, AssignAnimGraph, ImportHeightmap, ExportHeightmap, ExportSplatmaps, ExportTerrainObj, TerrainAsset, AssignTerrain } m_DialogPurpose = DialogPurpose::None;
+    enum class DialogPurpose { None, OpenScene, SaveScene, LoadModel, NewScript, AssignScript, AssignSound, Package, PackagePatch, PackageDlc, CreatePrefab, ImportContent, MoveContent, AssignLevel, PreviewLevel, AssignPhysicsMaterial, AssignCueSound, AssignEffect, AssignBehavior, AssignAnimGraph, ImportHeightmap, ExportHeightmap, ExportSplatmaps, ExportTerrainObj, TerrainAsset, AssignTerrain } m_DialogPurpose = DialogPurpose::None;
     Entity                      m_LevelTarget  = NullEntity; // entity whose streaming volume the dialog fills
     std::unique_ptr<GameOptions> m_PlayOptions;   // user options while playing (Options nodes)
     std::unique_ptr<CookReport>  m_PackageReport; // last packaging

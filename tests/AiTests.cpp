@@ -208,6 +208,46 @@ TEST_CASE(Ai_BehaviorFileRoundtripAndLimits)
     CHECK(!LoadBehavior("missing.ubehavior", &error) && error.find("missing.ubehavior") != std::string::npos);
 }
 
+TEST_CASE(Ai_ListEditing)
+{
+    // a, G{b, H{c, d}}, e
+    const auto leaf = [](const char* name) {
+        BehaviorNode n = MakeBehaviorNode(BehaviorKind::Event);
+        n.name         = name;
+        return n;
+    };
+    BehaviorNode root = MakeBehaviorNode(BehaviorKind::First);
+    BehaviorNode g    = Entry(BehaviorKind::Sequence, {}, {leaf("b"), Entry(BehaviorKind::Random, {}, {leaf("c"), leaf("d")})});
+    root.children     = {leaf("a"), g, leaf("e")};
+    const auto text = [](const BehaviorNode& node) {
+        const auto write = [](const auto& self, const BehaviorNode& n) -> std::string {
+            if (!IsBehaviorGroup(n.kind))
+                return n.name;
+            std::string out = "(";
+            for (const BehaviorNode& c : n.children)
+                out += self(self, c);
+            return out + ")";
+        };
+        return write(write, node);
+    };
+    CHECK(text(root) == "(a(b(cd))e)");
+    const auto moved = [&](const BehaviorPath& from, const BehaviorPath& group, std::size_t index) {
+        BehaviorNode copy = root;
+        const auto   path = MoveBehaviorNode(copy, from, group, index);
+        const BehaviorNode* was = FindBehaviorNode(root, from);
+        CHECK(!path || *FindBehaviorNode(copy, *path) == *was); // the returned place is right
+        CHECK(path || copy == root);
+        return path ? text(copy) : std::string("no");
+    };
+    CHECK(moved({0}, {}, 3) == "((b(cd))ea)" && moved({0}, {}, 1) == "(a(b(cd))e)" && moved({2}, {}, 0) == "(ea(b(cd)))");
+    CHECK(moved({0}, {1}, 1) == "((ba(cd))e)" && moved({0}, {1, 1}, 0) == "((b(acd))e)");
+    CHECK(moved({1, 0}, {1, 1}, 1) == "(a((cbd))e)" && moved({1, 1, 0}, {}, 0) == "(ca(b(d))e)");
+    CHECK(moved({1}, {1, 1}, 0) == "no" && moved({1}, {1}, 0) == "no" && moved({}, {1}, 0) == "no" && moved({0}, {2}, 0) == "no" &&
+          moved({7}, {}, 0) == "no");
+    CHECK(RemoveBehaviorNode(root, {1, 1, 0}) && text(root) == "(a(b(d))e)" && !RemoveBehaviorNode(root, {}) && !RemoveBehaviorNode(root, {9}));
+    CHECK(InsertBehaviorNode(root, {1, 1}, 99, leaf("x")) == BehaviorPath({1, 1, 1}) && !InsertBehaviorNode(root, {0}, 0, leaf("x")));
+}
+
 TEST_CASE(Ai_ComponentsRoundtripInScenes)
 {
     Scene        scene;
