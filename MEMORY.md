@@ -62,7 +62,7 @@ project state materially changes.
   open editor and files, switch in the editor that is off at first). See [docs/automation.md](docs/automation.md).
   Takes the player options, frame capture and `blueprint_edit` from PR #34 (a file-only version by another session),
   which is no longer needed.
-- **Phase 48 AI logic** (owner choices 2026-12-23 / 26: list *and* boxes for the same tree; sight, hearing, touch,
+- **Phase 48 AI logic** (PR #38; owner choices 2026-12-23 / 26: list *and* boxes for the same tree; sight, hearing, touch,
   damage, memory, team alarm, light and crouching; a ready-made guard). See [docs/ai.md](docs/ai.md). Further ideas,
   not decided: footprints or smell, noticing bodies and opened doors, distraction by thrown things, friend / foe
   relations between teams, flanking in groups.
@@ -195,6 +195,11 @@ Editor and tests
 - A crash in the GPU suite may be reported after the wrong test (stdout is buffered in a pipe) — use
   ASan (`-fno-sanitize=vptr`, glslang has no RTTI) to find it. Never call `begin()`/`end()` on two
   different temporaries.
+
+- `Illegal instruction` in a GPU test at the first pipeline: lavapipe's code cache comes from another CPU (the
+  container moved). Use a fresh `MESA_SHADER_CACHE_DIR`; it is no engine fault.
+- A script event may destroy its own entity: read the parent (or anything else needed for the next step of a loop)
+  *before* firing.
 
 ## 5. Audit priorities
 
