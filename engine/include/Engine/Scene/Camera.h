@@ -68,6 +68,7 @@ public:
     float     sensitivity = 0.0025f;
 
     void Update(Input& input, const Window& window, float dt);
+    void ClampPitch(); // to what Navigate allows (not quite straight up or down)
     void Navigate(const CameraNavigation& nav, float dt);
     // Hides the cursor and reports raw motion (a look / pan / orbit drag), or shows it again.
     void SetCaptured(Input& input, const Window& window, bool captured);

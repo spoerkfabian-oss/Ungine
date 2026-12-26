@@ -88,6 +88,8 @@ void FlyCamera::SetCaptured(Input& input, const Window& window, bool captured)
     m_Captured = captured;
 }
 
+void FlyCamera::ClampPitch() { pitch = std::clamp(pitch, -kMaxPitch, kMaxPitch); }
+
 void FlyCamera::Navigate(const CameraNavigation& nav, float dt)
 {
     dt = std::clamp(dt, 0.0f, 0.1f); // a hitch (loading, shader builds) must not throw the camera away
@@ -134,7 +136,9 @@ void FlyCamera::Navigate(const CameraNavigation& nav, float dt)
             position += forward * (nav.wheel * moveSpeed * kDollyStep);
     }
     const glm::vec3 right = glm::normalize(glm::cross(forward, up));
-    const glm::vec3 move  = right * nav.move.x + up * nav.move.y + forward * nav.move.z;
+    // Without perspective moving along the view shows nothing new: W and S go up and down in the image.
+    const glm::vec3 move = viewHeight > 0.0f ? right * nav.move.x + glm::cross(right, forward) * (nav.move.y + nav.move.z)
+                                             : right * nav.move.x + up * nav.move.y + forward * nav.move.z;
     if (glm::dot(move, move) > 1e-6f)
         position += glm::normalize(move) * moveSpeed * (nav.fast ? kFast : 1.0f) * dt;
 }

@@ -773,6 +773,12 @@ void Editor::DrawViewport()
                     PlacePrefab(file, target);
                 else
                     m_Status = "Stop playing to place prefabs";
+            } else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".ktx2") { // a picture standing there
+                const ViewRay ray = CursorRay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
+                if (m_PlayState == PlayState::Edit)
+                    CreateSpriteEntity(file, DropPoint(ray, true));
+                else
+                    m_Status = "Stop playing to place pictures";
             } else if (ext == kTerrainExtension) { // a terrain centered where the cursor points
                 const ViewRay ray = CursorRay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
                 const glm::vec3 target = DropPoint(ray, false);
@@ -853,6 +859,8 @@ void Editor::DrawViewport()
         iconHit = DrawBoneOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height), clicked && !iconHit) || iconHit;
     if (m_ShowBvh)
         DrawBvhOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
+    if (!m_GameCamera && !m_FigureActive)
+        DrawSpriteOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
     if (m_ShowColliders && m_Ctx.physics) {
         DrawColliderOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
         DrawJointOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
@@ -933,10 +941,15 @@ void Editor::DrawViewport()
                 SelectInRect(lo, hi, additive);
             } else if (m_PressPos.x >= 0.0f && m_PressPos.y >= 0.0f && m_PressPos.x < static_cast<float>(width) &&
                        m_PressPos.y < static_cast<float>(height)) {
-                // GPU picking: the entity under the cursor arrives a few frames later (Update).
-                m_Ctx.sceneRenderer.RequestPick(static_cast<std::uint32_t>(m_PressPos.x),
-                                                static_cast<std::uint32_t>(m_PressPos.y));
-                m_PickAdditive = additive;
+                // GPU picking: the entity under the cursor arrives a few frames later (Update). Sprites are not in it.
+                const glm::vec2 ndc(2.0f * m_PressPos.x / static_cast<float>(width) - 1.0f, 1.0f - 2.0f * m_PressPos.y / static_cast<float>(height));
+                const CameraData view = m_Ctx.camera.GetData(static_cast<float>(width) / static_cast<float>(std::max(height, 1u)));
+                if (const auto sprite = PickSprite(RayThrough(view, ndc))) {
+                    SelectFromClick(*sprite, additive);
+                } else {
+                    m_Ctx.sceneRenderer.RequestPick(static_cast<std::uint32_t>(m_PressPos.x), static_cast<std::uint32_t>(m_PressPos.y));
+                    m_PickAdditive = additive;
+                }
             }
             m_ViewportPress = m_BoxSelecting = false;
         }
@@ -1004,8 +1017,24 @@ void Editor::DrawViewport()
     const std::string showLabel = UNGINE_ICON_TEXT(Ui::Icon::Show, "Show");
     const std::string camLabel  = UNGINE_ICON_TEXT(Ui::Icon::Camera, "Game");
     const ImGuiStyle& style     = ImGui::GetStyle();
-    const float       showWidth = ImGui::CalcTextSize(showLabel.c_str()).x + ImGui::CalcTextSize(camLabel.c_str()).x + 4.0f * style.FramePadding.x + 8.0f;
+    static constexpr const char* kViews[] = {"3D", "2D side", "2D above", "Isometric"};
+    const auto        view      = CurrentView();
+    const char*       viewName  = view ? kViews[static_cast<int>(*view)] : "2D turned";
+    const float       showWidth = ImGui::CalcTextSize(showLabel.c_str()).x + ImGui::CalcTextSize(camLabel.c_str()).x +
+                            ImGui::CalcTextSize(viewName).x + 6.0f * style.FramePadding.x + 12.0f;
     beginBar("##showbar", origin.x + std::max(static_cast<float>(width) - showWidth - 8.0f, 0.0f));
+    if (toolButton(viewName, view != EditorView::Perspective))
+        ImGui::OpenPopup("view");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How the viewport looks at the scene: with perspective, or flat for 2D games\n(flat: drag with the right button to move, wheel to zoom)");
+    if (ImGui::BeginPopup("view")) {
+        static constexpr const char* kLong[] = {"3D (perspective)", "2D from the side", "2D from above", "Isometric (from diagonally above)"};
+        for (int i = 0; i < 4; ++i)
+            if (ImGui::MenuItem(kLong[i], nullptr, view == static_cast<EditorView>(i)))
+                SetView(static_cast<EditorView>(i));
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
     if (toolButton(camLabel.c_str(), m_GameCamera))
         m_GameCamera = !m_GameCamera;
     if (ImGui::IsItemHovered())
@@ -1830,6 +1859,10 @@ std::optional<Aabb> Editor::SelectionBounds() const
             const float     r = EffectiveRange(registry.Get<Light>(e)) * 0.25f;
             b                 = Aabb{p - glm::vec3(r), p + glm::vec3(r)};
         }
+        for (const SpriteQuad& quad : m_Ctx.sceneRenderer.Sprites())
+            if (quad.entity == e)
+                for (const glm::vec3& c : quad.Corners())
+                    b = b ? Aabb{glm::min(b->min, c), glm::max(b->max, c)} : Aabb{c, c};
         if (b)
             bounds = bounds ? Aabb{glm::min(bounds->min, b->min), glm::max(bounds->max, b->max)} : *b;
         const auto& children = registry.Get<Hierarchy>(e).children;
@@ -1842,6 +1875,8 @@ glm::vec3 Editor::PlacementPoint(float distance) const
 {
     const glm::vec3 origin  = m_Ctx.camera.position;
     const glm::vec3 forward = m_Ctx.camera.Forward();
+    if (m_Ctx.camera.viewHeight > 0.0f) // the middle of the image: on something, the ground or the plane of 2D games
+        return DropPoint({origin, forward}, true);
     if (const auto hit = m_Ctx.sceneRenderer.Spatial().Raycast(origin, forward, distance * 4.0f))
         return origin + forward * hit->distance;
     return origin + forward * distance;
@@ -2031,6 +2066,9 @@ void Editor::SelectInRect(glm::vec2 min, glm::vec2 max, bool additive)
         if (const std::optional<Aabb> b = spatial.Bounds(e); b && inside((b->min + b->max) * 0.5f))
             hits.push_back(e);
     });
+    for (const SpriteQuad& quad : m_Ctx.sceneRenderer.Sprites())
+        if (registry.Valid(quad.entity) && inside(quad.corner + 0.5f * (quad.right + quad.up)) && std::ranges::find(hits, quad.entity) == hits.end())
+            hits.push_back(quad.entity);
     if (m_ShowLightIcons)
         registry.ViewOf<Light, WorldTransform>().Each([&](Entity e, Light&, WorldTransform& world) {
             if (inside(glm::vec3(world.matrix[3])) && std::ranges::find(hits, e) == hits.end())

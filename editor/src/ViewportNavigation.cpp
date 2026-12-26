@@ -102,7 +102,7 @@ void Editor::UpdateCamera(Input& input, float dt)
     const bool       playing = m_PlayState == PlayState::Playing;
     CameraNavigation nav;
 
-    const int button = m_NavDrag == Drag::Look ? MouseButton::Right : m_NavDrag == Drag::Pan ? MouseButton::Middle : MouseButton::Left;
+    const int button = m_NavDrag == Drag::Look ? MouseButton::Right : m_NavDrag == Drag::Pan ? m_NavPanButton : MouseButton::Left;
     if (m_NavDrag != Drag::None && !input.IsMouseDown(button))
         m_NavDrag = Drag::None;
     if (m_NavDrag != Drag::None) {
@@ -115,6 +115,12 @@ void Editor::UpdateCamera(Input& input, float dt)
         else if (AltDown(input) && !playing && input.WasMousePressed(MouseButton::Left) && input.IsMouseDown(MouseButton::Left))
             m_NavDrag = Drag::Orbit;
         if (m_NavDrag != Drag::None) {
+            if (m_NavDrag == Drag::Look && camera.viewHeight > 0.0f) {
+                m_NavDrag = Drag::Pan; // nothing to look around for; Alt + drag still turns the view
+                m_NavPanButton = MouseButton::Right;
+            } else {
+                m_NavPanButton = MouseButton::Middle;
+            }
             m_NavPivot      = NavigationPivot(m_NavDrag == Drag::Orbit);
             m_FocusViewport = 1; // the keys work from now on, too
         }

@@ -125,6 +125,9 @@ enum class PlayState : std::uint8_t { Edit, Playing, Paused };
 // transform gizmo), Hierarchy, Inspector, Renderer settings, Stats and Assets; undo/redo of
 // scene edits, multi-selection, duplicate, scene files (JSON), physics Play / Pause / Stop.
 // Main thread only; the ImGui dependency stays inside the Editor library.
+// How the viewport looks at the scene; all but the first without perspective.
+enum class EditorView : std::uint8_t { Perspective, Side, Above, Isometric };
+
 class Editor {
 public:
     explicit Editor(const EditorContext& context);
@@ -337,6 +340,12 @@ public:
     // ground, else (2D view from the side) the plane z = 0.
     [[nodiscard]] ViewRay   CursorRay(float x, float y, float width, float height) const;
     [[nodiscard]] glm::vec3 DropPoint(const ViewRay& ray, bool onMeshes) const;
+    // 2D (SpriteTools.cpp).
+    [[nodiscard]] std::optional<EditorView> CurrentView() const; // none: turned by hand
+    void                                    SetView(EditorView view); // + undo
+    Entity CreateSpriteEntity(const std::filesystem::path& image, const glm::vec3& position); // + undo, selected
+    [[nodiscard]] std::optional<Entity> PickSprite(const ViewRay& ray) const;
+    void DrawSpriteOverlay(float x, float y, float width, float height); // outlines of the selected ones
 
     // A new variant of the prefab `base` next to it ("<name>_Variant.uprefab"); empty on failure.
     std::filesystem::path CreatePrefabVariantOf(const std::filesystem::path& base);
@@ -415,6 +424,7 @@ private:
     void DrawNavigation();         // Navigation window: overlay, bake, auto rebuild, test path, stats
     void DrawNavigationInspector(Entity entity); // inspector sections of the Nav* components
     void DrawAiInspector(Entity entity);         // AI Controller, AI Target
+    void DrawSpriteInspector(Entity entity);     // Sprite, Sprite Animator
     void DrawAiOverlay(float x, float y, float width, float height); // sight, awareness, last known places, routes
     void AddFigureBody(Entity entity, const glm::vec4& body, const glm::vec4& visor); // primitives to look at
     void DrawNavigationOverlay(float x, float y, float width, float height); // navmesh, links, agents, test path
@@ -505,6 +515,7 @@ private:
     struct CameraPose {
         glm::vec3 position{0.0f};
         float     yaw = 0.0f, pitch = 0.0f;
+        float     viewHeight = 0.0f;
     };
     [[nodiscard]] ViewState    CaptureView() const;
     void                       ApplyView(const ViewState& view);
@@ -615,6 +626,7 @@ private:
     ViewportOptions        m_ViewportOptions;
     CameraNavigation::Drag m_NavDrag = CameraNavigation::Drag::None;
     glm::vec3              m_NavPivot{0.0f};
+    int                    m_NavPanButton = 2; // which button pans (middle; right in views without perspective)
     bool                   m_NavKeysBlocked = false; // Ctrl was held with them (a shortcut): until they are up
 
     // The played figure
