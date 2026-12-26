@@ -299,7 +299,7 @@ struct Reader {
         }
         BehaviorNode node;
         node.type = desc->type;
-        if (const auto it = j.find("id"); it != j.end() && it->is_number_unsigned() && it->get<std::uint64_t>() < 0xFFFFFFFFull)
+        if (const auto it = j.find("id"); it != j.end() && it->is_number_unsigned() && it->get<std::uint64_t>() < 1'000'000)
             node.id = it->get<std::uint32_t>();
         if (node.id != 0 && !ids.insert(node.id).second)
             node.id = 0; // twice: gets a new one

@@ -9,6 +9,7 @@
 
 #include <glm/gtc/quaternion.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -209,6 +210,12 @@ TEST_CASE(Ai_BehaviorTreeFilesAndEdits)
     CHECK(partly && partly->root.children.size() == 2 && partly->root.children[0].id != 1 && partly->root.children[1].children.empty());
     CHECK(partly && partly->values.size() == 1 && partly->values[0].value == AiValue(0.0f) && warnings.size() >= 5);
 
+    const auto high = ParseBehaviorTree(R"({"root":{"type":"selector","id":1,"children":[{"type":"wait","id":4294967294},{"type":"wait"},{"type":"wait"}]}})");
+    CHECK(high.has_value());
+    if (high)
+        for (const BehaviorNode& child : high->root.children)
+            CHECK(child.id > 1 && child.id < 100);
+
     // What an author should know.
     const auto told = [](const BehaviorTree& t, std::string_view text) {
         return std::ranges::any_of(ValidateBehaviorTree(t), [&](const BehaviorProblem& p) { return p.message.find(text) != std::string::npos; });
@@ -367,6 +374,12 @@ TEST_CASE(Ai_HearingTouchDamageAndTeam)
     CHECK(w.Info().knows && w.Info().sense == AiSense::Damage && w.Info().target == w.figure);
     CHECK(w.Count(AiEvent::Kind::Damage) == 3);
 
+    // An AI Target on an AI changes how easy it is noticed, not its side.
+    w.scene.GetRegistry().Emplace<AiTarget>(mate, AiTarget{.visibility = 0.5f});
+    CHECK(AiSystem::TeamOf(w.scene.GetRegistry(), mate) == "Enemies");
+    w.scene.GetRegistry().Get<AiTarget>(mate).team.clear();
+    CHECK(AiSystem::TeamOf(w.scene.GetRegistry(), mate) == ""); // nobody minds it
+
     // Switched off: forgets, and is no target itself.
     w.Settings().enabled = false;
     w.Run(0.2f);
@@ -498,6 +511,49 @@ TEST_CASE(Ai_FlowBoxesWrappersAndValues)
     CHECK(w.Info().problem.find("Nav Agent") != std::string::npos);
 }
 
+// A branch that starts with a question, below other boxes than the root: the pause of a cooldown only
+// after something was done, and no jumping back into a chase that cannot work.
+TEST_CASE(Ai_CooldownAndRetryOfQuestionBranches)
+{
+    const auto fight = [] {
+        return Box(Type::Sequence, {}, {Box(Type::HeardNoise), Box(Type::RunEvent, {{"event", std::string("a")}}), Box(Type::Forget)});
+    };
+    World w;
+    w.Guard(Tree({Box(Type::Cooldown, {{"seconds", 2.0f}}, {fight()}), Box(Type::Wait, {{"seconds", 0.2f}})}));
+    w.Start();
+    w.Run(1.0f); // nothing heard: no pause starts
+    const auto noise = [&] {
+        w.ai.MakeNoise({3.0f, 0.0f, 0.0f}, 20.0f);
+        w.Run(0.5f);
+        return w.Count(AiEvent::Kind::RunEvent);
+    };
+    CHECK(noise() == 1);
+    CHECK(noise() == 1); // now it has a pause
+    w.Run(2.0f);
+    CHECK(w.Count(AiEvent::Kind::RunEvent) == 2); // it still remembered that noise
+
+    // An action that cannot work (a place nobody set): directly below the root, below another flow box, in wrappers.
+    const auto go = [] {
+        return Box(Type::Sequence, {}, {Box(Type::HeardNoise), Box(Type::RunEvent, {{"event", std::string("try")}}),
+                                        Box(Type::Wait, {{"seconds", 0.05f}}),
+                                        Box(Type::MoveTo, {{"place", std::string("value")}, {"value", std::string("nowhere")}})});
+    };
+    for (const int kind : {0, 1, 2, 3}) {
+        World t;
+        BehaviorNode branch = kind == 0   ? go()
+                              : kind == 1 ? Box(Type::Selector, {}, {go()})
+                              : kind == 2 ? Box(Type::TimeLimit, {}, {go()})
+                                          : Box(Type::Selector, {}, {Box(Type::Cooldown, {{"seconds", 0.0f}}, {go()})});
+        t.Guard(Tree({std::move(branch), Box(Type::Wait, {{"seconds", 100.0f}})}));
+        t.Start();
+        t.ai.MakeNoise({3.0f, 0.0f, 0.0f}, 20.0f);
+        t.Run(2.95f);
+        const std::size_t tries = t.Count(AiEvent::Kind::RunEvent);
+        CHECK(tries >= 2 && tries <= 4);
+        CHECK(t.Info().action == "Wait");
+    }
+}
+
 TEST_CASE(Ai_FleesAndTurnsOnTheSpot)
 {
     World w;
@@ -570,6 +626,36 @@ TEST_CASE(Ai_BlueprintNodesAndEvents)
     r.scripts.End(r.scene);
 }
 
+// The usual On Damage: destroy itself, or the whole figure from the part that was hit.
+TEST_CASE(Ai_DamageThatDestroysTheVictim)
+{
+    using namespace BlueprintTest;
+    for (const bool parent : {false, true}) {
+        Runner   r;
+        AiSystem ai(&r.bus);
+        r.scripts.SetAiSystem(&ai);
+        Graph      g;
+        const auto hit = g.Node("Event.Damage"), destroy = g.Node("Entity.Destroy");
+        g.Link(hit, "Out", destroy, "In");
+        if (parent) {
+            const auto above = g.Node("Entity.GetParent");
+            g.Link(above, "Parent", destroy, "Target");
+        }
+        CHECK(g.Valid());
+        const Entity body = r.Add("Body", "destroy_victim.ugraph", g.g);
+        const Entity top  = r.scene.CreateEntity("Top");
+        r.scene.SetParent(body, top);
+        r.scripts.Begin(r.scene);
+        ai.ApplyDamage(r.scene, body, 5.0f);
+        for (int i = 0; i < 3; ++i) {
+            r.scripts.Update(r.scene, 0.1f);
+            ai.Update(r.scene, 0.1f);
+        }
+        CHECK(!r.scene.GetRegistry().Valid(body) && r.scene.GetRegistry().Valid(top) == !parent);
+        r.scripts.End(r.scene);
+    }
+}
+
 TEST_CASE(Ai_ComponentsInScenesPrefabsAndPaths)
 {
     const fs::path  dir = fs::temp_directory_path() / "ungine_tests" / "ai";
@@ -578,6 +664,25 @@ TEST_CASE(Ai_ComponentsInScenesPrefabsAndPaths)
     fs::create_directories(dir / "Levels", ec);
     const fs::path tree = dir / "AI" / "Guard.ubt";
     CHECK(SaveBehaviorTree(tree, MakeBehaviorTree(BehaviorPreset::Guard)) && IsBehaviorTreeFile(tree));
+
+    // Changed between two games (nothing updates in edit mode): the next one starts with the new version.
+    {
+        World w;
+        w.Guard(kIdle);
+        w.Settings().behavior = PathToUtf8(tree.lexically_normal());
+        w.Start();
+        w.Run(0.3f);
+        CHECK(w.Info().action == "Patrol");
+        w.ai.Reset();
+        CHECK(SaveBehaviorTree(tree, kIdle));
+        fs::last_write_time(tree, fs::last_write_time(tree) + std::chrono::seconds(5));
+        w.Run(0.3f);
+        CHECK(w.Info().action == "Patrol"); // (Reset came before the change)
+        w.ai.Reset();
+        w.Run(0.2f);
+        CHECK(w.Info().action == "Wait");
+        CHECK(SaveBehaviorTree(tree, MakeBehaviorTree(BehaviorPreset::Guard)));
+    }
 
     Scene        scene;
     const Entity route = scene.CreateEntity("Route"), guard = scene.CreateEntity("Guard");

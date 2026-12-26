@@ -1967,20 +1967,23 @@ void ScriptSystem::Update(Scene& scene, float dt, bool acceptInput)
 
     const std::vector<AnimNotifyEvent> notifies = std::exchange(w.animNotifies, {});
     for (const AnimNotifyEvent& e : notifies) // the controller's entity and its ancestors (the character)
-        for (Entity x = e.entity; x != NullEntity && scene.GetRegistry().Valid(x); x = scene.GetRegistry().Get<Hierarchy>(x).parent)
+        for (Entity x = e.entity, above; x != NullEntity && scene.GetRegistry().Valid(x); x = above) {
+            above = scene.GetRegistry().Get<Hierarchy>(x).parent; // (the script may destroy x)
             if (const auto it = w.instances.find(static_cast<std::uint64_t>(x)); it != w.instances.end())
                 w.Fire(scene, *it->second, "Event.AnimNotify", nullptr, [&](const CompiledNode&, std::vector<ScriptValue>& out) {
                     out[1] = e.name;
                     out[2] = e.state;
                     out[3] = e.position;
                 });
+        }
 
     // What AIs noticed, damage, events their trees run: the entity's script (damage: also those above
     // it - the hit part of a figure).
     const std::vector<AiEvent> aiEvents = std::exchange(w.aiEvents, {});
     for (const AiEvent& e : aiEvents) {
         const Registry& registry = scene.GetRegistry();
-        for (Entity x = e.entity; x != NullEntity && registry.Valid(x); x = registry.Get<Hierarchy>(x).parent) {
+        for (Entity x = e.entity, above; x != NullEntity && registry.Valid(x); x = above) {
+            above         = registry.Get<Hierarchy>(x).parent; // (the script may destroy x)
             const auto it = w.instances.find(static_cast<std::uint64_t>(x));
             if (it != w.instances.end()) {
                 const Entity other = registry.Valid(e.other) ? e.other : NullEntity;

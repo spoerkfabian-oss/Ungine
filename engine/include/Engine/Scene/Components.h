@@ -555,7 +555,8 @@ struct AiController {
 };
 
 // What the senses of others notice. Player Controller figures (team "Player") and enabled AI
-// Controllers (their team) are targets without it; it changes the team or how easy they are noticed.
+// Controllers (their team) are targets without it. It changes how easy they are noticed and the team, but an AI
+// keeps the team of its controller (unless empty here) and is no target while switched off.
 struct AiTarget {
     std::string team       = "Player"; // empty: nobody minds it
     float       visibility = 1.0f;     // 0: invisible, 1: normal

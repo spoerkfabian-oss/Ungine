@@ -22,7 +22,7 @@ the amount itself.
   lightEffect, crouchEffect, hearing, feelsTouch, feelsDamage, memory, alarmRadius}`. `patrolRoute` is the UUID
   of an entity whose children are the points, in their order.
 - `AiTarget{team, visibility, height, stepNoise}`: what others notice. Figures with a `PlayerController`
-  (team "Player") and enabled AI Controllers (their team) are targets without it. An empty team: nobody minds it.
+  (team "Player") and enabled AI Controllers (their team) are targets without it. An AI keeps the team of its controller. An empty team: nobody minds it.
 - Members of one team never go for each other; everybody else is a target.
 
 ## Senses
@@ -56,7 +56,9 @@ Rules of the runtime (`AiSystem.cpp`):
 
 - While a later child of a selector runs, earlier ones that start with a question are asked again every step; when
   one becomes true the running branch is aborted. A sequence keeps asking the questions it already passed.
-- A branch whose *action* failed (no way there) is not taken over by again for 1 s, so nothing flickers.
+- A branch that failed at something it tried (an *action*, a time limit), not at a question, is not taken over by
+  again for 1 s, so nothing flickers.
+- *Not again for a while* starts its pause only when an action below ran.
 - A walking box sets the agent's speed and gives the old one back when it ends. Aborting it stops the walk only
   when no newer box walks already (`mover`).
 - Values (truth value, number, text, place, entity) belong to the instance; an edit of the tree while playing starts

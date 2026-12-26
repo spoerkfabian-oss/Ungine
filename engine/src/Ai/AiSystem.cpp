@@ -603,6 +603,8 @@ struct AiSystem::Impl {
         Scene&              scene;
         Instance&           ai;
         const AiController& settings;
+        bool                acted = false; // an action ran below the box that asks (Tick, Cooldown)
+        bool                stuck = false; // the last failure came from something it tried, not from a question
 
         using S = BehaviorStatus;
 
@@ -633,10 +635,14 @@ struct AiSystem::Impl {
                 s.running = true;
                 s.started = w.clock;
             }
-            const S result = Step(i, *Node(i).node, s);
-            if (result != S::Running) {
+            const bool wasStuck = std::exchange(stuck, false);
+            const S    result   = Step(i, *Node(i).node, s);
+            if (result == S::Failure && stuck)
+                s.retryAt = w.clock + kRetry; // every box on the way up: whichever a flow box re-checks
+            else
+                stuck = wasStuck;
+            if (result != S::Running)
                 Abort(i); // also ends it
-            }
             s.result = result;
             s.step   = ai.step;
             return result;
@@ -648,7 +654,12 @@ struct AiSystem::Impl {
             case BehaviorNodeKind::Flow: return Flow(i, n, s);
             case BehaviorNodeKind::Wrapper: return Wrapper(i, n, s);
             case BehaviorNodeKind::Question: return Question(n) ? S::Success : S::Failure;
-            case BehaviorNodeKind::Action: return Act(n, s);
+            case BehaviorNodeKind::Action: {
+                acted          = true;
+                const S result = Act(n, s);
+                stuck          = result == S::Failure;
+                return result;
+            }
             }
             return S::Failure;
         }
@@ -689,8 +700,7 @@ struct AiSystem::Impl {
                     if (result == S::Running)
                         return result;
                     if (result == S::Failure) {
-                        if (!Node(child(s.index)).question)
-                            s.retryAt = w.clock + kRetry;
+                        stuck = stuck || !Node(child(s.index)).question;
                         return result;
                     }
                     ++s.index;
@@ -730,14 +740,20 @@ struct AiSystem::Impl {
                 const float times = n.Number("times");
                 return times >= 1.0f && ++s.count >= static_cast<int>(times) ? S::Success : S::Running;
             }
-            case BehaviorNodeType::Cooldown:
+            case BehaviorNodeType::Cooldown: {
                 if (w.clock < s.blockedUntil)
                     return S::Failure;
-                s.asked = true; // it was done: End starts the pause
-                return Tick(child);
+                const bool before = std::exchange(acted, false);
+                const S    result = Tick(child);
+                s.asked           = s.asked || acted; // something was done, not only asked: End starts the pause
+                acted             = acted || before;
+                return result;
+            }
             default: { // TimeLimit
-                if (w.clock - s.started >= static_cast<double>(n.Number("seconds")))
+                if (w.clock - s.started >= static_cast<double>(n.Number("seconds"))) {
+                    stuck = true;
                     return S::Failure;
+                }
                 return Tick(child);
             }
             }
@@ -1340,6 +1356,9 @@ void AiSystem::Reset()
     w.damages.clear();
     w.outgoing.clear();
     w.stats = {};
+    for (auto& [key, tree] : w.trees) // changed since: the next game starts with it
+        if (w.treeFiles.Changed(key))
+            w.Load(key, tree);
 }
 
 void AiSystem::MakeNoise(const glm::vec3& place, float radius, Entity source)
@@ -1464,10 +1483,14 @@ void AiSystem::Provide(const std::string& path, std::shared_ptr<const BehaviorTr
 
 std::optional<std::string> AiSystem::TeamOf(const Registry& registry, Entity entity)
 {
-    if (const auto* target = registry.TryGet<AiTarget>(entity))
+    const auto* target = registry.TryGet<AiTarget>(entity);
+    if (const auto* ai = registry.TryGet<AiController>(entity)) {
+        if (!ai->enabled)
+            return std::nullopt;
+        return target && target->team.empty() ? std::string() : ai->team;
+    }
+    if (target)
         return target->team;
-    if (const auto* ai = registry.TryGet<AiController>(entity))
-        return ai->enabled ? std::optional(ai->team) : std::nullopt;
     if (registry.Has<PlayerController>(entity))
         return std::string("Player");
     return std::nullopt;
