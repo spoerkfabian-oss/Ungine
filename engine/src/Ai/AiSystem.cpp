@@ -1451,7 +1451,8 @@ void AiSystem::Provide(const std::string& path, std::shared_ptr<const BehaviorTr
             return;
         it->second.provided.reset();
         ++it->second.version;
-        m_Impl->Load(path, it->second);
+        if (std::error_code ec; std::filesystem::exists(PathFromUtf8(path), ec)) // (the editor may just have renamed it)
+            m_Impl->Load(path, it->second);
         return;
     }
     const auto [it, inserted] = m_Impl->trees.try_emplace(path);

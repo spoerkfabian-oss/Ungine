@@ -1,10 +1,11 @@
 #pragma once
+#include "Engine/Ai/AiSystem.h"
+
 #include <cstdint>
 #include <memory>
 
 namespace Engine {
 
-class AiSystem;
 class AnimationSystem;
 class AssetManager;
 class AudioEngine;
@@ -20,6 +21,9 @@ class SceneRenderer;
 class ScriptSystem;
 class ThreadPool;
 struct ProjectSettings;
+
+// The light the AI sees by: the sky of a scene renderer.
+[[nodiscard]] AiLighting AiLightingOf(const SceneRenderer& renderer);
 
 // The gameplay systems a game, the editor or the sandbox runs a scene with: physics, audio, visual
 // scripts, level streaming, particles, navigation, animation and AI, wired to each other once (scripts

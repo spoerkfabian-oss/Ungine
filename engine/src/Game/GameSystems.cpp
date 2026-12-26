@@ -69,12 +69,16 @@ void GameSystems::Build(const Desc& desc)
 
 GameSystems::~GameSystems() { Teardown(); }
 
+AiLighting AiLightingOf(const SceneRenderer& renderer)
+{
+    const SceneLighting& light = renderer.lighting;
+    return {light.sky.sunDirection, light.sky.sunIntensity, light.sky.skyIntensity * light.iblIntensity};
+}
+
 void GameSystems::UpdateAi(Scene& scene, float dt)
 {
-    if (m_SceneRenderer) {
-        const SceneLighting& light = m_SceneRenderer->lighting;
-        m_Ai->SetLighting({light.sky.sunDirection, light.sky.sunIntensity, light.sky.skyIntensity * light.iblIntensity});
-    }
+    if (m_SceneRenderer)
+        m_Ai->SetLighting(AiLightingOf(*m_SceneRenderer));
     m_Ai->Update(scene, dt);
 }
 

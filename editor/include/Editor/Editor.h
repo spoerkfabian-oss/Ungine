@@ -51,7 +51,9 @@ class LevelStreamer;
 class ParticleEditor;
 class AnimGraphEditor;
 class MaterialEditor;
+class AiSystem;
 class AnimationSystem;
+class BehaviorEditor;
 class ParticleWorld;
 class NavigationWorld;
 class GameOptions;
@@ -105,6 +107,9 @@ struct EditorContext {
     // Optional: animation graphs (AnimationController). Run while playing (Reset on Play / Stop);
     // the animation graph window edits them live.
     AnimationSystem* animation = nullptr;
+    // Optional: the AI (AiController). Runs while playing (Reset on Play / Stop); the behavior window
+    // edits the trees live.
+    AiSystem* ai = nullptr;
     // Optional: self-update (Help > Check for updates). Owned by main(), which installs after the exit.
     SelfUpdater* updater = nullptr;
     // ImGui layout file (empty: not saved).
@@ -181,6 +186,10 @@ public:
     // Edit operations (menu / hotkeys), all undoable.
     Entity CreatePrimitiveEntity(PrimitiveShape shape); // Add menu: with a static collider
     Entity CreatePlayerEntity();                        // Add > Player Character: a Player Controller with a body
+    // Add > Guard: a figure with an AI that patrols a route, chases and searches (Content/AI/Guard.ubt);
+    // walkable ground bounds when the scene has none. NullEntity: the behavior file cannot be written.
+    Entity CreateGuardEntity();
+    Entity CreatePatrolRoute(const glm::vec3& around, bool undoStep = true); // an entity with four points
     void DuplicateSelection(); // Ctrl+D
     void DeleteSelection();    // Del
     bool Undo();               // Ctrl+Z
@@ -224,6 +233,7 @@ public:
     [[nodiscard]] ParticleEditor& Particles() { return *m_ParticleEditor; }
     // Animation graph window (.uanim).
     [[nodiscard]] AnimGraphEditor& AnimGraphs() { return *m_AnimGraphEditor; }
+    [[nodiscard]] BehaviorEditor&  Behaviors() { return *m_BehaviorEditor; }
     [[nodiscard]] MaterialEditor&  MaterialWindow() { return *m_MaterialEditor; }
     // The documents of the small asset windows (tests, scripted tools).
     [[nodiscard]] AssetDocument<PhysicsMaterialData>& PhysicsMaterialWindow() { return m_PhysicsMaterial; }
@@ -274,6 +284,7 @@ public:
     // Animation Controller on the model instance the entity belongs to (added if missing), + undo.
     // False when the entity is not part of a model instance.
     bool AssignAnimGraph(Entity entity, const std::filesystem::path& graph);
+    void AssignBehavior(Entity entity, const std::filesystem::path& behavior); // adds the AI Controller
     // A .umat / .uminst on the entity's meshes (submesh -1: every submesh; empty path: the model's
     // material again). Meshes below the entity (model roots) too. Undoable; false without a mesh.
     bool AssignMaterial(Entity entity, const std::filesystem::path& material, int submesh = -1);
@@ -399,6 +410,9 @@ private:
     void DrawLevels();             // streaming volumes and sub-levels (preview load / unload)
     void DrawNavigation();         // Navigation window: overlay, bake, auto rebuild, test path, stats
     void DrawNavigationInspector(Entity entity); // inspector sections of the Nav* components
+    void DrawAiInspector(Entity entity);         // AI Controller, AI Target
+    void DrawAiOverlay(float x, float y, float width, float height); // sight, awareness, last known places, routes
+    void AddFigureBody(Entity entity, const glm::vec4& body, const glm::vec4& visor); // primitives to look at
     void DrawNavigationOverlay(float x, float y, float width, float height); // navmesh, links, agents, test path
     void SaveNavigation(const std::filesystem::path& scene); // bakes next to a saved scene (none: removes the file)
     void LoadNavigation(const std::filesystem::path& scene); // fresh navmesh + the scene's baked file
@@ -475,7 +489,7 @@ private:
     // Compared every frame after the panels; a change becomes one step once no widget is active.
     struct ViewState {
         bool          lights = true, bvh = false, colliders = true, audio = true, particles = true;
-        bool          volumes = true, navMesh = true, gameCamera = false, bones = false;
+        bool          volumes = true, navMesh = true, ai = true, gameCamera = false, bones = false;
         int           bvhDepth  = 8;
         std::uint32_t debugView = 0;
         bool          operator==(const ViewState&) const = default;
@@ -535,6 +549,7 @@ private:
     std::unique_ptr<TerrainGeneration> m_TerrainGeneration;
     std::unique_ptr<ParticleEditor>    m_ParticleEditor;
     std::unique_ptr<AnimGraphEditor>   m_AnimGraphEditor;
+    std::unique_ptr<BehaviorEditor>    m_BehaviorEditor;
     std::unique_ptr<MaterialEditor>    m_MaterialEditor;
 
     std::unique_ptr<RemoteControl>     m_Remote; // null without EditorContext::remoteControl
@@ -649,6 +664,7 @@ private:
     bool m_ShowVolumes         = true;  // streaming volume boxes in the viewport
     bool m_ShowNavigation      = true;  // Navigation window (with a navigation world)
     bool m_ShowNavMesh         = true;  // navmesh overlay in the viewport
+    bool m_ShowAi              = true;  // sight, awareness and routes in the viewport
     bool m_ShowTerrain         = true;  // Terrain window
     bool         m_TerrainToolOn = false;
     TerrainBrush m_TerrainBrush;
@@ -700,7 +716,7 @@ private:
     struct ContentItem {
         std::filesystem::path path;
         std::string           label;
-        enum class Kind { Folder, Scene, Blueprint, Prefab, Model, Texture, Sound, Type, PhysicsMaterial, SoundCue, ParticleEffect, AnimGraph, Terrain, Material, MaterialInstance, MaterialFunction, Other } kind = Kind::Other;
+        enum class Kind { Folder, Scene, Blueprint, Prefab, Model, Texture, Sound, Type, PhysicsMaterial, SoundCue, ParticleEffect, AnimGraph, Behavior, Terrain, Material, MaterialInstance, MaterialFunction, Other } kind = Kind::Other;
     };
     std::filesystem::path                             m_ContentDir;     // shown directory
     std::vector<ContentItem>                          m_ContentItems;
@@ -739,7 +755,7 @@ private:
     std::string                 m_Status; // last file operation, shown in the menu bar
     std::function<void()>       m_PendingSceneChange; // waiting for "discard changes?"
     bool                        m_ConfirmDiscard = false;
-    enum class DialogPurpose { None, OpenScene, SaveScene, LoadModel, NewScript, AssignScript, AssignSound, Package, PackagePatch, PackageDlc, CreatePrefab, ImportContent, MoveContent, AssignLevel, PreviewLevel, AssignPhysicsMaterial, AssignCueSound, AssignEffect, AssignAnimGraph, ImportHeightmap, ExportHeightmap, ExportSplatmaps, ExportTerrainObj, TerrainAsset, AssignTerrain } m_DialogPurpose = DialogPurpose::None;
+    enum class DialogPurpose { None, OpenScene, SaveScene, LoadModel, NewScript, AssignScript, AssignSound, Package, PackagePatch, PackageDlc, CreatePrefab, ImportContent, MoveContent, AssignLevel, PreviewLevel, AssignPhysicsMaterial, AssignCueSound, AssignEffect, AssignAnimGraph, AssignBehavior, ImportHeightmap, ExportHeightmap, ExportSplatmaps, ExportTerrainObj, TerrainAsset, AssignTerrain } m_DialogPurpose = DialogPurpose::None;
     Entity                      m_LevelTarget  = NullEntity; // entity whose streaming volume the dialog fills
     std::unique_ptr<GameOptions> m_PlayOptions;   // user options while playing (Options nodes)
     std::unique_ptr<CookReport>  m_PackageReport; // last packaging
@@ -761,6 +777,7 @@ private:
     Entity                      m_ScriptTarget = NullEntity; // entity whose Script component the dialog fills
     Entity                      m_SoundTarget  = NullEntity; // entity whose Audio Source the dialog fills
     Entity                      m_EffectTarget = NullEntity; // entity whose Particle System the dialog fills
+    Entity                      m_BehaviorTarget  = NullEntity; // entity whose AI Controller the dialog fills
     Entity                      m_AnimGraphTarget = NullEntity; // entity whose Animation Controller the dialog fills
     std::string                 m_LoadPath = "assets/models/BoxTextured.glb";
 };

@@ -248,7 +248,7 @@ TEST_CASE(Automation_TemplatesSurviveARoundTrip)
         const Json files = w.Run("asset_list", {{"limit", 5000}})["assets"];
         for (const Json& file : files) {
             const std::string kind = file["kind"];
-            if (kind != "blueprint" && kind != "material" && kind != "particle_effect" && kind != "scene" && kind != "anim_graph")
+            if (kind != "blueprint" && kind != "material" && kind != "particle_effect" && kind != "scene" && kind != "anim_graph" && kind != "behavior_tree")
                 continue;
             const Json check = w.Run("asset_check", {{"file", file["file"]}});
             CHECK(check["ok"] == true);
@@ -364,6 +364,31 @@ TEST_CASE(Automation_AssetExamplesAreValid)
     CHECK(w.Text(enumeration["file"].get<std::string>().c_str()) == before);
     CHECK(!w.Refused("asset_write", {{"file", "Game.ungineproj"}, {"content", Json::object()}}).empty());
     CHECK(Has(w.Refused("asset_write", {{"file", "../x.uenum"}, {"content", enumeration["content"]}}), "outside"));
+}
+
+// An enemy from outside: behavior file, entity, what is wrong with a behavior.
+TEST_CASE(Automation_BehaviorTreesAndGuards)
+{
+    Workspace   w("automation_behavior");
+    const char* file    = "Content/AI/Guard.ubt";
+    Json        content = w.Run("asset_example", {{"kind", "behavior_tree"}})["content"];
+    CHECK(w.Run("asset_write", {{"file", file}, {"content", content}})["problems"].empty());
+    const Json guard = w.Run("entity_create", {{"name", "Guard"}, {"kind", "guard"}, {"components", {{"aiController", {{"behavior", file}, {"sightRange", 9}}}}}});
+    CHECK(guard["components"]["aiController"]["behavior"] == file && guard["components"]["aiController"]["sightRange"] == 9.0);
+    CHECK(guard["components"].contains("navAgent") && !guard["components"].contains("player") && guard["children"].size() == 2);
+    CHECK(Has(w.Refused("entity_set", {{"entity", "Guard"}, {"components", {{"aiController", {{"sightRnage", 9}}}}}}), "sightRnage"));
+
+    const Json boxes = w.Run("node_list", {{"graph", "behavior"}, {"find", "chase"}});
+    CHECK(boxes["total"].get<int>() >= 1 && boxes["nodes"][0]["type"] == "chase" && !boxes["nodes"][0]["settings"].empty());
+
+    // An unknown box is an error with the reason, an unreachable one a warning that names it.
+    content["root"]["children"].push_back({{"type", "dance"}});
+    const std::string before = w.Text(file);
+    CHECK(Has(w.Refused("asset_write", {{"file", file}, {"content", content}}), "dance"));
+    CHECK(w.Text(file) == before);
+    content["root"]["children"].back() = {{"id", 77}, {"type", "wait"}};
+    const Json written = w.Run("asset_write", {{"file", file}, {"content", content}});
+    CHECK(written["problems"].size() == 1 && written["problems"][0]["severity"] == "warning" && written["problems"][0].contains("node"));
 }
 
 TEST_CASE(Automation_BlueprintEdit)

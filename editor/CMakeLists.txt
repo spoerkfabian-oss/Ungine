@@ -22,6 +22,7 @@ add_library(Editor STATIC
     src/RemoteControl.cpp
     src/MaterialEditor.cpp
     src/AnimGraphEditor.cpp
+    src/BehaviorEditor.cpp
     src/Navigation.cpp
     src/TerrainTools.cpp
     src/TerrainGeneratorPanel.cpp

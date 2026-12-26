@@ -1,6 +1,7 @@
 #include "RemoteControl.h"
 
 #include "Editor/AnimGraphEditor.h"
+#include "Editor/BehaviorEditor.h"
 #include "Editor/Editor.h"
 #include "Editor/History.h"
 #include "Editor/MaterialEditor.h"
@@ -402,7 +403,7 @@ bool RemoteControl::OpenInWindow(const fs::path& file) const
     for (std::size_t i = 0; i < m_Editor.m_Graphs->Count(); ++i)
         if (SameFile(m_Editor.m_Graphs->DocumentPath(i), file))
             return true;
-    return open(*m_Editor.m_MaterialEditor) || open(*m_Editor.m_ParticleEditor) || open(*m_Editor.m_AnimGraphEditor) || open(m_Editor.m_BlueprintType) ||
+    return open(*m_Editor.m_MaterialEditor) || open(*m_Editor.m_ParticleEditor) || open(*m_Editor.m_AnimGraphEditor) || open(*m_Editor.m_BehaviorEditor) || open(m_Editor.m_BlueprintType) ||
            open(m_Editor.m_PhysicsMaterial) || open(m_Editor.m_SoundCue);
 }
 

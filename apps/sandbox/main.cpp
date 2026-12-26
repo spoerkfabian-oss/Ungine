@@ -258,7 +258,8 @@ private:
                 .streaming     = &Streamer(),
                 .particles     = &Particles(),
                 .navigation    = &Navigation(),
-                .animation     = &Animation()});
+                .animation     = &Animation(),
+                .ai            = &m_Systems->Ai()});
         } else {
             m_Editor.reset(); // waits for the GPU once
             Audio().Begin(m_Scene);

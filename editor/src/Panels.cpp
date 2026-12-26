@@ -4,6 +4,9 @@
 #include "Editor/MaterialEditor.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Editor/AnimGraphEditor.h"
+#include "Engine/Ai/AiSystem.h"
+#include "Engine/Ai/BehaviorTree.h"
+#include "ViewportProjector.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
@@ -276,6 +279,11 @@ void Editor::DrawHierarchy()
             Select(CreatePlayerEntity());
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("A figure that Play and the finished game control with WASD, mouse and gamepad");
+        if (ImGui::MenuItem("Guard (AI)"))
+            if (const Entity guard = CreateGuardEntity(); guard != NullEntity)
+                Select(guard);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("An enemy that walks a route, chases the player when it sees them, searches and goes back");
         if (ImGui::MenuItem("Point Light"))
             Select(CreateLight(LightType::Point, NullEntity));
         if (ImGui::MenuItem("Spot Light"))
@@ -1519,6 +1527,7 @@ void Editor::DrawInspector()
     }
 
     DrawNavigationInspector(e);
+    DrawAiInspector(e);
     DrawTerrainInspector(e);
 
     ImGui::Separator();
@@ -1623,6 +1632,10 @@ void Editor::DrawInspector()
         if (ImGui::MenuItem("Streaming Source", nullptr, false, !registry.Has<StreamingSource>(e)))
             registry.Emplace<StreamingSource>(e);
         ImGui::Separator();
+        if (ImGui::MenuItem("AI Controller", nullptr, false, !registry.Has<AiController>(e)))
+            registry.Emplace<AiController>(e);
+        if (ImGui::MenuItem("AI Target", nullptr, false, !registry.Has<AiTarget>(e)))
+            registry.Emplace<AiTarget>(e);
         if (ImGui::MenuItem("Nav Agent", nullptr, false, !registry.Has<NavAgent>(e)))
             registry.Emplace<NavAgent>(e);
         if (ImGui::MenuItem("Nav Mesh Bounds", nullptr, false, !registry.Has<NavMeshBounds>(e)))
@@ -2426,6 +2439,13 @@ void Editor::DrawStats()
             ImGui::Text("Agents         %u, update %.2f ms", ns.agents, ns.updateMs);
         }
 
+        if (m_Ctx.ai) {
+            const AiStats& ai = m_Ctx.ai->Stats();
+            ImGui::SeparatorText("AI");
+            ImGui::Text("Thinking       %u with %u behavior(s)", ai.agents, ai.trees);
+            ImGui::Text("Last update    %.2f ms, %u step(s), %u sight ray(s)", ai.updateMs, ai.ticks, ai.rays);
+        }
+
         ImGui::SeparatorText("Memory");
         const VkPhysicalDeviceMemoryProperties* memory = nullptr;
         vmaGetMemoryProperties(ctx.Allocator(), &memory);
@@ -2932,6 +2952,172 @@ void Editor::ReleaseTexturePreviews(bool all)
             m_ImGui->RemoveTexture(p.texture);
         return stale;
     });
+}
+
+void Editor::DrawAiInspector(Entity e)
+{
+    Registry&  registry = m_Ctx.scene.GetRegistry();
+    const auto textRow  = [](const char* label, std::string* value, const char* hint) {
+        PropertyRow(label);
+        ImGui::InputTextWithHint("##v", hint, value);
+        ImGui::PopID();
+    };
+    const auto warn = [](const char* text) { ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "%s", text); };
+    if (AiController* ai = registry.TryGet<AiController>(e); ai && Ui::Header("AI Controller", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##behavior", "path/to/behavior.ubt", &ai->behavior);
+        if (ImGui::Button("Browse...##behavior")) {
+            m_BehaviorTarget = e;
+            m_DialogPurpose  = DialogPurpose::AssignBehavior;
+            m_FileDialog->Open("Choose behavior", FileDialog::Mode::Open,
+                               ai->behavior.empty() ? ContentRoot() : PathFromUtf8(ai->behavior).parent_path(), {".ubt"});
+        }
+        if (!ai->behavior.empty()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Edit##behavior"))
+                OpenAsset(PathFromUtf8(ai->behavior));
+        }
+        if (!registry.Has<NavAgent>(e)) {
+            warn("It cannot walk without a Nav Agent.");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Add"))
+                registry.Emplace<NavAgent>(e);
+        }
+        bool newRoute = false;
+        if (BeginProperties("ai")) {
+            CheckboxRow("Enabled", &ai->enabled);
+            textRow("Team", &ai->team, "nobody");
+            // Everything with children can be a route.
+            PropertyRow("Patrol route");
+            const Entity      route   = ai->patrolRoute ? m_Ctx.scene.FindByUuid(ai->patrolRoute) : NullEntity;
+            const std::string preview = !ai->patrolRoute ? std::string("(none)") : route != NullEntity ? registry.Get<Name>(route).value : "(missing)";
+            if (ImGui::BeginCombo("##route", preview.c_str(), ImGuiComboFlags_HeightLarge)) {
+                if (ImGui::Selectable("(none)", ai->patrolRoute == 0))
+                    ai->patrolRoute = 0;
+                newRoute  = ImGui::Selectable("+ New route here");
+                int shown = 0;
+                registry.ViewOf<Hierarchy>().Each([&](Entity other, Hierarchy& h) {
+                    if (other == e || h.children.empty() || shown >= 500)
+                        return;
+                    ++shown;
+                    ImGui::PushID(static_cast<int>(EntityIndex(other)));
+                    if (ImGui::Selectable(registry.Get<Name>(other).value.c_str(), other == route))
+                        ai->patrolRoute = UuidOf(other);
+                    ImGui::PopID();
+                });
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("An entity whose children are the points, in their order");
+            ImGui::PopID();
+            DragFloatRow("Sight range", &ai->sightRange, 0.1f, 0.0f, 1000.0f, ai->sightRange > 0.0f ? "%.1f m" : "blind");
+            DragFloatRow("Sight angle", &ai->sightAngle, 1.0f, 1.0f, 360.0f, "%.0f deg");
+            DragFloatRow("Eye height", &ai->eyeHeight, 0.01f, 0.0f, 100.0f, "%.2f m");
+            DragFloatRow("Notices within", &ai->noticeTime, 0.01f, 0.0f, 60.0f, "%.2f s");
+            SliderFloatRow("Darkness hides", &ai->lightEffect, 0.0f, 1.0f, "%.2f");
+            SliderFloatRow("Crouching hides", &ai->crouchEffect, 0.0f, 1.0f, "%.2f");
+            DragFloatRow("Hearing", &ai->hearing, 0.01f, 0.0f, 100.0f, ai->hearing > 0.0f ? "%.2fx" : "deaf");
+            CheckboxRow("Feels touch", &ai->feelsTouch);
+            CheckboxRow("Feels damage", &ai->feelsDamage);
+            DragFloatRow("Remembers for", &ai->memory, 0.1f, 0.0f, 3600.0f, "%.1f s");
+            DragFloatRow("Alarms its team", &ai->alarmRadius, 0.1f, 0.0f, 1000.0f, ai->alarmRadius > 0.0f ? "within %.1f m" : "no");
+            ImGui::EndTable();
+        }
+        if (newRoute) {
+            const std::uint64_t uuid = UuidOf(CreatePatrolRoute(glm::vec3(registry.Get<WorldTransform>(e).matrix[3])));
+            registry.Get<AiController>(e).patrolRoute = uuid;
+        }
+        if (m_Ctx.ai && m_PlayState != PlayState::Edit) {
+            if (const auto info = m_Ctx.ai->Inspect(e)) {
+                ImGui::SeparatorText("Right now");
+                ImGui::TextUnformatted(info->action.c_str());
+                ImGui::ProgressBar(info->awareness, ImVec2(-FLT_MIN, 0.0f), info->sees ? "sees it" : info->knows ? "remembers it" : "notices");
+                if (!info->problem.empty())
+                    warn(info->problem.c_str());
+            }
+        }
+        if (ImGui::Button("Remove AI controller"))
+            registry.Remove<AiController>(e);
+    }
+    if (AiTarget* target = registry.TryGet<AiTarget>(e); target && Ui::Header("AI Target", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (BeginProperties("aitarget")) {
+            textRow("Team", &target->team, "nobody minds it");
+            SliderFloatRow("Visibility", &target->visibility, 0.0f, 1.0f, "%.2f");
+            DragFloatRow("Height", &target->height, 0.01f, 0.0f, 100.0f, "%.2f m");
+            DragFloatRow("Step noise", &target->stepNoise, 0.01f, 0.0f, 100.0f, "%.2f");
+            ImGui::EndTable();
+        }
+        ImGui::TextDisabled("What enemies notice. The player character is a target without it.");
+        if (ImGui::Button("Remove AI target"))
+            registry.Remove<AiTarget>(e);
+    }
+}
+
+void Editor::DrawAiOverlay(float x, float y, float width, float height)
+{
+    Registry&               registry = m_Ctx.scene.GetRegistry();
+    const CameraData        camera   = m_Ctx.camera.GetData(width / std::max(height, 1.0f));
+    const ViewportProjector projector{camera.projection * camera.view, ImVec2(x, y), ImVec2(width, height)};
+    ImDrawList*             list = ImGui::GetWindowDrawList();
+    list->PushClipRect(ImVec2(x, y), ImVec2(x + width, y + height), true);
+    const glm::vec3 up(0.0f, 1.0f, 0.0f), lift(0.0f, 0.05f, 0.0f);
+    registry.ViewOf<AiController, WorldTransform>().Each([&](Entity e, AiController& ai, WorldTransform& world) {
+        const bool selected = IsSelected(e);
+        const auto info     = m_Ctx.ai && m_PlayState != PlayState::Edit ? m_Ctx.ai->Inspect(e) : std::nullopt;
+        if (!selected && !info)
+            return;
+        const glm::vec3 feet(world.matrix[3]);
+        const glm::vec3 eye     = info ? info->eye : feet + up * ai.eyeHeight;
+        glm::vec3       forward = info ? info->forward : -glm::vec3(world.matrix[2]);
+        forward.y               = 0.0f;
+        forward                 = glm::length(forward) > 1e-4f ? glm::normalize(forward) : glm::vec3(0.0f, 0.0f, -1.0f);
+        const ImU32 color       = info && info->sees ? IM_COL32(255, 80, 60, 230) : info && (info->knows || info->heard) ? IM_COL32(255, 170, 50, 230)
+                                                                                                                        : IM_COL32(120, 220, 120, 200);
+        if (selected && ai.sightRange > 0.0f && std::isfinite(ai.sightRange)) { // its sight, at eye height
+            const float     half  = glm::radians(std::clamp(0.5f * ai.sightAngle, 0.0f, 180.0f));
+            const glm::vec3 right = glm::cross(forward, up);
+            const auto      at    = [&](float angle) { return eye + (forward * std::cos(angle) + right * std::sin(angle)) * ai.sightRange; };
+            constexpr int   kArc  = 24;
+            for (int i = 0; i < kArc; ++i)
+                projector.Line(list, at(half * (2.0f * static_cast<float>(i) / kArc - 1.0f)), at(half * (2.0f * static_cast<float>(i + 1) / kArc - 1.0f)), color);
+            if (half < glm::pi<float>()) {
+                projector.Line(list, eye, at(-half), color);
+                projector.Line(list, eye, at(half), color);
+            }
+        }
+        if (selected && ai.patrolRoute) {
+            const Entity route = m_Ctx.scene.FindByUuid(ai.patrolRoute);
+            if (const Hierarchy* h = route != NullEntity ? registry.TryGet<Hierarchy>(route) : nullptr; h && !h->children.empty()) {
+                glm::vec3 prev(registry.Get<WorldTransform>(h->children.back()).matrix[3]);
+                for (std::size_t i = 0; i < h->children.size(); ++i) {
+                    const glm::vec3 point(registry.Get<WorldTransform>(h->children[i]).matrix[3]);
+                    projector.Line(list, prev + lift, point + lift, IM_COL32(120, 200, 255, 200));
+                    if (ImVec2 p; projector.Project(point + lift, p)) {
+                        list->AddCircleFilled(p, Ui::Px(4.0f), IM_COL32(120, 200, 255, 255));
+                        list->AddText(ImVec2(p.x + Ui::Px(6.0f), p.y - Ui::Px(8.0f)), IM_COL32(200, 230, 255, 255), std::to_string(i + 1).c_str());
+                    }
+                    prev = point;
+                }
+            }
+        }
+        if (!info)
+            return;
+        // Over its head: how much it noticed, and what it does.
+        if (ImVec2 p; projector.Project(eye + up * 0.45f, p)) {
+            const float half = Ui::Px(22.0f), thick = Ui::Px(5.0f);
+            list->AddRectFilled(ImVec2(p.x - half, p.y - thick), ImVec2(p.x + half, p.y), IM_COL32(0, 0, 0, 150), 2.0f);
+            list->AddRectFilled(ImVec2(p.x - half, p.y - thick), ImVec2(p.x - half + 2.0f * half * std::clamp(info->awareness, 0.0f, 1.0f), p.y), color, 2.0f);
+            const ImVec2 size = ImGui::CalcTextSize(info->action.c_str());
+            list->AddText(ImVec2(p.x - 0.5f * size.x, p.y - thick - size.y), IM_COL32(255, 255, 255, 220), info->action.c_str());
+        }
+        if (info->knows) {
+            projector.Circle(list, info->lastKnown + lift, glm::vec3(1, 0, 0), glm::vec3(0, 0, 1), 0.4f, color);
+            projector.Line(list, eye, info->lastKnown + up, color);
+        } else if (info->heard) {
+            projector.Circle(list, info->noise + lift, glm::vec3(1, 0, 0), glm::vec3(0, 0, 1), 0.4f, color);
+        }
+    });
+    list->PopClipRect();
 }
 
 void Editor::DrawNavigationInspector(Entity e)
