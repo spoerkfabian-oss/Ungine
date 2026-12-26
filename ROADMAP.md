@@ -53,6 +53,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 45b | Moving around in the editor (camera without a held button, controls hint) and playing as a figure (Player Controller); five hardening points from an external bug list | Merged (PR #33) |
 | 46 | Terrain generator in the editor: noise, thermal and hydraulic erosion, layer rules by height / slope / moisture, 2D map, heightmap / splat map / OBJ export (list of steps; node graph later) | Merged (PR #35) |
 | 47 | Automation: command line `ungine-cli`, MCP server for AI assistants, remote control of the running editor | In review |
+| 47b | The editor always connects to an open Timesaver (switch in the Edit menu) | In review |
 | 48 | AI logic: behavior trees and senses on top of the navigation | Next (owner decision 2026-12-23) |
 
 ## Candidates for future phases

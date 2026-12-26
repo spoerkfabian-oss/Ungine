@@ -668,6 +668,7 @@ int main(int argc, char** argv)
         desc.pipelineCache = saved / "pipelines.bin";
         desc.assets.textures.cacheDirectory = saved / "Cache" / "Textures";
         desc.profile       = profile;
+        desc.profile.program = project->settings.name;
         PlayerApp app(desc, *project, saved / "SaveGames", frames, std::move(screenshot), std::move(options));
         app.Run();
         failed = app.Failed();

@@ -110,7 +110,8 @@ struct EditorContext {
     // ImGui layout file (empty: not saved).
     std::filesystem::path layoutFile = "editor.ini";
     // Optional: remote control for the command line and AI assistants (Edit > Remote control). The
-    // user's configuration folder: the switch and what tells programs of this editor are stored there.
+    // user's configuration folder: the switch and what tells programs of this editor are stored there
+    // (and the switch Edit > Timesaver monitoring).
     std::filesystem::path remoteControl{};
 };
 
@@ -537,6 +538,7 @@ private:
     std::unique_ptr<AnimGraphEditor>   m_AnimGraphEditor;
     std::unique_ptr<MaterialEditor>    m_MaterialEditor;
 
+    bool                               m_AlwaysProfile = false; // Edit > Timesaver monitoring
     std::unique_ptr<RemoteControl>     m_Remote; // null without EditorContext::remoteControl
     std::function<void(CapturedFrame)> m_ViewportCapture; // wanted picture of the next drawn viewport
 

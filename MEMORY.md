@@ -62,6 +62,8 @@ project state materially changes.
   open editor and files, switch in the editor that is off at first). See [docs/automation.md](docs/automation.md).
   Takes the player options, frame capture and `blueprint_edit` from PR #34 (a file-only version by another session),
   which is no longer needed.
+- **Phase 47b Timesaver always on** (owner decision 2026-12-24, for all of the owner's apps): the editor offers itself to
+  Timesaver at every start, switch in the Edit menu; not in games made with Ungine. Client copy: Timesaver build-13.
 - Then **phase 48 AI logic** (behavior trees, senses; owner choice 2026-12-23). Agents only when necessary, then
   Sonnet (owner rule 2026-12-24); one reviewer per phase before its PR is enough.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
