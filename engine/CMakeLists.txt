@@ -78,6 +78,8 @@ add_library(Engine STATIC
     src/Particles/ParticleWorld.cpp
     src/Navigation/NavigationWorld.cpp
     src/Navigation/NavJson.cpp
+    src/Ai/BehaviorTree.cpp
+    src/Ai/AiSystem.cpp
     src/Animation/AnimGraph.cpp
     src/Animation/AnimGraphPlayer.cpp
     src/Animation/AnimIk.cpp

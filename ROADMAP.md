@@ -52,8 +52,9 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 45 | Live profiling with Timesaver (`ENGINE_TIMESAVER`, `--profile`) | Merged (PR #32) |
 | 45b | Moving around in the editor (camera without a held button, controls hint) and playing as a figure (Player Controller); five hardening points from an external bug list | Merged (PR #33) |
 | 46 | Terrain generator in the editor: noise, thermal and hydraulic erosion, layer rules by height / slope / moisture, 2D map, heightmap / splat map / OBJ export (list of steps; node graph later) | Merged (PR #35) |
-| 47 | Automation: command line `ungine-cli`, MCP server for AI assistants, remote control of the running editor | In review |
-| 48 | AI logic: behavior trees and senses on top of the navigation | Next (owner decision 2026-12-23) |
+| 47 | Automation: command line `ungine-cli`, MCP server for AI assistants, remote control of the running editor | Merged (PR #36) |
+| 48 | AI logic: behavior trees and senses (sight, hearing, touch, damage, memory, team alarm, light and crouching) on top of the navigation, behavior window with list and boxes, ready-made guard | In progress |
+| 49 | 2D and 2.5D games (flat pictures and / or 3D figures seen from the side); scope to be settled with the owner before it starts | Planned (owner request 2026-12-26) |
 
 ## Candidates for future phases
 

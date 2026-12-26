@@ -96,7 +96,8 @@ void TransformPaths(json& entity, F&& fn)
     });
 }
 
-// Rewrites entity references by UUID inside components (script entity variables, joints) in place.
+// Rewrites entity references by UUID inside components (script entity variables, joints, patrol
+// routes) in place.
 template <class F>
 void RemapEntityRefs(json& entity, F&& fn)
 {
@@ -105,6 +106,9 @@ void RemapEntityRefs(json& entity, F&& fn)
             if (const auto uuid = joint->find(key); uuid != joint->end() && uuid->is_number_unsigned() &&
                                                     uuid->get<std::uint64_t>() != 0)
                 *uuid = fn(uuid->get<std::uint64_t>());
+    if (const auto ai = entity.find("aiController"); ai != entity.end() && ai->is_object())
+        if (const auto uuid = ai->find("patrolRoute"); uuid != ai->end() && uuid->is_number_unsigned() && uuid->get<std::uint64_t>() != 0)
+            *uuid = fn(uuid->get<std::uint64_t>());
     const auto script = entity.find("script");
     if (script == entity.end() || !script->is_object())
         return;

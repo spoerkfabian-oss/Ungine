@@ -144,6 +144,7 @@ protected:
             const Engine::CameraData view = m_Camera.GetData(1.0f);
             Audio().Update(m_Scene, static_cast<float>(dt), &view);
             Animation().Update(m_Scene, static_cast<float>(dt));
+            m_Systems->UpdateAi(m_Scene, static_cast<float>(dt));
             Navigation().Update(m_Scene, static_cast<float>(dt));
             Engine::UpdateDecals(m_Scene, static_cast<float>(dt));
             Particles().Update(m_Scene, static_cast<float>(dt));

@@ -530,6 +530,41 @@ struct NavAgent {
     bool operator==(const NavAgent&) const = default;
 };
 
+// Lets an entity think: AiSystem runs its behavior tree (.ubt) and its senses while playing. It walks
+// with the NavAgent of the same entity. Targets are others of another team (see AiTarget).
+struct AiController {
+    std::string   behavior{};             // file; absolute in memory, relative to the scene in files
+    bool          enabled = true;
+    std::string   team    = "Enemies";    // members never fight each other
+    std::uint64_t patrolRoute = 0;        // UUID of an entity whose children are the points, in order (0: none)
+    // Sight
+    float sightRange      = 18.0f;  // m (0: blind)
+    float sightAngle      = 110.0f; // degrees, whole cone
+    float eyeHeight       = 1.6f;   // m above the entity
+    float noticeTime      = 0.6f;   // s until it is sure at the edge of its sight (three times faster up close)
+    float lightEffect     = 0.7f;   // 0: sees in the dark, 1: darkness hides completely
+    float crouchEffect    = 0.5f;   // 0: crouching does not help, 1: hides completely (never up close)
+    // Other senses
+    float hearing         = 1.0f;   // times the radius of a noise (0: deaf); half of it through walls
+    bool  feelsTouch      = true;
+    bool  feelsDamage     = true;
+    float memory          = 12.0f;  // s until it forgets a target or a noise
+    float alarmRadius     = 20.0f;  // tells its team within this distance (m, 0: does not)
+
+    bool operator==(const AiController&) const = default;
+};
+
+// What the senses of others notice. Player Controller figures (team "Player") and enabled AI
+// Controllers (their team) are targets without it; it changes the team or how easy they are noticed.
+struct AiTarget {
+    std::string team       = "Player"; // empty: nobody minds it
+    float       visibility = 1.0f;     // 0: invisible, 1: normal
+    float       height     = 1.8f;     // m, without a Character Controller
+    float       stepNoise  = 1.5f;     // m of hearing distance per m/s of walking (characters; a quarter crouching)
+
+    bool operator==(const AiTarget&) const = default;
+};
+
 // Illuminance below which a light without explicit range is cut off (lights need a finite range
 // for clustering).
 inline constexpr float kLightCutoffIlluminance = 0.005f;

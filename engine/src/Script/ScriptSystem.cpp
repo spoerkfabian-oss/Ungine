@@ -1,4 +1,5 @@
 #include "Engine/Script/ScriptSystem.h"
+#include "Engine/Ai/AiSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Profiling.h"
@@ -440,6 +441,7 @@ struct ScriptSystem::Impl {
         ParticleWorld*     Particles() override { return m_Impl.particles; }
         NavigationWorld*   Navigation() override { return m_Impl.navigation; }
         AnimationSystem*   Animation() override { return m_Impl.animation; }
+        AiSystem*          Ai() override { return m_Impl.ai; }
         GameOptions*       Options() override { return m_Impl.options; }
         const Input*       GetInput() override { return m_Impl.acceptInput ? m_Impl.input : nullptr; }
         ScriptViewport     Viewport() const override { return m_Impl.viewport; }
@@ -755,6 +757,11 @@ struct ScriptSystem::Impl {
         notifySub = events.Subscribe<AnimNotifyEvent>([this](const AnimNotifyEvent& e) {
             if (running)
                 animNotifies.push_back(e);
+            return false;
+        });
+        aiSub = events.Subscribe<AiEvent>([this](const AiEvent& e) {
+            if (running)
+                aiEvents.push_back(e);
             return false;
         });
         levelSub = events.Subscribe<LevelStreamedEvent>([this](const LevelStreamedEvent& e) {
@@ -1704,6 +1711,7 @@ struct ScriptSystem::Impl {
         waiting.clear();
         collisions.clear();
         brokenJoints.clear();
+        aiEvents.clear();
         levelEvents.clear();
         paused.reset();
         queued.clear();
@@ -1726,11 +1734,14 @@ struct ScriptSystem::Impl {
     Subscription  notifySub;
     std::vector<JointBrokenEvent> brokenJoints; // since the last update
     std::vector<AnimNotifyEvent>  animNotifies; // since the last update
+    Subscription                  aiSub;
+    std::vector<AiEvent>          aiEvents;     // since the last update
     Subscription  levelSub;
     LevelStreamer*                  streamer = nullptr;
     ParticleWorld*                  particles = nullptr;
     NavigationWorld*                navigation = nullptr;
     AnimationSystem*                animation  = nullptr;
+    AiSystem*                       ai         = nullptr;
     GameOptions*                    options  = nullptr;
     std::vector<LevelStreamedEvent> levelEvents; // since the last update
 
@@ -1963,6 +1974,50 @@ void ScriptSystem::Update(Scene& scene, float dt, bool acceptInput)
                     out[2] = e.state;
                     out[3] = e.position;
                 });
+
+    // What AIs noticed, damage, events their trees run: the entity's script (damage: also those above
+    // it - the hit part of a figure).
+    const std::vector<AiEvent> aiEvents = std::exchange(w.aiEvents, {});
+    for (const AiEvent& e : aiEvents) {
+        const Registry& registry = scene.GetRegistry();
+        for (Entity x = e.entity; x != NullEntity && registry.Valid(x); x = registry.Get<Hierarchy>(x).parent) {
+            const auto it = w.instances.find(static_cast<std::uint64_t>(x));
+            if (it != w.instances.end()) {
+                const Entity other = registry.Valid(e.other) ? e.other : NullEntity;
+                switch (e.kind) {
+                case AiEvent::Kind::Spotted:
+                    w.Fire(scene, *it->second, "Event.AiSpotted", nullptr, [&](const CompiledNode&, std::vector<ScriptValue>& out) {
+                        out[1] = other;
+                        out[2] = e.place;
+                        out[3] = std::string(ToString(e.sense));
+                    });
+                    break;
+                case AiEvent::Kind::Lost:
+                    w.Fire(scene, *it->second, "Event.AiLost", nullptr, [&](const CompiledNode&, std::vector<ScriptValue>& out) {
+                        out[1] = other;
+                        out[2] = e.place;
+                    });
+                    break;
+                case AiEvent::Kind::Heard:
+                    w.Fire(scene, *it->second, "Event.AiHeard", nullptr, [&](const CompiledNode&, std::vector<ScriptValue>& out) {
+                        out[1] = e.place;
+                        out[2] = other;
+                    });
+                    break;
+                case AiEvent::Kind::Damage:
+                    w.Fire(scene, *it->second, "Event.Damage", nullptr, [&](const CompiledNode&, std::vector<ScriptValue>& out) {
+                        out[1] = e.amount;
+                        out[2] = other;
+                        out[3] = e.place;
+                    });
+                    break;
+                case AiEvent::Kind::RunEvent: w.CallCustomEvent(scene, *it->second, e.name); break;
+                }
+            }
+            if (e.kind != AiEvent::Kind::Damage)
+                break;
+        }
+    }
 
     // Streamed levels added / removed since the last update: entity variables that were waiting
     // for their target, then Level Loaded / Unloaded.
@@ -2215,6 +2270,7 @@ void ScriptSystem::SetLevelStreamer(LevelStreamer* streamer) { m_Impl->streamer 
 void ScriptSystem::SetParticleWorld(ParticleWorld* particles) { m_Impl->particles = particles; }
 void ScriptSystem::SetNavigationWorld(NavigationWorld* navigation) { m_Impl->navigation = navigation; }
 void ScriptSystem::SetAnimationSystem(AnimationSystem* animation) { m_Impl->animation = animation; }
+void ScriptSystem::SetAiSystem(AiSystem* ai) { m_Impl->ai = ai; }
 void ScriptSystem::SetGameOptions(GameOptions* options) { m_Impl->options = options; }
 
 void ScriptSystem::EndPlayFor(Scene& scene, std::span<const Entity> roots)

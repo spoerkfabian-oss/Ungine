@@ -555,6 +555,69 @@ NavAgent NavAgentFromJson(const json& j)
     return a;
 }
 
+json AiControllerToJson(const AiController& a, const std::string& behavior)
+{
+    return {{"behavior", behavior},
+            {"enabled", a.enabled},
+            {"team", a.team},
+            {"patrolRoute", a.patrolRoute},
+            {"sightRange", a.sightRange},
+            {"sightAngle", a.sightAngle},
+            {"eyeHeight", a.eyeHeight},
+            {"noticeTime", a.noticeTime},
+            {"lightEffect", a.lightEffect},
+            {"crouchEffect", a.crouchEffect},
+            {"hearing", a.hearing},
+            {"feelsTouch", a.feelsTouch},
+            {"feelsDamage", a.feelsDamage},
+            {"memory", a.memory},
+            {"alarmRadius", a.alarmRadius}};
+}
+
+AiController AiControllerFromJson(const json& j)
+{
+    AiController a;
+    Read(j, "behavior", a.behavior);
+    Read(j, "enabled", a.enabled);
+    Read(j, "team", a.team);
+    Read(j, "patrolRoute", a.patrolRoute);
+    const auto number = [&](const char* key, float& value, float min, float max) {
+        const float fallback = value;
+        Read(j, key, value);
+        value = std::isfinite(value) ? std::clamp(value, min, max) : fallback;
+    };
+    number("sightRange", a.sightRange, 0.0f, 1000.0f);
+    number("sightAngle", a.sightAngle, 0.0f, 360.0f);
+    number("eyeHeight", a.eyeHeight, 0.0f, 100.0f);
+    number("noticeTime", a.noticeTime, 0.0f, 60.0f);
+    number("lightEffect", a.lightEffect, 0.0f, 1.0f);
+    number("crouchEffect", a.crouchEffect, 0.0f, 1.0f);
+    number("hearing", a.hearing, 0.0f, 100.0f);
+    Read(j, "feelsTouch", a.feelsTouch);
+    Read(j, "feelsDamage", a.feelsDamage);
+    number("memory", a.memory, 0.0f, 3600.0f);
+    number("alarmRadius", a.alarmRadius, 0.0f, 1000.0f);
+    return a;
+}
+
+json AiTargetToJson(const AiTarget& t)
+{
+    return {{"team", t.team}, {"visibility", t.visibility}, {"height", t.height}, {"stepNoise", t.stepNoise}};
+}
+
+AiTarget AiTargetFromJson(const json& j)
+{
+    AiTarget t;
+    Read(j, "team", t.team);
+    Read(j, "visibility", t.visibility);
+    Read(j, "height", t.height);
+    Read(j, "stepNoise", t.stepNoise);
+    t.visibility = std::isfinite(t.visibility) ? std::clamp(t.visibility, 0.0f, 1.0f) : 1.0f;
+    t.height     = std::isfinite(t.height) ? std::clamp(t.height, 0.1f, 100.0f) : 1.8f;
+    t.stepNoise  = std::isfinite(t.stepNoise) ? std::clamp(t.stepNoise, 0.0f, 100.0f) : 1.5f;
+    return t;
+}
+
 json ParticleSystemToJson(const ParticleSystem& p, const std::string& effect)
 {
     return {{"effect", effect},
@@ -1070,6 +1133,10 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
         j["navObstacle"] = NavObstacleToJson(*navObstacle);
     if (const auto* navAgent = r.TryGet<NavAgent>(e))
         j["navAgent"] = NavAgentToJson(*navAgent);
+    if (const auto* ai = r.TryGet<AiController>(e))
+        j["aiController"] = AiControllerToJson(*ai, ai->behavior);
+    if (const auto* aiTarget = r.TryGet<AiTarget>(e))
+        j["aiTarget"] = AiTargetToJson(*aiTarget);
     if (const auto* volume = r.TryGet<LevelStreamingVolume>(e))
         j["levelStreamingVolume"] = {{"level", volume->level},
                                      {"halfExtents", ToJson(volume->halfExtents)},
@@ -1290,6 +1357,8 @@ void ApplyComponents(Scene& scene, Entity e, const json& stored, ModelRefs& mode
     ApplyOptional<NavLink>(r, e, j, "navLink", NavLinkFromJson);
     ApplyOptional<NavObstacle>(r, e, j, "navObstacle", NavObstacleFromJson);
     ApplyOptional<NavAgent>(r, e, j, "navAgent", NavAgentFromJson);
+    ApplyOptional<AiController>(r, e, j, "aiController", AiControllerFromJson);
+    ApplyOptional<AiTarget>(r, e, j, "aiTarget", AiTargetFromJson);
     ApplyOptional<LevelStreamingVolume>(r, e, j, "levelStreamingVolume", [&](const json& v) {
         LevelStreamingVolume volume;
         Read(v, "level", volume.level);
@@ -1804,6 +1873,8 @@ std::vector<Entity> InstantiatePreparedScene(const PreparedScene& prepared, Scen
                 follow(joint->connectedBody);
                 follow(joint->ownerBody);
             }
+            if (auto* ai = registry.TryGet<AiController>(e))
+                follow(ai->patrolRoute);
             if (auto* script = registry.TryGet<ScriptComponent>(e))
                 for (auto& [name, v] : script->variables)
                     follow(v.entityUuid);
@@ -1897,6 +1968,9 @@ std::vector<Entity> RestoreEntities(Scene& scene, const std::string& snapshot, R
                     for (std::uint64_t* ref : {&joint->connectedBody, &joint->ownerBody})
                         if (const auto it = byOldUuid.find(*ref); *ref != 0 && it != byOldUuid.end())
                             *ref = UuidOf(r, it->second);
+                if (auto* ai = r.TryGet<AiController>(e))
+                    if (const auto it = byOldUuid.find(ai->patrolRoute); ai->patrolRoute != 0 && it != byOldUuid.end())
+                        ai->patrolRoute = UuidOf(r, it->second);
             }
             for (const auto& [oldUuid, e] : byOldUuid) {
                 const auto* link = r.TryGet<PrefabLink>(e);
@@ -2155,7 +2229,7 @@ std::string ComponentReferenceText()
     for (const char* key : {"light", "animator", "uiCanvas", "uiWidget", "rigidBody", "collider", "character", "player", "joint", "ragdoll",
                             "cameraComponent", "script", "audioSource", "audioListener", "decal", "fogVolume", "materialOverrides",
                             "terrain", "particleSystem", "animationController", "reverbZone", "navMeshBounds", "navArea", "navLink",
-                            "navObstacle", "navAgent", "levelStreamingVolume", "streamingSource"})
+                            "navObstacle", "navAgent", "aiController", "aiTarget", "levelStreamingVolume", "streamingSource"})
         all[key] = json::object();
     Scene        scene;
     const Entity e = scene.CreateEntity("Entity");

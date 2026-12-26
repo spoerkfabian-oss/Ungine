@@ -4,6 +4,7 @@
 
 namespace Engine {
 
+class AiSystem;
 class AnimationSystem;
 class AssetManager;
 class AudioEngine;
@@ -14,16 +15,17 @@ class LevelStreamer;
 class NavigationWorld;
 class ParticleWorld;
 class PhysicsWorld;
+class Scene;
 class SceneRenderer;
 class ScriptSystem;
 class ThreadPool;
 struct ProjectSettings;
 
 // The gameplay systems a game, the editor or the sandbox runs a scene with: physics, audio, visual
-// scripts, level streaming, particles, navigation and animation, wired to each other once (scripts
+// scripts, level streaming, particles, navigation, animation and AI, wired to each other once (scripts
 // reach every system, animation plays sounds and effects, streamed sub-levels end their scripts,
 // the scene renderer draws the particles). Destruction runs in reverse order and unwires first, so
-// no system outlives one it points to (animation before audio and particles, navigation before
+// no system outlives one it points to (AI before all, animation before audio and particles, navigation before
 // physics (its character agents), scripts before audio, physics last). A constructor that throws
 // part-way tears down what it built the same way and leaves the scene renderer untouched.
 // Main thread; End the scripts / audio of a playing scene before destroying it.
@@ -41,7 +43,7 @@ public:
         SceneRenderer* sceneRenderer = nullptr; // draws the particles (optional)
         // Audio mix and navigation settings of the project (optional: defaults).
         const ProjectSettings* settings = nullptr;
-        // Tests: the constructor throws after building this many systems (1..7; 0 = never).
+        // Tests: the constructor throws after building this many systems (1..8; 0 = never).
         std::uint32_t failAfterForTesting = 0;
     };
 
@@ -58,6 +60,10 @@ public:
     [[nodiscard]] ParticleWorld&   Particles() { return *m_Particles; }
     [[nodiscard]] NavigationWorld& Navigation() { return *m_Navigation; }
     [[nodiscard]] AnimationSystem& Animation() { return *m_Animation; }
+    [[nodiscard]] AiSystem&        Ai() { return *m_Ai; }
+
+    // One frame of the AI (after the scripts, before the navigation) with the light of the scene renderer's sky.
+    void UpdateAi(Scene& scene, float dt);
 
 private:
     void Build(const Desc& desc);
@@ -72,6 +78,7 @@ private:
     std::unique_ptr<ParticleWorld>   m_Particles;
     std::unique_ptr<NavigationWorld> m_Navigation;
     std::unique_ptr<AnimationSystem> m_Animation;
+    std::unique_ptr<AiSystem>        m_Ai;
 };
 
 } // namespace Engine

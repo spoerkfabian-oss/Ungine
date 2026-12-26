@@ -1,5 +1,6 @@
 #include "Engine/Game/GameSystems.h"
 
+#include "Engine/Ai/AiSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Audio/AudioSystem.h"
 #include "Engine/Core/Project.h"
@@ -61,14 +62,29 @@ void GameSystems::Build(const Desc& desc)
     m_Animation->SetParticles(m_Particles.get());
     m_Scripts->SetAnimationSystem(m_Animation.get());
     step();
+    m_Ai = std::make_unique<AiSystem>(&desc.events, m_Physics.get(), m_Navigation.get(), m_Animation.get());
+    m_Scripts->SetAiSystem(m_Ai.get());
+    step();
 }
 
 GameSystems::~GameSystems() { Teardown(); }
+
+void GameSystems::UpdateAi(Scene& scene, float dt)
+{
+    if (m_SceneRenderer) {
+        const SceneLighting& light = m_SceneRenderer->lighting;
+        m_Ai->SetLighting({light.sky.sunDirection, light.sky.sunIntensity, light.sky.skyIntensity * light.iblIntensity});
+    }
+    m_Ai->Update(scene, dt);
+}
 
 void GameSystems::Teardown() noexcept
 {
     // Reverse construction order; every system is unwired before it goes. Members not built yet
     // (a constructor that threw) are null.
+    if (m_Scripts)
+        m_Scripts->SetAiSystem(nullptr);
+    m_Ai.reset(); // points to physics, navigation and animation
     if (m_Scripts)
         m_Scripts->SetAnimationSystem(nullptr);
     m_Animation.reset(); // points to audio and particles

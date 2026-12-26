@@ -53,7 +53,7 @@ void Tidy(Json& value)
 
 const std::string& NameOf(const Scene& scene, Entity e) { return scene.GetRegistry().Get<Name>(e).value; }
 
-// Entity references inside components: the joint's bodies and script variables of the type entity.
+// Entity references inside components: the joint's bodies, the patrol route and script variables of the type entity.
 template <class Visit>
 void VisitReferences(Json& components, Visit&& visit)
 {
@@ -61,6 +61,9 @@ void VisitReferences(Json& components, Visit&& visit)
         for (const char* key : {"connectedBody", "ownerBody"})
             if (const auto it = joint->find(key); it != joint->end())
                 visit(*it);
+    if (const auto ai = components.find("aiController"); ai != components.end() && ai->is_object())
+        if (const auto it = ai->find("patrolRoute"); it != ai->end())
+            visit(*it);
     const auto script = components.find("script");
     if (script == components.end() || !script->is_object())
         return;

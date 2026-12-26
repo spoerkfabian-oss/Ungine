@@ -3,6 +3,7 @@
 #include "Engine/Terrain/TerrainData.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Audio/SoundCue.h"
+#include "Engine/Ai/BehaviorTree.h"
 #include "Engine/Animation/AnimGraph.h"
 #include "Engine/Particles/ParticleEffect.h"
 #include "Engine/Assets/GltfLoader.h"
@@ -811,6 +812,20 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
                 }
         for (const std::string& problem : ValidateAnimGraph(*graph))
             report.warnings.push_back(std::format("'{}': {}", entryPath(file), problem));
+    }
+
+    // Behavior trees store no paths; what does not work in them is reported.
+    for (const fs::path& file : files) {
+        if (!IsBehaviorTreeFile(file))
+            continue;
+        std::string error;
+        const auto  tree = LoadBehaviorTree(file, &error);
+        if (!tree) {
+            report.warnings.push_back(error);
+            continue;
+        }
+        for (const BehaviorProblem& problem : ValidateBehaviorTree(*tree))
+            report.warnings.push_back(std::format("'{}': {}", entryPath(file), problem.message));
     }
 
     // Terrains: layer textures with their kinds, foliage cards (color); meshes must be packaged.
