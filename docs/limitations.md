@@ -202,6 +202,16 @@ profile, ≤ 16 filters per profile, targets projected 2/4/2 m, Arrived by XZ di
 among agents, agent height from the profile; queries capped at 512 polygons/256 corners; no gizmo for
 link endpoints; the overlay draws at most 40 000 triangles; the test path covers one profile.
 
+## AI
+
+No health in the engine (*On Damage* only tells the game). No jumping or climbing except over Nav Links, no cover,
+flanking or formations; attacks hit by distance, not by the shape of a weapon. Smells, footprints, found bodies and
+opened doors are not noticed. Teams are either the same or enemies (no neutral ones except an empty team). Walls block
+sight and light through colliders only; glass blocks unless it has none; light counts sun, sky, point and spot lights,
+not emissive surfaces. Noises have no material (every wall halves the distance). Senses of all AIs against all
+targets, without a spatial index: meant for dozens to a few hundred, not measured with more. AIs of streamed
+levels think only while their level is loaded.
+
 ## Animation
 
 Edit mode does not animate (only Play and the graph preview); linear crossfades (no inertialization);

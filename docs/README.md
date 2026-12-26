@@ -16,6 +16,7 @@ project state and lessons learned are in [MEMORY.md](../MEMORY.md); planned work
 | [scripting.md](scripting.md) | Blueprints: graph model, types, VM, functions, macros, libraries, interfaces, inheritance, latent nodes, debugger, construction scripts |
 | [particles.md](particles.md) | Particle effects, simulation, rendering, editor |
 | [navigation.md](navigation.md) | Recast/Detour navmeshes, crowd agents, bake files |
+| [ai.md](ai.md) | AI: behavior trees, senses, memory, teams, the Behavior window |
 | [animation.md](animation.md) | Animation state machines, blend spaces, IK |
 | [terrain.md](terrain.md) | Terrain data, CDLOD rendering, foliage, physics/navigation, sculpting tools |
 | [materials.md](materials.md) | Node-graph materials, code generation, runtime shader compilation, per-material pipelines |

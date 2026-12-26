@@ -191,9 +191,10 @@ Preset PresetOf(const std::string& kind)
         };
         const CharacterController c; // a capsule as wide and high as the figure, a visor shows where it faces
         const double radius = c.radius, height = c.height;
-        Json components{{"character", {{"rotation", "movement"}}}};
+        Json components = Json::object();
+        components["character"] = {{"rotation", "movement"}};
         if (guard)
-            components.update({{"navAgent", Json::object()}, {"aiController", Json::object()}});
+            components["navAgent"] = components["aiController"] = Json::object();
         else
             components["player"] = {{"cameraDistance", 4.0}};
         const Json body = guard ? Json{0.75, 0.3, 0.26, 1.0} : Json{0.85, 0.87, 0.9, 1.0}, visor = guard ? Json{0.95, 0.75, 0.1, 1.0} : Json{0.05, 0.35, 0.9, 1.0};

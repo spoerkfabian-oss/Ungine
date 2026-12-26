@@ -373,8 +373,13 @@ TEST_CASE(Automation_BehaviorTreesAndGuards)
     const char* file    = "Content/AI/Guard.ubt";
     Json        content = w.Run("asset_example", {{"kind", "behavior_tree"}})["content"];
     CHECK(w.Run("asset_write", {{"file", file}, {"content", content}})["problems"].empty());
-    const Json guard = w.Run("entity_create", {{"name", "Guard"}, {"kind", "guard"}, {"components", {{"aiController", {{"behavior", file}, {"sightRange", 9}}}}}});
+    (void)w.Run("entity_create", {{"name", "Guard"}, {"kind", "guard"}, {"components", {{"aiController", {{"behavior", file}, {"sightRange", 9}}}}}});
+    const Json guard = w.Run("entity_get", {{"entity", "Guard"}});
     CHECK(guard["components"]["aiController"]["behavior"] == file && guard["components"]["aiController"]["sightRange"] == 9.0);
+    (void)w.Run("entity_create", {{"name", "Hero"}, {"kind", "player"}});
+    const Json hero = w.Run("entity_get", {{"entity", "Hero"}})["components"];
+    CHECK(hero.contains("player") && hero["character"]["rotation"] == "movement" && !hero.contains("navAgent"));
+    CHECK(guard["components"]["character"]["rotation"] == "movement");
     CHECK(guard["components"].contains("navAgent") && !guard["components"].contains("player") && guard["children"].size() == 2);
     CHECK(Has(w.Refused("entity_set", {{"entity", "Guard"}, {"components", {{"aiController", {{"sightRnage", 9}}}}}}), "sightRnage"));
 

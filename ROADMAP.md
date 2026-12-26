@@ -64,4 +64,7 @@ Not scheduled; to be discussed with the owner:
   file association, process launch) — highest priority, needs the owner's machine.
 - Rendering: mip streaming, a deferred path, area lights.
 - Paks: key rotation, an update client, DLC version checks.
+- Passed on by the owner's other sessions on 2026-12-26, to be confirmed with the owner: autosave with recovery
+  after a crash; a timeline for cutscenes (camera, figures, sound with keyframes); the window buttons shared by
+  the owner's apps instead of the system's title bar (Musiton, `window_bar.rs`).
 - Known limitations per system are listed in [docs/limitations.md](docs/limitations.md).

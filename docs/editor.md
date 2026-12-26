@@ -70,12 +70,12 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   no keyboard navigation (keys stay engine hotkeys). Viewport textures are freed after
   `kFramesInFlight + 1` rendered frames (own list; they must not outlive the backend).
 - `Editor` (`EditorContext`: window, renderer, scene, assets, scene renderer, camera + optional
-  physics, scripts, audio, particles, navigation, animation, streaming, project, layout file,
+  physics, scripts, audio, particles, navigation, animation, AI, streaming, project, layout file,
   model references): dock space with a default layout (DockBuilder).
 - **Viewport:** scene rendered into a texture sized to the panel, only when visible; left bar with
   gizmo modes (keys 1/2/3, local/world), Anchor (joint frame), Link start / Link end (the gizmo moves a selected Nav Link's
   point, one undo step per drag); right bar with Game (view through the primary camera, gizmo off) and the
-  Show menu (Lights, Audio, Effects, Volumes, Colliders, Bones, Navigation, BVH).
+  Show menu (Lights, Audio, Effects, Volumes, Colliders, Bones, Navigation, AI, BVH).
   **Bones** draws the skin joints of the selected model instances (or of the instance a selected node
   belongs to); a click on a joint selects its node entity. While playing, the Animation Controller
   inspector lists the graph's IK goals: **Drag** puts the gizmo on the goal's end bone and moves its
@@ -146,9 +146,9 @@ The engine core does not depend on ImGui; everything editor-related lives in the
 - Sound cue, physics material and Blueprint type windows (`AssetDocument`): each has its own undo
   history (deleting a variant, value or field included), Undo / Redo buttons and an undoable Revert;
   one with unsaved changes keeps them when another file is opened; *Save all* and quitting include them.
-- Shortcuts: while any of these document windows (Blueprint, Particle, Animation Graph, Material too) has the focus, Ctrl+Z /
+- Shortcuts: while any of these document windows (Blueprint, Particle, Animation Graph, Behavior, Material too) has the focus, Ctrl+Z /
   Ctrl+Y / Ctrl+S belong to that document only (Ctrl+P still plays).
-- Other windows: Blueprint, Blueprint types, Find in Blueprints, Particle Effect, Animation Graph,
+- Other windows: Blueprint, Blueprint types, Find in Blueprints, Particle Effect, Animation Graph, Behavior ([ai.md](ai.md)),
   Material, Sound Cue, Physics material, Terrain, Navigation, Levels, Project Settings (incl. input,
   navigation, loading screen, save version), Package report, file dialog (filters, places, overwrite
   prompt, folder mode).
@@ -208,7 +208,7 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
 
 - Argument = project file, or the `*.ungineproj` next to the executable (packaged game; mounts
   `Content.upak` next to it). Loads the start scene with renderer and physics settings; runs physics
-  (fixed step + interpolation), scripts, audio, particles, navigation, animation, decals, runtime UI
+  (fixed step + interpolation), scripts, audio, particles, AI, navigation, animation, decals, runtime UI
   and level streaming; renders through the primary camera. Esc opens the pause menu, F11 toggles
   fullscreen. Caches in `Saved/` (development) or `UserConfigDirectory()/Games/<Name>`; log file
   `player.log`; prints audio/particle/navigation/animation stats on exit.
