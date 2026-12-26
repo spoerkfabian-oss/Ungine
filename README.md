@@ -197,6 +197,15 @@ Characters get a *Nav Agent* and walk with the Blueprint node *AI Move To* (they
 a Character Controller through physics). Agent profiles and area types: *File → Project settings →
 Navigation*. Example: the wanderer in the Physics template.
 
+### Enemies (AI)
+
+Hierarchy → *Add* → *Guard (AI)*: an enemy that walks its patrol route, chases the player figure when it sees
+it, searches when it lost it and goes back. Drag the points of *Patrol Route* to where it should walk, then
+press Play. Double-click `Content/AI/Guard.ubt` to change what it does, as a list or as connected boxes; while
+playing you see which box runs. How well it sees and hears, its team and its memory are in the inspector (*AI
+Controller*). Darkness, crouching and walking quietly help to sneak past. When something is hit, its Blueprint
+gets *On Damage*. More: [docs/ai.md](docs/ai.md).
+
 ### Animation
 
 Imported animated models play their first clip automatically; the **Animator** inspector selects

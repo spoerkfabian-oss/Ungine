@@ -7,6 +7,7 @@
 #include "Engine/Core/MathUtil.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Navigation/NavigationWorld.h"
+#include "Engine/Ai/AiSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Physics/Ragdoll.h"
@@ -582,6 +583,14 @@ std::vector<NodeDesc> BuildRegistry()
               "A joint on this entity (or connecting it) exceeded its break force / torque"));
     add(Event("Event.AnimNotify", "On Anim Notify", {Out("Name", P::String), Out("State", P::String), Out("Location", P::Vec3)},
               "A state of the animation graph on this entity or below it passed a notify (Location: its bone, else the entity)"));
+    add(Event("Event.AiSpotted", "On AI Target Spotted", {Out("Target", P::Entity), Out("Location", P::Vec3), Out("Sense", P::String)},
+              "The AI on this entity noticed a target (Sense: Sight, Touch, Damage or Team)"));
+    add(Event("Event.AiLost", "On AI Target Lost", {Out("Target", P::Entity), Out("Location", P::Vec3)},
+              "The AI on this entity forgot its target (Location: where it was last)"));
+    add(Event("Event.AiHeard", "On AI Heard Noise", {Out("Location", P::Vec3), Out("From", P::Entity)},
+              "The AI on this entity heard a noise (at most once a second)"));
+    add(Event("Event.Damage", "On Damage", {Out("Amount", P::Float), Out("From", P::Entity), Out("Location", P::Vec3)},
+              "An AI hit this entity (or a part of it), or Apply Damage was called on it: subtract the amount from your own health value"));
     add(Event("Event.LevelLoaded", "On Level Loaded", {Out("Level", P::String)},
               "A streamed level was added to the scene (Level: its file, relative to the project)"));
     add(Event("Event.LevelUnloaded", "On Level Unloaded", {Out("Level", P::String)},
@@ -1836,6 +1845,89 @@ std::vector<NodeDesc> BuildRegistry()
                        return c.Error("Target has no Nav Obstacle");
                    o->enabled = c.InBool(3);
                }, "Cuts the obstacle out of the navmesh (enabled) or gives the area back"));
+
+    // Behavior trees and senses (AiSystem).
+    const auto aiTarget = [](ScriptContext& c, int pin) -> std::optional<Entity> {
+        if (!c.Ai()) {
+            c.Error("AI is not available here");
+            return std::nullopt;
+        }
+        return Target(c, pin);
+    };
+    add(WithDefaults(Action("AI.MakeNoise", "Make Noise", "AI", {In("Target", P::Entity), In("Radius", P::Float)},
+                            [aiTarget](ScriptContext& c) {
+                                if (const auto e = aiTarget(c, 2))
+                                    c.Ai()->MakeNoise(glm::vec3(c.GetScene().GetRegistry().Get<WorldTransform>(*e).matrix[3]), c.InFloat(3), *e);
+                            }, "AIs within Radius hear a noise at the target (half as far through walls); its own team ignores it"),
+                     {{"Radius", 10.0f}}));
+    add(WithDefaults(Action("AI.MakeNoiseAt", "Make Noise at Location", "AI", {In("Location", P::Vec3), In("Radius", P::Float)},
+                            [](ScriptContext& c) {
+                                if (c.Ai())
+                                    c.Ai()->MakeNoise(c.InVec3(2), c.InFloat(3));
+                                else
+                                    c.Error("AI is not available here");
+                            }, "AIs of every team within Radius hear a noise there, e.g. a thrown stone (half as far through walls)"),
+                     {{"Radius", 10.0f}}));
+    add(WithDefaults(Action("AI.ApplyDamage", "Apply Damage", "AI",
+                            {In("Target", P::Entity), In("Amount", P::Float), In("From", P::Entity)},
+                            [aiTarget](ScriptContext& c) {
+                                if (const auto e = aiTarget(c, 2))
+                                    c.Ai()->ApplyDamage(c.GetScene(), *e, c.InFloat(3), c.InEntity(4));
+                            }, "Runs On Damage of the target; its AI feels it and knows From (unconnected: this entity)"),
+                     {{"Amount", 10.0f}}));
+    add(Action("AI.CallTeam", "AI Alarm Team", "AI", {In("Target", P::Entity), In("Radius", P::Float)},
+               [aiTarget](ScriptContext& c) {
+                   if (const auto e = aiTarget(c, 2))
+                       (void)c.Ai()->CallTeam(c.GetScene(), *e, c.InFloat(3));
+               }, "The AI tells its team within Radius about its target"));
+    add(Action("AI.Forget", "AI Forget Target", "AI", {In("Target", P::Entity)}, [aiTarget](ScriptContext& c) {
+        if (const auto e = aiTarget(c, 2))
+            c.Ai()->Forget(*e);
+    }, "The AI forgets its target and noises"));
+    add(WithDefaults(Action("AI.SetEnabled", "Set AI Enabled", "AI", {In("Target", P::Entity), In("Enabled", P::Bool)},
+                            [aiTarget](ScriptContext& c) {
+                                const auto    e  = aiTarget(c, 2);
+                                AiController* ai = e ? c.GetScene().GetRegistry().TryGet<AiController>(*e) : nullptr;
+                                if (ai)
+                                    ai->enabled = c.InBool(3);
+                                else if (e)
+                                    c.Error("Target has no AI Controller");
+                            }, "Switched off it stops, forgets everything and is no target for others (e.g. defeated)"),
+                     {{"Enabled", true}}));
+    add(Pure("AI.GetTarget", "Get AI Target", "AI",
+             {In("Target", P::Entity), Out("Enemy", P::Entity), Out("Sees", P::Bool), Out("Remembers", P::Bool),
+              Out("Last Location", P::Vec3), Out("Awareness", P::Float), Out("Action", P::String)},
+             [](ScriptContext& c) {
+                 const std::optional<AiInfo> info = c.Ai() ? c.Ai()->Inspect(c.InEntity(0)) : std::nullopt;
+                 c.Out(1, info ? info->target : NullEntity);
+                 c.Out(2, info && info->sees);
+                 c.Out(3, info && info->knows);
+                 c.Out(4, info ? info->lastKnown : glm::vec3(0.0f));
+                 c.Out(5, info ? info->awareness : 0.0f);
+                 c.Out(6, info ? info->action : std::string());
+             }, "Whom the AI is after, what it knows about it and what it does (Awareness: 0 nothing .. 1 sure, e.g. for a \"!\")"));
+    const auto aiValue = [&]<class T>(const char* name, P type, T fallback, auto read) {
+        const std::string title(name);
+        add(WithParam(Action("AI.Set" + title, "Set AI " + title, "AI", {In("Target", P::Entity), In("Value", type)},
+                             [aiTarget, read](ScriptContext& c) {
+                                 if (const auto e = aiTarget(c, 2); e && !c.Ai()->SetValue(*e, c.Param(), AiValue(read(c, 3))))
+                                     c.Error("Its behavior has no value '" + c.Param() + "' of this type");
+                             }, "Writes a value of the entity's behavior tree"),
+                      ParamKind::Text, "Value name", ""));
+        add(WithParam(Pure("AI.Get" + title, "Get AI " + title, "AI", {In("Target", P::Entity), Out("Value", type), Out("Found", P::Bool)},
+                           [fallback](ScriptContext& c) {
+                               const std::optional<AiValue> value = c.Ai() ? c.Ai()->Value(c.InEntity(0), c.Param()) : std::nullopt;
+                               const T*                     typed = value ? std::get_if<T>(&*value) : nullptr;
+                               c.Out(1, typed ? *typed : fallback);
+                               c.Out(2, typed != nullptr);
+                           }, "Reads a value of the entity's behavior tree"),
+                      ParamKind::Text, "Value name", ""));
+    };
+    aiValue("Bool", P::Bool, false, [](ScriptContext& c, int pin) { return c.InBool(pin); });
+    aiValue("Number", P::Float, 0.0f, [](ScriptContext& c, int pin) { return c.InFloat(pin); });
+    aiValue("Text", P::String, std::string(), [](ScriptContext& c, int pin) { return c.InString(pin); });
+    aiValue("Place", P::Vec3, glm::vec3(0.0f), [](ScriptContext& c, int pin) { return c.InVec3(pin); });
+    aiValue("Entity", P::Entity, NullEntity, [](ScriptContext& c, int pin) { return c.InEntity(pin); });
 
     // Functions (created by the editor's function list; their nodes are not in the palette).
     {

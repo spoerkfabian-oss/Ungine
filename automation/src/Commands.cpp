@@ -144,8 +144,8 @@ std::vector<Command> BuildCommands()
         {{"entity", Text(kEntityHelp)}}, {"entity"}, EntityGet);
     add("entity_create", "Creates an entity, with children if wanted. One undo step", Needs::Scene, Write,
         {{"name", Text("Its name")},
-         {"kind", Choice("Starting point (default empty). Shapes get a static collider; player is a playable figure",
-                         {"empty", "cube", "sphere", "plane", "capsule", "point_light", "spot_light", "camera", "player"})},
+         {"kind", Choice("Starting point (default empty). Shapes get a static collider; player is a playable figure; guard is an enemy that needs aiController.behavior and nav mesh bounds",
+                         {"empty", "cube", "sphere", "plane", "capsule", "point_light", "spot_light", "camera", "player", "guard"})},
          {"model", Text("glTF model file to place instead of a kind")},
          {"parent", Text("Entity it goes below")},
          {"position", Vector("Position in meters, y up")},
@@ -190,7 +190,7 @@ std::vector<Command> BuildCommands()
     // --- Assets ---
     add("asset_list", "Files below the project's Content folder with their kind and size", Needs::Project, Read,
         {{"folder", Text("Only below this folder")},
-         {"kind", Text("Only this kind: scene, prefab, blueprint, model, texture, sound, material, particle_effect, anim_graph, ...")},
+         {"kind", Text("Only this kind: scene, prefab, blueprint, model, texture, sound, material, particle_effect, anim_graph, behavior_tree, ...")},
          {"name", Text("Only paths containing this text")},
          {"limit", Whole("At most this many (default 200)", 1, 5000)}},
         {}, AssetList);
@@ -209,11 +209,11 @@ std::vector<Command> BuildCommands()
     add("asset_import", "Copies a file from anywhere into the project (.gltf with the files it needs)", Needs::Project, Write,
         {{"source", Text("Absolute path of the file")}, {"folder", Text("Target folder (default Content)")}}, {"source"});
     add("asset_example", "A small valid asset of a kind: the format for asset_write", Needs::Project, Read,
-        {{"kind", Choice("Kind of asset", {"blueprint", "material", "material_function", "material_instance", "particle_effect", "anim_graph",
+        {{"kind", Choice("Kind of asset", {"blueprint", "material", "material_function", "material_instance", "particle_effect", "anim_graph", "behavior_tree",
                                            "sound_cue", "physics_material", "enum", "struct", "interface"})}},
         {"kind"}, AssetExample);
-    add("node_list", "The nodes of blueprints or materials with their pins, parameters and defaults", Needs::Project, Read,
-        {{"graph", Choice("Which nodes (default blueprint)", {"blueprint", "material"})},
+    add("node_list", "The nodes of blueprints or materials with their pins, parameters and defaults, or the boxes of behavior trees with their settings", Needs::Project, Read,
+        {{"graph", Choice("Which nodes (default blueprint)", {"blueprint", "material", "behavior"})},
          {"find", Text("Words in the name, category or description; without it only names are listed")},
          {"limit", Whole("At most this many with details (default 25)", 1, 500)}},
         {}, NodeList);

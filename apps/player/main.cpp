@@ -5,6 +5,7 @@
 // the background behind a loading screen; streaming volumes / Load Stream Level add sub-levels.
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Audio/AudioSystem.h"
+#include "Engine/Ai/AiSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Particles/ParticleWorld.h"
@@ -188,6 +189,7 @@ protected:
         Particles().Reset();
         Navigation().Reset();
         Animation().Reset();
+        m_Systems->Ai().Reset();
         m_SceneRenderer->ResetHistory(); // camera cut
         const std::vector<ModelHandle> previous = std::exchange(m_Models, {}); // released after the new level holds its models
         try {
@@ -310,6 +312,7 @@ protected:
         Audio().Update(m_Scene, static_cast<float>(dt), &view);
         // Agents after the scripts gave their orders (characters: input for the next physics steps).
         if (!m_Paused) {
+            m_Systems->UpdateAi(m_Scene, static_cast<float>(dt));
             Navigation().Update(m_Scene, static_cast<float>(dt));
             UpdateDecals(m_Scene, static_cast<float>(dt)); // lifetimes
         }
@@ -388,6 +391,8 @@ protected:
         ENGINE_INFO("Animation: {} graph instance(s), {} graph file(s)", anim.instances, anim.graphs);
         const NavStats& nav = Navigation().Stats();
         ENGINE_INFO("Navigation: {} tile(s), {} polygon(s), {} agent(s)", nav.tiles, nav.polygons, nav.agents);
+        const AiStats& ai = m_Systems->Ai().Stats();
+        ENGINE_INFO("AI: {} character(s), {} behavior file(s)", ai.agents, ai.trees);
         m_Scene.Clear();
         Streamer().Reset();
         m_Loader->Cancel();

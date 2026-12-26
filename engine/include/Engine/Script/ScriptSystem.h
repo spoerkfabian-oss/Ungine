@@ -18,6 +18,7 @@ class AudioSystem;
 class LevelStreamer;
 class ParticleWorld;
 class NavigationWorld;
+class AiSystem;
 class AnimationSystem;
 class GameOptions;
 struct UiEvent;
@@ -167,6 +168,10 @@ public:
     // Animation graphs (Set Anim Float, Set IK Target, ...); null: those nodes report errors.
     // AnimNotifyEvents on the EventBus reach On Anim Notify.
     void SetAnimationSystem(AnimationSystem* animation);
+    // Behavior trees (Make Noise, Apply Damage, Get AI Target, ...); null: those nodes report errors.
+    // AiEvents on the EventBus reach On AI Target Spotted / Lost, On AI Heard Noise, On Damage and
+    // the custom events the trees run.
+    void SetAiSystem(AiSystem* ai);
     // Ends the scripts in these subtrees (EndPlay) before they are destroyed (level unload).
     void EndPlayFor(Scene& scene, std::span<const Entity> roots);
 

@@ -2,6 +2,7 @@
 #include "Editor/UiTheme.h"
 #include "Engine/Terrain/TerrainData.h"
 #include "Editor/AnimGraphEditor.h"
+#include "Editor/BehaviorEditor.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Editor/ParticleEditor.h"
 #include "Editor/MaterialEditor.h"
@@ -95,10 +96,11 @@ ImU32 KindColor(int kind)
     case 9: return Ui::Rgb(76, 242, 178); // sound cue
     case 10: return Ui::Rgb(255, 140, 64); // particle effect
     case 11: return Ui::Rgb(242, 115, 153); // animation graph
-    case 12: return Ui::Rgb(140, 191, 89); // terrain
-    case 13: return Ui::Rgb(102, 217, 102); // material
-    case 14: return Ui::Rgb(64, 166, 89); // material instance
-    case 15: return Ui::Rgb(153, 153, 242); // material function
+    case 12: return Ui::Rgb(230, 105, 90); // behavior
+    case 13: return Ui::Rgb(140, 191, 89); // terrain
+    case 14: return Ui::Rgb(102, 217, 102); // material
+    case 15: return Ui::Rgb(64, 166, 89); // material instance
+    case 16: return Ui::Rgb(153, 153, 242); // material function
     default: return Ui::Rgb(166, 166, 166);
     }
 }
@@ -106,10 +108,10 @@ ImU32 KindColor(int kind)
 // By ContentItem::Kind.
 constexpr const char* kKindIcons[] = {Ui::Icon::Folder, Ui::Icon::Scene, Ui::Icon::Blueprint, Ui::Icon::Prefab, Ui::Icon::Model, Ui::Icon::Texture,
                                       Ui::Icon::Sound, Ui::Icon::Type, Ui::Icon::Physics, Ui::Icon::SoundCue, Ui::Icon::Particles,
-                                      Ui::Icon::AnimGraph, Ui::Icon::Terrain, Ui::Icon::Material, Ui::Icon::MaterialInstance,
+                                      Ui::Icon::AnimGraph, Ui::Icon::Show, Ui::Icon::Terrain, Ui::Icon::Material, Ui::Icon::MaterialInstance,
                                       Ui::Icon::MaterialFunction, Ui::Icon::File};
 constexpr const char* kKindNames[] = {"Folder", "Scene", "Blueprint", "Prefab", "Model", "Texture", "Sound", "Blueprint type", "Physics material",
-                                      "Sound cue", "Particle effect", "Animation graph", "Terrain", "Material", "Material instance",
+                                      "Sound cue", "Particle effect", "Animation graph", "Behavior", "Terrain", "Material", "Material instance",
                                       "Material function", "File"};
 static_assert(std::size(kKindIcons) == std::size(kKindNames));
 
@@ -547,6 +549,8 @@ bool Editor::SaveAll()
         ok = m_ParticleEditor->Save() && ok;
     if (m_AnimGraphEditor->Dirty())
         ok = m_AnimGraphEditor->Save() && ok;
+    if (m_BehaviorEditor->Dirty())
+        ok = m_BehaviorEditor->Save() && ok;
     if (m_MaterialEditor->Dirty())
         ok = m_MaterialEditor->Save() && ok;
     if (m_BlueprintType.Dirty())
@@ -570,7 +574,7 @@ bool Editor::SaveAll()
 bool Editor::ConfirmQuit()
 {
     if (m_QuitConfirmed || (!HasUnsavedChanges() && !m_Graphs->AnyDirty() && !m_ProjectDirty && !m_ParticleEditor->Dirty() &&
-                           !m_AnimGraphEditor->Dirty() && !m_MaterialEditor->Dirty() && !m_BlueprintType.Dirty() &&
+                           !m_AnimGraphEditor->Dirty() && !m_BehaviorEditor->Dirty() && !m_MaterialEditor->Dirty() && !m_BlueprintType.Dirty() &&
                            !m_PhysicsMaterial.Dirty() && !m_SoundCue.Dirty()))
         return true;
     m_AskQuit = true;
@@ -867,6 +871,14 @@ void Editor::OpenAsset(const fs::path& file)
         else if (!m_AnimGraphEditor->IsOpen() || m_AnimGraphEditor->File() != absolute)
             m_AnimGraphEditor->Open(absolute);
         ImGui::SetWindowFocus("###animgrapheditor");
+    } else if (IsBehaviorTreeFile(file)) {
+        const fs::path absolute = NormalFile(file);
+        std::string    error;
+        if (m_BehaviorEditor->Dirty() && m_BehaviorEditor->File() != absolute) // one at a time: keep the edits
+            m_Status = "Save or revert " + PathToUtf8(m_BehaviorEditor->File().filename()) + " first";
+        else if ((!m_BehaviorEditor->IsOpen() || m_BehaviorEditor->File() != absolute) && !m_BehaviorEditor->Open(absolute, &error))
+            m_Status = error;
+        ImGui::SetWindowFocus("###behavioreditor");
     } else if (IsSoundCueFile(file)) {
         std::string error;
         if (!CanOpenIn(m_SoundCue, file, m_Status)) {
@@ -969,6 +981,8 @@ void Editor::RefreshContent()
             item.kind = ContentItem::Kind::ParticleEffect;
         else if (IsAnimGraphFile(path))
             item.kind = ContentItem::Kind::AnimGraph;
+        else if (IsBehaviorTreeFile(path))
+            item.kind = ContentItem::Kind::Behavior;
         else if (EndsWith(lower, kTerrainExtension))
             item.kind = ContentItem::Kind::Terrain;
         else if (IsMaterialFile(path))
@@ -1567,6 +1581,8 @@ void Editor::RelocateOpenDocuments(const fs::path& from, const fs::path& to, boo
     if (m_AnimGraphEditor->IsOpen())
         m_AnimGraphEditor->Relocate(newFile(m_AnimGraphEditor->File()).value_or(m_AnimGraphEditor->File()),
                                     rewriteFor(StoredPathDocument::AnimGraph));
+    if (m_BehaviorEditor->IsOpen())
+        m_BehaviorEditor->Relocate(newFile(m_BehaviorEditor->File()).value_or(m_BehaviorEditor->File()));
 
     // The small asset windows: paths are absolute in memory.
     const auto movePath = [&](std::string& path) {
@@ -1605,6 +1621,8 @@ bool Editor::CloseDocumentsOf(const fs::path& target)
         dirty.push_back(PathToUtf8(m_ParticleEditor->File().filename()));
     if (m_AnimGraphEditor->IsOpen() && affected(m_AnimGraphEditor->File()) && m_AnimGraphEditor->Dirty())
         dirty.push_back(PathToUtf8(m_AnimGraphEditor->File().filename()));
+    if (m_BehaviorEditor->IsOpen() && affected(m_BehaviorEditor->File()) && m_BehaviorEditor->Dirty())
+        dirty.push_back(PathToUtf8(m_BehaviorEditor->File().filename()));
     const auto smallDocument = [&](const auto& document) {
         if (document.Dirty() && affected(document.File()))
             dirty.push_back(PathToUtf8(document.File().filename()));
@@ -1629,6 +1647,8 @@ bool Editor::CloseDocumentsOf(const fs::path& target)
         m_ParticleEditor->Close();
     if (m_AnimGraphEditor->IsOpen() && affected(m_AnimGraphEditor->File()))
         m_AnimGraphEditor->Close();
+    if (m_BehaviorEditor->IsOpen() && affected(m_BehaviorEditor->File()))
+        m_BehaviorEditor->Close();
     if (m_BlueprintType.IsOpen() && affected(m_BlueprintType.File()))
         m_BlueprintType.Close(); // the window stays: it lists every type
     if (m_PhysicsMaterial.IsOpen() && affected(m_PhysicsMaterial.File())) {
@@ -1927,6 +1947,22 @@ void Editor::DrawContentBrowser()
                 m_Status = error;
             }
         }
+        if (ImGui::BeginMenu("Behavior (AI)")) {
+            for (std::size_t i = 0; i < static_cast<std::size_t>(BehaviorPreset::Count); ++i) {
+                const auto preset = static_cast<BehaviorPreset>(i);
+                if (!ImGui::MenuItem(ToString(preset)))
+                    continue;
+                const fs::path file = UniquePath(m_ContentDir, "NewBehavior", std::string(kBehaviorTreeExtension));
+                std::string    error;
+                if (SaveBehaviorTree(file, MakeBehaviorTree(preset), &error)) {
+                    RefreshContent();
+                    OpenAsset(file);
+                } else {
+                    m_Status = error;
+                }
+            }
+            ImGui::EndMenu();
+        }
         if (ImGui::MenuItem("Terrain")) { // 128 m, flat, one layer + an empty grass layer
             const fs::path file = UniquePath(m_ContentDir, "NewTerrain", kTerrainExtension);
             TerrainData    data = MakeFlatTerrain(257, 128.0f, 64.0f, 0.0f);
@@ -2076,6 +2112,8 @@ void Editor::DrawContentBrowser()
                     if (item.kind == ContentItem::Kind::AnimGraph && Selected() != NullEntity &&
                         ImGui::MenuItem("Assign to selection") && !AssignAnimGraph(Selected(), item.path))
                         m_Status = "The selection is not part of a model instance";
+                    if (item.kind == ContentItem::Kind::Behavior && Selected() != NullEntity && ImGui::MenuItem("Assign to selection"))
+                        AssignBehavior(Selected(), item.path);
                     if ((item.kind == ContentItem::Kind::Material || item.kind == ContentItem::Kind::MaterialInstance) &&
                         Selected() != NullEntity && ImGui::MenuItem("Assign to selection") && !AssignMaterial(Selected(), item.path))
                         m_Status = "The selection has no mesh";

@@ -4,6 +4,9 @@
 #include "Engine/Core/Profiling.h"
 #include "ViewportProjector.h"
 #include "Editor/AnimGraphEditor.h"
+#include "Editor/BehaviorEditor.h"
+#include "Engine/Ai/AiSystem.h"
+#include "Engine/Game/GameSystems.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Editor/ParticleEditor.h"
 #include "Editor/TerrainGeneration.h"
@@ -130,6 +133,7 @@ Editor::Editor(const EditorContext& context)
           ParticleEditor::Context{context.renderer, context.assets, *m_ImGui, context.particles})),
       m_AnimGraphEditor(std::make_unique<AnimGraphEditor>(
           AnimGraphEditor::Context{context.renderer, context.assets, *m_ImGui, context.animation})),
+      m_BehaviorEditor(std::make_unique<BehaviorEditor>(BehaviorEditor::Context{&context.scene, context.ai})),
       m_MaterialEditor(std::make_unique<MaterialEditor>(MaterialEditor::Context{context.renderer, context.assets, *m_ImGui}))
 {
     m_Ctx.sceneRenderer.overlay.picking = true;
@@ -231,6 +235,7 @@ Editor::~Editor()
     ReleaseTerrainMap();
     m_ParticleEditor.reset(); // its preview texture belongs to the ImGui layer
     m_AnimGraphEditor.reset();
+    m_BehaviorEditor.reset();
     m_MaterialEditor.reset();
     m_ImGui.reset(); // waits for the device, frees pending textures, shuts the backends down
 }
@@ -302,6 +307,7 @@ void Editor::Update(float dt)
     m_AssetWindowFocused = assetFocus;
     m_ParticleEditor->Draw(dt);
     m_AnimGraphEditor->Draw(dt);
+    m_BehaviorEditor->Draw(Selected());
     m_MaterialEditor->Draw(dt);
     if (m_ShowLevels && m_Ctx.streaming)
         DrawLevels();
@@ -378,6 +384,11 @@ void Editor::Update(float dt)
     if (m_Ctx.audio) {
         const CameraData view = m_Ctx.camera.GetData(ViewportAspect());
         m_Ctx.audio->Update(m_Ctx.scene, dt, &view);
+    }
+    // The AI thinks after the scripts and before the walking.
+    if (m_Ctx.ai && m_PlayState == PlayState::Playing && !(m_Ctx.scripts && m_Ctx.scripts->DebugPaused())) {
+        m_Ctx.ai->SetLighting(AiLightingOf(m_Ctx.sceneRenderer));
+        m_Ctx.ai->Update(m_Ctx.scene, static_cast<float>(dt));
     }
     // Navigation: edit mode keeps the tiles up to date (no agents); playing moves the crowd;
     // pause / breakpoints hold it.
@@ -911,6 +922,8 @@ void Editor::DrawViewport()
         DrawStreamingOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
     if (m_Ctx.navigation && m_ShowNavMesh)
         DrawNavigationOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
+    if (m_ShowAi)
+        DrawAiOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
     // Navigation test path: a click places its start / end on the surface under the cursor.
     if (m_Ctx.navigation && m_NavPick != NavPick::None && clicked && !iconHit) {
         const ImVec2     cursor = ImGui::GetIO().MousePos;
@@ -1082,6 +1095,7 @@ void Editor::DrawViewport()
         toggle("Bones", &m_ShowBones, "Skeletons of the selected model instances (click a joint to select it)");
         if (m_Ctx.navigation)
             toggle("Navigation", &m_ShowNavMesh, "Navmesh (areas colored), links, obstacles, agents and the test path");
+        toggle("AI", &m_ShowAi, "What enemies see and know: sight of the selected ones, their routes; while playing how much they noticed");
         toggle("Bounding volumes (BVH)", &m_ShowBvh, nullptr);
         ImGui::Separator();
         if (ImGui::Checkbox("Controls", &m_ViewportOptions.hint))
@@ -1909,7 +1923,7 @@ void Editor::HandleHotkeys()
     if (io.WantTextInput || m_Ctx.camera.IsCaptured() || ImGui::IsAnyItemActive() || m_FileDialog->IsOpen())
         return;
     // Document windows have their own undo / save (and copy / delete) keys: only Play stays global.
-    if (m_Graphs->Focused() || m_MaterialEditor->Focused() || m_ParticleEditor->Focused() || m_AnimGraphEditor->Focused() ||
+    if (m_Graphs->Focused() || m_MaterialEditor->Focused() || m_ParticleEditor->Focused() || m_AnimGraphEditor->Focused() || m_BehaviorEditor->Focused() ||
         m_AssetWindowFocused) {
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
             if (m_PlayState == PlayState::Edit)

@@ -2,6 +2,8 @@
 #include "Editor/UiTheme.h"
 #include "Editor/Editor.h"
 #include "Editor/AnimGraphEditor.h"
+#include "Editor/BehaviorEditor.h"
+#include "Engine/Ai/AiSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Editor/FileDialog.h"
@@ -60,6 +62,7 @@ Editor::ViewState Editor::CaptureView() const
     v.particles  = m_ShowParticles;
     v.volumes    = m_ShowVolumes;
     v.navMesh    = m_ShowNavMesh;
+    v.ai         = m_ShowAi;
     v.bones      = m_ShowBones;
     v.gameCamera = m_GameCamera;
     v.bvhDepth   = m_BvhDepth;
@@ -76,6 +79,7 @@ void Editor::ApplyView(const ViewState& v)
     m_ShowParticles  = v.particles;
     m_ShowVolumes    = v.volumes;
     m_ShowNavMesh    = v.navMesh;
+    m_ShowAi         = v.ai;
     m_ShowBones      = v.bones;
     m_GameCamera     = v.gameCamera;
     m_BvhDepth       = v.bvhDepth;
@@ -307,34 +311,94 @@ Entity Editor::CreatePrimitiveEntity(PrimitiveShape shape)
     return e;
 }
 
-Entity Editor::CreatePlayerEntity()
+void Editor::AddFigureBody(Entity entity, const glm::vec4& body, const glm::vec4& visor)
 {
-    Registry&  registry = m_Ctx.scene.GetRegistry();
-    const bool another  = PlayerControl::Find(m_Ctx.scene) != NullEntity;
-    // Feet on the surface in view; behind it, a body to look at (made of primitives, replace it freely).
-    const CharacterController character{.rotation = CharacterRotation::Movement};
-    const Entity              player = m_Ctx.scene.CreateEntity("Player");
-    m_Ctx.scene.EditTransform(player).position = PlacementPoint(std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f);
-    registry.Emplace<CharacterController>(player, character);
-    registry.Emplace<PlayerController>(player, PlayerController{.cameraDistance = 4.0f});
-    const auto part = [&](const char* name, const PrimitiveDesc& desc, const glm::vec3& position, const glm::vec3& scale) {
+    Registry&  registry  = m_Ctx.scene.GetRegistry();
+    const auto character = registry.Get<CharacterController>(entity); // (a copy: entities are created below)
+    const auto part      = [&](const char* name, const PrimitiveDesc& desc, const glm::vec3& position, const glm::vec3& scale) {
         const ModelHandle handle = m_Ctx.assets.CreatePrimitive(desc);
         m_Ctx.modelRefs.push_back(handle);
-        const Entity e = m_Ctx.scene.CreateEntity(name, player);
+        const Entity e = m_Ctx.scene.CreateEntity(name, entity);
         Transform&   t = m_Ctx.scene.EditTransform(e);
         t.position     = position;
         t.scale        = scale;
         registry.Emplace<MeshRenderer>(e, MeshRenderer{.model = handle, .meshIndex = 0});
     };
     const float width = 2.0f * character.radius;
-    part("Body", {.shape = PrimitiveShape::Capsule, .size = width, .baseColor = glm::vec4(0.85f, 0.87f, 0.9f, 1.0f)},
+    part("Body", {.shape = PrimitiveShape::Capsule, .size = width, .baseColor = body},
          {0.0f, 0.5f * character.height, 0.0f}, {1.0f, character.height / (2.0f * width), 1.0f});
-    part("Visor", {.shape = PrimitiveShape::Box, .size = 1.0f, .baseColor = glm::vec4(0.05f, 0.35f, 0.9f, 1.0f), .roughness = 0.25f},
+    part("Visor", {.shape = PrimitiveShape::Box, .size = 1.0f, .baseColor = visor, .roughness = 0.25f},
          {0.0f, 0.82f * character.height, -0.8f * character.radius}, {0.36f, 0.13f, 0.2f}); // shows where it faces
+}
+
+Entity Editor::CreatePlayerEntity()
+{
+    Registry&  registry = m_Ctx.scene.GetRegistry();
+    const bool another  = PlayerControl::Find(m_Ctx.scene) != NullEntity;
+    // Feet on the surface in view; behind it, a body to look at (made of primitives, replace it freely).
+    const Entity player = m_Ctx.scene.CreateEntity("Player");
+    m_Ctx.scene.EditTransform(player).position = PlacementPoint(std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f);
+    registry.Emplace<CharacterController>(player, CharacterController{.rotation = CharacterRotation::Movement});
+    registry.Emplace<PlayerController>(player, PlayerController{.cameraDistance = 4.0f});
+    AddFigureBody(player, {0.85f, 0.87f, 0.9f, 1.0f}, {0.05f, 0.35f, 0.9f, 1.0f});
     const Entity roots[] = {player};
     PushCreated("Create player character", roots);
     m_Status = another ? "The scene has more than one player character: Play controls only one of them" : "Play (Ctrl+P) controls the player character";
     return player;
+}
+
+Entity Editor::CreatePatrolRoute(const glm::vec3& around, bool undoStep)
+{
+    const Entity route = m_Ctx.scene.CreateEntity("Patrol Route");
+    m_Ctx.scene.EditTransform(route).position = around;
+    static constexpr glm::vec3 kPoints[] = {{-3.0f, 0.0f, -3.0f}, {3.0f, 0.0f, -3.0f}, {3.0f, 0.0f, 3.0f}, {-3.0f, 0.0f, 3.0f}};
+    for (std::size_t i = 0; i < std::size(kPoints); ++i)
+        m_Ctx.scene.EditTransform(m_Ctx.scene.CreateEntity(std::format("Point {}", i + 1), route)).position = kPoints[i];
+    if (undoStep) {
+        const Entity roots[] = {route};
+        PushCreated("Create patrol route", roots);
+    }
+    return route;
+}
+
+Entity Editor::CreateGuardEntity()
+{
+    // All guards share one behavior file; what is there already stays as it is.
+    const fs::path  file = ContentRoot() / "AI" / "Guard.ubt";
+    std::error_code ec;
+    if (!fs::exists(file, ec)) {
+        fs::create_directories(file.parent_path(), ec);
+        std::string error;
+        if (!SaveBehaviorTree(file, MakeBehaviorTree(BehaviorPreset::Guard), &error)) {
+            m_Status = error;
+            return NullEntity;
+        }
+        RefreshContent();
+    }
+    Registry&       registry = m_Ctx.scene.GetRegistry();
+    const glm::vec3 place    = PlacementPoint(std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f);
+    bool            ground   = false;
+    registry.ViewOf<NavMeshBounds>().Each([&](Entity, NavMeshBounds&) { ground = true; });
+    std::vector<Entity> created;
+    if (!ground) {
+        const Entity bounds = m_Ctx.scene.CreateEntity("Nav Mesh Bounds");
+        m_Ctx.scene.EditTransform(bounds).position = place;
+        registry.Emplace<NavMeshBounds>(bounds, NavMeshBounds{.halfExtents = {30.0f, 5.0f, 30.0f}});
+        created.push_back(bounds);
+    }
+    const Entity route = CreatePatrolRoute(place, false);
+    const Entity guard = m_Ctx.scene.CreateEntity("Guard");
+    m_Ctx.scene.EditTransform(guard).position = place;
+    registry.Emplace<CharacterController>(guard, CharacterController{.rotation = CharacterRotation::Movement});
+    registry.Emplace<NavAgent>(guard);
+    registry.Emplace<AiController>(guard, AiController{.behavior    = PathToUtf8(fs::absolute(file, ec).lexically_normal()),
+                                                       .patrolRoute = UuidOf(route)});
+    AddFigureBody(guard, {0.75f, 0.3f, 0.26f, 1.0f}, {0.95f, 0.75f, 0.1f, 1.0f});
+    created.insert(created.end(), {route, guard});
+    PushCreated("Create guard", created); // one undo step
+    m_Status = ground ? "The guard walks between the points of its patrol route; Play (Ctrl+P) starts it"
+                      : "Guard, patrol route and walkable ground created; Play (Ctrl+P) starts it";
+    return guard;
 }
 
 void Editor::DuplicateSelection()
@@ -574,6 +638,8 @@ void Editor::NewScene()
     m_Ctx.sceneRenderer.ResetHistory(); // camera cut: TAA / reflections / fog start over
     if (m_Ctx.animation)
         m_Ctx.animation->Reset();
+    if (m_Ctx.ai)
+        m_Ctx.ai->Reset();
     ReleaseModelRefs();
     m_History->Clear();
     m_Selection.clear();
@@ -671,6 +737,7 @@ void Editor::DrawDialogs()
         case DialogPurpose::AssignSound: AssignSound(m_SoundTarget, *path); break;
         case DialogPurpose::AssignEffect: AssignEffect(m_EffectTarget, *path); break;
         case DialogPurpose::AssignAnimGraph: (void)AssignAnimGraph(m_AnimGraphTarget, *path); break;
+        case DialogPurpose::AssignBehavior: AssignBehavior(m_BehaviorTarget, *path); break;
         case DialogPurpose::ImportHeightmap:
         case DialogPurpose::ExportHeightmap:
         case DialogPurpose::ExportSplatmaps:
@@ -905,6 +972,19 @@ bool Editor::AssignAnimGraph(Entity entity, const std::filesystem::path& graph)
     return true;
 }
 
+void Editor::AssignBehavior(Entity entity, const std::filesystem::path& behavior)
+{
+    Registry& r = m_Ctx.scene.GetRegistry();
+    if (!r.Valid(entity) || IsStreamed(entity))
+        return;
+    std::error_code ec;
+    std::string     before     = SnapshotEntityState(m_Ctx.scene, entity);
+    AiController    controller = r.Has<AiController>(entity) ? r.Get<AiController>(entity) : AiController{};
+    controller.behavior        = PathToUtf8(std::filesystem::absolute(behavior, ec).lexically_normal());
+    r.EmplaceOrReplace<AiController>(entity, controller);
+    PushStateChange("Assign behavior", {StateEdit{UuidOf(entity), std::move(before)}});
+}
+
 bool Editor::AssignMaterial(Entity entity, const std::filesystem::path& material, int submesh)
 {
     Registry& r = m_Ctx.scene.GetRegistry();
@@ -1003,6 +1083,8 @@ void Editor::Play()
     m_Ctx.sceneRenderer.ResetHistory(); // camera cut: TAA / reflections / fog start over
     if (m_Ctx.animation)
         m_Ctx.animation->Reset(); // graphs start at their entry states
+    if (m_Ctx.ai)
+        m_Ctx.ai->Reset();
     if (m_Ctx.scripts) {
         m_Graphs->ProvideTo(*m_Ctx.scripts); // unsaved graph edits run too
         if (m_Ctx.project) {
@@ -1055,6 +1137,8 @@ bool Editor::PlayLevel(const std::filesystem::path& scene)
     m_Ctx.sceneRenderer.ResetHistory(); // camera cut: TAA / reflections / fog start over
     if (m_Ctx.animation)
         m_Ctx.animation->Reset();
+    if (m_Ctx.ai)
+        m_Ctx.ai->Reset();
     m_Selection.clear();
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
@@ -1138,6 +1222,8 @@ void Editor::Stop()
     m_Ctx.sceneRenderer.ResetHistory(); // camera cut: TAA / reflections / fog start over
     if (m_Ctx.animation)
         m_Ctx.animation->Reset(); // the restored bones show the edit pose
+    if (m_Ctx.ai)
+        m_Ctx.ai->Reset();
     if (std::exchange(m_NavOtherLevel, false))
         LoadNavigation(m_ScenePath); // back to the edit scene's navmesh
     for (ModelHandle h : std::exchange(m_PlayModels, {}))

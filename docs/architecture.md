@@ -56,6 +56,7 @@ engine/include/Engine/    public engine headers
   Audio/       AudioTypes, SoundCue, Sound, AudioEngine, AudioSystem
   Particles/   ParticleEffect, ParticleFields, ParticleWorld
   Navigation/  NavTypes, NavigationWorld
+  Ai/          BehaviorTree (file, boxes), AiSystem (senses, memory, runtime)
   Animation/   AnimGraph, AnimGraphPlayer, AnimIk, AnimationSystem
   Terrain/     TerrainData, TerrainBrush
   Material/    MaterialGraph, MaterialAsset
@@ -103,8 +104,8 @@ Generated/ignored: `build*/`, `.deps/` (FetchContent sources), `asset_cache/` (s
 - While minimized (or started at 0×0) rendering waits, but uploads and asset loads continue
   (`Flush` + `AssetManager::Update`).
 - `GameSystems` (`Engine/Game/GameSystems.h`, `engine/src/Game/`: the layer above Core that may use
-  Renderer, Script, Physics, Navigation, Audio, Animation and Particles): physics, audio, visual
-  scripts, level streaming, particles, navigation and animation, created and wired to each other once
+  Renderer, Script, Physics, Navigation, Audio, Animation, Particles and Ai): physics, audio, visual
+  scripts, level streaming, particles, navigation, animation and AI, created and wired to each other once
   for the editor, the player and the sandbox (scripts reach every system, animation plays sounds and
   effects, the scene renderer draws the particles); destroyed in reverse order after unwiring, physics
   last (navigation stops its character agents in the physics on the way out). A constructor that

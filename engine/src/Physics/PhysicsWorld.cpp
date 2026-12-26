@@ -601,6 +601,7 @@ struct PhysicsWorld::Impl {
         glm::vec3                       input{0.0f};
         glm::vec3                       simPrevious{0.0f}, simCurrent{0.0f}; // Interpolate
         float                           yaw = 0.0f, targetYaw = 0.0f;       // CharacterRotation
+        std::optional<float>            facing{};       // SetCharacterFacing
         float                           lastYaw = 0.0f; // entity yaw last synced / written (external turns)
         float                           simPreviousYaw = 0.0f, simCurrentYaw = 0.0f;
         bool                            between = false;
@@ -1297,8 +1298,12 @@ struct PhysicsWorld::Impl {
                 std::optional<float> target;
                 switch (r.settings.rotation) {
                 case CharacterRotation::Movement:
-                    if (r.input.x * r.input.x + r.input.z * r.input.z > 1e-4f)
+                    if (r.input.x * r.input.x + r.input.z * r.input.z > 1e-4f) {
                         target = std::atan2(-r.input.x, -r.input.z);
+                        r.facing.reset();
+                    } else {
+                        target = r.facing;
+                    }
                     break;
                 case CharacterRotation::Camera:
                     if (camera && !scene.IsAncestor(r.entity, camera->first)) // its own camera would turn with it
@@ -2282,6 +2287,12 @@ void PhysicsWorld::SetCharacterYaw(Entity entity, float yaw)
 {
     if (const auto it = m_Impl->characters.find(Key(entity)); it != m_Impl->characters.end() && std::isfinite(yaw))
         it->second.targetYaw = WrapAngle(yaw);
+}
+
+void PhysicsWorld::SetCharacterFacing(Entity entity, std::optional<float> yaw)
+{
+    if (const auto it = m_Impl->characters.find(Key(entity)); it != m_Impl->characters.end() && (!yaw || std::isfinite(*yaw)))
+        it->second.facing = yaw ? std::optional(WrapAngle(*yaw)) : std::nullopt;
 }
 
 std::optional<CharacterState> PhysicsWorld::GetCharacterState(Entity entity) const

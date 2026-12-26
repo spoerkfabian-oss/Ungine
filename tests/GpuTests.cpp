@@ -8,6 +8,8 @@
 #include "Editor/ScriptGraphEditor.h"
 #include "Editor/ParticleEditor.h"
 #include "Editor/AnimGraphEditor.h"
+#include "Editor/BehaviorEditor.h"
+#include "Engine/Ai/AiSystem.h"
 #include "Editor/MaterialEditor.h"
 #include "Editor/UiTheme.h"
 #include "Editor/TerrainGeneration.h"
@@ -6308,6 +6310,212 @@ TEST_CASE(Editor_NavigationBakeOverlayAndPlay)
         glfwSetWindowSize(F().window->Native(), 320, 240);
         runFrames(3);
     }
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_BehaviorWindowGuardAndPlay)
+{
+    // Add > Guard, its behavior as a list and as boxes (added, wrapped and dragged with the mouse,
+    // undone), playing it with the live state, an unsaved edit that runs at once, renaming the file.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir = fs::temp_directory_path() / std::format("ungine_gpu_ai_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    const std::vector<ProjectTemplate> templates = ProjectTemplates();
+    CHECK(!templates.empty());
+    auto project = Project::Create(dir, "AiGame", templates.at(0));
+    CHECK(project.has_value());
+    if (!project)
+        return;
+
+    Scene           scene;
+    Registry&       r = scene.GetRegistry();
+    PhysicsWorld    physics(*F().jobs, F().events, F().assets.get());
+    NavigationWorld navigation(F().jobs.get(), F().assets.get(), &physics);
+    AiSystem        ai(&F().events, &physics, &navigation);
+    ai.SetRandomSeed(5);
+    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+    sceneRenderer.shadows.resolution = 512;
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    Editor editor({.window        = *F().window,
+                   .renderer      = *F().renderer,
+                   .scene         = scene,
+                   .assets        = *F().assets,
+                   .sceneRenderer = sceneRenderer,
+                   .camera        = camera,
+                   .modelRefs     = modelRefs,
+                   .physics       = &physics,
+                   .project       = &*project,
+                   .navigation    = &navigation,
+                   .ai            = &ai,
+                   .layoutFile    = {}});
+    const auto runFrames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            F().window->PollEvents();
+            F().events.Flush();
+            editor.FixedUpdate(1.0f / 60.0f);
+            F().assets->Update();
+            editor.Update(1.0f / 60.0f);
+            if (auto frame = F().renderer->BeginFrame()) {
+                editor.Render(*frame, 0.5f);
+                F().renderer->EndFrame(*frame);
+            }
+        }
+    };
+    glfwSetWindowSize(F().window->Native(), 1600, 900);
+    camera.position = {0.0f, 9.0f, 11.0f};
+    camera.LookAt({0.0f, 0.0f, 0.0f});
+    const Entity floor = editor.CreatePrimitiveEntity(PrimitiveShape::Plane);
+    scene.EditTransform(floor) = Transform{.position = glm::vec3(0.0f), .scale = glm::vec3(30.0f, 1.0f, 30.0f)};
+    runFrames(5);
+
+    // --- The guard: one undo step, with its route, walkable ground and the file. ---
+    const std::size_t before = r.AliveCount();
+    const Entity      guard  = editor.CreateGuardEntity();
+    const fs::path    file   = project->ContentDirectory() / "AI" / "Guard.ubt";
+    CHECK(guard != NullEntity && fs::exists(file) && r.Has<AiController>(guard) && r.Has<NavAgent>(guard));
+    if (guard == NullEntity)
+        return;
+    const std::uint64_t uuid  = r.Get<Uuid>(guard).value;
+    const std::size_t   after = r.AliveCount();
+    CHECK(after == before + 9); // bounds, route + 4 points, guard + 2 parts
+    CHECK(r.Get<Hierarchy>(scene.FindByUuid(r.Get<AiController>(guard).patrolRoute)).children.size() == 4);
+    CHECK(editor.Undo() && r.AliveCount() == before);
+    CHECK(editor.Redo() && r.AliveCount() == after && scene.FindByUuid(uuid) != NullEntity);
+    editor.Select(scene.FindByUuid(uuid));
+    runFrames(3); // inspector, overlay (sight, route)
+
+    // --- The window ---
+    editor.OpenAsset(file);
+    BehaviorEditor& window = editor.Behaviors();
+    CHECK(window.IsOpen() && !window.Dirty() && window.Tree() == MakeBehaviorTree(BehaviorPreset::Guard));
+    ImGui::SetWindowPos("###behavioreditor", ImVec2(60.0f, 60.0f));
+    ImGui::SetWindowSize("###behavioreditor", ImVec2(1480.0f, 780.0f));
+    ImGui::SetWindowCollapsed("###behavioreditor", false);
+    window.ShowAllBoxes();
+    runFrames(4);
+    const auto boxes = LayoutBehaviorTree(window.Tree());
+    CHECK(boxes.size() == window.Tree().Count());
+    for (std::size_t i = 0; i < boxes.size(); ++i) // no box covers another
+        for (std::size_t k = i + 1; k < boxes.size(); ++k)
+            CHECK(std::abs(boxes[i].position.x - boxes[k].position.x) >= kBehaviorBoxSize.x ||
+                  std::abs(boxes[i].position.y - boxes[k].position.y) >= kBehaviorBoxSize.y);
+
+    // Boxes: click selects, a drag moves the last branch (Patrol) before the first one, Ctrl+Z.
+    const std::uint32_t patrol = window.Tree().root.children.back().id, fight = window.Tree().root.children.front().id;
+    const auto          press  = [&](glm::vec2 at, bool down) {
+        editor.SimulateMouse(at, 0, down);
+        runFrames(1);
+    };
+    const auto drag = [&](glm::vec2 from, glm::vec2 to) {
+        editor.SimulateMouse(from);
+        runFrames(2);
+        press(from, true);
+        editor.SimulateMouse(glm::mix(from, to, 0.5f));
+        runFrames(1);
+        editor.SimulateMouse(to);
+        runFrames(2);
+        press(to, false);
+        runFrames(1);
+    };
+    const auto at = [&](std::uint32_t id) { return window.BoxOnScreen(id).value_or(glm::vec2(0.0f)); };
+    CHECK(at(patrol).x > 0.0f);
+    const float edge = 0.42f * std::abs(at(window.Tree().root.children[0].children[1].id).y - at(window.Tree().root.children[0].children[0].id).y);
+    drag(at(patrol), at(fight) - glm::vec2(0.0f, 0.8f * edge));
+    CHECK(window.Selected() == patrol && window.Tree().root.children.front().id == patrol && window.Dirty());
+    CHECK(window.Undo() && window.Tree().root.children.back().id == patrol && !window.Dirty());
+    runFrames(2);
+    drag(at(patrol), at(fight)); // into the middle: becomes its last child
+    CHECK(window.Tree().Parent(patrol) && window.Tree().Parent(patrol)->id == fight);
+    CHECK(window.Undo() && !window.Dirty());
+    runFrames(2);
+    drag(at(fight), at(window.Tree().root.children[0].children[0].id)); // never into itself
+    CHECK(!window.Dirty());
+
+    // Edits of the menus.
+    window.Select(patrol);
+    const std::uint32_t wait = window.AddBox(BehaviorNodeType::Wait); // an action holds none: goes after it
+    CHECK(wait && window.Tree().root.children.back().id == wait && window.Selected() == wait);
+    const std::uint32_t copy = window.Duplicate(wait);
+    CHECK(copy && window.Tree().root.children.back().id == copy && window.Remove(copy) && !window.Remove(1));
+    CHECK(window.MoveBox(wait, fight, BehaviorEditor::Drop::Into) && window.Tree().Parent(wait)->id == fight);
+    CHECK(!window.MoveBox(fight, wait, BehaviorEditor::Drop::After));
+    window.Tree().values.push_back({.name = "Ammo", .value = 3.0f});
+    window.Tree().Find(wait)->type = BehaviorNodeType::SetValue;
+    window.Tree().Find(wait)->Set("value", std::string("Ammo"));
+    window.Commit();
+    CHECK(!window.RenameValue(0, "") && window.RenameValue(0, "Shots") && window.Tree().Find(wait)->Text("value") == "Shots");
+    window.Commit();
+    window.ShowViews(true, false);
+    runFrames(2);
+    window.ShowViews(false, true);
+    runFrames(2);
+    window.ShowViews(true, true);
+    while (window.Undo()) {
+    }
+    CHECK(!window.Dirty());
+
+    // --- Play: it walks its route; the window follows the selected guard. ---
+    CHECK(F().Pump([&] { return std::ranges::all_of(modelRefs, [](ModelHandle m) { return Settled(m); }); }));
+    for (int i = 0; i < 300 && (navigation.Stats().sources < 1 || navigation.IsBuilding()); ++i)
+        runFrames(1);
+    editor.SetPlayFigure(false);
+    const Entity figure = scene.CreateEntity("Figure"); // far behind: nobody to see yet
+    scene.EditTransform(figure).position = {0.0f, 0.0f, 60.0f};
+    r.Emplace<AiTarget>(figure);
+    const std::uint64_t figureUuid = r.Get<Uuid>(figure).value;
+    editor.Play();
+    editor.Select(scene.FindByUuid(uuid));
+    runFrames(60);
+    auto info = ai.Inspect(scene.FindByUuid(uuid));
+    CHECK(info && info->action == "Patrol" && info->problem.empty());
+    CHECK(window.Watched() == scene.FindByUuid(uuid));
+    const auto status = [&](std::uint32_t node) {
+        info = ai.Inspect(scene.FindByUuid(uuid));
+        for (const auto& [id, result] : info->nodes)
+            if (id == node)
+                return result;
+        return BehaviorStatus::Idle;
+    };
+    CHECK(status(patrol) == BehaviorStatus::Running);
+    // Somebody in front of it: it goes for them.
+    scene.EditTransform(scene.FindByUuid(figureUuid)).position =
+        glm::vec3(r.Get<WorldTransform>(scene.FindByUuid(uuid)).matrix[3]) + info->forward * 7.0f;
+    for (int i = 0; i < 180 && ai.Inspect(scene.FindByUuid(uuid))->action != "Chase the target"; ++i)
+        runFrames(1);
+    CHECK(ai.Inspect(scene.FindByUuid(uuid))->action == "Chase the target" && status(fight) == BehaviorStatus::Running);
+    runFrames(2);
+    if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT"))
+        CaptureScreen(shot);
+    // An unsaved edit runs at once: the fight is switched off.
+    window.Tree().Find(fight)->enabled = false;
+    runFrames(30);
+    CHECK(window.Dirty() && ai.Inspect(scene.FindByUuid(uuid))->action != "Chase the target");
+    editor.Stop();
+    runFrames(2);
+    CHECK(!ai.Inspect(scene.FindByUuid(uuid)) && window.Watched() == NullEntity);
+
+    // --- File: save, rename (the window and the guard follow), delete is refused while unsaved. ---
+    CHECK(editor.SaveAll() && !window.Dirty());
+    CHECK(!LoadBehaviorTree(file)->Find(fight)->enabled);
+    window.Tree().Find(fight)->enabled = true;
+    window.Commit();
+    CHECK(!editor.DeleteContent(file));
+    CHECK(editor.RenameContent(file, "Soldier.ubt"));
+    const fs::path renamed = file.parent_path() / "Soldier.ubt";
+    CHECK(fs::exists(renamed) && window.IsOpen() && window.File() == renamed && window.Dirty());
+    CHECK(fs::equivalent(PathFromUtf8(r.Get<AiController>(scene.FindByUuid(uuid)).behavior), renamed, ec));
+    CHECK(window.Save() && LoadBehaviorTree(renamed)->Find(fight)->enabled);
+    window.Close();
+    runFrames(2);
+    WriteFile(renamed, std::string("not a tree")); // damaged: nothing opens, nothing is overwritten
+    editor.OpenAsset(renamed);
+    CHECK(!window.IsOpen());
+
+    glfwSetWindowSize(F().window->Native(), 320, 240);
+    runFrames(3);
     fs::remove_all(dir, ec);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }

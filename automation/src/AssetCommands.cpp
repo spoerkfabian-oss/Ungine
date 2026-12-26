@@ -1,6 +1,7 @@
 // Project, asset and packaging commands.
 #include "CommandImpl.h"
 
+#include "Engine/Ai/BehaviorTree.h"
 #include "Engine/Animation/AnimGraph.h"
 #include "Engine/Assets/AssetPaths.h"
 #include "Engine/Assets/GltfLoader.h"
@@ -39,7 +40,7 @@ std::string Lower(std::string text)
     return text;
 }
 
-constexpr std::array<std::pair<std::string_view, const char*>, 30> kKinds{{
+constexpr std::array<std::pair<std::string_view, const char*>, 31> kKinds{{
     {".scene.json", "scene"},      {".uprefab", "prefab"},          {".ugraph", "blueprint"},      {".umat", "material"},
     {".uminst", "material_instance"}, {".umatfn", "material_function"}, {".uparticle", "particle_effect"}, {".uanim", "anim_graph"},
     {".ucue", "sound_cue"},        {".uphysmat", "physics_material"}, {".uenum", "enum"},          {".ustruct", "struct"},
@@ -47,7 +48,7 @@ constexpr std::array<std::pair<std::string_view, const char*>, 30> kKinds{{
     {".png", "texture"},           {".jpg", "texture"},             {".jpeg", "texture"},          {".ktx2", "texture"},
     {".wav", "sound"},             {".ogg", "sound"},               {".mp3", "sound"},             {".flac", "sound"},
     {".ttf", "font"},              {".otf", "font"},                {".txt", "text"},              {".md", "text"},
-    {".unav", "navigation"},       {".bin", "data"},
+    {".unav", "navigation"},       {".bin", "data"},                {".ubt", "behavior_tree"},
 }};
 
 struct Problems {
@@ -163,6 +164,15 @@ Checked CheckText(Host& host, const fs::path& file, const std::string& kind, con
             parsed(ParseMaterialInstance(text, folder, &error), [&](const MaterialInstanceFile& i) { return MaterialInstanceToJson(i, folder); });
         } else if (kind == "particle_effect") {
             parsed(ParseParticleEffect(text, folder, &error), [&](const ParticleEffect& e) { return ParticleEffectToJson(e, folder); });
+        } else if (kind == "behavior_tree") {
+            std::vector<std::string>          left;
+            const std::optional<BehaviorTree> tree = ParseBehaviorTree(text, &error, &left);
+            if (parsed(tree, [](const BehaviorTree& t) { return BehaviorTreeToJson(t); })) {
+                for (std::string& message : left)
+                    out.problems.Add(true, std::move(message));
+                for (BehaviorProblem& problem : ValidateBehaviorTree(*tree))
+                    out.problems.Add(false, std::move(problem.message), problem.node);
+            }
         } else if (kind == "anim_graph") {
             const std::optional<AnimGraph> graph = ParseAnimGraph(text, folder, &error);
             if (parsed(graph, [&](const AnimGraph& g) { return AnimGraphToJson(g, folder); }))
@@ -339,6 +349,30 @@ bool Matches(const std::string& haystack, const std::string& words)
         if (text.find(word) == std::string::npos)
             return false;
     return true;
+}
+
+// A box of behavior trees, with the names ListNodes looks at.
+struct BehaviorBoxType {
+    std::string             type, title, category;
+    const BehaviorNodeDesc* desc = nullptr;
+};
+
+Json BehaviorBoxJson(const BehaviorBoxType& box)
+{
+    const auto value    = [](const BehaviorSetting& s) { return std::visit([](const auto& v) { return Json(v); }, s); };
+    Json       settings = Json::array();
+    for (const BehaviorSettingDesc& s : box.desc->settings) {
+        Json j{{"name", s.key}, {"default", value(s.fallback)}, {"description", s.tooltip.empty() ? s.label : s.label + ": " + s.tooltip}};
+        if (s.kind == BehaviorSettingDesc::Kind::Number)
+            j.update({{"min", s.min}, {"max", s.max}, {"unit", s.unit}});
+        for (const auto& [stored, label] : s.choices)
+            j["choices"][stored] = label;
+        if (s.kind == BehaviorSettingDesc::Kind::ValueName)
+            j["choices"] = "name of one of the tree's values";
+        settings.push_back(std::move(j));
+    }
+    return {{"type", box.type}, {"title", box.title}, {"category", box.category}, {"description", box.desc->tooltip},
+            {"children", MaxBehaviorChildren(box.desc->kind)}, {"settings", std::move(settings)}};
 }
 
 template <class Desc, class Describe, class Hidden>
@@ -520,7 +554,7 @@ Reply AssetWrite(Host& host, const Json& args)
     const std::string kind    = AssetKind(file);
     if (kind == "scene" || kind == "prefab")
         throw Failure("scenes and prefabs are made with the scene, entity and prefab commands");
-    static constexpr std::string_view kWritable[] = {"blueprint", "material",  "material_function", "material_instance", "particle_effect", "anim_graph",
+    static constexpr std::string_view kWritable[] = {"blueprint", "material",  "material_function", "material_instance", "particle_effect", "anim_graph", "behavior_tree",
                                                      "sound_cue", "physics_material", "enum",       "struct",            "interface"};
     if (std::ranges::find(kWritable, kind) == std::end(kWritable))
         throw Failure("the extension of '" + project.Relative(file) + "' is not one of an asset that can be written (asset_example shows them)");
@@ -590,6 +624,10 @@ Reply AssetExample(Host&, const Json& args)
     } else if (kind == "particle_effect") {
         content = Json::parse(ParticleEffectToJson(MakeDefaultParticleEffect(), {}));
         file    = "Content/Effects/Sparks.uparticle";
+    } else if (kind == "behavior_tree") {
+        content = Json::parse(BehaviorTreeToJson(MakeBehaviorTree(BehaviorPreset::Guard)));
+        file    = "Content/AI/Guard.ubt";
+        note    = "boxes: node_list with graph \"behavior\"; entity_set with {\"aiController\":{\"behavior\":\"Content/AI/Guard.ubt\"}} gives it to an entity (with navAgent, in a scene with navMeshBounds)";
     } else if (kind == "anim_graph") {
         content = Json::parse(AnimGraphToJson(MakeDefaultAnimGraph(), {}));
         file    = "Content/Animations/Hero.uanim";
@@ -626,6 +664,12 @@ Reply NodeList(Host& host, const Json& args)
     const std::size_t limit = args.value("limit", std::size_t{25});
     if (args.value("graph", std::string("blueprint")) == "material")
         return {ListNodes(MaterialNodeTypes(), find, limit, MaterialNodeJson, [](const MaterialNodeDesc& d) { return d.hidden; })};
+    if (args.value("graph", std::string()) == "behavior") {
+        std::vector<BehaviorBoxType> boxes;
+        for (const BehaviorNodeDesc& d : BehaviorNodeTypes())
+            boxes.push_back({d.id, d.title, ToString(d.kind), &d});
+        return {ListNodes(boxes, find, limit, BehaviorBoxJson, [](const BehaviorBoxType&) { return false; })};
+    }
     host.LoadScriptTypes();
     return {ListNodes(ScriptNodeTypes(), find, limit, BlueprintNode, [](const NodeDesc& d) { return d.hidden; })};
 }

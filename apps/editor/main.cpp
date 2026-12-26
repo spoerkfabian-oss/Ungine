@@ -103,6 +103,7 @@ protected:
                                                                  .particles     = &m_Systems->Particles(),
                                                                  .navigation    = &m_Systems->Navigation(),
                                                                  .animation     = &m_Systems->Animation(),
+                                                                 .ai            = &m_Systems->Ai(),
                                                                  .updater       = &m_Updater,
                                                                  .layoutFile    = m_Project.SavedDirectory() / "EditorLayout.ini",
                                                                  // Not in smoke tests.

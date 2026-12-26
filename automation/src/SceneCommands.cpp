@@ -53,7 +53,7 @@ void Tidy(Json& value)
 
 const std::string& NameOf(const Scene& scene, Entity e) { return scene.GetRegistry().Get<Name>(e).value; }
 
-// Entity references inside components: the joint's bodies and script variables of the type entity.
+// Entity references inside components: the joint's bodies, the patrol route and script variables of the type entity.
 template <class Visit>
 void VisitReferences(Json& components, Visit&& visit)
 {
@@ -61,6 +61,9 @@ void VisitReferences(Json& components, Visit&& visit)
         for (const char* key : {"connectedBody", "ownerBody"})
             if (const auto it = joint->find(key); it != joint->end())
                 visit(*it);
+    if (const auto ai = components.find("aiController"); ai != components.end() && ai->is_object())
+        if (const auto it = ai->find("patrolRoute"); it != ai->end())
+            visit(*it);
     const auto script = components.find("script");
     if (script == components.end() || !script->is_object())
         return;
@@ -178,7 +181,8 @@ Preset PresetOf(const std::string& kind)
         return {"Spot Light", {{"light", {{"type", "spot"}, {"intensity", 40.0}, {"range", 15.0}}}, {"transform", {{"rotationDegrees", {-90, 0, 0}}}}}};
     if (kind == "camera")
         return {"Camera", {{"cameraComponent", {{"primary", true}}}}};
-    if (kind == "player") {
+    if (kind == "player" || kind == "guard") {
+        const bool guard = kind == "guard";
         const auto part = [](const char* name, Json primitive, Json position, Json scale) {
             return Json{{"name", name},
                         {"position", std::move(position)},
@@ -187,11 +191,17 @@ Preset PresetOf(const std::string& kind)
         };
         const CharacterController c; // a capsule as wide and high as the figure, a visor shows where it faces
         const double radius = c.radius, height = c.height;
-        return {"Player",
-                {{"character", {{"rotation", "movement"}}}, {"player", {{"cameraDistance", 4.0}}}},
-                {part("Body", {{"shape", "capsule"}, {"size", 2.0 * radius}, {"baseColor", {0.85, 0.87, 0.9, 1.0}}}, {0.0, 0.5 * height, 0.0},
+        Json components = Json::object();
+        components["character"] = {{"rotation", "movement"}};
+        if (guard)
+            components["navAgent"] = components["aiController"] = Json::object();
+        else
+            components["player"] = {{"cameraDistance", 4.0}};
+        const Json body = guard ? Json{0.75, 0.3, 0.26, 1.0} : Json{0.85, 0.87, 0.9, 1.0}, visor = guard ? Json{0.95, 0.75, 0.1, 1.0} : Json{0.05, 0.35, 0.9, 1.0};
+        return {guard ? "Guard" : "Player", std::move(components),
+                {part("Body", {{"shape", "capsule"}, {"size", 2.0 * radius}, {"baseColor", body}}, {0.0, 0.5 * height, 0.0},
                       {1.0, height / (4.0 * radius), 1.0}),
-                 part("Visor", {{"shape", "box"}, {"size", 1.0}, {"baseColor", {0.05, 0.35, 0.9, 1.0}}, {"roughness", 0.25}},
+                 part("Visor", {{"shape", "box"}, {"size", 1.0}, {"baseColor", visor}, {"roughness", 0.25}},
                       {0.0, 0.82 * height, -0.8 * radius}, {0.36, 0.13, 0.2})}};
     }
     return {"Entity", Json::object()};

@@ -144,6 +144,7 @@ protected:
             const Engine::CameraData view = m_Camera.GetData(1.0f);
             Audio().Update(m_Scene, static_cast<float>(dt), &view);
             Animation().Update(m_Scene, static_cast<float>(dt));
+            m_Systems->UpdateAi(m_Scene, static_cast<float>(dt));
             Navigation().Update(m_Scene, static_cast<float>(dt));
             Engine::UpdateDecals(m_Scene, static_cast<float>(dt));
             Particles().Update(m_Scene, static_cast<float>(dt));
@@ -257,7 +258,8 @@ private:
                 .streaming     = &Streamer(),
                 .particles     = &Particles(),
                 .navigation    = &Navigation(),
-                .animation     = &Animation()});
+                .animation     = &Animation(),
+                .ai            = &m_Systems->Ai()});
         } else {
             m_Editor.reset(); // waits for the GPU once
             Audio().Begin(m_Scene);

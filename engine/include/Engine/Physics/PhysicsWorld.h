@@ -223,6 +223,9 @@ public:
     void SetCharacterCrouch(Entity entity, bool crouch);
     // Target yaw (radians about +Y) for CharacterRotation::Script.
     void SetCharacterYaw(Entity entity, float yaw);
+    // Turn on the spot for CharacterRotation::Movement: this yaw while there is no move input, until
+    // the next move or nullopt.
+    void SetCharacterFacing(Entity entity, std::optional<float> yaw);
     [[nodiscard]] std::optional<CharacterState> GetCharacterState(Entity entity) const;
 
     // Joints (Joint components): current state; motor targets set on the component apply live.
