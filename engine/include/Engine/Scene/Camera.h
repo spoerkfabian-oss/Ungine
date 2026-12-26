@@ -7,18 +7,36 @@ namespace Engine {
 
 class Input;
 class Window;
+struct CameraComponent;
 
 struct CameraData {
     glm::mat4 view{1.0f};
     glm::mat4 projection{1.0f};
     glm::vec3 position{0.0f};
     float     nearPlane = 0.05f;
+    float     farPlane  = 0.0f; // > 0: parallel projection (no perspective) up to there; 0: perspective, no far plane
+
+    [[nodiscard]] bool Parallel() const { return farPlane > 0.0f; }
 };
 
 // Reverse-Z, infinite far plane, Vulkan [0,1] depth. Near maps to 1, infinity to 0.
 // Y is not flipped here: the engine uses a negative-height viewport instead.
 [[nodiscard]] glm::mat4 PerspectiveReverseZ(float fovY, float aspect, float zNear);
 
+// Reverse-Z orthographic projection for Vulkan: view-space depth -near -> 1, -far -> 0.
+[[nodiscard]] glm::mat4 OrthoReverseZ(float left, float right, float bottom, float top, float zNear, float zFar);
+
+// How far parallel cameras see (m).
+inline constexpr float kParallelFar = 1000.0f;
+
+// World ray through a point of the image (NDC, y up); direction normalized.
+struct ViewRay {
+    glm::vec3 origin{0.0f}, direction{0.0f, 0.0f, -1.0f};
+};
+[[nodiscard]] ViewRay RayThrough(const CameraData& camera, const glm::vec2& ndc);
+
+// The view of a camera entity.
+[[nodiscard]] CameraData CameraFromWorld(const glm::mat4& world, const CameraComponent& lens, float aspect);
 // Camera looking down the local -Z of a world matrix (scale ignored), e.g. a CameraComponent entity.
 [[nodiscard]] CameraData CameraFromWorld(const glm::mat4& world, float fovY, float nearPlane, float aspect);
 
@@ -44,6 +62,7 @@ public:
     float     yaw         = 0.0f; // radians, 0 = looking down -Z
     float     pitch       = 0.0f;
     float     fovY        = glm::radians(60.0f);
+    float     viewHeight  = 0.0f; // > 0: parallel view, meters from its lower to its upper edge
     float     nearPlane   = 0.05f;
     float     moveSpeed   = 3.0f;  // m/s
     float     sensitivity = 0.0025f;

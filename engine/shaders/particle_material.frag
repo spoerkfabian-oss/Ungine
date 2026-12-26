@@ -58,7 +58,7 @@ void main()
         alpha *= clamp((ViewDistanceFromDepth(depth) - inViewDistance) / pc.softness, 0.0, 1.0);
     }
     if (pc.axis.w > 0.0)
-        alpha *= clamp((inViewDistance - pc.frame.proj[3][2]) / pc.axis.w, 0.0, 1.0);
+        alpha *= clamp((inViewDistance - pc.frame.clusterDepth.x) / pc.axis.w, 0.0, 1.0);
     alpha = clamp(alpha, 0.0, 1.0);
     if (alpha <= 0.0)
         discard;

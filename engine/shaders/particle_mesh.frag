@@ -28,7 +28,7 @@ void main()
         color.rgb *= 0.25 * sky + 0.75 * sun * clamp(length(pc.frame.sunRadiance.rgb) / 3.0, 0.0, 1.0) + 0.15;
     }
     if (pc.axis.w > 0.0)
-        color.a *= clamp((inViewDistance - pc.frame.proj[3][2]) / pc.axis.w, 0.0, 1.0);
+        color.a *= clamp((inViewDistance - pc.frame.clusterDepth.x) / pc.axis.w, 0.0, 1.0);
     color.a = clamp(color.a, 0.0, 1.0);
     if (color.a <= 0.0)
         discard;

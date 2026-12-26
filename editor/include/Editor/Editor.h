@@ -333,6 +333,10 @@ public:
     // Frames the selection in the editor camera (F; an undo step of the editor view).
     void FocusSelected();
     void FrameSelection(); // the same without the undo step
+    // The ray under the cursor in a viewport at x, y, and where something dropped there goes: the mesh, else the
+    // ground, else (2D view from the side) the plane z = 0.
+    [[nodiscard]] ViewRay   CursorRay(float x, float y, float width, float height) const;
+    [[nodiscard]] glm::vec3 DropPoint(const ViewRay& ray, bool onMeshes) const;
 
     // A new variant of the prefab `base` next to it ("<name>_Variant.uprefab"); empty on failure.
     std::filesystem::path CreatePrefabVariantOf(const std::filesystem::path& base);

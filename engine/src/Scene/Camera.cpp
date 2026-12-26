@@ -1,6 +1,7 @@
 #include "Engine/Scene/Camera.h"
 #include "Engine/Core/Input.h"
 #include "Engine/Core/Window.h"
+#include "Engine/Scene/Components.h"
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -21,6 +22,42 @@ glm::mat4 PerspectiveReverseZ(float fovY, float aspect, float zNear)
     return m;
 }
 
+glm::mat4 OrthoReverseZ(float left, float right, float bottom, float top, float zNear, float zFar)
+{
+    glm::mat4 m{1.0f};
+    m[0][0] = 2.0f / (right - left);
+    m[1][1] = 2.0f / (top - bottom);
+    m[2][2] = 1.0f / (zFar - zNear); // z_view = -near -> 1, -far -> 0
+    m[3][0] = -(right + left) / (right - left);
+    m[3][1] = -(top + bottom) / (top - bottom);
+    m[3][2] = zFar / (zFar - zNear);
+    return m;
+}
+
+namespace {
+CameraData MakeCamera(const glm::mat4& view, const glm::vec3& position, float fovY, float viewHeight, float nearPlane, float aspect)
+{
+    CameraData camera{.view = view, .position = position, .nearPlane = nearPlane};
+    if (viewHeight > 0.0f) {
+        const float half  = std::max(viewHeight, 0.001f) * 0.5f;
+        camera.farPlane   = std::max(kParallelFar, nearPlane * 2.0f);
+        camera.projection = OrthoReverseZ(-half * aspect, half * aspect, -half, half, nearPlane, camera.farPlane);
+    } else {
+        camera.projection = PerspectiveReverseZ(fovY, aspect, nearPlane);
+    }
+    return camera;
+}
+} // namespace
+
+ViewRay RayThrough(const CameraData& camera, const glm::vec2& ndc)
+{
+    const glm::mat4 world = glm::inverse(camera.view);
+    const glm::vec2 at    = ndc / glm::vec2(camera.projection[0][0], camera.projection[1][1]);
+    if (camera.Parallel())
+        return {glm::vec3(world * glm::vec4(at, 0.0f, 1.0f)), glm::normalize(-glm::vec3(world[2]))};
+    return {camera.position, glm::normalize(glm::mat3(world) * glm::vec3(at, -1.0f))};
+}
+
 glm::vec3 FlyCamera::Forward() const
 {
     return {std::cos(pitch) * std::sin(yaw), std::sin(pitch), -std::cos(pitch) * std::cos(yaw)};
@@ -39,6 +76,7 @@ constexpr float kKeyTurnSpeed = glm::radians(90.0f); // per second
 constexpr float kFast         = 4.0f;
 constexpr float kDollyStep    = 0.35f; // seconds of movement per wheel notch
 constexpr float kMinSpeed = 0.05f, kMaxSpeed = 500.0f;
+constexpr float kMinViewHeight = 0.05f, kMaxViewHeight = 5000.0f;
 } // namespace
 
 void FlyCamera::SetCaptured(Input& input, const Window& window, bool captured)
@@ -68,7 +106,7 @@ void FlyCamera::Navigate(const CameraNavigation& nav, float dt)
         const glm::vec3 right   = glm::normalize(glm::cross(forward, up));
         const float     depth   = std::max(glm::dot(nav.pivot - position, forward), nearPlane);
         const float     height  = nav.viewportHeight > 0.0f ? nav.viewportHeight : 1080.0f;
-        const float     scale   = 2.0f * std::tan(fovY * 0.5f) * depth / height;
+        const float     scale   = (viewHeight > 0.0f ? viewHeight : 2.0f * std::tan(fovY * 0.5f) * depth) / height;
         position -= (right * mouse.x + glm::cross(right, forward) * mouse.y) * scale;
         break;
     }
@@ -90,6 +128,8 @@ void FlyCamera::Navigate(const CameraNavigation& nav, float dt)
     if (nav.wheel != 0.0f) {
         if (nav.drag == CameraNavigation::Drag::Look)
             moveSpeed = std::clamp(moveSpeed * std::pow(1.2f, nav.wheel), kMinSpeed, kMaxSpeed);
+        else if (viewHeight > 0.0f) // nothing gets bigger by coming closer
+            viewHeight = std::clamp(viewHeight * std::pow(0.85f, nav.wheel), kMinViewHeight, kMaxViewHeight);
         else
             position += forward * (nav.wheel * moveSpeed * kDollyStep);
     }
@@ -129,7 +169,8 @@ void FlyCamera::Update(Input& input, const Window& window, float dt)
     }
 }
 
-CameraData CameraFromWorld(const glm::mat4& world, float fovY, float nearPlane, float aspect)
+namespace {
+glm::mat4 ViewOfWorld(const glm::mat4& world)
 {
     const glm::vec3 position(world[3]);
     const glm::vec3 forward = -glm::vec3(world[2]);
@@ -137,18 +178,25 @@ CameraData CameraFromWorld(const glm::mat4& world, float fovY, float nearPlane, 
     const float     f       = glm::length(forward);
     const glm::vec3 dir     = f > 1e-8f ? forward / f : glm::vec3(0.0f, 0.0f, -1.0f);
     const glm::vec3 upDir   = glm::length(up) > 1e-8f ? glm::normalize(up) : glm::vec3(0.0f, 1.0f, 0.0f);
-    return {.view       = glm::lookAt(position, position + dir, upDir),
-            .projection = PerspectiveReverseZ(fovY, aspect, nearPlane),
-            .position   = position,
-            .nearPlane  = nearPlane};
+    return glm::lookAt(position, position + dir, upDir);
+}
+} // namespace
+
+CameraData CameraFromWorld(const glm::mat4& world, float fovY, float nearPlane, float aspect)
+{
+    return MakeCamera(ViewOfWorld(world), glm::vec3(world[3]), fovY, 0.0f, nearPlane, aspect);
+}
+
+CameraData CameraFromWorld(const glm::mat4& world, const CameraComponent& lens, float aspect)
+{
+    return MakeCamera(ViewOfWorld(world), glm::vec3(world[3]), lens.fovY, lens.parallel ? std::max(lens.viewHeight, 0.001f) : 0.0f,
+                      lens.nearPlane, aspect);
 }
 
 CameraData FlyCamera::GetData(float aspect) const
 {
-    return {.view       = glm::lookAt(position, position + Forward(), glm::vec3{0.0f, 1.0f, 0.0f}),
-            .projection = PerspectiveReverseZ(fovY, aspect, nearPlane),
-            .position   = position,
-            .nearPlane  = nearPlane};
+    return MakeCamera(glm::lookAt(position, position + Forward(), glm::vec3{0.0f, 1.0f, 0.0f}), position, fovY, viewHeight,
+                      nearPlane, aspect);
 }
 
 } // namespace Engine

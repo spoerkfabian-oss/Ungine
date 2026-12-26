@@ -89,10 +89,9 @@ vec2 ParticleMotion(vec4 currentClip, vec4 previousClip)
     return (currentClip.xy / currentClip.w - previousClip.xy / previousClip.w) * vec2(0.5, -0.5);
 }
 
-// View distance of the reverse-Z, infinite-far depth buffer value.
 float ViewDistanceFromDepth(float depth)
 {
-    return pc.frame.proj[3][2] / max(depth, 1.0e-7);
+    return ViewDistanceOf(pc.frame, depth);
 }
 
 vec2 FlipbookUv(vec2 uv, float frame)

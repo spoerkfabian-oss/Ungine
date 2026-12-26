@@ -20,12 +20,27 @@ constexpr float kKeyLook     = glm::radians(110.0f); // per second (arrow keys)
 constexpr float kStickLook   = glm::radians(160.0f);
 constexpr float kDeadZone    = 0.18f;
 constexpr float kCrouchTime  = 0.12f; // seconds the eyes take down / up
+constexpr float kParallelDistance = 30.0f; // of a camera without perspective: what is nearer is cut off
 constexpr float kCameraRadius = 0.2f; // of the third-person camera, against walls
 
 float Stick(float value)
 {
     const float size = std::abs(value);
     return size <= kDeadZone ? 0.0f : std::copysign(std::min((size - kDeadZone) / (1.0f - kDeadZone), 1.0f), value);
+}
+
+bool Finite(const glm::vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+// Yaw and pitch of the views with a fixed direction (FlyCamera convention).
+glm::vec2 DirectionOf(PlayerView view)
+{
+    switch (view) {
+    case PlayerView::Above: return {0.0f, -glm::half_pi<float>()};
+    case PlayerView::Isometric: return glm::radians(glm::vec2(45.0f, -30.0f)); // tiles twice as wide as high
+    case PlayerView::Side:
+    case PlayerView::ThreeD: break;
+    }
+    return {0.0f, 0.0f};
 }
 
 float Limit(float value, float low, float high, float fallback)
@@ -59,7 +74,8 @@ PlayerInput PlayerControl::Read(const Input& input, float degreesPerPixel, const
         };
         out.move   = {axis(Key::D, Key::A), axis(Key::W, Key::S)};
         if (!devices.menu) {
-            out.look = glm::vec2(axis(Key::Right, Key::Left), axis(Key::Up, Key::Down)) * kKeyLook * dt;
+            out.arrows = {axis(Key::Right, Key::Left), axis(Key::Up, Key::Down)};
+            out.look = out.arrows * kKeyLook * dt;
             out.jump = input.IsKeyDown(Key::Space) || input.WasKeyPressed(Key::Space);
         }
         out.sprint = input.IsKeyDown(Key::LeftShift) || input.IsKeyDown(Key::RightShift);
@@ -112,18 +128,38 @@ bool PlayerControl::Update(Scene& scene, PhysicsWorld& physics, const PlayerInpu
         m_Yaw   = std::remainder(m_Yaw + input.look.x, glm::two_pi<float>());
         m_Pitch = std::clamp(m_Pitch + input.look.y, -kMaxPitch, kMaxPitch);
     }
+    const bool fixed = player.view != PlayerView::ThreeD;
+    const bool side  = player.view == PlayerView::Side;
+    glm::vec2  move  = input.move + (fixed ? input.arrows : glm::vec2(0.0f));
+    const bool jump   = input.jump || (side && move.y > 0.5f);
+    const bool crouch = input.crouch || (side && move.y < -0.5f);
+    if (side)
+        move.y = 0.0f;
+    if (fixed)
+        m_Yaw = DirectionOf(player.view).x;
     const float step = std::max(dt, 0.0f) / kCrouchTime;
-    m_Crouch         = std::clamp(m_Crouch + (input.crouch ? step : -step), 0.0f, 1.0f);
+    m_Crouch         = std::clamp(m_Crouch + (crouch ? step : -step), 0.0f, 1.0f);
 
-    glm::vec2 move = input.move;
     if (const float length = glm::length(move); length > 1.0f)
         move /= length;
     const glm::vec3 forward(std::sin(m_Yaw), 0.0f, -std::cos(m_Yaw));
     const glm::vec3 right(std::cos(m_Yaw), 0.0f, std::sin(m_Yaw));
     const float     speed = Limit(input.sprint ? player.sprintSpeed : player.walkSpeed, 0.0f, 100.0f, 3.0f);
-    physics.SetCharacterInput(figure, (right * move.x + forward * move.y) * speed, input.jump);
-    physics.SetCharacterCrouch(figure, input.crouch);
+    physics.SetCharacterInput(figure, (right * move.x + forward * move.y) * speed, jump);
+    physics.SetCharacterCrouch(figure, crouch);
     physics.SetCharacterYaw(figure, -m_Yaw); // about +Y; for CharacterRotation::Script
+    if (fixed) { // the camera follows smoothly; at once at the start and after a jump to another place
+        const glm::vec3 feet = scene.GetRegistry().Get<WorldTransform>(figure).matrix[3];
+        const float     time = Limit(player.followTime, 0.0f, 10.0f, 0.12f);
+        if (Finite(feet)) {
+            const float far = 2.0f * Limit(player.viewHeight, 0.1f, 10000.0f, 10.0f);
+            const bool  cut = !m_ViewSet || time <= 0.0f || glm::distance(feet, m_ViewAt) > far;
+            m_ViewAt        = cut ? feet : glm::mix(m_ViewAt, feet, 1.0f - std::exp(-std::max(dt, 0.0f) / time));
+            m_ViewSet       = true;
+        }
+    } else {
+        m_ViewSet = false;
+    }
     UpdateView(scene, physics);
     return true;
 }
@@ -148,6 +184,13 @@ void PlayerControl::Leave(Scene& scene, PhysicsWorld& physics)
     Reset();
 }
 
+bool PlayerControl::UsesMouse(const Scene& scene, Entity figure)
+{
+    const Registry& registry = scene.GetRegistry();
+    const auto*     player   = registry.Valid(figure) ? registry.TryGet<PlayerController>(figure) : nullptr;
+    return player && player->view == PlayerView::ThreeD;
+}
+
 void PlayerControl::SetView(float yaw, float pitch)
 {
     m_Yaw   = Limit(yaw, -glm::two_pi<float>(), glm::two_pi<float>(), 0.0f);
@@ -164,6 +207,24 @@ void PlayerControl::UpdateView(Scene& scene, const PhysicsWorld& physics) const
     if (!player || !character)
         return;
     scene.UpdateTransforms(); // the interpolated pose
+    if (player->view != PlayerView::ThreeD) {
+        const glm::vec2 direction = DirectionOf(player->view);
+        const glm::quat rotation  = glm::angleAxis(-direction.x, glm::vec3(0.0f, 1.0f, 0.0f)) *
+                                   glm::angleAxis(direction.y, glm::vec3(1.0f, 0.0f, 0.0f));
+        const float      height = Limit(player->viewHeight, 0.1f, 10000.0f, 10.0f);
+        CameraComponent& lens   = registry.Get<CameraComponent>(m_Camera);
+        lens.parallel           = player->parallel;
+        lens.viewHeight         = height;
+        // With perspective as far away that the image shows viewHeight at the figure.
+        const float distance = player->parallel ? kParallelDistance : 0.5f * height / std::tan(0.5f * lens.fovY);
+        Transform&  t        = scene.EditTransform(m_Camera);
+        t.position = m_ViewAt + glm::vec3(0.0f, 0.5f * Limit(character->height, 0.0f, 100.0f, 1.8f), 0.0f) +
+                     rotation * glm::vec3(0.0f, 0.0f, distance);
+        t.rotation = rotation;
+        scene.UpdateTransforms();
+        return;
+    }
+    registry.Get<CameraComponent>(m_Camera).parallel = false;
     const glm::vec3 feet     = registry.Get<WorldTransform>(m_Figure).matrix[3];
     const float     standing = Limit(player->eyeHeight, 0.0f, 20.0f, 1.65f);
     const float     crouched = std::min(standing, std::max(character->crouchHeight - 0.15f, 0.1f));

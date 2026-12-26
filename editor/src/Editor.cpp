@@ -36,6 +36,7 @@
 #include "Engine/Scene/LevelStreaming.h"
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Sprites/Sprite.h"
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Script/ScriptRegistry.h"
 #include "Engine/Script/ScriptSystem.h"
@@ -367,6 +368,7 @@ void Editor::Update(float dt)
         UpdateAnimations(m_Ctx.scene, m_Ctx.assets, static_cast<float>(dt));
         if (m_Ctx.animation) // graphs after the scripts set their parameters
             m_Ctx.animation->Update(m_Ctx.scene, static_cast<float>(dt));
+        UpdateSprites(m_Ctx.scene, m_Ctx.physics, static_cast<float>(dt));
     }
     // Level streaming: previews in edit mode, volumes + requests while playing (around the camera).
     if (m_Ctx.streaming && (m_PlayState == PlayState::Edit ||
@@ -450,10 +452,10 @@ void Editor::Render(const FrameContext& frame, float physicsAlpha)
         CameraData camera = m_Ctx.camera.GetData(ViewportAspect());
         if (m_GameCamera || m_FigureActive) // preview through the game camera (what the player shows)
             if (const Entity e = m_Ctx.scene.FindPrimaryCamera(); e != NullEntity) {
-                const CameraComponent& cam = m_Ctx.scene.GetRegistry().Get<CameraComponent>(e);
-                camera = CameraFromWorld(m_Ctx.scene.GetRegistry().Get<WorldTransform>(e).matrix, cam.fovY, cam.nearPlane,
-                                         ViewportAspect());
+                camera = CameraFromWorld(m_Ctx.scene.GetRegistry().Get<WorldTransform>(e).matrix,
+                                         m_Ctx.scene.GetRegistry().Get<CameraComponent>(e), ViewportAspect());
             }
+        m_Ctx.sceneRenderer.spriteParallax = m_GameCamera || m_FigureActive;
         m_Ctx.sceneRenderer.Render(frame, m_Ctx.scene, camera,
                                    {.image  = m_ViewportImage.Handle(),
                                     .view   = m_ViewportImage.View(),
@@ -765,43 +767,22 @@ void Editor::DrawViewport()
                 else
                     m_Status = "Select an entity to give it the script";
             } else if (ext == kPrefabExtension) { // an instance on the surface under the cursor
-                const ImVec2     mouse = ImGui::GetIO().MousePos;
-                const glm::vec2  ndc((mouse.x - origin.x) / static_cast<float>(width) * 2.0f - 1.0f,
-                                     1.0f - (mouse.y - origin.y) / static_cast<float>(height) * 2.0f);
-                const CameraData cam = m_Ctx.camera.GetData(static_cast<float>(width) / std::max(static_cast<float>(height), 1.0f));
-                const glm::vec4  far = glm::inverse(cam.projection * cam.view) * glm::vec4(ndc, 0.5f, 1.0f);
-                const glm::vec3  dir = glm::normalize(glm::vec3(far) / far.w - cam.position);
-                glm::vec3        target = cam.position + dir * std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f;
-                if (const auto hit = m_Ctx.sceneRenderer.Spatial().Raycast(cam.position, dir, 10000.0f))
-                    target = cam.position + dir * hit->distance;
-                else if (dir.y < -1e-3f)
-                    target = cam.position + dir * (-cam.position.y / dir.y); // ground plane y = 0
+                const ViewRay ray = CursorRay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
+                const glm::vec3 target = DropPoint(ray, true);
                 if (m_PlayState == PlayState::Edit)
                     PlacePrefab(file, target);
                 else
                     m_Status = "Stop playing to place prefabs";
             } else if (ext == kTerrainExtension) { // a terrain centered where the cursor points
-                const ImVec2     mouse = ImGui::GetIO().MousePos;
-                const glm::vec2  ndc((mouse.x - origin.x) / static_cast<float>(width) * 2.0f - 1.0f,
-                                     1.0f - (mouse.y - origin.y) / static_cast<float>(height) * 2.0f);
-                const CameraData cam = m_Ctx.camera.GetData(static_cast<float>(width) / std::max(static_cast<float>(height), 1.0f));
-                const glm::vec4  far = glm::inverse(cam.projection * cam.view) * glm::vec4(ndc, 0.5f, 1.0f);
-                const glm::vec3  dir = glm::normalize(glm::vec3(far) / far.w - cam.position);
-                glm::vec3        target = cam.position + dir * std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f;
-                if (dir.y < -1e-3f)
-                    target = cam.position + dir * (-cam.position.y / dir.y); // ground plane y = 0
+                const ViewRay ray = CursorRay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
+                const glm::vec3 target = DropPoint(ray, false);
                 if (m_PlayState == PlayState::Edit)
                     PlaceTerrain(file, glm::vec3(target.x, 0.0f, target.z));
                 else
                     m_Status = "Stop playing to place terrains";
             } else if (IsMaterialFile(file) || IsMaterialInstanceFile(file)) { // onto the mesh under the cursor
-                const ImVec2     mouse = ImGui::GetIO().MousePos;
-                const glm::vec2  ndc((mouse.x - origin.x) / static_cast<float>(width) * 2.0f - 1.0f,
-                                     1.0f - (mouse.y - origin.y) / static_cast<float>(height) * 2.0f);
-                const CameraData cam = m_Ctx.camera.GetData(static_cast<float>(width) / std::max(static_cast<float>(height), 1.0f));
-                const glm::vec4  far = glm::inverse(cam.projection * cam.view) * glm::vec4(ndc, 0.5f, 1.0f);
-                const glm::vec3  dir = glm::normalize(glm::vec3(far) / far.w - cam.position);
-                const auto       hit = m_Ctx.sceneRenderer.Spatial().Raycast(cam.position, dir, 10000.0f);
+                const ViewRay ray = CursorRay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
+                const auto       hit = m_Ctx.sceneRenderer.Spatial().Raycast(ray.origin, ray.direction, 10000.0f);
                 if (m_PlayState != PlayState::Edit)
                     m_Status = "Stop playing to assign materials";
                 else if (!hit || !AssignMaterial(hit->entity, file))
@@ -809,48 +790,22 @@ void Editor::DrawViewport()
                 else
                     Select(hit->entity);
             } else if (IsParticleEffectFile(file)) { // a new particle system on the surface under the cursor
-                const ImVec2     mouse = ImGui::GetIO().MousePos;
-                const glm::vec2  ndc((mouse.x - origin.x) / static_cast<float>(width) * 2.0f - 1.0f,
-                                     1.0f - (mouse.y - origin.y) / static_cast<float>(height) * 2.0f);
-                const CameraData cam = m_Ctx.camera.GetData(static_cast<float>(width) / std::max(static_cast<float>(height), 1.0f));
-                const glm::vec4  far = glm::inverse(cam.projection * cam.view) * glm::vec4(ndc, 0.5f, 1.0f);
-                const glm::vec3  dir = glm::normalize(glm::vec3(far) / far.w - cam.position);
-                glm::vec3        target = cam.position + dir * std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f;
-                if (const auto hit = m_Ctx.sceneRenderer.Spatial().Raycast(cam.position, dir, 10000.0f))
-                    target = cam.position + dir * hit->distance;
-                else if (dir.y < -1e-3f)
-                    target = cam.position + dir * (-cam.position.y / dir.y);
+                const ViewRay ray = CursorRay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
+                const glm::vec3 target = DropPoint(ray, true);
                 if (m_PlayState == PlayState::Edit)
                     CreateParticleEntity(file, target);
                 else
                     m_Status = "Stop playing to place particle systems";
             } else if (IsSoundFile(file) || IsSoundCueFile(file)) { // a new audio source where the cursor points
-                const ImVec2     mouse = ImGui::GetIO().MousePos;
-                const glm::vec2  ndc((mouse.x - origin.x) / static_cast<float>(width) * 2.0f - 1.0f,
-                                     1.0f - (mouse.y - origin.y) / static_cast<float>(height) * 2.0f);
-                const CameraData cam = m_Ctx.camera.GetData(static_cast<float>(width) / std::max(static_cast<float>(height), 1.0f));
-                const glm::vec4  far = glm::inverse(cam.projection * cam.view) * glm::vec4(ndc, 0.5f, 1.0f);
-                const glm::vec3  dir = glm::normalize(glm::vec3(far) / far.w - cam.position);
-                glm::vec3        target = cam.position + dir * std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f;
-                if (const auto hit = m_Ctx.sceneRenderer.Spatial().Raycast(cam.position, dir, 10000.0f))
-                    target = cam.position + dir * hit->distance;
+                const ViewRay ray = CursorRay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
+                const glm::vec3 target = DropPoint(ray, true);
                 CreateAudioEntity(file, target);
             } else {
                 const std::size_t before = m_PendingInstances.size();
                 OpenAsset(file);
                 if (m_PendingInstances.size() > before) { // a model: under the cursor
-                    const ImVec2     mouse  = ImGui::GetIO().MousePos;
-                    const glm::vec2  ndc((mouse.x - origin.x) / static_cast<float>(width) * 2.0f - 1.0f,
-                                         1.0f - (mouse.y - origin.y) / static_cast<float>(height) * 2.0f);
-                    const CameraData cam    = m_Ctx.camera.GetData(static_cast<float>(width) / std::max(static_cast<float>(height), 1.0f));
-                    const glm::mat4  inv    = glm::inverse(cam.projection * cam.view);
-                    const glm::vec4  far    = inv * glm::vec4(ndc, 0.5f, 1.0f);
-                    const glm::vec3  dir    = glm::normalize(glm::vec3(far) / far.w - cam.position);
-                    glm::vec3        target = cam.position + dir * std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f;
-                    if (const auto hit = m_Ctx.sceneRenderer.Spatial().Raycast(cam.position, dir, 10000.0f))
-                        target = cam.position + dir * hit->distance;
-                    else if (dir.y < -1e-3f)
-                        target = cam.position + dir * (-cam.position.y / dir.y); // ground plane y = 0
+                    const ViewRay ray = CursorRay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
+                    const glm::vec3 target = DropPoint(ray, true);
                     m_PendingInstances.back().second = target;
                 }
             }
@@ -910,21 +865,16 @@ void Editor::DrawViewport()
         DrawAiOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
     // Navigation test path: a click places its start / end on the surface under the cursor.
     if (m_Ctx.navigation && m_NavPick != NavPick::None && clicked && !iconHit) {
-        const ImVec2     cursor = ImGui::GetIO().MousePos;
-        const glm::vec2  cursorNdc((cursor.x - origin.x) / static_cast<float>(width) * 2.0f - 1.0f,
-                                   1.0f - (cursor.y - origin.y) / static_cast<float>(height) * 2.0f);
-        const CameraData view = m_Ctx.camera.GetData(static_cast<float>(width) / std::max(static_cast<float>(height), 1.0f));
-        const glm::vec4  farPoint = glm::inverse(view.projection * view.view) * glm::vec4(cursorNdc, 0.5f, 1.0f);
-        const glm::vec3  ray      = glm::normalize(glm::vec3(farPoint) / farPoint.w - view.position);
+        const ViewRay ray = CursorRay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
         std::optional<glm::vec3> picked;
         if (m_Ctx.physics)
-            if (const auto physicsHit = m_Ctx.physics->Raycast(view.position, ray, 10000.0f))
+            if (const auto physicsHit = m_Ctx.physics->Raycast(ray.origin, ray.direction, 10000.0f))
                 picked = physicsHit->point;
         if (!picked)
-            if (const auto boundsHit = m_Ctx.sceneRenderer.Spatial().Raycast(view.position, ray, 10000.0f))
-                picked = view.position + ray * boundsHit->distance;
-        if (!picked && ray.y < -1e-3f)
-            picked = view.position + ray * (-view.position.y / ray.y); // ground plane y = 0
+            if (const auto boundsHit = m_Ctx.sceneRenderer.Spatial().Raycast(ray.origin, ray.direction, 10000.0f))
+                picked = ray.origin + ray.direction * boundsHit->distance;
+        if (!picked && ray.direction.y < -1e-3f)
+            picked = ray.origin + ray.direction * (-ray.origin.y / ray.direction.y); // ground plane y = 0
         if (picked) {
             const glm::vec3 snapped = m_Ctx.navigation->ProjectPoint(*picked, m_NavProfile).value_or(*picked);
             (m_NavPick == NavPick::Start ? m_NavStart : m_NavEnd) = snapped;
@@ -1987,6 +1937,27 @@ void Editor::FocusSelected()
     PushCameraJump("Focus", before);
 }
 
+ViewRay Editor::CursorRay(float x, float y, float width, float height) const
+{
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    return RayThrough(m_Ctx.camera.GetData(width / std::max(height, 1.0f)),
+                      {(mouse.x - x) / std::max(width, 1.0f) * 2.0f - 1.0f, 1.0f - (mouse.y - y) / std::max(height, 1.0f) * 2.0f});
+}
+
+glm::vec3 Editor::DropPoint(const ViewRay& ray, bool onMeshes) const
+{
+    if (onMeshes)
+        if (const auto hit = m_Ctx.sceneRenderer.Spatial().Raycast(ray.origin, ray.direction, 10000.0f))
+            return ray.origin + ray.direction * hit->distance;
+    if (ray.direction.y < -1e-3f) // the ground plane y = 0
+        return ray.origin + ray.direction * (-ray.origin.y / ray.direction.y);
+    if (m_Ctx.camera.viewHeight > 0.0f && std::abs(ray.direction.z) > 0.5f) { // seen from the side: the plane of 2D games
+        const glm::vec3 p = ray.origin + ray.direction * (-ray.origin.z / ray.direction.z);
+        return {p.x, p.y, 0.0f};
+    }
+    return ray.origin + ray.direction * std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f;
+}
+
 void Editor::FrameSelection()
 {
     const Entity primary = Selected();
@@ -2000,6 +1971,8 @@ void Editor::FrameSelection()
         const float radius  = std::max(glm::length(bounds->max - bounds->min) * 0.5f, 1e-3f);
         const float halfFov = m_Ctx.camera.fovY * 0.5f;
         distance            = std::max(radius / std::sin(halfFov) * 1.1f, m_Ctx.camera.nearPlane * 10.0f);
+        if (m_Ctx.camera.viewHeight > 0.0f)
+            m_Ctx.camera.viewHeight = std::max(radius * 2.2f, 0.1f);
     }
     m_Ctx.camera.position = target - m_Ctx.camera.Forward() * distance;
     m_Ctx.camera.LookAt(target);

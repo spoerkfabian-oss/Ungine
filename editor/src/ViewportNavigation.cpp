@@ -179,7 +179,7 @@ bool Editor::UpdateFigure(Input& input, float dt)
         captured        = true;
         m_FocusViewport = 1;
     }
-    if (blocked || input.WasKeyPressed(Key::Escape))
+    if (blocked || input.WasKeyPressed(Key::Escape) || !PlayerControl::UsesMouse(m_Ctx.scene, figure))
         captured = false;
     const bool look = captured && m_Ctx.camera.IsCaptured(); // the first frame's motion still moved the cursor
     m_Ctx.camera.SetCaptured(input, m_Ctx.window, captured);

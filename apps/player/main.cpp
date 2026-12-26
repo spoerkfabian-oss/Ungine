@@ -29,6 +29,7 @@
 
 #include "OptionsMenu.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Sprites/Sprite.h"
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Script/ScriptRegistry.h"
 #include "Engine/Script/ScriptSystem.h"
@@ -253,7 +254,7 @@ protected:
     {
         if (const Entity e = m_Scene.FindPrimaryCamera(); e != NullEntity) {
             const CameraComponent& cam = m_Scene.GetRegistry().Get<CameraComponent>(e);
-            return CameraFromWorld(m_Scene.GetRegistry().Get<WorldTransform>(e).matrix, cam.fovY, cam.nearPlane, aspect);
+            return CameraFromWorld(m_Scene.GetRegistry().Get<WorldTransform>(e).matrix, cam, aspect);
         }
         return m_FallbackCamera.GetData(aspect);
     }
@@ -301,6 +302,7 @@ protected:
         // Animation graphs after the scripts set their parameters (paused menu: frozen pose).
         Animation().SetPaused(m_Paused);
         Animation().Update(m_Scene, static_cast<float>(dt));
+        UpdateSprites(m_Scene, &Physics(), static_cast<float>(dt));
         m_Scene.UpdateTransforms();
         // Sub-levels follow the streaming sources (else the camera).
         if (!m_Paused) {
@@ -329,7 +331,7 @@ protected:
     {
         const Entity figure = m_Paused ? NullEntity : PlayerControl::Find(m_Scene, m_Figure.Figure());
         const bool   menu   = m_Ui.HasInteractive(m_Scene);
-        const bool   look   = figure != NullEntity && !menu;
+        const bool   look   = figure != NullEntity && !menu && PlayerControl::UsesMouse(m_Scene, figure);
         if (look != m_MouseLook) {
             GetWindow().SetCursorCaptured(look);
             GetInput().SuppressNextMouseDelta();
@@ -356,6 +358,7 @@ protected:
         Physics().Interpolate(m_Scene, static_cast<float>(alpha));
         m_Figure.UpdateView(m_Scene, Physics());
         const float aspect = static_cast<float>(frame.extent.width) / static_cast<float>(std::max(frame.extent.height, 1u));
+        m_SceneRenderer->spriteParallax = true;
         m_SceneRenderer->Render(frame, m_Scene, CurrentCamera(aspect));
         m_Ui.Draw(m_Scene, *m_Text);
         DrawPrints(frame);

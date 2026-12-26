@@ -95,6 +95,7 @@ void EntityPaths(Json& entity, Visit& visit)
     Leaf(At(entity, {"decal", "normal"}), kNormal, visit);
     Leaf(At(entity, {"decal", "mask"}), kLinear, visit);
     Leaf(At(entity, {"decal", "emissive"}), kColor, visit);
+    Leaf(At(entity, {"sprite", "image"}), kColor, visit);
     Leaf(At(entity, {"animationController", "graph"}), kFile, visit);
     Leaf(At(entity, {"aiController", "behavior"}), kFile, visit);
     Leaf(At(entity, {"terrain", "data"}), kFile, visit);

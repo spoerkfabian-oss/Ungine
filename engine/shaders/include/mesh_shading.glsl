@@ -51,9 +51,10 @@ void main()
     color = max(r.emissive, vec3(0.0));
 #if MATERIAL_BLEND_MODE == MATERIAL_ADDITIVE // fog only dims additive light
     {
-        const vec3  toPoint  = inWorldPos - frame.cameraPosition.xyz;
+        const vec3  origin   = ViewRayOrigin(frame, inWorldPos);
+        const vec3  toPoint  = inWorldPos - origin;
         const float distance = length(toPoint);
-        color *= ComputeFog(frame, gl_FragCoord.xy * frame.ssrParams.zw, toPoint / max(distance, 1e-6), distance, false).a;
+        color *= ComputeFog(frame, gl_FragCoord.xy * frame.ssrParams.zw, origin, toPoint / max(distance, 1e-6), distance, false).a;
     }
 #else
     color = ApplyFog(frame, color, gl_FragCoord.xy * frame.ssrParams.zw, inWorldPos);

@@ -78,7 +78,7 @@ vec3 LightClusterOverlay(vec3 ldr, ivec2 pixel, vec2 fragCoord)
     FrameData frame = pc.frame;
     if (depth <= 0.0 || frame.lightInfo.x == 0u)
         return gray;
-    const float viewDepth = frame.clusterDepth.x / depth; // reverse-Z, infinite far
+    const float viewDepth = ViewDistanceOf(frame, depth);
     const uint  cluster   = ClusterIndex(fragCoord, viewDepth, frame.clusterParams.zw, frame.clusterParams.x,
                                          frame.clusterParams.y);
     const uint  count     = frame.clusters.counts[cluster];

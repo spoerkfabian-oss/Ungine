@@ -36,7 +36,7 @@ void main()
     const float viewDepth = frame.fogGrid.x * w * w;
     const vec2  uv        = (vec2(id.xy) + 0.5) / vec2(pc.gridX, pc.gridY) / frame.fogGrid.zw;
     const vec3  dir       = FogRayDirection(frame, uv);
-    const float distance  = viewDepth / max(dot(dir, FogForward(frame)), 1e-3);
+    const float distance  = viewDepth / max(dot(dir, CameraForward(frame)), 1e-3);
     const vec3  pos       = frame.cameraPosition.xyz + dir * distance;
 
     float density    = 0.0;

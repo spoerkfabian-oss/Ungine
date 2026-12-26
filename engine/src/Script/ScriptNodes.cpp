@@ -20,7 +20,9 @@
 #include "Engine/Scene/LevelStreaming.h"
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Script/ScriptRegistry.h"
+#include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Sprites/Sprite.h"
 
 #include <glm/gtc/quaternion.hpp>
 
@@ -2313,18 +2315,28 @@ std::vector<NodeDesc> BuildRegistry()
                                     c.Error("No camera");
                             }, "Vertical field of view"),
                      {{"Degrees", 60.0f}}));
+    add(WithDefaults(Action("Camera.SetViewHeight", "Set View Height", "Camera", {In("Camera", P::Entity), In("Meters", P::Float)},
+                            [](ScriptContext& c) {
+                                const Entity e = CameraOf(c, 2);
+                                CameraComponent* cam = Alive(c, e) ? c.GetScene().GetRegistry().TryGet<CameraComponent>(e) : nullptr;
+                                if (!cam)
+                                    return c.Error("No camera");
+                                const float height = c.InFloat(3);
+                                cam->parallel      = std::isfinite(height) && height > 0.0f;
+                                if (cam->parallel)
+                                    cam->viewHeight = std::clamp(height, 0.01f, 100000.0f);
+                            }, "2D: a view without perspective that shows this many meters from bottom to top (zoom); 0: perspective"),
+                     {{"Meters", 10.0f}}));
     const auto cameraRay = [](ScriptContext& c, Entity camera, glm::vec2 pixel, glm::vec3& origin, glm::vec3& dir) {
         const CameraComponent* cam = Alive(c, camera) ? c.GetScene().GetRegistry().TryGet<CameraComponent>(camera) : nullptr;
         if (!cam)
             return false;
-        const glm::mat4      world  = World(c, camera);
-        const ScriptViewport vp     = c.Viewport();
-        const float          aspect = vp.size.x / std::max(vp.size.y, 1.0f);
-        const float          t      = std::tan(cam->fovY * 0.5f);
-        const glm::vec2      ndc(pixel.x / std::max(vp.size.x, 1.0f) * 2.0f - 1.0f, 1.0f - pixel.y / std::max(vp.size.y, 1.0f) * 2.0f);
-        const glm::vec3      local(ndc.x * t * aspect, ndc.y * t, -1.0f);
-        origin = glm::vec3(world[3]);
-        dir    = glm::normalize(glm::mat3(RotationOf(world)) * local);
+        const ScriptViewport vp  = c.Viewport();
+        const ViewRay        ray = RayThrough(
+            CameraFromWorld(World(c, camera), *cam, vp.size.x / std::max(vp.size.y, 1.0f)),
+            {pixel.x / std::max(vp.size.x, 1.0f) * 2.0f - 1.0f, 1.0f - pixel.y / std::max(vp.size.y, 1.0f) * 2.0f});
+        origin = ray.origin;
+        dir    = ray.direction;
         return true;
     };
     add(Pure("Camera.ScreenToWorld", "Screen to World Ray", "Camera",
@@ -2347,21 +2359,85 @@ std::vector<NodeDesc> BuildRegistry()
                      c.Out(3, false);
                      return;
                  }
-                 const glm::mat4      world = World(c, camera);
-                 const ScriptViewport vp    = c.Viewport();
-                 const glm::vec3      local = glm::inverse(glm::mat3(RotationOf(world))) * (c.InVec3(0) - glm::vec3(world[3]));
-                 const float          t     = std::tan(cam->fovY * 0.5f);
-                 const float          aspect = vp.size.x / std::max(vp.size.y, 1.0f);
+                 const ScriptViewport vp   = c.Viewport();
+                 const CameraData     view = CameraFromWorld(World(c, camera), *cam, vp.size.x / std::max(vp.size.y, 1.0f));
+                 const glm::vec4      local = view.view * glm::vec4(c.InVec3(0), 1.0f);
                  if (local.z >= -1e-4f) { // behind the camera
                      c.Out(2, glm::vec3(-1.0f));
                      c.Out(3, false);
                      return;
                  }
-                 const glm::vec2 ndc(local.x / (-local.z * t * aspect), local.y / (-local.z * t));
+                 const glm::vec4 clip = view.projection * local;
+                 const glm::vec2 ndc  = glm::vec2(clip) / clip.w;
                  const glm::vec2 px((ndc.x * 0.5f + 0.5f) * vp.size.x, (0.5f - ndc.y * 0.5f) * vp.size.y);
                  c.Out(2, glm::vec3(px, 0.0f));
                  c.Out(3, std::abs(ndc.x) <= 1.0f && std::abs(ndc.y) <= 1.0f);
              }, "Game-view pixel of a world location"));
+
+    // --- Sprites ---
+    const auto spriteOf = [](ScriptContext& c, int pin) -> Sprite* {
+        const auto e      = Target(c, pin);
+        Sprite*    sprite = e ? c.GetScene().GetRegistry().TryGet<Sprite>(*e) : nullptr;
+        if (e && !sprite)
+            c.Error("Target has no Sprite");
+        return sprite;
+    };
+    add(WithDefaults(Action("Sprite.Play", "Play Sprite Animation", "Sprite",
+                            {In("Target", P::Entity), In("Name", P::String), In("Restart", P::Bool)},
+                            [](ScriptContext& c) {
+                                const auto      e        = Target(c, 2);
+                                SpriteAnimator* animator = e ? c.GetScene().GetRegistry().TryGet<SpriteAnimator>(*e) : nullptr;
+                                if (!animator) {
+                                    if (e)
+                                        c.Error("Target has no Sprite Animator");
+                                    return;
+                                }
+                                if (PlaySpriteClip(*animator, c.InString(3), c.InBool(4)))
+                                    animator->automatic = false; // (else it picks another one at once)
+                                else
+                                    c.Error("There is no sprite animation '" + c.InString(3) + "'");
+                            }, "Plays one of the Sprite Animator's animations (and switches \"by movement\" off)"),
+                     {{"Name", std::string("Idle")}}));
+    add(Action("Sprite.SetAutomatic", "Animate Sprite by Movement", "Sprite", {In("Target", P::Entity), In("Enabled", P::Bool)},
+               [](ScriptContext& c) {
+                   const auto e = Target(c, 2);
+                   if (SpriteAnimator* animator = e ? c.GetScene().GetRegistry().TryGet<SpriteAnimator>(*e) : nullptr)
+                       animator->automatic = c.InBool(3);
+                   else if (e)
+                       c.Error("Target has no Sprite Animator");
+               }, "Idle, Walk, Run, Jump, Fall by what the character does"));
+    add(Pure("Sprite.Current", "Get Sprite Animation", "Sprite", {In("Target", P::Entity), Out("Name", P::String), Out("Finished", P::Bool)},
+             [](ScriptContext& c) {
+                 const Entity          e        = c.InEntity(0);
+                 const SpriteAnimator* animator = Alive(c, e) ? c.GetScene().GetRegistry().TryGet<SpriteAnimator>(e) : nullptr;
+                 c.Out(1, animator ? animator->clip : std::string());
+                 c.Out(2, animator && animator->finished);
+             }, "The animation that plays; Finished: one without repetition has reached its last picture"));
+    add(Action("Sprite.SetFrame", "Set Sprite Picture", "Sprite", {In("Target", P::Entity), In("Picture", P::Int)},
+               [spriteOf](ScriptContext& c) {
+                   if (Sprite* sprite = spriteOf(c, 2))
+                       sprite->frame = std::max(c.InInt(3), 0);
+               }, "Which picture of the sheet shows (from 0)"));
+    add(Action("Sprite.SetImage", "Set Sprite Image", "Sprite", {In("Target", P::Entity), In("Image", P::String)},
+               [spriteOf](ScriptContext& c) {
+                   if (Sprite* sprite = spriteOf(c, 2))
+                       sprite->image = c.InString(3);
+               }, "Another image file"));
+    add(WithDefaults(Action("Sprite.SetColor", "Set Sprite Color", "Sprite",
+                            {In("Target", P::Entity), In("Color", P::Vec3), In("Opacity", P::Float)},
+                            [spriteOf](ScriptContext& c) {
+                                if (Sprite* sprite = spriteOf(c, 2))
+                                    sprite->color = glm::clamp(glm::vec4(c.InVec3(3), c.InFloat(4)), glm::vec4(0.0f),
+                                                               glm::vec4(1000.0f, 1000.0f, 1000.0f, 1.0f));
+                            }, "Tint and opacity (0 invisible .. 1)"),
+                     {{"Color", glm::vec3(1.0f)}, {"Opacity", 1.0f}}));
+    add(Action("Sprite.Flip", "Flip Sprite", "Sprite", {In("Target", P::Entity), In("Left Right", P::Bool), In("Upside Down", P::Bool)},
+               [spriteOf](ScriptContext& c) {
+                   if (Sprite* sprite = spriteOf(c, 2)) {
+                       sprite->flipX = c.InBool(3);
+                       sprite->flipY = c.InBool(4);
+                   }
+               }, "Mirrors the picture"));
 
     // Tags, names, hierarchy, components.
     add(Pure("Entity.HasTag", "Has Tag", "Entity", {In("Target", P::Entity), In("Tag", P::String), Out("Result", P::Bool)},
@@ -2445,6 +2521,7 @@ std::vector<NodeDesc> BuildRegistry()
                                      : kind == "NavAgent"  ? r.Has<NavAgent>(e)
                                      : kind == "AnimationController" ? r.Has<AnimationController>(e)
                                      : kind == "Decal"     ? r.Has<Decal>(e)
+                                     : kind == "Sprite"    ? r.Has<Sprite>(e)
                                      : kind == "FogVolume" ? r.Has<FogVolume>(e)
                                      : kind == "Terrain"   ? r.Has<Terrain>(e)
                                      : kind == "MaterialOverrides" ? r.Has<MaterialOverrides>(e)
@@ -2454,7 +2531,7 @@ std::vector<NodeDesc> BuildRegistry()
                        }),
                   ParamKind::Choice, "Component", "Mesh",
                   {"Mesh", "Light", "RigidBody", "Collider", "Character", "Camera", "AudioSource", "Script", "Tags", "NavAgent",
-                   "AnimationController", "Decal", "FogVolume", "Terrain", "MaterialOverrides"}));
+                   "AnimationController", "Decal", "Sprite", "FogVolume", "Terrain", "MaterialOverrides"}));
     add(Pure("Entity.GetRight", "Get Right Vector", "Transform", {In("Target", P::Entity), Out("Right", P::Vec3)},
              [](ScriptContext& c) {
                  if (const auto e = Target(c, 0))

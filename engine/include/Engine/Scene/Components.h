@@ -183,6 +183,7 @@ struct RigidBody {
     float    gravityFactor  = 1.0f;
     bool     allowSleeping  = true;
     bool     continuous     = false; // dynamic: swept collision (no tunneling of fast bodies), costs more
+    bool     keepInPlane    = false; // dynamic, 2D: moves only along X and Y and turns only about Z
 
     bool operator==(const RigidBody&) const = default;
 };
@@ -234,6 +235,7 @@ struct CharacterController {
     float pushStrength      = 100.0f; // N: maximum force on dynamic bodies it walks into
     bool  slideOnSteepSlopes = true; // slopes steeper than maxSlope: slide down (false: stand still)
     bool  movingPlatforms    = true; // inherits the velocity (and turn) of what it stands on
+    bool  keepInPlane        = false; // games seen from the side: stays at its Z
 
     bool operator==(const CharacterController&) const = default;
 };
@@ -242,6 +244,14 @@ struct CharacterController {
 // stick, mouse / right stick / arrow keys, Space and Shift, and shows the scene through its eyes or
 // from behind it (PlayerControl). Needs a CharacterController on the same entity; the first one of
 // a scene is used. No scripts necessary; it replaces the primary camera while it exists.
+// How the player sees the figure: 3D (first or third person), or from a fixed direction.
+enum class PlayerView : std::uint8_t {
+    ThreeD,    // looks around with the mouse
+    Side,      // along -Z: A / D walk along X, W or Space jumps, S crouches
+    Above,     // straight down: walks in all directions of the ground, W is -Z
+    Isometric, // down from the south-west: W walks towards the upper edge of the image
+};
+
 struct PlayerController {
     float walkSpeed        = 3.0f;  // m/s
     float sprintSpeed      = 6.0f;  // m/s, Shift held
@@ -249,6 +259,11 @@ struct PlayerController {
     float cameraDistance   = 0.0f;  // 0: first person, else that far behind the figure
     float mouseSensitivity = 0.12f; // degrees per pixel
     float fovY             = 1.2217305f; // radians (70 degrees)
+    PlayerView view        = PlayerView::ThreeD;
+    // The fixed directions:
+    float viewHeight = 10.0f; // meters of the world from the lower to the upper edge (at the figure)
+    bool  parallel   = true;  // no perspective (2D); false: with perspective (2.5D)
+    float followTime = 0.12f; // seconds the camera takes to follow (0: at once)
 
     bool operator==(const PlayerController&) const = default;
 };
@@ -323,6 +338,8 @@ struct CameraComponent {
     float fovY      = 1.0471976f; // radians (60 degrees)
     float nearPlane = 0.05f;
     bool  primary   = true;
+    bool  parallel   = false; // no perspective (2D, isometric): everything keeps its size however far it is
+    float viewHeight = 10.0f; // parallel: meters from the lower to the upper edge of the image
 
     bool operator==(const CameraComponent&) const = default;
 };
@@ -564,6 +581,61 @@ struct AiTarget {
     float       stepNoise  = 1.5f;     // m of hearing distance per m/s of walking (characters; a quarter crouching)
 
     bool operator==(const AiTarget&) const = default;
+};
+
+// --- Sprites (2D pictures in the world, see Sprites/Sprite.h) ---
+
+enum class SpriteFacing : std::uint8_t {
+    Fixed,   // as the entity is turned: the picture lies in its XY plane, seen from +Z
+    Camera,  // always turned to the viewer
+    Upright, // turned to the viewer, but standing upright
+};
+
+struct Sprite {
+    std::string  image;                 // image file; `columns` x `rows` pictures of the same size
+    int          columns = 1, rows = 1;
+    int          frame   = 0;           // which of them, from the upper left, row by row
+    float        pixelsPerMeter = 100.0f; // size: pixels of the image per meter
+    glm::vec2    pivot{0.5f, 0.5f};     // the point of the picture at the entity's position; 0, 0: lower left corner
+    glm::vec4    color{1.0f};           // multiplied; a: opacity
+    bool         flipX  = false, flipY = false;
+    int          order  = 0;            // higher: in front of lower ones, whatever their distance
+    bool         lit    = false;        // light and shadow fall on it (false: shows its colors as they are)
+    bool         smooth = true;         // false: pixel art (hard pixels)
+    SpriteFacing facing = SpriteFacing::Fixed;
+    glm::vec2    repeat{1.0f};          // how often the picture is laid side by side (backgrounds, ground)
+    glm::vec2    parallax{0.0f};        // backgrounds: share of the camera's way it goes along (0: none, 1: always in view)
+
+    bool operator==(const Sprite&) const = default;
+};
+
+struct SpriteClip {
+    std::string name = "Idle";
+    int         first = 0, count = 1; // pictures of the sheet
+    float       fps  = 8.0f;
+    bool        loop = true;          // false: stops at the last picture
+
+    bool operator==(const SpriteClip&) const = default;
+};
+
+enum class SpriteLook : std::uint8_t { Side, Up, Down };
+
+// Plays the clips of the Sprite on the same entity.
+struct SpriteAnimator {
+    std::vector<SpriteClip> clips;
+    std::string clip      = "Idle"; // the one that plays
+    float       speed     = 1.0f;
+    bool        automatic = false;  // picks the clip by what the character (it or one above) does, see UpdateSprites
+
+    // Run time (not saved).
+    float      time     = 0.0f; // in pictures
+    bool       finished = false;
+    SpriteLook look     = SpriteLook::Side;
+
+    bool operator==(const SpriteAnimator& o) const
+    {
+        return clips == o.clips && clip == o.clip && speed == o.speed && automatic == o.automatic;
+    }
 };
 
 // Illuminance below which a light without explicit range is cut off (lights need a finite range

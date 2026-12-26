@@ -17,6 +17,7 @@ layout(push_constant) uniform GtaoPush {
     float power;        // final contrast
     uint  stepsPerSide;
     float noiseOffset;  // temporal AO: rotates the noise every frame (0 = fixed)
+    float farPlane;     // parallel projection (0: perspective); tanHalfFov is half its size then
 } pc;
 
 const float PI      = 3.14159265359;
@@ -30,10 +31,11 @@ float FetchDepth(ivec2 p)
 // View space: x right, y up, camera looks down -z. Pixel rows grow downwards.
 vec3 ViewPosition(vec2 pixelCenter, float depth)
 {
-    const float dist = pc.nearPlane / max(depth, 1e-7); // reverse-Z infinite: depth = near / distance
+    const bool  parallel = pc.farPlane > 0.0; // reverse-Z: linear, else infinite (depth = near / distance)
+    const float dist = parallel ? pc.farPlane - depth * (pc.farPlane - pc.nearPlane) : pc.nearPlane / max(depth, 1e-7);
     const vec2  uv   = pixelCenter * pc.invSize;
     const vec2  ndc  = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    return vec3(ndc * pc.tanHalfFov * dist, -dist);
+    return vec3(ndc * pc.tanHalfFov * (parallel ? 1.0 : dist), -dist);
 }
 
 float Noise(vec2 pixel, float offset) // interleaved gradient noise
@@ -54,12 +56,12 @@ void main()
     float       visibility = 1.0;
     if (depth > 0.0) { // depth 0: sky
         const vec3 P = ViewPosition(vec2(id) + 0.5, depth);
-        const vec3 V = normalize(-P);
+        const vec3 V = pc.farPlane > 0.0 ? vec3(0.0, 0.0, 1.0) : normalize(-P);
         const vec3 N = normalize(texelFetch(sampler2D(uTextures[nonuniformEXT(pc.normals)],
                                                       uSamplers[SAMPLER_NEAREST_CLAMP]), id, 0).xyz);
 
         // World radius -> pixels at this distance.
-        const float screenRadius = pc.radius / (-P.z * pc.tanHalfFov.y) * (0.5 * float(size.y));
+        const float screenRadius = pc.radius / ((pc.farPlane > 0.0 ? 1.0 : -P.z) * pc.tanHalfFov.y) * (0.5 * float(size.y));
         if (screenRadius >= 1.0) {
             const float falloffRange = pc.falloff * pc.radius;
             const float falloffMul   = -1.0 / falloffRange;

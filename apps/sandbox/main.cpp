@@ -16,6 +16,7 @@
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/LevelStreaming.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Sprites/Sprite.h"
 #include "Engine/Script/ScriptSystem.h"
 
 #include <algorithm>
@@ -144,6 +145,7 @@ protected:
             const Engine::CameraData view = m_Camera.GetData(1.0f);
             Audio().Update(m_Scene, static_cast<float>(dt), &view);
             Animation().Update(m_Scene, static_cast<float>(dt));
+            Engine::UpdateSprites(m_Scene, &Physics(), static_cast<float>(dt));
             m_Systems->UpdateAi(m_Scene, static_cast<float>(dt));
             Navigation().Update(m_Scene, static_cast<float>(dt));
             Engine::UpdateDecals(m_Scene, static_cast<float>(dt));
@@ -437,11 +439,7 @@ private:
             const glm::vec2         size   = GetWindow().WindowSize();
             const Engine::CameraData camera = m_Camera.GetData(size.x / std::max(size.y, 1.0f));
             const glm::vec2         ndc{2.0f * input.MousePosition().x / size.x - 1.0f, 1.0f - 2.0f * input.MousePosition().y / size.y};
-            const glm::mat4         inv  = glm::inverse(camera.projection * camera.view);
-            const glm::vec4         near = inv * glm::vec4(ndc, 1.0f, 1.0f); // reverse-Z: near plane at 1
-            const glm::vec4         mid  = inv * glm::vec4(ndc, 0.5f, 1.0f);
-            const glm::vec3         from = glm::vec3(near) / near.w;
-            const glm::vec3         dir  = glm::normalize(glm::vec3(mid) / mid.w - from);
+            const auto [from, dir] = Engine::RayThrough(camera, ndc);
             if (const auto hit = Physics().Raycast(from, dir, 1000.0f, m_Player)) {
                 const Engine::RigidBody* body = m_Scene.GetRegistry().TryGet<Engine::RigidBody>(hit->entity);
                 if (body && body->type == Engine::BodyType::Dynamic)

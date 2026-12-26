@@ -1,0 +1,55 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_nonuniform_qualifier : require
+// Sprites: the picture as it is (unlit) or shaded like a rough surface that faces the viewer.
+#include "bindless.glsl"
+#include "sprite.glsl"
+#include "fog.glsl"
+#include "shading.glsl"
+
+layout(location = 0) in vec3 inWorldPos;
+layout(location = 1) in vec2 inUv;
+layout(location = 2) flat in uint inSprite;
+layout(location = 3) in vec4 inCurrentClip;
+layout(location = 4) in vec4 inPreviousClip;
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outVelocity; // blended by coverage (alpha) over the opaque motion
+
+void main()
+{
+    const SpriteInstance s = pc.sprites.s[inSprite];
+    FrameData frame = pc.frame;
+    // Inside the cell of the sheet, half a pixel away from its neighbors.
+    const vec2 margin = min(0.5 / max(s.info.zw, vec2(1.0)), s.cell.zw * 0.5);
+    const vec2 uv     = clamp(s.cell.xy + fract(inUv) * s.cell.zw, s.cell.xy + margin, s.cell.xy + s.cell.zw - margin);
+    const vec2 dx = dFdx(inUv) * s.cell.zw, dy = dFdy(inUv) * s.cell.zw;
+    const uint slot = frame.textureTable.slot[s.texture_];
+    vec4 color;
+    if ((s.flags & ENGINE_SPRITE_SMOOTH) != 0u)
+        color = textureGrad(sampler2D(uTextures[nonuniformEXT(slot)], uSamplers[SAMPLER_LINEAR_CLAMP]), uv, dx, dy);
+    else
+        color = textureLod(sampler2D(uTextures[nonuniformEXT(slot)], uSamplers[SAMPLER_NEAREST_CLAMP]), uv, 0.0);
+    color *= s.color;
+    if (color.a <= 0.002)
+        discard;
+
+    if ((s.flags & ENGINE_SPRITE_LIT) != 0u) {
+        vec3 normal = normalize(cross(s.right, s.up));
+        normal *= dot(normal, ToViewer(frame, inWorldPos)) < 0.0 ? -1.0 : 1.0;
+        SurfaceSample surface;
+        surface.worldPos   = inWorldPos;
+        surface.geomNormal = normal;
+        surface.N          = normal;
+        surface.base       = clamp(color.rgb, 0.0, 1.0);
+        surface.metallic   = 0.0;
+        surface.roughness  = 1.0;
+        surface.emissive   = vec3(0.0);
+        surface.occlusion  = 1.0;
+        color.rgb = ShadeSurface(frame, surface, false); // fog applied
+    } else {
+        color.rgb = ApplyFog(frame, color.rgb, gl_FragCoord.xy * frame.ssrParams.zw, inWorldPos);
+    }
+    outColor = color;
+    const vec2 motion = (inCurrentClip.xy / inCurrentClip.w - inPreviousClip.xy / inPreviousClip.w) * vec2(0.5, -0.5);
+    outVelocity = vec4(motion, 0.0, color.a);
+}

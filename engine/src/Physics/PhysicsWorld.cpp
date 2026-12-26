@@ -867,6 +867,8 @@ struct PhysicsWorld::Impl {
         bodySettings.mAngularDamping = NonNegative(r.body.angularDamping, 0.05f);
         bodySettings.mGravityFactor  = Finite(r.body.gravityFactor, 1.0f);
         bodySettings.mAllowSleeping  = r.body.allowSleeping;
+        if (r.type == BodyType::Dynamic && r.body.keepInPlane)
+            bodySettings.mAllowedDOFs = JPH::EAllowedDOFs::Plane2D;
         if (r.type == BodyType::Dynamic) {
             bodySettings.mOverrideMassProperties       = JPH::EOverrideMassProperties::CalculateInertia;
             bodySettings.mMassPropertiesOverride.mMass = std::max(Finite(r.body.mass, 1.0f), 1e-3f);
@@ -1289,6 +1291,9 @@ struct PhysicsWorld::Impl {
             r.jump = false;
             if (!holdOnSteep)
                 velocity += g * dt;
+            const float plane = static_cast<float>(c.GetPosition().GetZ());
+            if (r.settings.keepInPlane)
+                velocity.SetZ(0.0f);
             c.SetLinearVelocity(velocity);
 
             // Rotation about +Y (yaw) by its mode; standing on a turning platform turns it along.
@@ -1325,6 +1330,11 @@ struct PhysicsWorld::Impl {
             update.mWalkStairsStepUp     = JPH::Vec3(0.0f, r.settings.stepHeight, 0.0f);
             update.mStickToFloorStepDown = JPH::Vec3(0.0f, -std::max(r.settings.stepHeight, 0.1f), 0.0f);
             c.ExtendedUpdate(dt, g, update, broadPhase, layers, {}, {}, *tempAllocator);
+            if (r.settings.keepInPlane) { // pushed aside by something round or slanted
+                JPH::RVec3 position = c.GetPosition();
+                position.SetZ(plane);
+                c.SetPosition(position);
+            }
         }
     }
 

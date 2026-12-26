@@ -130,7 +130,7 @@ MaterialContext MaterialContextOf(vec3 worldPos, vec3 normal, vec2 uv, vec3 obje
     ctx.normal         = normalize(normal);
     ctx.uv             = uv;
     ctx.cameraPosition = pc.frame.cameraPosition.xyz;
-    ctx.cameraVector   = normalize(pc.frame.cameraPosition.xyz - worldPos);
+    ctx.cameraVector   = normalize(ToViewer(pc.frame, worldPos));
     ctx.objectPosition = objectPosition;
     ctx.time           = time;
     ctx.screenUV       = vec2(0.0);

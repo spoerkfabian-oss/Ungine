@@ -62,9 +62,6 @@ inline constexpr float kCachedCascadeMargin = 1.125f;
 [[nodiscard]] std::array<float, kMaxCascades> ComputeCascadeSplits(float nearPlane, float farPlane,
                                                                   std::uint32_t count, float lambda);
 
-// Reverse-Z orthographic projection for Vulkan: view-space depth -near -> 1, -far -> 0.
-[[nodiscard]] glm::mat4 OrthoReverseZ(float left, float right, float bottom, float top, float zNear, float zFar);
-
 // Stable cascades: each covers the bounding sphere of its view-frustum slice (size independent of
 // camera rotation) and is snapped to whole shadow texels in light space (no shimmering on camera
 // movement). `lightDirection` is the direction the light travels.

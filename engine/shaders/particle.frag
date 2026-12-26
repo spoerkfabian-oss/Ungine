@@ -32,7 +32,7 @@ void main()
         color.a *= clamp((ViewDistanceFromDepth(depth) - inViewDistance) / pc.softness, 0.0, 1.0);
     }
     if (pc.axis.w > 0.0)
-        color.a *= clamp((inViewDistance - pc.frame.proj[3][2]) / pc.axis.w, 0.0, 1.0);
+        color.a *= clamp((inViewDistance - pc.frame.clusterDepth.x) / pc.axis.w, 0.0, 1.0);
     color.a = clamp(color.a, 0.0, 1.0);
     if (color.a <= 0.0)
         discard;
