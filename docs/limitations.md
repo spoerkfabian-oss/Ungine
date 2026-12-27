@@ -153,6 +153,7 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 
 - No tile maps yet (phase 49b). Sprites cast no shadows, are not picked up by reflections, fog volumes or ambient occlusion
   and are always drawn before transparent models.
+- Transparent models and particles are drawn over sprites, even when they lie behind them.
 - One texture per sprite, no automatic atlas; no normal maps; cells of a sheet have the same size.
 - Views without perspective: no screen-space reflections, no volumetric fog, no coarser LODs, 1000 m deep.
 - Physics is 3D with bodies held in a plane; there are no 2D shapes.

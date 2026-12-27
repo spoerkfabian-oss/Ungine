@@ -83,6 +83,20 @@ vec3 ClipToBox(vec3 history, vec3 boxMin, vec3 boxMax)
     return m > 1.0 ? center + offset / m : history;
 }
 
+// Sprites have a velocity but no depth: the largest one around the pixel (0: none, the sky).
+vec2 SpriteVelocity(ivec2 at)
+{
+    vec2 largest = vec2(0.0);
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            const ivec2 q = clamp(at + ivec2(x, y), ivec2(0), ivec2(pc.inputSize) - 1);
+            const vec2  v = texelFetch(sampler2D(uTextures[nonuniformEXT(pc.velocity)], uSamplers[SAMPLER_NEAREST_CLAMP]), q, 0).rg;
+            if (dot(v, v) > dot(largest, largest))
+                largest = v;
+        }
+    return largest;
+}
+
 float Luminance(vec3 c)
 {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -142,11 +156,14 @@ void main()
     }
 
     // Motion: object velocity where there is geometry, camera reprojection of the sky.
-    vec2 previousUv;
+    vec2       previousUv;
+    const vec2 spriteVelocity = closest > 0.0 ? vec2(0.0) : SpriteVelocity(base);
     if (closest > 0.0) {
         const vec2 velocity = texelFetch(sampler2D(uTextures[nonuniformEXT(pc.velocity)], uSamplers[SAMPLER_NEAREST_CLAMP]),
                                          closestPixel, 0).rg;
         previousUv = uv - velocity;
+    } else if (spriteVelocity != vec2(0.0)) {
+        previousUv = uv - spriteVelocity;
     } else {
         FrameData frame = pc.frame;
         // Direction through this pixel (depth 0 = infinity, w = 0), seen by last frame's camera.

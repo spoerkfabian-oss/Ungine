@@ -647,6 +647,7 @@ void Editor::NewScene()
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
     m_ScenePath.clear();
+    m_Ctx.sceneRenderer.lighting.plainBackground = false; // the one of a 2D scene does not stay
     LoadNavigation({});
     ResetSettingsBaselines();
     m_Status = "New scene";

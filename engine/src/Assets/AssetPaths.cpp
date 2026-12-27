@@ -28,11 +28,12 @@ constexpr StoredPathInfo kLinear{StoredPathBase::File, StoredPathKind::LinearIma
 constexpr StoredPathInfo kProject{StoredPathBase::Project, StoredPathKind::File};
 constexpr StoredPathInfo kUri{StoredPathBase::File, StoredPathKind::Uri};
 
-constexpr std::array<std::pair<std::string_view, std::string_view>, 11> kAssetPins{{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 12> kAssetPins{{
     {"Audio.PlaySound", "Sound"},
     {"Audio.PlaySoundAt", "Sound"},
     {"Particles.SpawnAt", "Effect"},
     {"Decal.SpawnAt", "Texture"},
+    {"Sprite.SetImage", "Image"},
     {"Material.Set", "Material"},
     {"Entity.SpawnPrefab", "Prefab"},
     {"Game.OpenLevel", "Scene"},

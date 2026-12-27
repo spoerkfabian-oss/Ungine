@@ -1598,6 +1598,9 @@ json RendererToJson(const SceneRenderer& sr)
 
 void RendererFromJson(const json& j, SceneRenderer& sr)
 {
+    // Files from before 2D do not have it: a sky, whatever scene was open before.
+    sr.lighting.plainBackground = SceneLighting{}.plainBackground;
+    sr.lighting.background      = SceneLighting{}.background;
     if (const auto it = j.find("lighting"); it != j.end()) {
         Read(*it, "sunDirection", sr.lighting.sky.sunDirection);
         Read(*it, "sunColor", sr.lighting.sky.sunColor);

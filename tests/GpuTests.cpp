@@ -663,6 +663,15 @@ TEST_CASE(SceneFile_SaveLoadRoundTrip)
     CHECK(physics2.gravity == physics.gravity && physics2.collisionSteps == 3 && !physics2.interpolate);
     CHECK(physics2.layerCollision == physics.layerCollision && !physics2.LayersCollide(7, 2));
 
+    // A file from before 2D does not know the plain background: the one of another scene does not stay.
+    const fs::path old = fs::path(ENGINE_ASSET_DIR) / "test_old.scene.json";
+    { std::ofstream(old) << R"({"version": 1, "entities": [], "renderer": {"lighting": {"sunIntensity": 2.0}}})"; }
+    settings2.lighting.plainBackground = true;
+    Scene empty;
+    (void)LoadSceneFile(old, empty, *F().assets, {.renderer = &settings2});
+    fs::remove(old);
+    CHECK(!settings2.lighting.plainBackground && settings2.lighting.sky.sunIntensity == 2.0f);
+
     // Broken files throw and leave the scene alone.
     const fs::path broken = fs::path(ENGINE_ASSET_DIR) / "test_broken.scene.json";
     { std::ofstream(broken) << R"({"version": 1, "entities": [{"uuid": 5, "name": "X", "mesh": {"model": {}}}]})"; }
@@ -9250,6 +9259,31 @@ TEST_CASE(Render_Sprites)
     image                              = render(1);
     CHECK(at(image, 0.0f, 0.0f).b > 60 && at(image, 0.0f, 0.0f).b > at(image, 0.9f, 0.9f).b + 30);
 
+    // Fine stripes that move over an empty background with TAA: the history follows them, they stay black and white.
+    scene.DestroyEntity(lamp);
+    Sprite& stripes        = r.Get<Sprite>(wall);
+    stripes.image          = PathToUtf8(dir / "halves.png");
+    stripes.pixelsPerMeter = 10.0f; // 2 pixels each
+    stripes.repeat         = {10.0f, 10.0f};
+    stripes.lit = stripes.smooth = false;
+    (void)render(1);
+    renderer.taa.enabled = true;
+    const auto contrast  = [&](float step) {
+        for (int i = 0; i <= 16; ++i) {
+            scene.EditTransform(wall).position = {-1.0f + step * static_cast<float>(i), 0.0f, 0.0f};
+            scene.UpdateTransforms();
+            image = RenderImage(renderer, scene, camera, 1);
+        }
+        int       sum    = 0;
+        const int center = static_cast<int>(80.0f + (-1.0f + step * 16.0f) * 20.0f);
+        for (int x = center - 12; x < center + 12; ++x)
+            sum += std::abs(PixelAt(image, x, 60).g - PixelAt(image, x + 1, 60).g);
+        return sum / 24;
+    };
+    const int still = contrast(0.0f), moving = contrast(0.15f); // 3 pixels per frame
+    std::printf("  stripes with TAA: contrast %d still, %d moving\n", still, moving);
+    CHECK(moving > still * 7 / 10);
+
     F().assets->Release(box);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
@@ -9436,6 +9470,30 @@ TEST_CASE(Editor_TwoDimensions)
     editor.Stop();
     runFrames(2);
     CHECK(camera.viewHeight == viewHeight && editor.CurrentView() == EditorView::Side);
+
+    // Leaving the figure while playing: the editor's camera sees the same flat picture.
+    editor.Play();
+    runFrames(3);
+    CHECK(camera.viewHeight == 8.0f);
+    editor.Stop();
+    runFrames(2);
+
+    // A scene without a figure: the temporary one stands on the ground in the middle of the image, seen from the side.
+    editor.SetPlayFigure(true);
+    scene.DestroyEntity(scene.FindByUuid(uuid));
+    runFrames(1);
+    editor.Play();
+    runFrames(3);
+    int figures = 0;
+    r.ViewOf<PlayerController>().Each([&](Entity, PlayerController& p) { figures += p.view == PlayerView::Side && p.viewHeight == viewHeight ? 1 : 0; });
+    CHECK(editor.FigureActive() && figures == 1);
+    editor.Stop();
+    runFrames(2);
+
+    // The plain background belongs to its scene.
+    sceneRenderer.lighting.plainBackground = true;
+    editor.NewScene();
+    CHECK(!sceneRenderer.lighting.plainBackground);
     glfwSetWindowSize(F().window->Native(), 320, 240);
     runFrames(3);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);

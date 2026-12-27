@@ -2,6 +2,7 @@
 
 #include "Engine/Core/Input.h"
 #include "Engine/Physics/PhysicsWorld.h"
+#include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/Scene.h"
 
@@ -137,6 +138,15 @@ bool PlayerControl::Update(Scene& scene, PhysicsWorld& physics, const PlayerInpu
         move.y = 0.0f;
     if (fixed)
         m_Yaw = DirectionOf(player.view).x;
+    const float height = fixed ? Limit(player.viewHeight, 0.1f, 10000.0f, 10.0f) : 1.0f;
+    if (const bool parallel = fixed && player.parallel; height != m_LensHeight || parallel != m_LensParallel) {
+        CameraComponent& lens = scene.GetRegistry().Get<CameraComponent>(m_Camera);
+        lens.parallel         = parallel;
+        if (fixed)
+            lens.viewHeight = height;
+        m_LensHeight   = height;
+        m_LensParallel = parallel;
+    }
     const float step = std::max(dt, 0.0f) / kCrouchTime;
     m_Crouch         = std::clamp(m_Crouch + (crouch ? step : -step), 0.0f, 1.0f);
 
@@ -211,20 +221,20 @@ void PlayerControl::UpdateView(Scene& scene, const PhysicsWorld& physics) const
         const glm::vec2 direction = DirectionOf(player->view);
         const glm::quat rotation  = glm::angleAxis(-direction.x, glm::vec3(0.0f, 1.0f, 0.0f)) *
                                    glm::angleAxis(direction.y, glm::vec3(1.0f, 0.0f, 0.0f));
-        const float      height = Limit(player->viewHeight, 0.1f, 10000.0f, 10.0f);
-        CameraComponent& lens   = registry.Get<CameraComponent>(m_Camera);
-        lens.parallel           = player->parallel;
-        lens.viewHeight         = height;
+        const CameraComponent& lens   = registry.Get<CameraComponent>(m_Camera);
+        const float            height = Limit(lens.viewHeight, 0.01f, 100000.0f, 10.0f);
+        const bool             atOnce = Limit(player->followTime, 0.0f, 10.0f, 0.12f) <= 0.0f;
+        const glm::vec3        now    = registry.Get<WorldTransform>(m_Figure).matrix[3]; // between two steps
+        const glm::vec3        middle = atOnce && Finite(now) ? now : m_ViewAt;
         // With perspective as far away that the image shows viewHeight at the figure.
-        const float distance = player->parallel ? kParallelDistance : 0.5f * height / std::tan(0.5f * lens.fovY);
+        const float distance = lens.parallel ? kParallelDistance : 0.5f * height / std::tan(0.5f * lens.fovY);
         Transform&  t        = scene.EditTransform(m_Camera);
-        t.position = m_ViewAt + glm::vec3(0.0f, 0.5f * Limit(character->height, 0.0f, 100.0f, 1.8f), 0.0f) +
+        t.position = middle + glm::vec3(0.0f, 0.5f * Limit(character->height, 0.0f, 100.0f, 1.8f), 0.0f) +
                      rotation * glm::vec3(0.0f, 0.0f, distance);
         t.rotation = rotation;
         scene.UpdateTransforms();
         return;
     }
-    registry.Get<CameraComponent>(m_Camera).parallel = false;
     const glm::vec3 feet     = registry.Get<WorldTransform>(m_Figure).matrix[3];
     const float     standing = Limit(player->eyeHeight, 0.0f, 20.0f, 1.65f);
     const float     crouched = std::min(standing, std::max(character->crouchHeight - 0.15f, 0.1f));
@@ -242,6 +252,26 @@ void PlayerControl::UpdateView(Scene& scene, const PhysicsWorld& physics) const
     t.position   = position;
     t.rotation   = rotation;
     scene.UpdateTransforms();
+}
+
+glm::vec3 ViewFocus(Scene& scene, const CameraData& camera)
+{
+    const Registry& registry = scene.GetRegistry();
+    const Entity    figure   = PlayerControl::Find(scene);
+    const bool      fixed    = figure != NullEntity && registry.Get<PlayerController>(figure).view != PlayerView::ThreeD;
+    if (!fixed && !camera.Parallel())
+        return camera.position;
+    const glm::vec3 through = fixed ? glm::vec3(registry.Get<WorldTransform>(figure).matrix[3]) : glm::vec3(0.0f);
+    const ViewRay   ray     = RayThrough(camera, glm::vec2(0.0f));
+    const int       axis    = std::abs(ray.direction.y) > 0.35f ? 1 : 2; // looking down: the ground, else the XY plane
+    if (std::abs(ray.direction[axis]) < 0.05f)
+        return camera.position;
+    const float distance = (through[axis] - ray.origin[axis]) / ray.direction[axis];
+    const glm::vec3 focus = ray.origin + ray.direction * distance;
+    // With perspective only for the figure's own camera (the figure is in the middle), not for one that flies around.
+    if (distance <= 0.0f || distance > kParallelFar || (!camera.Parallel() && glm::distance(focus, through) > 0.5f * distance))
+        return camera.position;
+    return focus;
 }
 
 } // namespace Engine

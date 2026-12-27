@@ -19,12 +19,11 @@ namespace Engine {
 
 namespace {
 constexpr float kDefaultViewHeight = 12.0f;
-constexpr float kViewDistance      = 100.0f; // of views without perspective: nothing in front is cut off
+constexpr float kViewDistance      = 40.0f; // of views without perspective: in front of what is there, within the reach of the shadows
 } // namespace
 
-std::optional<EditorView> Editor::CurrentView() const
+std::optional<EditorView> Editor::ViewOf(const FlyCamera& camera)
 {
-    const FlyCamera& camera = m_Ctx.camera;
     if (camera.viewHeight <= 0.0f)
         return EditorView::Perspective;
     const auto near = [](float a, float b) { return std::abs(std::remainder(a - b, glm::two_pi<float>())) < 0.01f; };

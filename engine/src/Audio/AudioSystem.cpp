@@ -6,6 +6,7 @@
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Game/PlayerControl.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Components.h"
@@ -384,10 +385,15 @@ struct AudioSystem::Impl {
             listener = scene.FindPrimaryCamera();
         Pose pose;
         bool found = true;
-        if (listener != NullEntity)
-            pose = PoseOf(r.Get<WorldTransform>(listener).matrix);
-        else if (view)
-            pose = PoseOf(glm::inverse(view->view));
+        if (listener != NullEntity) {
+            const glm::mat4& world = r.Get<WorldTransform>(listener).matrix;
+            pose                   = PoseOf(world);
+            if (const auto* lens = r.TryGet<CameraComponent>(listener); lens && !r.Has<AudioListener>(listener))
+                pose.position = ViewFocus(scene, CameraFromWorld(world, *lens, 1.0f));
+        } else if (view) {
+            pose          = PoseOf(glm::inverse(view->view));
+            pose.position = ViewFocus(scene, *view);
+        }
         else
             found = false;
         if (!found)

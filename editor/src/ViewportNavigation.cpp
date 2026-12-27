@@ -249,7 +249,10 @@ void Editor::SpawnPlayFigure()
     m_FigureProblem.clear();
     if (!m_ViewportOptions.figure || PlayerControl::Find(m_Ctx.scene) != NullEntity || SceneMovesItself())
         return;
-    const auto ground = m_Ctx.physics->Raycast(m_FigureFrom.position, glm::vec3(0.0f, -1.0f, 0.0f), kGroundSearch);
+    glm::vec3 from = m_FigureFrom.position;
+    if (m_FigureFrom.viewHeight > 0.0f && m_FigureFrom.Forward().y > -0.9f) // these stand far away: from the upper edge of the image
+        from = ViewFocus(m_Ctx.scene, m_FigureFrom.GetData(1.0f)) + glm::vec3(0.0f, 0.5f * m_FigureFrom.viewHeight, 0.0f);
+    const auto ground = m_Ctx.physics->Raycast(from, glm::vec3(0.0f, -1.0f, 0.0f), kGroundSearch);
     if (!ground) {
         m_FigureProblem = "no solid ground below the camera to walk on (give the floor a collider: Add component > Static body)";
         return;
@@ -260,8 +263,13 @@ void Editor::SpawnPlayFigure()
     Transform& t       = m_Ctx.scene.EditTransform(m_PlayFigure);
     t.position         = m_PlayFigureSpawn;
     t.rotation         = glm::angleAxis(-m_FigureFrom.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
-    registry.Emplace<CharacterController>(m_PlayFigure);
-    registry.Emplace<PlayerController>(m_PlayFigure);
+    CharacterController& character = registry.Emplace<CharacterController>(m_PlayFigure);
+    PlayerController&    player    = registry.Emplace<PlayerController>(m_PlayFigure);
+    if (const auto view = ViewOf(m_FigureFrom); m_FigureFrom.viewHeight > 0.0f && view) { // a 2D view: seen like that
+        player.view           = *view == EditorView::Side ? PlayerView::Side : *view == EditorView::Above ? PlayerView::Above : PlayerView::Isometric;
+        player.viewHeight     = m_FigureFrom.viewHeight;
+        character.keepInPlane = *view == EditorView::Side;
+    }
     m_Ctx.scene.UpdateTransforms();
     m_Ctx.physics->Sync(m_Ctx.scene);
     (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, {}, 0.0f);
@@ -297,6 +305,7 @@ void Editor::FollowGameCamera()
     m_Ctx.camera.position  = world[3];
     m_Ctx.camera.fovY      = view.fovY;
     m_Ctx.camera.nearPlane = view.nearPlane;
+    m_Ctx.camera.viewHeight = view.parallel ? view.viewHeight : 0.0f;
 }
 
 void Editor::DrawControlsHint(float x, float y, float width, float height)

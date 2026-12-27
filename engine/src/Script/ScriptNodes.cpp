@@ -2426,7 +2426,7 @@ std::vector<NodeDesc> BuildRegistry()
     add(WithDefaults(Action("Sprite.SetColor", "Set Sprite Color", "Sprite",
                             {In("Target", P::Entity), In("Color", P::Vec3), In("Opacity", P::Float)},
                             [spriteOf](ScriptContext& c) {
-                                if (Sprite* sprite = spriteOf(c, 2))
+                                if (Sprite* sprite = spriteOf(c, 2); sprite && FiniteInput(c, c.InVec3(3)) && std::isfinite(c.InFloat(4)))
                                     sprite->color = glm::clamp(glm::vec4(c.InVec3(3), c.InFloat(4)), glm::vec4(0.0f),
                                                                glm::vec4(1000.0f, 1000.0f, 1000.0f, 1.0f));
                             }, "Tint and opacity (0 invisible .. 1)"),

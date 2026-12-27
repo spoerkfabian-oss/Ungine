@@ -306,7 +306,7 @@ protected:
         m_Scene.UpdateTransforms();
         // Sub-levels follow the streaming sources (else the camera).
         if (!m_Paused) {
-            Streamer().Update(m_Scene, CurrentCamera(1.0f).position);
+            Streamer().Update(m_Scene, ViewFocus(m_Scene, CurrentCamera(1.0f)));
             m_Scene.UpdateTransforms();
         }
         // Heard from an Audio Listener, else the primary camera, else the saved camera.

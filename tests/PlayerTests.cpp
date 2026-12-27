@@ -456,3 +456,41 @@ TEST_CASE(Physics_BodiesStayInThePlane)
     CHECK(f.Position(kept).x > 0.2f && std::abs(f.Position(kept).z) < 1e-4f);
     CHECK(f.Position(free).z > 0.2f);
 }
+
+TEST_CASE(Player_ZoomAndFocusOfFixedViews)
+{
+    PlayerFixture f;
+    f.Player({.view = PlayerView::Side, .followTime = 0.0f}, {.keepInPlane = true});
+    f.Run({}, 0.5f);
+    Registry&        r    = f.scene.GetRegistry();
+    const Entity     eye  = f.control.Camera();
+    const auto       lens = [&]() -> CameraComponent& { return r.Get<CameraComponent>(eye); };
+    CHECK(lens().parallel && lens().viewHeight == 10.0f);
+    lens().viewHeight = 4.0f; // what Set View Height does: it stays
+    f.Run({}, 0.1f);
+    CHECK(lens().viewHeight == 4.0f && lens().parallel);
+    r.Get<PlayerController>(f.player).viewHeight = 6.0f;
+    f.Run({}, 0.1f);
+    CHECK(lens().viewHeight == 6.0f);
+
+    // The ears are at the figure, not at the camera far away.
+    const auto focus = [&] { return ViewFocus(f.scene, CameraFromWorld(r.Get<WorldTransform>(eye).matrix, lens(), 1.0f)); };
+    CHECK(glm::distance(f.Position(eye), f.Position(f.player)) > 20.0f);
+    CHECK(glm::distance(focus(), f.Position(f.player)) < 1.5f);
+    r.Get<PlayerController>(f.player).view = PlayerView::Isometric;
+    f.Run({}, 0.1f);
+    CHECK(glm::distance(focus(), f.Position(f.player)) < 3.0f);
+    r.Get<PlayerController>(f.player).parallel = false;
+    f.Run({}, 0.1f);
+    CHECK(!lens().parallel && glm::distance(focus(), f.Position(f.player)) < 3.0f);
+
+    // followTime 0: exactly at the interpolated figure.
+    r.Get<PlayerController>(f.player) = {.view = PlayerView::Side, .followTime = 0.0f};
+    f.Run({.move = {1.0f, 0.0f}}, 0.3f);
+    CHECK(std::abs(f.Position(eye).x - f.Position(f.player).x) < 1e-4f);
+
+    // Without a fixed view the camera itself, also when it flies around.
+    r.Get<PlayerController>(f.player).view = PlayerView::ThreeD;
+    f.Run({}, 0.1f);
+    CHECK(!lens().parallel && glm::distance(focus(), f.Position(eye)) < 1e-4f);
+}

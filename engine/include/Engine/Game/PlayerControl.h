@@ -8,6 +8,7 @@ namespace Engine {
 class Input;
 class PhysicsWorld;
 class Scene;
+struct CameraData;
 
 // What the user wants the figure to do in one frame.
 struct PlayerInput {
@@ -72,7 +73,15 @@ private:
     float  m_Pitch  = 0.0f;
     glm::vec3 m_ViewAt{0.0f};     // fixed directions: the point the camera looks at (follows the figure)
     bool      m_ViewSet = false;
+    // What the camera's lens was last set to: only changes of the Player Controller overwrite it (Set View Height stays).
+    float     m_LensHeight = 0.0f; // <= 0: not set yet
+    bool      m_LensParallel = false;
     float  m_Crouch = 0.0f; // 0 standing .. 1 crouching (the eyes follow smoothly)
 };
+
+// Where the game happens for whoever looks through `camera`: the camera itself, but for figures seen from a fixed
+// direction and for cameras without perspective, which stand far away, the point of the plane of the game in the middle of
+// the image. The ears and level streaming are there.
+[[nodiscard]] glm::vec3 ViewFocus(Scene& scene, const CameraData& camera);
 
 } // namespace Engine

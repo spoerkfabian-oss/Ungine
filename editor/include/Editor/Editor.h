@@ -340,9 +340,11 @@ public:
     // The ray under the cursor in a viewport at x, y, and where something dropped there goes: the mesh, else the
     // ground, else (2D view from the side) the plane z = 0.
     [[nodiscard]] ViewRay   CursorRay(float x, float y, float width, float height) const;
+    [[nodiscard]] CameraData ShownCamera(float aspect) const; // the viewport's: the editor's or the game's
     [[nodiscard]] glm::vec3 DropPoint(const ViewRay& ray, bool onMeshes) const;
     // 2D (SpriteTools.cpp).
-    [[nodiscard]] std::optional<EditorView> CurrentView() const; // none: turned by hand
+    [[nodiscard]] std::optional<EditorView> CurrentView() const { return ViewOf(m_Ctx.camera); } // none: turned by hand
+    [[nodiscard]] static std::optional<EditorView> ViewOf(const FlyCamera& camera); // nullopt: turned by hand
     void                                    SetView(EditorView view); // + undo
     Entity CreateSpriteEntity(const std::filesystem::path& image, const glm::vec3& position); // + undo, selected
     [[nodiscard]] std::optional<Entity> PickSprite(const ViewRay& ray) const;

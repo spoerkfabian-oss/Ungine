@@ -3074,8 +3074,10 @@ void Editor::DrawSpriteInspector(Entity e)
             ImGui::SameLine();
         }
         removed = ImGui::Button("Remove sprite");
-        if (removed)
+        if (removed) {
             registry.Remove<Sprite>(e);
+            sprite = nullptr;
+        }
     }
 
     if (SpriteAnimator* animator = registry.TryGet<SpriteAnimator>(e);

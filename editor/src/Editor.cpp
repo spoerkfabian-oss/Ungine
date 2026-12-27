@@ -377,7 +377,7 @@ void Editor::Update(float dt)
     if (m_Ctx.streaming && (m_PlayState == PlayState::Edit ||
                             (m_PlayState == PlayState::Playing && !(m_Ctx.scripts && m_Ctx.scripts->DebugPaused())))) {
         m_Ctx.streaming->volumesEnabled = m_PlayState != PlayState::Edit;
-        m_Ctx.streaming->Update(m_Ctx.scene, m_Ctx.camera.GetData(ViewportAspect()).position);
+        m_Ctx.streaming->Update(m_Ctx.scene, ViewFocus(m_Ctx.scene, m_Ctx.camera.GetData(ViewportAspect())));
     }
 
     // Inspector and gizmo edit local transforms: propagate before this frame is rendered.
@@ -452,12 +452,7 @@ void Editor::Render(const FrameContext& frame, float physicsAlpha)
                               .srcStage  = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                               .dstStage  = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                               .dstAccess = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT});
-        CameraData camera = m_Ctx.camera.GetData(ViewportAspect());
-        if (m_GameCamera || m_FigureActive) // preview through the game camera (what the player shows)
-            if (const Entity e = m_Ctx.scene.FindPrimaryCamera(); e != NullEntity) {
-                camera = CameraFromWorld(m_Ctx.scene.GetRegistry().Get<WorldTransform>(e).matrix,
-                                         m_Ctx.scene.GetRegistry().Get<CameraComponent>(e), ViewportAspect());
-            }
+        const CameraData camera = ShownCamera(ViewportAspect());
         m_Ctx.sceneRenderer.spriteParallax = m_GameCamera || m_FigureActive;
         m_Ctx.sceneRenderer.Render(frame, m_Ctx.scene, camera,
                                    {.image  = m_ViewportImage.Handle(),
@@ -959,7 +954,7 @@ void Editor::DrawViewport()
                        m_PressPos.y < static_cast<float>(height)) {
                 // GPU picking: the entity under the cursor arrives a few frames later (Update). Sprites are not in it.
                 const glm::vec2 ndc(2.0f * m_PressPos.x / static_cast<float>(width) - 1.0f, 1.0f - 2.0f * m_PressPos.y / static_cast<float>(height));
-                const CameraData view = m_Ctx.camera.GetData(static_cast<float>(width) / static_cast<float>(std::max(height, 1u)));
+                const CameraData view = ShownCamera(static_cast<float>(width) / static_cast<float>(std::max(height, 1u)));
                 if (const auto sprite = PickSprite(RayThrough(view, ndc))) {
                     SelectFromClick(*sprite, additive);
                 } else {
@@ -1209,7 +1204,7 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
         return;
     }
 
-    ImGuizmo::SetOrthographic(false);
+    ImGuizmo::SetOrthographic(m_Ctx.camera.viewHeight > 0.0f);
     ImGuizmo::SetDrawlist();
     ImGuizmo::SetRect(x, y, width, height);
     ImGuizmo::Enable(!ImGui::GetIO().KeyAlt || ImGuizmo::IsUsing()); // Alt + drag orbits, also over the gizmo
@@ -1993,6 +1988,15 @@ ViewRay Editor::CursorRay(float x, float y, float width, float height) const
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     return RayThrough(m_Ctx.camera.GetData(width / std::max(height, 1.0f)),
                       {(mouse.x - x) / std::max(width, 1.0f) * 2.0f - 1.0f, 1.0f - (mouse.y - y) / std::max(height, 1.0f) * 2.0f});
+}
+
+CameraData Editor::ShownCamera(float aspect) const
+{
+    if (m_GameCamera || m_FigureActive) // preview through the game camera (what the player shows)
+        if (const Entity e = m_Ctx.scene.FindPrimaryCamera(); e != NullEntity)
+            return CameraFromWorld(m_Ctx.scene.GetRegistry().Get<WorldTransform>(e).matrix,
+                                   m_Ctx.scene.GetRegistry().Get<CameraComponent>(e), aspect);
+    return m_Ctx.camera.GetData(aspect);
 }
 
 glm::vec3 Editor::DropPoint(const ViewRay& ray, bool onMeshes) const
