@@ -167,13 +167,18 @@ void BehaviorEditor::Relocate(const std::filesystem::path& file)
     Provide();
 }
 
+bool BehaviorEditor::Write(std::string* error) const
+{
+    return SaveBehaviorTree(m_Document.File(), m_Document.state, error);
+}
+
 bool BehaviorEditor::Save(std::string* error)
 {
     if (!IsOpen())
         return false;
     Commit();
     std::string why;
-    if (!SaveBehaviorTree(m_Document.File(), m_Document.state, &why)) {
+    if (!Write(&why)) {
         m_Status = why;
         if (error)
             *error = why;

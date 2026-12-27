@@ -397,10 +397,15 @@ void ParticleEditor::Relocate(const std::filesystem::path& file, const DocumentR
 
 bool ParticleEditor::Dirty() const { return m_Open && m_Effect != m_Saved; }
 
+bool ParticleEditor::Write(std::string* error) const
+{
+    return SaveParticleEffect(m_File, m_Effect, error);
+}
+
 bool ParticleEditor::Save(std::string* error)
 {
     std::string why;
-    if (!SaveParticleEffect(m_File, m_Effect, &why)) {
+    if (!Write(&why)) {
         m_Status = why;
         if (error)
             *error = why;

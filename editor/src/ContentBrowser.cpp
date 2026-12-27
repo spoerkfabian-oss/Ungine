@@ -571,12 +571,19 @@ bool Editor::SaveAll()
     return ok;
 }
 
+bool Editor::AnythingUnsaved() const
+{
+    return HasUnsavedChanges() || m_Graphs->AnyDirty() || m_ProjectDirty || m_ParticleEditor->Dirty() || m_AnimGraphEditor->Dirty() ||
+           m_BehaviorEditor->Dirty() || m_MaterialEditor->Dirty() || m_BlueprintType.Dirty() || m_PhysicsMaterial.Dirty() || m_SoundCue.Dirty();
+}
+
 bool Editor::ConfirmQuit()
 {
-    if (m_QuitConfirmed || (!HasUnsavedChanges() && !m_Graphs->AnyDirty() && !m_ProjectDirty && !m_ParticleEditor->Dirty() &&
-                           !m_AnimGraphEditor->Dirty() && !m_BehaviorEditor->Dirty() && !m_MaterialEditor->Dirty() && !m_BlueprintType.Dirty() &&
-                           !m_PhysicsMaterial.Dirty() && !m_SoundCue.Dirty()))
+    if (m_QuitConfirmed || !AnythingUnsaved()) {
+        if (m_Backup)
+            m_Backup->Clear(); // the user decided: nothing to restore at the next start
         return true;
+    }
     m_AskQuit = true;
     return false;
 }
@@ -2690,21 +2697,26 @@ void Editor::OpenTypeFile(const fs::path& file)
     }
 }
 
+void Editor::WriteBlueprintType() const
+{
+    std::visit(
+        [&](const auto& def) {
+            using T = std::decay_t<decltype(def)>;
+            if constexpr (std::is_same_v<T, ScriptEnum>)
+                ScriptRegistry::SaveEnumFile(m_BlueprintType.File(), def);
+            else if constexpr (std::is_same_v<T, ScriptStructDef>)
+                ScriptRegistry::SaveStructFile(m_BlueprintType.File(), def);
+            else
+                ScriptRegistry::SaveInterfaceFile(m_BlueprintType.File(), def);
+        },
+        m_BlueprintType.state);
+}
+
 bool Editor::SaveBlueprintType()
 {
     const fs::path file = m_BlueprintType.File();
     try {
-        std::visit(
-            [&](const auto& def) {
-                using T = std::decay_t<decltype(def)>;
-                if constexpr (std::is_same_v<T, ScriptEnum>)
-                    ScriptRegistry::SaveEnumFile(file, def);
-                else if constexpr (std::is_same_v<T, ScriptStructDef>)
-                    ScriptRegistry::SaveStructFile(file, def);
-                else
-                    ScriptRegistry::SaveInterfaceFile(file, def);
-            },
-            m_BlueprintType.state);
+        WriteBlueprintType();
     } catch (const std::exception& e) {
         m_Status = std::string("Save failed: ") + e.what();
         return false;

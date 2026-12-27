@@ -49,6 +49,7 @@ public:
     bool Save(); // active document
     bool SaveAs(const std::filesystem::path& file);
     bool SaveAll();
+    void WriteUnsaved() const; // the files of all changed graphs, which still count as unsaved (backups); throws
     void Close(std::size_t index);
     [[nodiscard]] std::size_t                  Count() const;
     [[nodiscard]] std::optional<std::size_t>   Active() const;

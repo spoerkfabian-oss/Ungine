@@ -186,10 +186,15 @@ void AnimGraphEditor::Relocate(const std::filesystem::path& file, const Document
 
 bool AnimGraphEditor::Dirty() const { return m_Open && m_Graph != m_Saved; }
 
+bool AnimGraphEditor::Write(std::string* error) const
+{
+    return SaveAnimGraph(m_File, m_Graph, error);
+}
+
 bool AnimGraphEditor::Save(std::string* error)
 {
     std::string why;
-    if (!SaveAnimGraph(m_File, m_Graph, &why)) {
+    if (!Write(&why)) {
         m_Status = why;
         if (error)
             *error = why;

@@ -16,8 +16,10 @@
 #include <mutex>
 #include <random>
 #include <shared_mutex>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 #ifndef _WIN32
 #include <cerrno>
@@ -75,8 +77,27 @@ bool WriteThroughTemporary(const fs::path& file, const fs::path& temp, const std
 }
 } // namespace
 
+namespace {
+thread_local CapturedFileWrites* t_Capture = nullptr;
+}
+
+CapturedFileWrites::CapturedFileWrites() : m_Outer(std::exchange(t_Capture, this)) {}
+CapturedFileWrites::~CapturedFileWrites() { t_Capture = m_Outer; }
+
 bool WriteFileAtomic(const fs::path& file, const std::function<void(std::ostream&)>& write, std::string* error)
 {
+    if (t_Capture) {
+        std::ostringstream out(std::ios::binary);
+        try {
+            write(out);
+        } catch (const std::exception& e) {
+            if (error)
+                *error = "cannot write '" + PathToUtf8(file) + "': " + e.what();
+            return false;
+        }
+        t_Capture->files.emplace_back(file, std::move(out).str());
+        return true;
+    }
     fs::path temp = file; // never PathToUtf8(file) + ".tmp": non-ANSI paths on Windows
     temp += ".tmp";
     return WriteThroughTemporary(file, temp, write, error);

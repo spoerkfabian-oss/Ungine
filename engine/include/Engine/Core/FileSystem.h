@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Engine {
@@ -31,6 +32,20 @@ bool WriteFileAtomic(const std::filesystem::path& file, std::string_view text, s
 // exception from it counts as a failed write.
 bool WriteFileAtomic(const std::filesystem::path& file, const std::function<void(std::ostream&)>& write,
                      std::string* error = nullptr);
+// While one exists on this thread, WriteFileAtomic hands over what it would write instead of touching the disk:
+// what a save would store, for backups. They may be nested (the innermost gets the files).
+class CapturedFileWrites {
+public:
+    using Files = std::vector<std::pair<std::filesystem::path, std::string>>;
+    CapturedFileWrites();
+    ~CapturedFileWrites();
+    CapturedFileWrites(const CapturedFileWrites&)            = delete;
+    CapturedFileWrites& operator=(const CapturedFileWrites&) = delete;
+    Files files;
+
+private:
+    CapturedFileWrites* m_Outer;
+};
 // The same for files that several threads or processes may write at once (caches): the temporary
 // is "<file>.<tag>.tmp" with a tag unique to this call (random per process + counter), so writers
 // never share a temporary; the last rename wins. Leftovers of crashed writers are not cleaned up.
