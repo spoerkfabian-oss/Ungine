@@ -144,8 +144,8 @@ std::vector<Command> BuildCommands()
         {{"entity", Text(kEntityHelp)}}, {"entity"}, EntityGet);
     add("entity_create", "Creates an entity, with children if wanted. One undo step", Needs::Scene, Write,
         {{"name", Text("Its name")},
-         {"kind", Choice("Starting point (default empty). Shapes get a static collider; player is a playable figure (player.view: side, above or isometric for 2D); sprite is a picture (sprite.image, for example a PNG in Content); guard is an enemy that needs aiController.behavior and nav mesh bounds",
-                         {"empty", "cube", "sphere", "plane", "capsule", "point_light", "spot_light", "camera", "sprite", "player", "guard"})},
+         {"kind", Choice("Starting point (default empty). Shapes get a static collider; player is a playable figure (player.view: side, above or isometric for 2D); sprite is a picture (sprite.image, for example a PNG in Content); tile_map is a 2D level (tileMap.image, columns, rows; paint it with tilemap_edit); guard is an enemy that needs aiController.behavior and nav mesh bounds",
+                         {"empty", "cube", "sphere", "plane", "capsule", "point_light", "spot_light", "camera", "sprite", "tile_map", "player", "guard"})},
          {"model", Text("glTF model file to place instead of a kind")},
          {"parent", Text("Entity it goes below")},
          {"position", Vector("Position in meters, y up")},
@@ -156,6 +156,16 @@ std::vector<Command> BuildCommands()
         {}, EntityCreate);
     add("entity_set", "Changes components of an entity (also its name and transform)", Needs::Scene, Write,
         {{"entity", Text(kEntityHelp)}, {"components", Object(kComponentsHelp)}}, {"entity", "components"}, EntitySet);
+    add("tilemap_edit", "Paints tiles of an entity with a tileMap component (a 2D level). Tiles are numbered from 1, row by row from the upper left of the image; 0 is empty. Cells: x to the right, y up. Order: clear, rects, rows. Answers with what is painted",
+        Needs::Scene, Write,
+        {{"entity", Text(kEntityHelp)},
+         {"clear", Flag("Start with an empty map")},
+         {"rects", List("Filled rectangles, e.g. {\"x\":0,\"y\":-3,\"width\":40,\"height\":3,\"tile\":2} (x, y: lower left cell)", {{"type", "object"}})},
+         {"rows", List("A picture of tile numbers, upper row first, e.g. [[0,1,1],[2,2,2]]; its lower left cell is x, y", {{"type", "array"}, {"items", {{"type", "integer"}}}})},
+         {"x", Whole("Of `rows` (default 0)", -32768, 32767)},
+         {"y", Whole("Of `rows` (default 0)", -32768, 32767)},
+         {"solid", List("Tile numbers that block characters and bodies (replaces the list)", {{"type", "integer"}})}},
+        {"entity"}, TileMapEdit);
     add("entity_delete", "Deletes entities with everything below them", Needs::Scene, Overwrite,
         {{"entities", List("Ids or names", {{"type", "string"}})}}, {"entities"}, EntityDelete);
     add("entity_duplicate", "Copies an entity with everything below it", Needs::Scene, Write,

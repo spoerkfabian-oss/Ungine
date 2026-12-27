@@ -18,6 +18,7 @@ Reply EntityGet(Host& host, const Json& args);
 Reply EntityCreate(Host& host, const Json& args);
 Reply EntitySet(Host& host, const Json& args);
 Reply EntityDelete(Host& host, const Json& args);
+Reply TileMapEdit(Host& host, const Json& args);
 Reply EntityDuplicate(Host& host, const Json& args);
 Reply EntityParent(Host& host, const Json& args);
 Reply PrefabCreate(Host& host, const Json& args);

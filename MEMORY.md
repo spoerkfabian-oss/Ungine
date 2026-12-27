@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2026-12-27
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.49.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.49.1 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -69,7 +69,8 @@ project state materially changes.
 - **Phase 49 2D / 2.5D games** (owner choices 2026-12-26: pictures *and* 3D figures, mixable; side, above, isometric; levels by
   painting tiles *and* placing freely; three templates). Two PRs: 49a cameras, sprites, figures, editor views, template 2.5D
   (branch `claude/bold-lovelace-90vtc8-2d`), then 49b tile levels and the templates 2D platformer and 2D from above.
-  See [docs/2d.md](docs/2d.md).
+  See [docs/2d.md](docs/2d.md). Ideas, not decided: slopes and platforms to jump through, tiles that choose their edges,
+  animated tiles.
 - **After phase 49** (owner 2026-12-27, 36 questions about the features of Unity and Unreal): the table in
   [ROADMAP.md](ROADMAP.md). One topic after the other, all genres. The Vercidium Audio SDK must not be used or looked into
   (license); its public MIT repositories may.

@@ -79,6 +79,8 @@ add_library(Engine STATIC
     src/Navigation/NavigationWorld.cpp
     src/Navigation/NavJson.cpp
     src/Sprites/Sprite.cpp
+    src/Sprites/TileGrid.cpp
+    src/Sprites/TileMap.cpp
     src/Renderer/SpriteBatch.cpp
     src/Ai/BehaviorTree.cpp
     src/Ai/AiSystem.cpp

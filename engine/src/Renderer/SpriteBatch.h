@@ -27,14 +27,14 @@ struct GpuSprite { // mirrors SpriteInstance in sprite.glsl
     std::uint32_t flags = 0;
     glm::vec3     up{0.0f};
     float         padding = 0.0f;
-    glm::vec4     cell{0.0f};   // of the image: left, top, width, height (0..1)
+    glm::vec4     cell{0.0f};   // of the image: left, top, width, height (0..1); chunks of tiles: see sprite.glsl
     glm::vec4     color{1.0f};
     glm::vec4     motion{0.0f}; // xyz: way since the last frame, w: repetitions in x
-    glm::vec4     info{1.0f};   // x: repetitions in y, zw: pixels of the image
+    glm::vec4     info{1.0f};   // x: repetitions in y, y: tiles of a chunk, zw: pixels of the image
 };
 static_assert(sizeof(GpuSprite) == 112);
 
-// Draws the Sprite components inside the lighting pass: flat pictures, alpha blended back to front
+// Draws the Sprite and TileMap components inside the lighting pass: flat pictures, alpha blended back to front
 // (order, then depth), tested against the depth of the 3D scene but not written to it.
 class SpriteBatch {
 public:
@@ -48,7 +48,8 @@ public:
     void Prepare(const Scene& scene, const CameraData& camera, const Frustum& frustum, bool parallax, std::uint32_t frameIndex);
     void Draw(VkCommandBuffer cmd, VkDeviceAddress frameAddress, std::uint32_t frameIndex) const;
 
-    // What the last Prepare draws, back to front (picking and outlines of the editor).
+    // What the last Prepare draws, back to front (picking and outlines of the editor). Of tile maps: a
+    // quad per visible chunk (or per tile, isometric pictures).
     [[nodiscard]] const std::vector<SpriteQuad>& Quads() const { return m_Quads; }
 
 private:
@@ -63,7 +64,8 @@ private:
         glm::vec3     corner{0.0f};
         std::uint64_t frame = 0;
     };
-    std::unordered_map<Entity, Last> m_Last; // where sprites were (motion vectors)
+    std::unordered_map<Entity, Last> m_Last, m_LastMaps; // where sprites and tile maps were (motion vectors)
+    VkDeviceSize                     m_TileOffset = 0;   // in the instance buffer of the last Prepare
     std::uint64_t                    m_Frame = 0;
 };
 

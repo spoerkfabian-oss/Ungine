@@ -1,0 +1,126 @@
+{
+  "version": 2,
+  "nextId": 6,
+  "variables": [],
+  "nodes": [
+    {
+      "id": 1,
+      "type": "Event.CollisionBegin",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": 2,
+      "type": "Entity.HasTag",
+      "position": [
+        240,
+        160
+      ],
+      "defaults": {
+        "Tag": {
+          "type": "string",
+          "value": "Player"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "Flow.Branch",
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "id": 4,
+      "type": "Audio.PlaySound",
+      "position": [
+        720,
+        0
+      ],
+      "defaults": {
+        "Sound": {
+          "type": "string",
+          "value": "Content/Sounds/chime.wav"
+        },
+        "Volume": {
+          "type": "float",
+          "value": 0.4
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "Debug.Print",
+      "position": [
+        1020,
+        0
+      ],
+      "defaults": {
+        "Text": {
+          "type": "string",
+          "value": "You found the treasure!"
+        },
+        "Duration": {
+          "type": "float",
+          "value": 6.0
+        }
+      }
+    }
+  ],
+  "links": [
+    {
+      "from": [
+        1,
+        "Out"
+      ],
+      "to": [
+        3,
+        "In"
+      ]
+    },
+    {
+      "from": [
+        1,
+        "Other"
+      ],
+      "to": [
+        2,
+        "Target"
+      ]
+    },
+    {
+      "from": [
+        2,
+        "Result"
+      ],
+      "to": [
+        3,
+        "Condition"
+      ]
+    },
+    {
+      "from": [
+        3,
+        "True"
+      ],
+      "to": [
+        4,
+        "In"
+      ]
+    },
+    {
+      "from": [
+        4,
+        "Then"
+      ],
+      "to": [
+        5,
+        "In"
+      ]
+    }
+  ],
+  "comments": []
+}

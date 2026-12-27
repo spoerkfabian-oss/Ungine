@@ -16,7 +16,9 @@ void main()
     const vec2 c = corners[gl_VertexIndex % 6];
     const SpriteInstance s = pc.sprites.s[gl_InstanceIndex];
 
-    outWorldPos     = s.corner + s.right * c.x + s.up * c.y;
+    // The chunks of a tile map share its corner: their common edges are the same points, without gaps.
+    const vec2 at   = (s.flags & ENGINE_SPRITE_TILES) != 0u ? c + s.cell.xy : c;
+    outWorldPos     = s.corner + s.right * at.x + s.up * at.y;
     outUv           = vec2(c.x, 1.0 - c.y) * vec2(s.motion.w, s.info.x);
     outSprite       = gl_InstanceIndex;
     gl_Position     = pc.frame.viewProj * vec4(outWorldPos, 1.0);

@@ -151,12 +151,15 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 
 ## 2D
 
-- No tile maps yet (phase 49b). Sprites cast no shadows, are not picked up by reflections, fog volumes or ambient occlusion
+- Sprites and tile maps cast no shadows, are not picked up by reflections, fog volumes or ambient occlusion
   and are always drawn before transparent models.
 - Transparent models and particles are drawn over sprites, even when they lie behind them.
 - One texture per sprite, no automatic atlas; no normal maps; cells of a sheet have the same size.
 - Views without perspective: no screen-space reflections, no volumetric fog, no coarser LODs, 1000 m deep.
 - Physics is 3D with bodies held in a plane; there are no 2D shapes.
+- Tile maps: a solid tile fills its whole cell (no slopes, half tiles or platforms to jump through from below), no animated
+  tiles, no tiles that choose their edges themselves. Changing a tile rebuilds the collision of the whole map (in the
+  editor at most four times a second). Isometric drawing: 100 000 pictures in view, no walls of several floors in one map.
 - 2D levels from the side have no navigation mesh (enemies walk by Blueprint).
 
 ## Editor, projects and packaging

@@ -8,12 +8,14 @@
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Scene.h"
 #include "Engine/Sprites/Sprite.h"
+#include "Engine/Sprites/TileMap.h"
 
 #include <glm/gtc/constants.hpp>
 #include <imgui.h>
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace Engine {
 
@@ -98,11 +100,17 @@ std::optional<Entity> Editor::PickSprite(const ViewRay& ray) const
     const auto quads = m_Ctx.sceneRenderer.Sprites();
     for (std::size_t i = quads.size(); i-- > 0;) {
         const Registry& registry = m_Ctx.scene.GetRegistry();
-        if (!registry.Valid(quads[i].entity) || !registry.Has<Sprite>(quads[i].entity))
+        if (!registry.Valid(quads[i].entity))
             continue;
-        const auto hit = RaycastSprite(quads[i], ray);
-        if (!hit)
+        const TileMap* map = registry.TryGet<TileMap>(quads[i].entity);
+        const auto     hit = RaycastSprite(quads[i], ray);
+        if (!hit || (!map && !registry.Has<Sprite>(quads[i].entity)))
             continue;
+        if (map && map->drawing == TileDrawing::Flat) { // a painted cell, not a hole of the level
+            const auto tile = RaycastTileMap(*map, registry.Get<WorldTransform>(quads[i].entity).matrix, ray);
+            if (!tile || map->tiles.Get(tile->cell) == 0)
+                continue;
+        }
         const auto mesh = m_Ctx.sceneRenderer.Spatial().Raycast(ray.origin, ray.direction, hit->distance);
         if (!mesh || mesh->distance >= hit->distance)
             return quads[i].entity;
@@ -116,9 +124,22 @@ void Editor::DrawSpriteOverlay(float x, float y, float width, float height)
     const glm::mat4  viewProj = camera.projection * camera.view;
     ImDrawList*      list     = ImGui::GetWindowDrawList();
     list->PushClipRect(ImVec2(x, y), ImVec2(x + width, y + height), true);
-    for (const SpriteQuad& quad : m_Ctx.sceneRenderer.Sprites()) {
-        if (!IsSelected(quad.entity))
-            continue;
+    std::vector<SpriteQuad> outlines;
+    const Registry&         registry = m_Ctx.scene.GetRegistry();
+    for (const SpriteQuad& quad : m_Ctx.sceneRenderer.Sprites())
+        if (IsSelected(quad.entity) && !registry.Has<TileMap>(quad.entity))
+            outlines.push_back(quad);
+    for (const Entity e : m_Selection) // one around the whole level
+        if (const TileMap* map = registry.TryGet<TileMap>(e))
+            if (const auto bounds = map->tiles.Bounds()) {
+                const glm::mat4& world = registry.Get<WorldTransform>(e).matrix;
+                const glm::vec2  size  = glm::vec2(bounds->Size()) * TileSize(*map);
+                outlines.push_back({.entity = e,
+                                    .corner = glm::vec3(world * glm::vec4(glm::vec2(bounds->min) * TileSize(*map), 0.0f, 1.0f)),
+                                    .right  = glm::vec3(world[0]) * size.x,
+                                    .up     = glm::vec3(world[1]) * size.y});
+            }
+    for (const SpriteQuad& quad : outlines) {
         ImVec2 corners[4];
         bool   visible = true;
         const auto points = quad.Corners();

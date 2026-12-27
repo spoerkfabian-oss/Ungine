@@ -40,6 +40,7 @@ one that is open in an editor. `status` tells which one is used and what is open
 | Projects | `status`, `project_list`, `project_create`, `project_use`, `project_info`, `project_set`, `editor_open` |
 | Scenes | `scene_info`, `scene_open`, `scene_new`, `scene_save`, `scene_set` (renderer settings: editor) |
 | Entities | `component_list`, `entity_list`, `entity_get`, `entity_create`, `entity_set`, `entity_delete`, `entity_duplicate`, `entity_parent` |
+| Tile maps | `tilemap_edit` (rectangles, rows of tile numbers, clear, solid tiles) |
 | Prefabs | `prefab_create`, `prefab_place`, `prefab_edit` (apply, revert, unlink) |
 | Assets | `asset_list`, `asset_read`, `asset_check`, `asset_write`, `asset_example`, `asset_import`, `asset_move` *(editor)*, `asset_delete` *(editor)* |
 | Blueprints, materials, behaviors | `node_list` (also the boxes of behavior trees: `graph` = `behavior`), `blueprint_edit` |
@@ -60,7 +61,9 @@ one needs no name, `--json '{...}'` (or `--json -` for stdin) takes all at once.
 messages to stderr. Exit code: 0 done, 1 refused or failed, 2 wrong usage.
 
 2D: `entity-create --kind sprite --components '{"sprite":{"image":"Content/Textures/a.png"}}'`, `--kind player` with
-`player.view` = `side`, `above` or `isometric` ([2d.md](2d.md)).
+`player.view` = `side`, `above` or `isometric` ([2d.md](2d.md)). Levels: `--kind tile_map` with `tileMap.image`, `columns`, `rows`,
+then `tilemap-edit Level --rects '[{"x":-10,"y":-3,"width":20,"height":3,"tile":1}]' --solid 1` (y points up, tiles are numbered
+from 1).
 
 Conventions in arguments and answers:
 

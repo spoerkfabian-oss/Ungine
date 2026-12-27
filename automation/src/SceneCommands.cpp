@@ -8,6 +8,7 @@
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
 #include "Engine/Scene/SceneSerializer.h"
+#include "Engine/Sprites/TileMap.h"
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtx/quaternion.hpp>
@@ -181,6 +182,8 @@ Preset PresetOf(const std::string& kind)
         return {"Spot Light", {{"light", {{"type", "spot"}, {"intensity", 40.0}, {"range", 15.0}}}, {"transform", {{"rotationDegrees", {-90, 0, 0}}}}}};
     if (kind == "sprite")
         return {"Sprite", {{"sprite", Json::object()}}};
+    if (kind == "tile_map")
+        return {"Tile Map", {{"tileMap", {{"order", -1}}}}};
     if (kind == "camera")
         return {"Camera", {{"cameraComponent", {{"primary", true}}}}};
     if (kind == "player" || kind == "guard") {
@@ -568,6 +571,63 @@ Reply EntitySet(Host& host, const Json& args)
     const std::vector<std::string> notes  = PatchEntity(host, entity, args.at("components"));
     host.Changed("Edit " + NameOf(scene, entity), scene.GetRegistry().Get<Uuid>(entity).value, before);
     return {WithNotes(DescribeChange(host, entity, args), notes)};
+}
+
+Reply TileMapEdit(Host& host, const Json& args)
+{
+    Scene&       scene  = host.GetScene();
+    const Entity entity = FindEntity(scene, args.at("entity"));
+    host.RequireEditable(entity);
+    TileMap* map = scene.GetRegistry().TryGet<TileMap>(entity);
+    if (!map)
+        throw Failure("'" + NameOf(scene, entity) + "' has no tileMap component (entity_create with kind tile_map makes one)");
+    TileMap    edited = *map;
+    const int  tiles  = std::clamp(map->columns, 1, kMaxSpriteCells) * std::clamp(map->rows, 1, kMaxSpriteCells);
+    const auto whole  = [](const Json& value, const char* what, std::int64_t min, std::int64_t max) {
+        if (!value.is_number_integer() || (value.is_number_unsigned() && value.get<std::uint64_t>() > static_cast<std::uint64_t>(max)) ||
+            value.get<std::int64_t>() < min || value.get<std::int64_t>() > max)
+            throw Failure(std::format("{} must be a whole number from {} to {}, not {}", what, min, max, value.dump()));
+        return static_cast<int>(value.get<std::int64_t>());
+    };
+    const auto tile = [&](const Json& value, int min) {
+        return static_cast<std::uint16_t>(whole(value, "a tile (image of tileMap.columns x rows)", min, std::min<std::int64_t>(tiles, kMaxTileNumber)));
+    };
+    std::int64_t cells = 0; // of all rectangles
+    if (args.value("clear", false))
+        edited.tiles.Clear();
+    for (const Json& rect : args.value("rects", Json::array())) {
+        for (const auto& [key, value] : rect.items())
+            if (key != "x" && key != "y" && key != "width" && key != "height" && key != "tile")
+                throw Failure("a rectangle has x, y, width, height and tile, not '" + key + "'");
+        for (const char* key : {"x", "y", "tile"})
+            if (!rect.contains(key))
+                throw Failure(std::string("a rectangle needs '") + key + "'");
+        const glm::ivec2 from(whole(rect["x"], "x", -kMaxTileCell - 1, kMaxTileCell), whole(rect["y"], "y", -kMaxTileCell - 1, kMaxTileCell));
+        const int        width = rect.contains("width") ? whole(rect["width"], "width", 1, 65536) : 1, height = rect.contains("height") ? whole(rect["height"], "height", 1, 65536) : 1;
+        cells += static_cast<std::int64_t>(width) * height;
+        if (cells > kMaxFilledCells)
+            throw Failure(std::format("the rectangles of one command have at most {} cells together", kMaxFilledCells));
+        (void)FillTiles(edited.tiles, {from, from + glm::ivec2(width - 1, height - 1)}, TileStamp{.width = 1, .tiles = {tile(rect["tile"], 0)}});
+    }
+    const Json rows = args.value("rows", Json::array());
+    const int  left = args.value("x", 0), bottom = args.value("y", 0);
+    for (std::size_t row = 0; row < rows.size(); ++row)
+        for (std::size_t column = 0; column < rows[row].size(); ++column)
+            (void)edited.tiles.Set({left + static_cast<int>(column), bottom + static_cast<int>(rows.size() - 1 - row)}, tile(rows[row][column], 0));
+    if (const auto solid = args.find("solid"); solid != args.end()) {
+        edited.solid.clear();
+        for (const Json& number : *solid)
+            edited.solid.push_back(tile(number, 1));
+    }
+    SanitizeTileMap(edited);
+
+    const std::string before = SnapshotEntityState(scene, entity);
+    *map                     = std::move(edited);
+    host.Changed("Paint " + NameOf(scene, entity), scene.GetRegistry().Get<Uuid>(entity).value, before);
+    Json result{{"entity", NameOf(scene, entity)}, {"painted", map->tiles.Count()}, {"solid", map->solid}};
+    if (const auto bounds = map->tiles.Bounds())
+        result["cells"] = {{"x", bounds->min.x}, {"y", bounds->min.y}, {"width", bounds->Size().x}, {"height", bounds->Size().y}};
+    return {std::move(result)};
 }
 
 Reply EntityDelete(Host& host, const Json& args)

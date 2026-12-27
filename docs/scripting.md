@@ -54,6 +54,7 @@ particles, navigation, animation, streaming, assets, IsA, Construct, …).
 
 - **Sprite:** Play, Set Automatic, Current, Set Frame, Set Image, Set Color, Flip; Camera: Set View Height
   ([2d.md](2d.md)).
+- **Tile Map:** Get Tile, Set Tile ([2d.md](2d.md)).
 
 ## Compilation
 

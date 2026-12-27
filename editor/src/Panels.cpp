@@ -280,6 +280,10 @@ void Editor::DrawHierarchy()
             CreateSpriteEntity({}, PlacementPoint(std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f));
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("A flat picture for 2D and 2.5D games; or drag an image file into the viewport");
+        if (ImGui::MenuItem("Tile Map (2D level)"))
+            CreateTileMapEntity();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A level painted from the tiles of one image. Lies on the ground in the view from above, stands in the others");
         ImGui::Separator();
         if (ImGui::MenuItem("Player Character"))
             Select(CreatePlayerEntity());
@@ -533,7 +537,8 @@ void Editor::DrawInspector()
         return;
     }
     // Undo: the state before any widget of this frame touched it (see the end of this function).
-    const std::string frameState = SnapshotEntityState(m_Ctx.scene, e);
+    std::string    frameState = SnapshotEntityStateWithoutTiles(m_Ctx.scene, e);
+    const TileGrid frameTiles = registry.Has<TileMap>(e) ? registry.Get<TileMap>(e).tiles : TileGrid{};
 
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputText("##name", &registry.Get<Name>(e).value);
@@ -1561,6 +1566,7 @@ void Editor::DrawInspector()
     DrawNavigationInspector(e);
     DrawAiInspector(e);
     DrawSpriteInspector(e);
+    DrawTileMapInspector(e);
     DrawTerrainInspector(e);
 
     ImGui::Separator();
@@ -1657,6 +1663,8 @@ void Editor::DrawInspector()
             registry.Emplace<Sprite>(e);
         if (ImGui::MenuItem("Sprite Animator", nullptr, false, !registry.Has<SpriteAnimator>(e) && registry.Has<Sprite>(e)))
             registry.Emplace<SpriteAnimator>(e, SpriteAnimator{.clips = {SpriteClip{}}});
+        if (ImGui::MenuItem("Tile Map", nullptr, false, !registry.Has<TileMap>(e)))
+            registry.Emplace<TileMap>(e);
         if (ImGui::MenuItem("Decal", nullptr, false, !registry.Has<Decal>(e)))
             registry.Emplace<Decal>(e);
         if (ImGui::MenuItem("Fog Volume", nullptr, false, !registry.Has<FogVolume>(e)))
@@ -1692,10 +1700,15 @@ void Editor::DrawInspector()
     // other selected entities.
     const std::uint64_t    uuid    = registry.Get<Uuid>(e).value;
     const bool             editing = ImGui::IsAnyItemActive() && GImGui->ActiveIdWindow == ImGui::GetCurrentWindow();
-    const std::string      after   = SnapshotEntityState(m_Ctx.scene, e);
-    const bool             changed = after != frameState;
+    std::string            after   = SnapshotEntityStateWithoutTiles(m_Ctx.scene, e);
+    const TileMap*         map     = registry.TryGet<TileMap>(e);
+    const bool             changed = after != frameState || (map && map->tiles.Revision() != frameTiles.Revision());
     std::vector<StateEdit> others;
     if (changed) {
+        if (!frameTiles.Empty())
+            frameState = AddTilesToState(frameState, frameTiles);
+        if (map)
+            after = SnapshotEntityState(m_Ctx.scene, e);
         m_Ctx.scene.MarkChanged(e); // light / mesh edits: bounds and shadow caches
         for (Entity other : m_Selection) {
             if (other == e || IsStreamed(other)) // streamed levels are read-only

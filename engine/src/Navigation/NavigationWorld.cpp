@@ -11,6 +11,7 @@
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Sprites/TileMap.h"
 #include "Engine/Terrain/TerrainData.h"
 
 #include <DetourCommon.h>
@@ -263,6 +264,7 @@ struct SourceRecord {
     glm::vec3                          terrainOrigin{0.0f};
     std::uint64_t                      terrainRevision = 0;
     double                             terrainChecked  = 0.0;
+    std::uint64_t                      tiles           = 0; // TileMap: what the triangles were made of
 };
 
 // NavArea: convex XZ footprint + height range.
@@ -745,6 +747,22 @@ struct NavigationWorld::Impl {
         out.insert(out.end(), {a, b, c});
     }
 
+    static void AddBox(std::vector<glm::vec3>& tris, const glm::mat4& m, const glm::vec3& h)
+    {
+        const auto pt = [&](const glm::vec3& p) { return glm::vec3(m * glm::vec4(p, 1.0f)); };
+        const std::array<glm::vec3, 8> v{pt({-h.x, -h.y, -h.z}), pt({h.x, -h.y, -h.z}), pt({h.x, h.y, -h.z}),
+                                         pt({-h.x, h.y, -h.z}),  pt({-h.x, -h.y, h.z}), pt({h.x, -h.y, h.z}),
+                                         pt({h.x, h.y, h.z}),    pt({-h.x, h.y, h.z})};
+        constexpr std::array<std::array<int, 4>, 6> faces{
+            {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {3, 7, 6, 2}, {0, 4, 7, 3}, {1, 2, 6, 5}}};
+        for (const auto& f : faces) {
+            AddTriangle(tris, v[static_cast<std::size_t>(f[0])], v[static_cast<std::size_t>(f[1])],
+                        v[static_cast<std::size_t>(f[2])]);
+            AddTriangle(tris, v[static_cast<std::size_t>(f[0])], v[static_cast<std::size_t>(f[2])],
+                        v[static_cast<std::size_t>(f[3])]);
+        }
+    }
+
     // World triangles of a collider; nullopt while its mesh is not loaded.
     std::optional<std::vector<glm::vec3>> ColliderTriangles(const Scene& scene, Entity e, const Collider& c,
                                                             const glm::mat4& world) const
@@ -752,21 +770,9 @@ struct NavigationWorld::Impl {
         const glm::mat4 local = glm::translate(glm::mat4(1.0f), c.center) * glm::mat4_cast(c.rotation);
         const glm::mat4 m     = world * local;
         std::vector<glm::vec3> tris;
-        const auto pt = [&](const glm::vec3& p) { return glm::vec3(m * glm::vec4(p, 1.0f)); };
         switch (c.shape) {
         case ColliderShape::Box: {
-            const glm::vec3 h = c.halfExtents;
-            const std::array<glm::vec3, 8> v{pt({-h.x, -h.y, -h.z}), pt({h.x, -h.y, -h.z}), pt({h.x, h.y, -h.z}),
-                                             pt({-h.x, h.y, -h.z}),  pt({-h.x, -h.y, h.z}), pt({h.x, -h.y, h.z}),
-                                             pt({h.x, h.y, h.z}),    pt({-h.x, h.y, h.z})};
-            constexpr std::array<std::array<int, 4>, 6> faces{
-                {{0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {3, 7, 6, 2}, {0, 4, 7, 3}, {1, 2, 6, 5}}};
-            for (const auto& f : faces) {
-                AddTriangle(tris, v[static_cast<std::size_t>(f[0])], v[static_cast<std::size_t>(f[1])],
-                            v[static_cast<std::size_t>(f[2])]);
-                AddTriangle(tris, v[static_cast<std::size_t>(f[0])], v[static_cast<std::size_t>(f[2])],
-                            v[static_cast<std::size_t>(f[3])]);
-            }
+            AddBox(tris, m, c.halfExtents);
             break;
         }
         case ColliderShape::Sphere:
@@ -945,6 +951,40 @@ struct NavigationWorld::Impl {
         });
     }
 
+    // Tile maps that block or carry; painting marks the old and the new outline of the level dirty.
+    void CollectTiles(Scene& scene)
+    {
+        scene.GetRegistry().ViewOf<TileMap, WorldTransform, Uuid>().Each([&](Entity e, TileMap& map, WorldTransform& wt, Uuid& id) {
+            if (map.tiles.Empty() || (map.solid.empty() && !map.ground))
+                return;
+            SourceRecord& record = sources[id.value ^ 0x74696c656d617000ull]; // apart from a collider on the same entity
+            record.entity        = e;
+            record.seen          = true;
+            Hasher quick; // unsaved: which tiles by their revision
+            quick.Add(map.tiles.Revision()).Add(wt.matrix).Add(map.tileSize).Add(map.solidDepth).Add(map.ground);
+            quick.Add(Fnv1a64(std::as_bytes(std::span(map.solid))));
+            if (record.tiles == quick.Value() && record.hasTriangles)
+                return;
+            std::vector<glm::vec3> tris;
+            for (const TileBox& box : TileCollision(map))
+                AddBox(tris, wt.matrix * glm::translate(glm::mat4(1.0f), box.center), box.halfExtents);
+            Box bounds;
+            for (const glm::vec3& p : tris)
+                bounds.Add(p);
+            const std::uint64_t signature = Fnv1a64(std::as_bytes(std::span(tris))); // stable across bake files
+            if (record.signature != signature || record.missed) {
+                MarkDirty(record.bounds);
+                MarkDirty(bounds);
+            }
+            record.tiles        = quick.Value();
+            record.missed       = false;
+            record.signature    = signature;
+            record.bounds       = bounds;
+            record.triangles    = std::move(tris);
+            record.hasTriangles = true;
+        });
+    }
+
     // Two triangles per terrain cell inside `clip` (holes left out), counter-clockwise from above.
     static void AppendTerrainTriangles(const SourceRecord& s, const Box& clip, std::vector<float>& vertices,
                                        std::vector<int>& indices)
@@ -1017,6 +1057,7 @@ struct NavigationWorld::Impl {
             record.seen         = true;
         });
         CollectTerrains(scene);
+        CollectTiles(scene);
         Sweep(sources);
 
         reg.ViewOf<NavArea, WorldTransform, Uuid>().Each([&](Entity, NavArea& a, WorldTransform& wt, Uuid& id) {

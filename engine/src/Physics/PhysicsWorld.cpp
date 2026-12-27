@@ -10,6 +10,7 @@
 #include "Engine/Events/EventBus.h"
 #include "Engine/Physics/PhysicsMaterial.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Sprites/TileMap.h"
 #include "Engine/Terrain/TerrainData.h"
 
 // Jolt stays inside this file: no Jolt type appears in engine headers.
@@ -37,6 +38,7 @@
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Constraints/ConeConstraint.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
@@ -592,6 +594,19 @@ struct PhysicsWorld::Impl {
         double                       built = 0.0; // seconds (steady clock): editor sculpting is throttled
         std::uint32_t                visit = 0;
     };
+    // Static boxes of a TileMap component.
+    struct TileRecord {
+        Entity                     entity = NullEntity;
+        JPH::BodyID                id;
+        std::uint64_t              revision = 0; // TileGrid::Revision; the rest: what else shapes it
+        std::vector<std::uint16_t> solid;
+        float                      tileSize = 0.0f, depth = 0.0f;
+        bool                       ground   = false;
+        Pose                       pose;
+        std::vector<TileBox>       boxes;       // local, before the scale
+        double                     built = 0.0; // seconds: painting in the editor is throttled
+        std::uint32_t              visit = 0;
+    };
     struct CharacterRecord {
         Entity                          entity = NullEntity;
         JPH::Ref<JPH::CharacterVirtual> character;
@@ -678,6 +693,10 @@ struct PhysicsWorld::Impl {
             if (!record.id.IsInvalid())
                 DestroyBody(record.id);
         terrains.clear();
+        for (auto& [key, record] : tileMaps)
+            if (!record.id.IsInvalid())
+                DestroyBody(record.id);
+        tileMaps.clear();
         characters.clear(); // removes the inner bodies
         innerBodies.clear();
         pairs.clear();
@@ -992,6 +1011,93 @@ struct PhysicsWorld::Impl {
             bodies.emplace(Key(e), r);
             ++stats.created;
         }
+    }
+
+    // Tile map: one static body of merged boxes. Painting while not stepping rebuilds it at most 4 times a second.
+    void SyncTiles(const Registry& registry, Entity e, const TileMap& map, bool stepping)
+    {
+        const Pose pose = Decompose(registry.Get<WorldTransform>(e).matrix);
+        if (!ValidPhysicsScale(pose.scale) || !IsFinite(pose.position) || !IsFinite(pose.rotation))
+            return; // not visited: removed until the transform is valid again
+        auto [it, inserted] = tileMaps.try_emplace(Key(e));
+        TileRecord& r       = it->second;
+        r.entity            = e;
+        r.visit             = visit;
+        const bool same = !inserted && r.revision == map.tiles.Revision() && r.solid == map.solid && r.tileSize == map.tileSize &&
+                          r.depth == map.solidDepth && r.ground == map.ground && !Rescaled(r.pose.scale, pose.scale);
+        if (same) {
+            if (!r.id.IsInvalid() && (Moved(pose.position, r.pose.position) || Rotated(pose.rotation, r.pose.rotation)))
+                Bodies().SetPositionAndRotation(r.id, JPH::RVec3(ToJolt(pose.position)), ToJolt(pose.rotation), JPH::EActivation::DontActivate);
+            r.pose = pose;
+            return;
+        }
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (!stepping && !inserted && now - r.built < 0.25)
+            return; // the next Sync catches up
+        const auto wake = [&] {
+            JPH::AABox bounds = Bodies().GetTransformedShape(r.id).GetWorldSpaceBounds();
+            bounds.ExpandBy(JPH::Vec3::sReplicate(0.1f));
+            Bodies().ActivateBodiesInAABox(bounds, {}, {});
+        };
+        r.revision = map.tiles.Revision();
+        r.solid    = map.solid;
+        r.tileSize = map.tileSize;
+        r.depth    = map.solidDepth;
+        r.ground   = map.ground;
+        r.pose     = pose;
+        r.boxes    = TileCollision(map);
+        r.built    = now;
+
+        JPH::RefConst<JPH::Shape>       shape;
+        JPH::StaticCompoundShapeSettings compound;
+        for (const TileBox& box : r.boxes) {
+            const glm::vec3 half   = glm::max(box.halfExtents * glm::abs(pose.scale), glm::vec3(kMinExtent));
+            const glm::vec3 center = box.center * pose.scale;
+            if (!IsFinite(half) || !IsFinite(center))
+                continue;
+            const JPH::Ref<JPH::Shape> part =
+                new JPH::BoxShape(ToJolt(half), std::min(JPH::cDefaultConvexRadius, 0.5f * std::min({half.x, half.y, half.z})));
+            if (r.boxes.size() == 1) // (a compound needs two)
+                shape = new JPH::RotatedTranslatedShape(ToJolt(center), JPH::Quat::sIdentity(), part);
+            else
+                compound.AddShape(ToJolt(center), JPH::Quat::sIdentity(), part);
+        }
+        if (!shape && !compound.mSubShapes.empty()) {
+            const JPH::ShapeSettings::ShapeResult result = compound.Create();
+            if (result.HasError())
+                ENGINE_WARN("Physics: tile map: {}", result.GetError().c_str());
+            else
+                shape = result.Get();
+        }
+        if (!r.id.IsInvalid())
+            wake(); // what lies on a tile that goes away falls
+        if (!shape) {
+            if (!r.id.IsInvalid()) {
+                EndPairsOf(r.id);
+                DestroyBody(r.id);
+                r.id = {};
+                ++stats.removed;
+            }
+            return;
+        }
+        if (!r.id.IsInvalid()) { // the same body: contacts go on
+            Bodies().SetPositionAndRotation(r.id, JPH::RVec3(ToJolt(pose.position)), ToJolt(pose.rotation), JPH::EActivation::DontActivate);
+            Bodies().SetShape(r.id, shape, false, JPH::EActivation::DontActivate);
+            wake();
+            return;
+        }
+        JPH::BodyCreationSettings bodySettings(shape, JPH::RVec3(ToJolt(pose.position)), ToJolt(pose.rotation), JPH::EMotionType::Static,
+                                               Layers::Make(0, false));
+        bodySettings.mUserData                    = Key(e);
+        bodySettings.mFriction                    = 0.5f;
+        bodySettings.mEnhancedInternalEdgeRemoval = true; // nothing trips over the seams between the boxes
+        r.id = Bodies().CreateAndAddBody(bodySettings, JPH::EActivation::DontActivate);
+        if (r.id.IsInvalid()) {
+            ENGINE_WARN("Physics: body limit reached");
+            return;
+        }
+        ++stats.created;
+        wake();
     }
 
     // Terrain: a static height field (samples in meters, holes = no collision). Rebuilt when the
@@ -1566,6 +1672,7 @@ struct PhysicsWorld::Impl {
     std::unordered_map<std::uint64_t, BodyRecord>      bodies;     // by entity
     std::unordered_map<std::uint64_t, CharacterRecord> characters; // by entity
     std::unordered_map<std::uint64_t, TerrainRecord>   terrains;   // by entity
+    std::unordered_map<std::uint64_t, TileRecord>      tileMaps;   // by entity
     std::unordered_map<std::uint64_t, Pair>            pairs;      // by body pair
     // model index, generation, mesh, revision, materials (MaterialKey + generation)
     using MeshKey = std::tuple<std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::string>;
@@ -2011,6 +2118,25 @@ void PhysicsWorld::Impl::SyncAll(Scene& scene, bool stepping)
             return; // not visited: removed until the transform is valid again
         w.SyncTerrain(e, terrain.data, std::move(data), origin, stepping);
     });
+    registry.ViewOf<TileMap, WorldTransform>().Each([&](Entity e, TileMap& map, WorldTransform&) {
+        if (!map.tiles.Empty() && (map.ground || !map.solid.empty()))
+            w.SyncTiles(registry, e, map, stepping);
+    });
+    for (auto it = w.tileMaps.begin(); it != w.tileMaps.end();) {
+        if (it->second.visit == w.visit) {
+            ++it;
+            continue;
+        }
+        if (!it->second.id.IsInvalid()) {
+            JPH::AABox bounds = w.Bodies().GetTransformedShape(it->second.id).GetWorldSpaceBounds();
+            bounds.ExpandBy(JPH::Vec3::sReplicate(0.1f));
+            w.Bodies().ActivateBodiesInAABox(bounds, {}, {}); // what lay on it falls
+            w.EndPairsOf(it->second.id);
+            w.DestroyBody(it->second.id);
+            ++w.stats.removed;
+        }
+        it = w.tileMaps.erase(it);
+    }
     for (auto it = w.terrains.begin(); it != w.terrains.end();) {
         if (it->second.visit != w.visit) {
             if (!it->second.id.IsInvalid()) {
@@ -2387,8 +2513,10 @@ BodyActivity PhysicsWorld::Activity(Entity entity) const
 bool PhysicsWorld::HasBody(Entity entity) const
 {
     const auto terrain = m_Impl->terrains.find(Key(entity));
+    const auto tiles   = m_Impl->tileMaps.find(Key(entity));
     return m_Impl->bodies.contains(Key(entity)) || m_Impl->characters.contains(Key(entity)) ||
-           (terrain != m_Impl->terrains.end() && !terrain->second.id.IsInvalid());
+           (terrain != m_Impl->terrains.end() && !terrain->second.id.IsInvalid()) ||
+           (tiles != m_Impl->tileMaps.end() && !tiles->second.id.IsInvalid());
 }
 
 const PhysicsStats& PhysicsWorld::Stats() const
@@ -2430,6 +2558,18 @@ void PhysicsWorld::ForEachCollider(const std::function<void(const ColliderDebugS
             shape.halfHeight  = r.collider.shape == ColliderShape::Capsule ? s.halfHeight : 0.0f;
         }
         fn(shape);
+    }
+    for (const auto& [key, r] : w.tileMaps) {
+        if (r.id.IsInvalid())
+            continue;
+        const glm::mat4 world = glm::translate(glm::mat4(1.0f), r.pose.position) * glm::mat4_cast(r.pose.rotation);
+        for (const TileBox& box : r.boxes)
+            fn({.entity      = r.entity,
+                .shape       = ColliderShape::Box,
+                .transform   = glm::translate(world, box.center * r.pose.scale),
+                .halfExtents = box.halfExtents * glm::abs(r.pose.scale),
+                .activity    = BodyActivity::Static,
+                .trigger     = false});
     }
     for (const auto& [key, r] : w.characters) {
         const float radius     = std::max(r.settings.radius, 0.01f);
