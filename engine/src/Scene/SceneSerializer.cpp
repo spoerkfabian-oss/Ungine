@@ -755,11 +755,16 @@ SpriteAnimator SpriteAnimatorFromJson(const json& j)
 
 constexpr const char* kTileDrawings[] = {"flat", "isometric"};
 
-json TileMapToJson(const TileMap& m)
+json TilesToJson(const TileGrid& tiles)
 {
     json chunks = json::array();
-    for (const TileChunk& chunk : m.tiles.Chunks())
+    for (const TileChunk& chunk : tiles.Chunks())
         chunks.push_back({{"at", {chunk.at.x, chunk.at.y}}, {"tiles", TileGrid::ToText(chunk)}});
+    return chunks;
+}
+
+json TileMapToJson(const TileMap& m)
+{
     return {{"image", m.image},
             {"columns", m.columns},
             {"rows", m.rows},
@@ -772,7 +777,7 @@ json TileMapToJson(const TileMap& m)
             {"color", ToJson(m.color)},
             {"lit", m.lit},
             {"smooth", m.smooth},
-            {"chunks", std::move(chunks)}};
+            {"chunks", TilesToJson(m.tiles)}};
 }
 
 TileMap TileMapFromJson(const json& j)
@@ -2178,6 +2183,33 @@ std::string SnapshotEntityState(const Scene& scene, Entity entity)
 {
     ModelRefs models;
     return EntityToJson(scene.GetRegistry(), entity, models).dump();
+}
+
+std::string SnapshotEntityStateWithoutTiles(Scene& scene, Entity entity)
+{
+    TileMap* map = scene.GetRegistry().TryGet<TileMap>(entity);
+    TileGrid tiles;
+    if (map)
+        std::swap(tiles, map->tiles);
+    std::string state;
+    try {
+        state = SnapshotEntityState(scene, entity);
+    } catch (...) {
+        if (map)
+            std::swap(tiles, map->tiles);
+        throw;
+    }
+    if (map)
+        std::swap(tiles, map->tiles);
+    return state;
+}
+
+std::string AddTilesToState(const std::string& state, const TileGrid& tiles)
+{
+    json j = json::parse(state);
+    if (const auto map = j.find("tileMap"); map != j.end())
+        (*map)["chunks"] = TilesToJson(tiles);
+    return j.dump();
 }
 
 void ApplyEntityState(Scene& scene, Entity entity, const std::string& state)

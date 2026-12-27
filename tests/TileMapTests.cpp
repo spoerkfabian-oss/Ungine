@@ -154,6 +154,21 @@ TEST_CASE(TileMap_FilesKeepIt)
     CHECK((map.solid == std::vector<std::uint16_t>{3, 5}) && TileSolid(map, 3) && !TileSolid(map, 4) && !TileSolid(map, 0));
 }
 
+// The short state for comparing every frame: the painted cells are left out and can be added again.
+TEST_CASE(TileMap_StateWithoutTiles)
+{
+    Scene        scene;
+    const Entity e = scene.CreateEntity("Level");
+    CHECK(SnapshotEntityStateWithoutTiles(scene, e) == SnapshotEntityState(scene, e));
+    TileMap& map = scene.GetRegistry().Emplace<TileMap>(e, TileMap{.columns = 4, .solid = {2}});
+    CHECK(map.tiles.Set({3, -20}, 2) && map.tiles.Set({40, 1}, 7));
+    const std::uint64_t revision = map.tiles.Revision();
+    const std::string   full     = SnapshotEntityState(scene, e);
+    const std::string   brief    = SnapshotEntityStateWithoutTiles(scene, e);
+    CHECK(map.tiles.Revision() == revision && map.tiles.Count() == 2 && SnapshotEntityState(scene, e) == full);
+    CHECK(brief.size() < full.size() && AddTilesToState(brief, map.tiles) == full);
+}
+
 TEST_CASE(TileMap_CellsInTheWorld)
 {
     TileMap map{.tileSize = 2.0f};

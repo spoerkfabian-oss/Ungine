@@ -15,6 +15,7 @@ class AssetManager;
 class FlyCamera;
 class Scene;
 struct PhysicsSettings;
+class TileGrid;
 class SceneRenderer;
 
 // Scene files (JSON, "version": 1): entities in parent-before-child order with their UUIDs,
@@ -88,6 +89,10 @@ std::vector<Entity> RestoreEntities(Scene& scene, const std::string& snapshot, R
 // Components of one entity (name, transform, all serialized components), not its place in the hierarchy.
 [[nodiscard]] std::string SnapshotEntityState(const Scene& scene, Entity entity);
 void                      ApplyEntityState(Scene& scene, Entity entity, const std::string& state);
+// For comparing states every frame: a Tile Map as if nothing were painted on it (writing a large map takes many
+// milliseconds). AddTilesToState makes a complete state of it.
+[[nodiscard]] std::string SnapshotEntityStateWithoutTiles(Scene& scene, Entity entity);
+[[nodiscard]] std::string AddTilesToState(const std::string& state, const TileGrid& tiles);
 
 // Multi-editing: applies what changed between two states of one entity (before -> after) to
 // `target`: changed values (vectors per element), added and removed components. Values the edit

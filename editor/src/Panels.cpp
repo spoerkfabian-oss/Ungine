@@ -537,7 +537,8 @@ void Editor::DrawInspector()
         return;
     }
     // Undo: the state before any widget of this frame touched it (see the end of this function).
-    const std::string frameState = SnapshotEntityState(m_Ctx.scene, e);
+    std::string    frameState = SnapshotEntityStateWithoutTiles(m_Ctx.scene, e);
+    const TileGrid frameTiles = registry.Has<TileMap>(e) ? registry.Get<TileMap>(e).tiles : TileGrid{};
 
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputText("##name", &registry.Get<Name>(e).value);
@@ -1699,10 +1700,15 @@ void Editor::DrawInspector()
     // other selected entities.
     const std::uint64_t    uuid    = registry.Get<Uuid>(e).value;
     const bool             editing = ImGui::IsAnyItemActive() && GImGui->ActiveIdWindow == ImGui::GetCurrentWindow();
-    const std::string      after   = SnapshotEntityState(m_Ctx.scene, e);
-    const bool             changed = after != frameState;
+    std::string            after   = SnapshotEntityStateWithoutTiles(m_Ctx.scene, e);
+    const TileMap*         map     = registry.TryGet<TileMap>(e);
+    const bool             changed = after != frameState || (map && map->tiles.Revision() != frameTiles.Revision());
     std::vector<StateEdit> others;
     if (changed) {
+        if (!frameTiles.Empty())
+            frameState = AddTilesToState(frameState, frameTiles);
+        if (map)
+            after = SnapshotEntityState(m_Ctx.scene, e);
         m_Ctx.scene.MarkChanged(e); // light / mesh edits: bounds and shadow caches
         for (Entity other : m_Selection) {
             if (other == e || IsStreamed(other)) // streamed levels are read-only

@@ -60,7 +60,7 @@ options: [docs/build-and-test.md](docs/build-and-test.md).
 ### Projects
 
 1. Start **UngineEditor** → project browser: recent projects, a new project from a template (*Blank*,
-   *Basic Scene*, *Physics Playground*, *2.5D from the Side*) or *Open project…*.
+   *Basic Scene*, *Physics Playground*, *2.5D from the Side*, *2D Platformer*, *2D from Above*) or *Open project…*.
 2. A project folder holds `<Name>.ungineproj`, `Content/` (scenes, Blueprints, models, textures,
    sounds, …) and `Saved/` (caches and layout; not part of the game).
 3. **Content browser:** double-click opens scenes/Blueprints/assets or places models; drag files into
@@ -92,7 +92,8 @@ options: [docs/build-and-test.md](docs/build-and-test.md).
 
 ### 2D and 2.5D games
 
-Start with the template *2.5D from the Side*. Drag pictures from the content browser into the view, switch the view at its
+Start with one of the templates *2D Platformer*, *2D from Above* or *2.5D from the Side*. Levels are painted: *Add* → *Tile Map
+(2D level)*, choose an image with tiles, click a tile and paint; tiles marked as solid block figures. Drag pictures from the content browser into the view, switch the view at its
 top right (3D, 2D side, 2D above, isometric), and choose in the figure's *Player Controller* from where the game is seen.
 More in [docs/2d.md](docs/2d.md).
 

@@ -21,7 +21,7 @@ list changes.
 ## MakeTemplateArt
 
 `python3 tools/MakeTemplateArt.py` (needs Pillow) draws the pictures of the 2D templates and writes the Blueprints and the
-scene of `templates/Side25D`. Nothing comes from third parties, and every run gives the same files.
+scenes of `templates/Side25D`, `Platformer2D` and `Above2D`. Nothing comes from third parties, and every run gives the same files.
 
 ## Adding a tool
 
