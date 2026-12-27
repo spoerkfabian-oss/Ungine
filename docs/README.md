@@ -11,6 +11,7 @@ project state and lessons learned are in [MEMORY.md](../MEMORY.md); planned work
 | [rendering.md](rendering.md) | SceneRenderer frame graph, PBR/IBL, shadows, GTAO, exposure, bloom, clustered lights, GPU-driven culling, LODs, TAA, decals, SSR, fog, picking, text overlay |
 | [assets.md](assets.md) | AssetManager, models, textures, LODs, hot reload, revisions, VFS/pak, cooker, packaging |
 | [scene.md](scene.md) | Scene files, snapshots, prefabs (nested, variants), level streaming, skeletal animation playback, runtime UI |
+| [2d.md](2d.md) | 2D and 2.5D games: cameras without perspective, sprites, animation, figures in a plane, editor views |
 | [physics.md](physics.md) | Jolt integration, colliders, characters, events, queries, materials, joints, ragdolls |
 | [audio.md](audio.md) | AudioEngine, buses, voices, AudioSystem, occlusion, reverb, sound cues, priorities, snapshots, ducking |
 | [scripting.md](scripting.md) | Blueprints: graph model, types, VM, functions, macros, libraries, interfaces, inheritance, latent nodes, debugger, construction scripts |
@@ -35,7 +36,7 @@ Pages for the non-code folders of the repository:
 | [folders/assets.md](folders/assets.md) | `assets/` — sample models, scripts, sounds and their licenses |
 | [folders/resources.md](folders/resources.md) | `resources/` — icons and desktop integration |
 | [folders/templates.md](folders/templates.md) | `templates/` — project templates and `template.json` |
-| [folders/tools.md](folders/tools.md) | `tools/` — developer tools (MakeSounds) |
+| [folders/tools.md](folders/tools.md) | `tools/` — developer tools (MakeSounds, MakeTemplateArt) |
 | [folders/cmake.md](folders/cmake.md) | `cmake/` — dependency, shader and packaging modules |
 | [folders/tests.md](folders/tests.md) | `tests/` — test executables, smoke tests, CMake test scripts |
 

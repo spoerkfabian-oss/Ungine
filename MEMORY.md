@@ -4,9 +4,9 @@ Leading handover file: current state, decisions, lessons and priorities. Technic
 [docs/](docs/README.md); working rules in [CLAUDE.md](CLAUDE.md). Update this file whenever the
 project state materially changes.
 
-- Last updated: 2026-12-26
+- Last updated: 2026-12-27
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.48.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.49.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–47, the debug pass and the one-click release are merged
-  (last: PR #36, 8a21605; see [docs/history.md](docs/history.md)).
+- Phases 1–48, the debug pass and the one-click release are merged
+  (last: PR #38, b3a318a; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -66,13 +66,16 @@ project state materially changes.
   damage, memory, team alarm, light and crouching; a ready-made guard). See [docs/ai.md](docs/ai.md). Further ideas,
   not decided: footprints or smell, noticing bodies and opened doors, distraction by thrown things, friend / foe
   relations between teams, flanking in groups.
-- **Phase 49 2D / 2.5D games** (owner request 2026-12-26): planned after phase 48; ask first whether flat
-  pictures, 3D figures from the side or both.
+- **Phase 49 2D / 2.5D games** (owner choices 2026-12-26: pictures *and* 3D figures, mixable; side, above, isometric; levels by
+  painting tiles *and* placing freely; three templates). Two PRs: 49a cameras, sprites, figures, editor views, template 2.5D
+  (branch `claude/bold-lovelace-90vtc8-2d`), then 49b tile levels and the templates 2D platformer and 2D from above.
+  See [docs/2d.md](docs/2d.md).
+- **After phase 49** (owner 2026-12-27, 36 questions about the features of Unity and Unreal): the table in
+  [ROADMAP.md](ROADMAP.md). One topic after the other, all genres. The Vercidium Audio SDK must not be used or looked into
+  (license); its public MIT repositories may.
 - Agents only when necessary, then Sonnet (owner rule 2026-12-24); one reviewer per phase before its PR is enough.
 - **Phase 47b Timesaver always on** (owner decision 2026-12-24, for all of the owner's apps): the editor offers itself to
   Timesaver at every start, switch in the Edit menu; not in games made with Ungine. Client copy: Timesaver build-13.
-- Then **phase 48 AI logic** (behavior trees, senses; owner choice 2026-12-23). Agents only when necessary, then
-  Sonnet (owner rule 2026-12-24); one reviewer per phase before its PR is enough.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
   with only the build number next to the program in every package: `bin/build.txt` since phase 45b.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The

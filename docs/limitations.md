@@ -149,6 +149,15 @@ These are known, accepted limitations — not regressions. Unverified platforms 
   values (except reference mode). Inline values hide below 50 % zoom. Undo is per graph. Scripts run on
   the main thread; the step limit only aborts endless loops.
 
+## 2D
+
+- No tile maps yet (phase 49b). Sprites cast no shadows, are not picked up by reflections, fog volumes or ambient occlusion
+  and are always drawn before transparent models.
+- One texture per sprite, no automatic atlas; no normal maps; cells of a sheet have the same size.
+- Views without perspective: no screen-space reflections, no volumetric fog, no coarser LODs, 1000 m deep.
+- Physics is 3D with bodies held in a plane; there are no 2D shapes.
+- 2D levels from the side have no navigation mesh (enemies walk by Blueprint).
+
 ## Editor, projects and packaging
 
 - The project browser and the editor are two applications in sequence (the Vulkan device is recreated).

@@ -52,6 +52,9 @@ inference (`ParamInference`: reroutes take the connected type, array/map nodes t
 `ScriptContext` is the interface the nodes use to reach the engine (scene, physics, audio,
 particles, navigation, animation, streaming, assets, IsA, Construct, …).
 
+- **Sprite:** Play, Set Automatic, Current, Set Frame, Set Image, Set Color, Flip; Camera: Set View Height
+  ([2d.md](2d.md)).
+
 ## Compilation
 
 1. `ResolveScriptParent` loads the parent chain (depth ≤ 16; cycles, missing and library parents are

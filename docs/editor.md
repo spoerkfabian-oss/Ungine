@@ -93,6 +93,9 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   | Middle button | pan |
   | Alt + left button | orbit around the selection, else around the surface in the middle of the view |
 
+  The view button (*3D*, *2D side*, *2D above*, *Isometric*) switches to a view without perspective: right mouse button,
+  middle button, W A S D and arrow keys move, the wheel zooms ([2d.md](2d.md)).
+
   Keys with Ctrl are shortcuts, never movement (also when Ctrl is released first); text fields keep their
   keys. A hint at the bottom of the viewport lists the keys; it hides itself after 20 s of moving
   (Show → Controls brings it back; saved in the layout file, section `[Viewport][Controls]`).
@@ -120,7 +123,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   retry/release.
 - **Content browser** (with a project): folders and typed files (Scene, BP, Model, Tex, SND, CUE, PFB,
   PFX, PHYS, ANIM, TER, MAT, MINST, TYPE); double-click opens or places, drag & drop into the viewport
-  (models, prefabs, sounds/cues, effects, terrains, materials onto meshes) or onto the selection
+  (models, pictures as sprites, prefabs, sounds/cues, effects, terrains, materials onto meshes) or onto the selection
   (Blueprints); "Add" (folder, Blueprint, scene, library, enum, struct, interface, physics material,
   sound cue, particle effect, animation graph, terrain, material, material instance); import, move,
   rename (with reference repair), delete (confirmation; with a project the file or folder, a scene

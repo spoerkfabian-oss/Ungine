@@ -39,6 +39,12 @@ a spark fountain with collision and trails (`Effects/SparkFountain.uparticle`), 
 obstacles, and a wandering fox (`Models/Fox.glb`, `Animations/Fox.uanim`, `Scripts/Wander.ugraph`) that
 walks/runs with foot IK.
 
+### Side25D (2.5D from the Side)
+
+A 3D figure seen from the side in front of painted hills ([2d.md](../2d.md)): platforms, crates, turning coins
+(`Scripts/Coin.ugraph`), a gap (`Scripts/BackToStart.ugraph`). Pictures, Blueprints and the scene are written by
+`tools/MakeTemplateArt.py`: change them there, or the next run overwrites the change.
+
 ## Notes
 
 - Empty folders are kept with `.keep` files (they are copied too and are harmless).
@@ -47,7 +53,7 @@ walks/runs with foot IK.
 - Templates are installed to `bin/templates/` and found through `TemplateDirectory()` (next to the
   executable, otherwise the source tree).
 - The smoke tests build projects from these templates with `tests/MakeProject.cmake`, so changes are
-  covered by `UngineEditorSmoke`, `UnginePlayerSmoke`, `UnginePlayerBasicSmoke`,
+  covered by `UngineEditorSmoke`, `UnginePlayerSmoke`, `UnginePlayerBasicSmoke`, `UnginePlayerSideSmoke`,
   `UnginePlayerLevelSwitchSmoke` and `UnginePackagedPlayerSmoke`, and by CPU tests that load the
   template content.
 - Template sounds are copies of `assets/sounds/`.

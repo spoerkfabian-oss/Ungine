@@ -59,6 +59,9 @@ Names may be written with `-` or `_`. Arguments are `--name value` (lists with c
 one needs no name, `--json '{...}'` (or `--json -` for stdin) takes all at once. Answers go to stdout as JSON,
 messages to stderr. Exit code: 0 done, 1 refused or failed, 2 wrong usage.
 
+2D: `entity-create --kind sprite --components '{"sprite":{"image":"Content/Textures/a.png"}}'`, `--kind player` with
+`player.view` = `side`, `above` or `isometric` ([2d.md](2d.md)).
+
 Conventions in arguments and answers:
 
 - Entities are named by id, by name if it is unique, or by a path of names (`Room/Table`). **Ids are text**: they
