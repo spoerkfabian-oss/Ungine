@@ -166,6 +166,8 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 
 - The project browser and the editor are two applications in sequence (the Vulkan device is recreated).
   Renaming a project changes only its name (not folder/file). No ImGui multi-viewports.
+- Automatic backup: not of files outside the project folder and not of undo steps; very large scenes pause the editor for a
+  moment while they are written.
 - Player Controller: one user, fixed keys (no remapping through the game options' actions), no swimming,
   climbing or flying. The temporary figure exists only in the editor: UnginePlayer needs a Player Controller
   in the scene. It also appears in games whose camera is moved by a Blueprint on an unrelated entity (switch it

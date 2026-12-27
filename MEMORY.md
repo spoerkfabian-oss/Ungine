@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2026-12-27
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.49.1 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.50.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -22,7 +22,7 @@ project state materially changes.
 ## 2. Current state
 
 - Phases 1–48, the debug pass and the one-click release are merged
-  (last: PR #38, b3a318a; see [docs/history.md](docs/history.md)).
+  (last: phase 49a, PR #39, 162afd3; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -71,6 +71,9 @@ project state materially changes.
   (branch `claude/bold-lovelace-90vtc8-2d`), then 49b tile levels and the templates 2D platformer and 2D from above.
   See [docs/2d.md](docs/2d.md). Ideas, not decided: slopes and platforms to jump through, tiles that choose their edges,
   animated tiles.
+- **Phase 50 editor comfort** (owner choices 2026-12-27: one PR per topic, backup first, every 5 minutes): 50a automatic backup and
+  `--window` (branch `claude/bold-lovelace-90vtc8-50`); then keys, look and graphics settings, German / English. After the merge write
+  the first build number with `--window` into the Knowledge note (the Creative Hub waits for it).
 - **After phase 49** (owner 2026-12-27, 36 questions about the features of Unity and Unreal): the table in
   [ROADMAP.md](ROADMAP.md). One topic after the other, all genres. The Vercidium Audio SDK must not be used or looked into
   (license); its public MIT repositories may.

@@ -3984,6 +3984,153 @@ TEST_CASE(Editor_RemoteControl)
     fs::remove_all(root, ec);
 }
 
+TEST_CASE(Editor_BackupAfterACrash)
+{
+    // Unsaved work of an editor that ended without being closed is offered by the next one and comes back; closing
+    // properly leaves nothing behind.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      root         = fs::absolute(fs::temp_directory_path() / std::format("ungine_backup_{}", std::random_device{}())).lexically_normal();
+    std::error_code     ec;
+    fs::create_directories(root, ec);
+    const auto templates = ProjectTemplates();
+    const auto blank     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Blank"; });
+    if (blank == templates.end())
+        return;
+    std::optional<Project> project = Project::Create(root / "Game", "BackupGame", *blank);
+    CHECK(project.has_value());
+    if (!project)
+        return;
+    const fs::path level  = project->ContentDirectory() / "Scenes" / "Level.scene.json";
+    const fs::path script = project->ContentDirectory() / "Scripts" / "Hello.ugraph";
+    const fs::path backup = project->SavedDirectory() / "Backup";
+    fs::create_directories(level.parent_path(), ec);
+    fs::create_directories(script.parent_path(), ec);
+
+    Scene                    scene;
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    PhysicsWorld             physics(*F().jobs, F().events);
+    const auto               context = [&] {
+        return EditorContext{.window        = *F().window,
+                             .renderer      = *F().renderer,
+                             .scene         = scene,
+                             .assets        = *F().assets,
+                             .sceneRenderer = sceneRenderer,
+                             .camera        = camera,
+                             .modelRefs     = modelRefs,
+                             .physics       = &physics,
+                             .project       = &*project,
+                             .layoutFile    = {},
+                             .backup        = true};
+    };
+    const auto frame = [&](Editor& editor, float dt = 1.0f / 60.0f) {
+        F().window->PollEvents();
+        F().events.Flush();
+        F().assets->Update();
+        editor.Update(dt);
+        if (auto f = F().renderer->BeginFrame()) {
+            editor.Render(*f);
+            F().renderer->EndFrame(*f);
+        }
+    };
+    const auto crash = [&] { // the folder of a program that is gone
+        for (const auto& entry : fs::directory_iterator(backup))
+            if (entry.path().filename() != "Replaced") {
+                const fs::path from = entry.path();
+                fs::rename(from, backup / ("4000000000-" + PathToUtf8(from.filename())));
+                return true;
+            }
+        return false;
+    };
+    const auto text   = [](const fs::path& file) { return Vfs::ReadText(file).value_or(""); };
+    const auto add = [&](Editor& editor, const char* name) { // an edit with an undo step
+        CHECK(editor.CreateSpriteEntity(project->ContentDirectory() / (std::string(name) + ".png"), {}) != NullEntity);
+    };
+    const auto has = [&](std::string_view name) {
+        bool found = false;
+        scene.GetRegistry().ViewOf<Name>().Each([&](Entity, Name& n) { found |= n.value == name; });
+        return found;
+    };
+
+    std::string savedScene, savedScript;
+    {
+        Editor editor(context());
+        CHECK(!editor.BackupFound() && editor.BackupMinutes() == 5);
+        (void)scene.CreateEntity("Old name");
+        CHECK(editor.SaveScene(level) && editor.Blueprints().New(script));
+        savedScene  = text(level);
+        savedScript = text(script);
+        frame(editor);
+        CHECK(!editor.AnythingUnsaved());
+        add(editor, "New name");
+        frame(editor, 299.0f);
+        CHECK(!fs::exists(backup)); // not yet
+        frame(editor, 2.0f);
+        CHECK(fs::exists(backup) && text(level) == savedScene && editor.AnythingUnsaved()); // the files themselves stay
+        CHECK(editor.SaveScene(level));
+        frame(editor);
+        CHECK(fs::is_empty(backup)); // everything is saved
+        savedScene = text(level);
+
+        // Play backs up before the game runs; the running scene is never taken.
+        add(editor, "Before the game");
+        editor.Play();
+        scene.CreateEntity("Of the game");
+        editor.Blueprints().Edit("Add node", [](ScriptGraph& g) { g.AddNode("Debug.Print", {}); });
+        CHECK(editor.BackUpNow());
+        frame(editor);
+    } // gone without ConfirmQuit
+    CHECK(text(level) == savedScene && text(script) == savedScript && crash());
+    {
+        Editor editor(context());
+        CHECK(editor.BackupFound() && editor.OpenScene(level) && has("New name"));
+        frame(editor);
+        if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT")) {
+            glfwSetWindowSize(F().window->Native(), 1280, 800);
+            for (int i = 0; i < 6; ++i)
+                frame(editor);
+            CaptureScreen(shot);
+            glfwSetWindowSize(F().window->Native(), 320, 240);
+        }
+        CHECK(editor.RestoreBackup());
+        CHECK(!editor.BackupFound() && editor.ScenePath() == level && has("Before the game") && !has("Of the game") && text(level) != savedScene && text(script) != savedScript);
+        CHECK(!editor.AnythingUnsaved());
+        frame(editor);
+
+        // A scene that was never saved gets a name; what is thrown away does not come back.
+        editor.NewScene();
+        (void)scene.CreateEntity("Nameless");
+        add(editor, "Untitled work");
+        CHECK(editor.BackUpNow() && !fs::exists(level.parent_path() / "Restored.scene.json"));
+    }
+    CHECK(crash());
+    {
+        Editor editor(context());
+        CHECK(editor.BackupFound() && editor.RestoreBackup());
+        CHECK(editor.ScenePath().filename() == "Restored.scene.json" && has("Untitled work"));
+        CHECK(!editor.ShowWindow("nothing") && editor.ShowWindow("terrain") && editor.ShowWindow("project-settings"));
+        frame(editor);
+        add(editor, "Unwanted");
+        CHECK(editor.BackUpNow());
+    }
+    CHECK(crash());
+    {
+        Editor editor(context());
+        CHECK(editor.BackupFound());
+        editor.DiscardBackup();
+        editor.NewScene();
+        (void)scene.CreateEntity("x");
+        add(editor, "y");
+        CHECK(!editor.BackupFound() && editor.BackUpNow());
+        CHECK(!editor.ConfirmQuit()); // asks; then the user saves
+        CHECK(editor.SaveScene(level) && editor.ConfirmQuit());
+        CHECK(!crash());
+    }
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+    fs::remove_all(root, ec);
+}
+
 TEST_CASE(Editor_ContentImportAndReferenceRepair)
 {
     // Content browser: background import (unique names, glTF with its external files, target

@@ -62,6 +62,7 @@ Each phase was delivered as one or more commits and, from Phase 24 on, as one pu
 | 47b | The editor always connects to an open Timesaver (*Edit > Timesaver monitoring*) |
 | 49a | 2D and 2.5D, part 1: cameras without perspective, sprites and their animation, figures and bodies in a plane, player views from the side, above and isometric, 2D views in the editor, template *2.5D from the Side* |
 | 49b | 2D and 2.5D, part 2: tile maps (painting in the editor, solid tiles, navigation, flat and isometric drawing, nodes, `tilemap_edit`), templates *2D Platformer* and *2D from Above* |
+| 50a | Editor comfort, part 1: automatic backup of unsaved work, recovery after a crash, `--window <name>` |
 
 Details of each phase's verification are in [verification.md](verification.md); decisions and lessons
 are in [MEMORY.md](../MEMORY.md).
