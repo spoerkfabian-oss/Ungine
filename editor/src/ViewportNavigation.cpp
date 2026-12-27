@@ -331,6 +331,8 @@ void Editor::DrawControlsHint(float x, float y, float width, float height)
                "     Middle button  pan     Alt + left button  orbit     F  focus     1 2 3  tools";
         if (m_Ctx.camera.viewHeight > 0.0f)
             text = "W A S D or right mouse button  move     Wheel  zoom     F  focus     1 2 3  tools     Pictures: drag them from Content into the view";
+        if (TileToolActive())
+            text = "Left mouse button  paint     Ctrl + left  erase     Right mouse button  move     Wheel  zoom     Esc  stop painting";
         if (!m_ViewportFocused && !m_Ctx.camera.IsCaptured())
             text = "Click into the view to move:  " + text;
     }

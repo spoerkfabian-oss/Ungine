@@ -1,0 +1,5 @@
+{
+  "name": "2D Platformer",
+  "description": "Run and jump through a level made of tiles: coins, spikes, a goal. Play, then A / D and Space. Select 'Level' to paint it.",
+  "startScene": "Content/Scenes/Main.scene.json"
+}

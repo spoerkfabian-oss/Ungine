@@ -6,12 +6,14 @@
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/ECS/Registry.h"
 #include "Engine/Events/EventBus.h"
+#include "Engine/Game/PlayerControl.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Frustum.h"
 #include "Engine/Scene/Scene.h"
 #include "Engine/Scene/SceneSerializer.h"
+#include "Engine/Script/ScriptSystem.h"
 #include "Engine/Sprites/TileMap.h"
 
 #include <glm/gtc/constants.hpp>
@@ -19,6 +21,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <thread>
 
@@ -302,4 +305,122 @@ TEST_CASE(TileMap_Nodes)
     run.Run(0.2f);
     const TileMap& after = run.scene.GetRegistry().Get<TileMap>(level);
     CHECK(run.Printed("7") && after.tiles.Get({2, 1}) == 0 && after.tiles.Get({0, -1}) == kMaxTileNumber && after.tiles.Count() == 2 - 1);
+}
+
+namespace {
+// A template as it is played, without a window.
+struct PlayedTemplate {
+    Scene         scene;
+    EventBus      events;
+    ThreadPool    jobs{2};
+    PhysicsWorld  physics{jobs, events};
+    ScriptSystem  scripts{events, nullptr, &physics};
+    PlayerControl control;
+    Entity        player = NullEntity;
+
+    explicit PlayedTemplate(const char* name)
+    {
+        PhysicsSettings settings;
+        const auto      file = std::filesystem::path(ENGINE_TEST_SOURCE_DIR) / "templates" / name / "Content" / "Scenes" / "Main.scene.json";
+        (void)LoadSceneFile(file, scene, nullptr, {.physics = &settings});
+        physics.settings = settings;
+        scene.GetRegistry().ViewOf<PlayerController>().Each([&](Entity e, PlayerController&) { player = e; });
+        CHECK(player != NullEntity);
+        physics.Sync(scene);
+        scripts.Begin(scene);
+    }
+    ~PlayedTemplate()
+    {
+        for (const ScriptMessage& message : scripts.Messages())
+            CHECK(message.text.find("No audio system") != std::string::npos || message.text.find("You ") == 0 || message.text.find("The door") == 0);
+        scripts.End(scene);
+    }
+    PlayedTemplate(const PlayedTemplate&)            = delete;
+    PlayedTemplate& operator=(const PlayedTemplate&) = delete;
+
+    glm::vec3 At() const { return scene.GetTransform(player).position; }
+    bool      Said(std::string_view text) const
+    {
+        return std::ranges::any_of(scripts.Messages(), [&](const ScriptMessage& m) { return m.text.find(text) != std::string::npos; });
+    }
+    int Coins()
+    {
+        int count = 0;
+        scene.GetRegistry().ViewOf<Name>().Each([&](Entity, const Name& name) { count += name.value.starts_with("Coin") ? 1 : 0; });
+        return count;
+    }
+    template <typename Steer, typename Until>
+    bool Run(int steps, Steer&& steer, Until&& until)
+    {
+        for (int i = 0; i < steps; ++i) {
+            (void)control.Update(scene, physics, steer(), 1.0f / 60.0f);
+            physics.Step(scene, 1.0f / 60.0f);
+            events.Flush();
+            physics.Interpolate(scene, 1.0f);
+            control.UpdateView(scene, physics);
+            scripts.Update(scene, 1.0f / 60.0f);
+            if (until())
+                return true;
+        }
+        return false;
+    }
+};
+} // namespace
+
+// The level can be finished by walking to the right and jumping where something is in the way.
+TEST_CASE(Template_Platformer2D)
+{
+    PlayedTemplate game("Platformer2D");
+    const int      coins = game.Coins();
+    CHECK(coins == 11);
+    Entity level = NullEntity;
+    game.scene.GetRegistry().ViewOf<Name, TileMap>().Each([&](Entity e, const Name& name, const TileMap&) { level = name.value == "Level" ? e : level; });
+    CHECK(level != NullEntity);
+    if (level == NullEntity)
+        return;
+    const auto solid = [&](int x, int y) {
+        const TileMap& map = game.scene.GetRegistry().Get<TileMap>(level);
+        return TileSolid(map, map.tiles.Get({x, y}));
+    };
+    const auto steer = [&] {
+        const glm::vec3 at    = game.At();
+        const auto      state = game.physics.GetCharacterState(game.player);
+        const int       ahead = static_cast<int>(std::floor(at.x + 0.9f)), y = static_cast<int>(std::floor(at.y + 0.2f));
+        const bool      hole  = !solid(ahead, y - 1) && !solid(ahead, y - 2) && !solid(ahead, y - 3);
+        const bool      spikes = y == 0 && ahead == 26;
+        const bool      jump  = state && state->onGround && (solid(ahead, y) || hole || spikes);
+        return PlayerInput{.move = {1.0f, 0.0f}, .jump = jump};
+    };
+    const bool goal = game.Run(3000, steer, [&] { return game.Said("You made it!"); });
+    if (!goal)
+        std::printf("  stopped at %.2f %.2f\n", static_cast<double>(game.At().x), static_cast<double>(game.At().y));
+    CHECK(goal && game.Coins() < coins && std::abs(game.At().z) < 1e-3f);
+
+    // Spikes and falling lead back to the start.
+    for (const glm::vec3 trap : {glm::vec3(27.5f, 1.0f, 0.0f), glm::vec3(17.5f, 1.0f, 0.0f)}) {
+        game.scene.EditTransform(game.player).position = trap;
+        CHECK(game.Run(300, [] { return PlayerInput{}; }, [&] { return std::abs(game.At().x + 4.0f) < 0.2f; }));
+    }
+}
+
+// The way to the house is open, its door only with the key.
+TEST_CASE(Template_Above2D)
+{
+    PlayedTemplate game("Above2D");
+    const auto     place = [](float x, float y) { return glm::vec3(x - 20.0f, 0.05f, 13.0f - y); }; // a point of the map
+    const auto     go    = [&](const glm::vec3& target, int steps) {
+        return game.Run(steps, [&] {
+            const glm::vec3 way = target - game.At();
+            return PlayerInput{.move = glm::vec2(way.x, -way.z) / std::max(glm::length(glm::vec2(way.x, way.z)), 0.3f)};
+        }, [&] { return glm::length(glm::vec2(target.x - game.At().x, target.z - game.At().z)) < 0.15f; });
+    };
+    const int coins = game.Coins();
+    CHECK(coins == 9);
+    CHECK(go(place(31.5f, 13.0f), 900)); // along the path, over the bridge
+    CHECK(game.Coins() < coins);
+    CHECK(!go(place(31.5f, 18.0f), 200) && game.At().z > place(0.0f, 16.0f).z && !game.Said("treasure")); // the door is closed
+    CHECK(go(place(9.5f, 13.0f), 900) && go(place(9.5f, 21.5f), 300) && game.Said("The door"));
+    CHECK(go(place(9.5f, 13.0f), 300) && go(place(31.5f, 13.0f), 900) && go(place(31.5f, 20.0f), 300) && game.Said("treasure"));
+    CHECK(!go(place(22.0f, 20.0f), 200)); // walls and water hold
+    CHECK(std::abs(game.At().y) < 0.1f);
 }

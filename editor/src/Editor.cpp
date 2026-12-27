@@ -1987,6 +1987,8 @@ void Editor::HandleHotkeys()
         return;
     if (m_FigureActive)
         return; // the keys are the game's
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        SetTileTool(std::nullopt);
     if (ImGui::IsKeyPressed(ImGuiKey_1, false)) // W/A/S/D and Q/E move the camera (UpdateCamera)
         m_GizmoOperation = GizmoOperation::Translate;
     if (ImGui::IsKeyPressed(ImGuiKey_2, false))

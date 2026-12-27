@@ -1,0 +1,1153 @@
+{
+  "version": 1,
+  "entities": [
+    {
+      "uuid": 1001,
+      "parent": 0,
+      "name": "Level",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "tileMap": {
+        "image": "../Textures/tiles.png",
+        "columns": 8,
+        "rows": 3,
+        "order": -2,
+        "solid": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          17
+        ],
+        "chunks": [
+          {
+            "at": [
+              -1,
+              -1
+            ],
+            "tiles": "146x0 14x10 2x0 14x10 2x0 14x10 2x0 14x10 2x0 14x10 2x0 14x10 2x0 6x10 8x2"
+          },
+          {
+            "at": [
+              0,
+              -1
+            ],
+            "tiles": "144x0 15x10 11 15x10 11 15x10 11 15x10 11 15x10 11 15x10 11 7x2 8x10 11"
+          },
+          {
+            "at": [
+              1,
+              -1
+            ],
+            "tiles": "147x0 9 10x10 11 4x0 9 10x10 11 4x0 9 10x10 11 4x0 9 10x10 11 4x0 9 10x10 11 4x0 9 10x10 11 4x0 1 10x2 3 0"
+          },
+          {
+            "at": [
+              2,
+              -1
+            ],
+            "tiles": "146x0 9 13x10 2x0 9 13x10 2x0 9 13x10 2x0 9 13x10 2x0 9 13x10 2x0 9 13x10 2x0 9 7x10 6x2"
+          },
+          {
+            "at": [
+              3,
+              -1
+            ],
+            "tiles": "144x0 96x10 13x2 3x10"
+          },
+          {
+            "at": [
+              4,
+              -1
+            ],
+            "tiles": "144x0 5x10 11x0 5x10 11x0 5x10 11x0 5x10 11x0 5x10 11x0 5x10 11x0 5x10 11x0"
+          },
+          {
+            "at": [
+              -1,
+              0
+            ],
+            "tiles": "2x0 5x10 11 2x0 8 7x0 5x10 11 10x0 5x10 11 10x0 5x10 11 10x0 5x2 3 184x0"
+          },
+          {
+            "at": [
+              0,
+              0
+            ],
+            "tiles": "7x0 1 3x2 4x10 11 11x0 1 3x2 3 3x0 4 5 6 55x0 2x7 161x0"
+          },
+          {
+            "at": [
+              1,
+              0
+            ],
+            "tiles": "37x0 4 5 6 2x0 4 2x5 6 210x0"
+          },
+          {
+            "at": [
+              2,
+              0
+            ],
+            "tiles": "2x0 1 6x2 3 12x0 2x8 15x0 8 5x0 4 5 6 208x0"
+          },
+          {
+            "at": [
+              3,
+              0
+            ],
+            "tiles": "13x0 9 2x10 13x0 9 2x10 7x0 3x7 3x0 9 2x10 13x0 9 2x10 2x0 4 5 6 8x0 9 2x10 13x0 1 2x2 160x0"
+          },
+          {
+            "at": [
+              4,
+              0
+            ],
+            "tiles": "5x10 11x0 5x10 11x0 5x10 11x0 5x10 11x0 5x10 11x0 5x2 171x0"
+          }
+        ]
+      }
+    },
+    {
+      "uuid": 1002,
+      "parent": 0,
+      "name": "Plants and Spikes",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "tileMap": {
+        "image": "../Textures/tiles.png",
+        "columns": 8,
+        "rows": 3,
+        "order": -1,
+        "chunks": [
+          {
+            "at": [
+              -1,
+              0
+            ],
+            "tiles": "9x0 16 0 18 0 14 0 13 240x0"
+          },
+          {
+            "at": [
+              0,
+              0
+            ],
+            "tiles": "0 13 15 21x0 13 20 18x0 16 211x0"
+          },
+          {
+            "at": [
+              1,
+              0
+            ],
+            "tiles": "3x0 13 2x0 14 0 13 0 3x12 0 16 241x0"
+          },
+          {
+            "at": [
+              2,
+              0
+            ],
+            "tiles": "11x0 14 2x0 13 4x0 15 5x0 13 230x0"
+          },
+          {
+            "at": [
+              3,
+              0
+            ],
+            "tiles": "0 16 0 20 2x0 13 4x0 15 244x0"
+          }
+        ]
+      }
+    },
+    {
+      "uuid": 1003,
+      "parent": 0,
+      "name": "Hills Far",
+      "transform": {
+        "position": [
+          0,
+          3.5,
+          -40
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/hills_far.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "order": -30,
+        "repeat": [
+          8,
+          1
+        ],
+        "parallax": [
+          0.8,
+          0.7
+        ]
+      }
+    },
+    {
+      "uuid": 1004,
+      "parent": 0,
+      "name": "Hills Near",
+      "transform": {
+        "position": [
+          0,
+          1.0,
+          -30
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/hills_near.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "order": -20,
+        "repeat": [
+          10,
+          1
+        ],
+        "parallax": [
+          0.5,
+          0.4
+        ]
+      }
+    },
+    {
+      "uuid": 1005,
+      "parent": 0,
+      "name": "Coin 1",
+      "transform": {
+        "position": [
+          3.5,
+          3.8,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/coin.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 6,
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Turn",
+            "first": 0,
+            "count": 6,
+            "fps": 9,
+            "loop": true
+          }
+        ],
+        "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.4,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1006,
+      "parent": 0,
+      "name": "Coin 2",
+      "transform": {
+        "position": [
+          5.5,
+          3.8,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/coin.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 6,
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Turn",
+            "first": 0,
+            "count": 6,
+            "fps": 9,
+            "loop": true
+          }
+        ],
+        "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.4,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1007,
+      "parent": 0,
+      "name": "Coin 3",
+      "transform": {
+        "position": [
+          13.5,
+          3.0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/coin.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 6,
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Turn",
+            "first": 0,
+            "count": 6,
+            "fps": 9,
+            "loop": true
+          }
+        ],
+        "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.4,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1008,
+      "parent": 0,
+      "name": "Coin 4",
+      "transform": {
+        "position": [
+          17.5,
+          4.2,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/coin.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 6,
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Turn",
+            "first": 0,
+            "count": 6,
+            "fps": 9,
+            "loop": true
+          }
+        ],
+        "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.4,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1009,
+      "parent": 0,
+      "name": "Coin 5",
+      "transform": {
+        "position": [
+          22.5,
+          3.8,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/coin.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 6,
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Turn",
+            "first": 0,
+            "count": 6,
+            "fps": 9,
+            "loop": true
+          }
+        ],
+        "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.4,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1010,
+      "parent": 0,
+      "name": "Coin 6",
+      "transform": {
+        "position": [
+          27.5,
+          3.8,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/coin.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 6,
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Turn",
+            "first": 0,
+            "count": 6,
+            "fps": 9,
+            "loop": true
+          }
+        ],
+        "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.4,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1011,
+      "parent": 0,
+      "name": "Coin 7",
+      "transform": {
+        "position": [
+          32.5,
+          3.0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/coin.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 6,
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Turn",
+            "first": 0,
+            "count": 6,
+            "fps": 9,
+            "loop": true
+          }
+        ],
+        "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.4,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1012,
+      "parent": 0,
+      "name": "Coin 8",
+      "transform": {
+        "position": [
+          39.5,
+          4.0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/coin.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 6,
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Turn",
+            "first": 0,
+            "count": 6,
+            "fps": 9,
+            "loop": true
+          }
+        ],
+        "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.4,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1013,
+      "parent": 0,
+      "name": "Coin 9",
+      "transform": {
+        "position": [
+          46.5,
+          3.8,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/coin.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 6,
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Turn",
+            "first": 0,
+            "count": 6,
+            "fps": 9,
+            "loop": true
+          }
+        ],
+        "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.4,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1014,
+      "parent": 0,
+      "name": "Coin 10",
+      "transform": {
+        "position": [
+          51.5,
+          5.8,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/coin.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 6,
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Turn",
+            "first": 0,
+            "count": 6,
+            "fps": 9,
+            "loop": true
+          }
+        ],
+        "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.4,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1015,
+      "parent": 0,
+      "name": "Coin 11",
+      "transform": {
+        "position": [
+          56.5,
+          3.8,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/coin.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 6,
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Turn",
+            "first": 0,
+            "count": 6,
+            "fps": 9,
+            "loop": true
+          }
+        ],
+        "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.4,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1016,
+      "parent": 0,
+      "name": "Below",
+      "transform": {
+        "position": [
+          27,
+          -11,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "box",
+        "halfExtents": [
+          60.0,
+          1.0,
+          2
+        ],
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/BackToStart.ugraph"
+      }
+    },
+    {
+      "uuid": 1017,
+      "parent": 0,
+      "name": "Spikes",
+      "transform": {
+        "position": [
+          27.5,
+          0.2,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "box",
+        "halfExtents": [
+          1.3,
+          0.2,
+          2
+        ],
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/BackToStart.ugraph"
+      }
+    },
+    {
+      "uuid": 1018,
+      "parent": 0,
+      "name": "Goal",
+      "transform": {
+        "position": [
+          58.5,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/flag.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 4,
+        "pivot": [
+          0.2,
+          0.0
+        ],
+        "order": -1
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Wave",
+            "first": 0,
+            "count": 4,
+            "fps": 6,
+            "loop": true
+          }
+        ],
+        "clip": "Wave"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "box",
+        "halfExtents": [
+          0.4,
+          1,
+          1
+        ],
+        "center": [
+          0,
+          1,
+          0
+        ],
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Goal.ugraph"
+      }
+    },
+    {
+      "uuid": 1019,
+      "parent": 0,
+      "name": "Player",
+      "transform": {
+        "position": [
+          -4,
+          0.05,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "character": {
+        "height": 1.35,
+        "radius": 0.3,
+        "jumpSpeed": 12.5,
+        "keepInPlane": true,
+        "rotation": "movement"
+      },
+      "tags": [
+        "Player"
+      ],
+      "player": {
+        "walkSpeed": 4.5,
+        "sprintSpeed": 7.0,
+        "view": "side",
+        "viewHeight": 11.0
+      }
+    },
+    {
+      "uuid": 1020,
+      "parent": 1019,
+      "name": "Picture",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/player.png",
+        "pixelsPerMeter": 16,
+        "smooth": false,
+        "columns": 8,
+        "rows": 3,
+        "pivot": [
+          0.5,
+          0.04
+        ],
+        "facing": "camera"
+      },
+      "spriteAnimator": {
+        "clips": [
+          {
+            "name": "Idle",
+            "first": 0,
+            "count": 2,
+            "fps": 2,
+            "loop": true
+          },
+          {
+            "name": "Walk",
+            "first": 2,
+            "count": 6,
+            "fps": 10,
+            "loop": true
+          },
+          {
+            "name": "Run",
+            "first": 2,
+            "count": 6,
+            "fps": 15,
+            "loop": true
+          },
+          {
+            "name": "Jump",
+            "first": 8,
+            "count": 1,
+            "fps": 1,
+            "loop": true
+          },
+          {
+            "name": "Fall",
+            "first": 9,
+            "count": 1,
+            "fps": 1,
+            "loop": true
+          }
+        ],
+        "clip": "Idle",
+        "automatic": true
+      }
+    }
+  ],
+  "physics": {
+    "gravity": [
+      0,
+      -23,
+      0
+    ]
+  },
+  "camera": {
+    "position": [
+      4,
+      3,
+      40
+    ],
+    "yaw": 0.0,
+    "pitch": 0.0,
+    "fovY": 0.9,
+    "nearPlane": 0.05,
+    "moveSpeed": 4.0,
+    "viewHeight": 14.0
+  },
+  "renderer": {
+    "lighting": {
+      "plainBackground": true,
+      "background": [
+        0.62,
+        0.82,
+        0.95
+      ]
+    },
+    "post": {
+      "autoExposure": false,
+      "exposure": 1.0,
+      "bloom": false,
+      "tonemapper": "None"
+    },
+    "taa": {
+      "enabled": false
+    }
+  }
+}

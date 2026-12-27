@@ -1,0 +1,5 @@
+{
+  "name": "2D from Above",
+  "description": "Explore a small world of tiles: find the key, open the house. Play, then W A S D. Select 'Ground' or 'Walls and Trees' to paint.",
+  "startScene": "Content/Scenes/Main.scene.json"
+}

@@ -62,6 +62,16 @@ if(ENGINE_GPU_TESTS)
     set_tests_properties(SmokeSideProjectSetup PROPERTIES FIXTURES_SETUP smoke_side)
     add_test(NAME UnginePlayerSideSmoke COMMAND UnginePlayer ${smoke_side}/SideGame.ungineproj --frames 120)
     set_tests_properties(UnginePlayerSideSmoke PROPERTIES FIXTURES_REQUIRED smoke_side FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
+    # 2D templates: tile maps, a figure of pictures.
+    foreach(template Platformer2D Above2D)
+        set(smoke_2d "${CMAKE_BINARY_DIR}/smoke_${template}")
+        add_test(NAME Smoke${template}ProjectSetup COMMAND ${CMAKE_COMMAND} -DTEMPLATE=${CMAKE_SOURCE_DIR}/templates/${template}
+                 -DDIR=${smoke_2d} -DNAME=${template} -P ${CMAKE_CURRENT_SOURCE_DIR}/MakeProject.cmake)
+        set_tests_properties(Smoke${template}ProjectSetup PROPERTIES FIXTURES_SETUP smoke_${template})
+        add_test(NAME UnginePlayer${template}Smoke COMMAND UnginePlayer ${smoke_2d}/${template}.ungineproj --frames 120)
+        set_tests_properties(UnginePlayer${template}Smoke PROPERTIES FIXTURES_REQUIRED smoke_${template}
+                             FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
+    endforeach()
     # Open Level in the background behind a custom loading screen (Basic template + start scene).
     set(smoke_switch "${CMAKE_BINARY_DIR}/smoke_switch")
     add_test(NAME SmokeLevelSwitchProjectSetup COMMAND ${CMAKE_COMMAND} -DTEMPLATE=${CMAKE_SOURCE_DIR}/templates/Basic
