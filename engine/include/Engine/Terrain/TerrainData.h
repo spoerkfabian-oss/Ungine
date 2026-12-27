@@ -168,6 +168,7 @@ public:
     [[nodiscard]] TerrainChanges ChangesSince(const std::string& path, std::uint64_t revision) const;
     [[nodiscard]] bool           Save(const std::string& path, std::string* error = nullptr);
     [[nodiscard]] bool           Dirty(const std::string& path) const; // edited since load / save
+    [[nodiscard]] std::vector<std::string> DirtyFiles() const;
     void                         Reload(const std::string& path);     // drops edits
     // Files moved: `moved` gives the new path of a stored one (nullopt: it stays). Loaded terrains
     // go to their new path and their layer / foliage paths are mapped, unsaved edits included.

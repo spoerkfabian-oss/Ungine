@@ -93,6 +93,10 @@ TEST_CASE(WorkBackup_ChangesAndClear)
     files.push_back({folder.root.parent_path() / "outside", "x"});
     files.push_back({folder.root / "Content/../../outside", "x"});
     CHECK(backup.Write(files) && count() == 3);
+    CHECK(backup.Covers(files[0].file) && !backup.Covers(files[2].file) && !backup.Covers(files[3].file));
+    for (const auto& entry : fs::directory_iterator(folder.Saved() / "Backup")) // someone deleted it: written again
+        fs::remove_all(entry.path());
+    CHECK(backup.Write(files) && count() == 3);
     CHECK(backup.Write({}) && !backup.Exists() && count() == 0); // nothing unsaved any more
     CHECK(backup.Write(files) && count() == 3);
     backup.Clear();
@@ -123,8 +127,14 @@ TEST_CASE(WorkBackup_DamagedAndForeign)
     if (!found)
         return;
     backup.Discard(*found);
-    CHECK(!backup.Find() && folder.Text("Content/new") == "(missing)");
-    CHECK(fs::is_empty(folder.Saved() / "Backup"));
+    const auto older = backup.Find(); // of another program: asked about next, not thrown away with it
+    CHECK(older && older->files[0].filename() == "old" && folder.Text("Content/new") == "(missing)");
+    if (!older)
+        return;
+    // Saved after the copy was made: the project has the newer state.
+    folder.Put("Content/old", "newer");
+    fs::last_write_time(folder.root / "Content/old", fs::file_time_type::clock::now() + std::chrono::seconds(5));
+    CHECK(!backup.Find());
 }
 
 TEST_CASE(WorkBackup_CapturedWrites)

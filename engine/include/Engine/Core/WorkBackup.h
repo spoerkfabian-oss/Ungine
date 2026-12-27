@@ -35,18 +35,20 @@ public:
     WorkBackup(const std::filesystem::path& project, const std::filesystem::path& saved);
 
     // Replaces this program's backup. The same content as before: nothing is written. False: see `error`, the
-    // previous backup stays. Files outside of the project are left out.
+    // previous backup stays. Files outside of the project are left out (Covers).
     bool Write(std::span<const BackupFile> files, std::string* error = nullptr);
+    [[nodiscard]] bool Covers(const std::filesystem::path& file) const; // inside of the project
     void Clear();   // everything is saved: this program's backup goes away
     void Refresh(); // call now and then: tells other programs that this one is still there
     [[nodiscard]] bool Exists() const { return m_Written; }
 
-    // The newest complete backup of a program that is not running any more.
+    // The newest complete backup of a program that is not running any more. Files that were saved again after
+    // their copy was made are left out: the project has the newer state.
     [[nodiscard]] std::optional<Found> Find() const;
     // Puts the files of a backup into the project and removes the backup. What they replace is kept in
     // Backup/Replaced/<time> (the newest five). False: nothing or only a part was restored, the backup stays.
     bool Restore(const Found& found, std::string* error = nullptr) const;
-    // Removes a backup nobody wants, and older ones left behind.
+    // Removes a backup nobody wants. Others that were left behind stay: Find has the next one.
     void Discard(const Found& found) const;
 
 private:

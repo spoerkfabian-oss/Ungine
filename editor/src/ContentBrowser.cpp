@@ -571,11 +571,36 @@ bool Editor::SaveAll()
     return ok;
 }
 
-bool Editor::AnythingUnsaved() const
+std::vector<fs::path> Editor::UnsavedFiles() const
 {
-    return HasUnsavedChanges() || m_Graphs->AnyDirty() || m_ProjectDirty || m_ParticleEditor->Dirty() || m_AnimGraphEditor->Dirty() ||
-           m_BehaviorEditor->Dirty() || m_MaterialEditor->Dirty() || m_BlueprintType.Dirty() || m_PhysicsMaterial.Dirty() || m_SoundCue.Dirty();
+    std::vector<fs::path> files;
+    if (HasUnsavedChanges())
+        files.push_back(m_ScenePath);
+    for (std::size_t i = 0; i < m_Graphs->Count(); ++i)
+        if (m_Graphs->DocumentDirty(i))
+            files.push_back(m_Graphs->DocumentPath(i));
+    const auto window = [&](const auto& w) {
+        if (w.Dirty())
+            files.push_back(w.File());
+    };
+    window(*m_ParticleEditor);
+    window(*m_AnimGraphEditor);
+    window(*m_BehaviorEditor);
+    window(*m_MaterialEditor);
+    window(m_BlueprintType);
+    window(m_PhysicsMaterial);
+    window(m_SoundCue);
+    if (m_Ctx.project && m_ProjectDirty)
+        files.push_back(m_Ctx.project->File());
+    // Also when the scene counts as saved, but writing the terrain failed.
+    m_Ctx.scene.GetRegistry().ViewOf<Terrain>().Each([&](Entity, const Terrain& t) {
+        if (TerrainStore::Instance().Dirty(t.data))
+            files.push_back(PathFromUtf8(t.data));
+    });
+    return files;
 }
+
+bool Editor::AnythingUnsaved() const { return !UnsavedFiles().empty(); }
 
 bool Editor::ConfirmQuit()
 {

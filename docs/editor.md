@@ -113,7 +113,8 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   *Back up now*; kept in the layout file) and before every Play. The project's own files are never touched by it. It waits while
   something is dragged or typed. Saving everything or closing the editor removes the copies. After a crash or a power cut the next
   start lists them: *Restore* puts them into the project (the files they replace stay in `Saved/Backup/Replaced`, the newest five times),
-  *Throw away* deletes them. Two editors with the same project do not disturb each other. New savers need nothing special when they
+  *Throw away* deletes them. Files saved again after their copy was made are not offered; saving or giving up one of several
+  things rewrites the backup at once. Two editors with the same project do not disturb each other. New savers need nothing special when they
   write with `WriteFileAtomic`: `CapturedFileWrites` collects what they would store; add the call in `Editor::BackUpNow`.
 - **Windows by name:** `UngineEditor <project> --window terrain` opens with that window in front (`Editor::ShowWindow`: terrain, content,
   blueprint, navigation, levels, renderer, hierarchy, inspector, stats, assets, project-settings; others are ignored with a warning).

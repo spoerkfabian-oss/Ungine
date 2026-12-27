@@ -787,6 +787,7 @@ private:
     bool m_AskQuit = false, m_QuitConfirmed = false;
 
     void UpdateBackup(float dt);
+    [[nodiscard]] std::vector<std::filesystem::path> UnsavedFiles() const; // an unsaved scene without a file: an empty path
     void DrawBackupDialog();
     void RegisterBackupSettings();
     // The unsaved scene as its file would be; kept, because while playing the scene is another one.
@@ -800,6 +801,8 @@ private:
     std::optional<WorkBackup::Found> m_FoundBackup;
     std::optional<BackupScene>       m_BackupScene;
     int                              m_BackupMinutes = 5;
+    std::vector<std::filesystem::path> m_BackupFiles; // unsaved at the last backup
+    std::chrono::steady_clock::time_point m_BackupIdle{}; // minimized: the last look
     float                            m_BackupTime    = 0.0f; // since the last one
     float                            m_BackupPulse   = 0.0f;
     std::string                      m_FocusWindow; // ShowWindow: its title, in the next frame

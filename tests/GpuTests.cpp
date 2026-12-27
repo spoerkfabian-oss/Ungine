@@ -4073,6 +4073,19 @@ TEST_CASE(Editor_BackupAfterACrash)
         CHECK(fs::is_empty(backup)); // everything is saved
         savedScene = text(level);
 
+        // Saving one of two things takes its old copy out of the backup at once.
+        add(editor, "Saved at once");
+        editor.Blueprints().Edit("Add node", [](ScriptGraph& g) { g.AddNode("Debug.Print", {}); });
+        CHECK(editor.BackUpNow());
+        add(editor, "Newer");
+        CHECK(editor.SaveScene(level));
+        frame(editor);
+        for (const auto& entry : fs::recursive_directory_iterator(backup))
+            if (entry.path().filename() == "backup.json")
+                CHECK(text(entry.path()).find("Hello.ugraph") != std::string::npos && text(entry.path()).find("Level.scene") == std::string::npos);
+        CHECK(!fs::is_empty(backup) && editor.Blueprints().Undo());
+        savedScene = text(level);
+
         // Play backs up before the game runs; the running scene is never taken.
         add(editor, "Before the game");
         editor.Play();

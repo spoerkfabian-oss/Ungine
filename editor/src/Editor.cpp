@@ -436,6 +436,10 @@ void Editor::Idle()
 {
     if (m_Remote)
         m_Remote->Poll(/*minimized=*/true);
+    // No frames while minimized: the backup still has to show that this editor is alive and follow remote saves.
+    const auto now     = std::chrono::steady_clock::now();
+    const auto elapsed = std::chrono::duration<float>(now - std::exchange(m_BackupIdle, now)).count();
+    UpdateBackup(std::min(elapsed, 1.0f));
 }
 
 void Editor::ShowRemoteControl()

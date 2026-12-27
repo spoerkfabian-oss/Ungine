@@ -62,6 +62,8 @@ WorkBackup::WorkBackup(const fs::path& project, const fs::path& saved)
 {
 }
 
+bool WorkBackup::Covers(const fs::path& file) const { return !Inside(file, m_Project).empty(); }
+
 bool WorkBackup::Write(std::span<const BackupFile> files, std::string* error)
 {
     std::uint64_t content = 0xcbf29ce484222325ull;
@@ -84,11 +86,11 @@ bool WorkBackup::Write(std::span<const BackupFile> files, std::string* error)
         Clear();
         return true;
     }
-    if (m_Written && content == m_Content) {
+    std::error_code ec;
+    if (m_Written && content == m_Content && fs::exists(m_Folder / kList, ec)) {
         Refresh();
         return true;
     }
-    std::error_code ec;
     fs::create_directories(m_Folder, ec);
     if (ec)
         return Fail(error, "cannot create '" + PathToUtf8(m_Folder) + "': " + ec.message());
@@ -148,6 +150,9 @@ std::optional<WorkBackup::Found> WorkBackup::Read(const fs::path& folder) const
             std::error_code ec;
             if (fs::file_size(folder / copy, ec) != f.at("size").get<std::uint64_t>() || ec)
                 return std::nullopt; // damaged
+            const fs::file_time_type made = fs::last_write_time(folder / copy, ec);
+            if (const fs::file_time_type saved = fs::last_write_time(m_Project / relative, ec); !ec && saved > made)
+                continue;
             found.files.push_back((m_Project / relative).lexically_normal());
             found.copies.push_back(folder / copy);
             if (f.value("scene", false))
@@ -226,13 +231,8 @@ bool WorkBackup::Restore(const Found& found, std::string* error) const
 void WorkBackup::Discard(const Found& found) const
 {
     std::error_code ec;
-    for (const fs::path& folder : FoldersIn(m_Root)) {
-        if (!Left(folder))
-            continue;
-        const auto other = Read(folder);
-        if (folder == found.folder || !other || other->time <= found.time)
-            fs::remove_all(folder, ec);
-    }
+    fs::remove(found.folder / kList, ec); // first: without it the rest is not a backup
+    fs::remove_all(found.folder, ec);
 }
 
 } // namespace Engine

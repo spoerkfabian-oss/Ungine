@@ -32,7 +32,6 @@
 #include <cstdlib>
 #include <ctime>
 #include <format>
-#include <set>
 #include <utility>
 
 namespace Engine {
@@ -85,7 +84,7 @@ void Editor::RegisterBackupSettings()
 
 void Editor::CaptureBackupScene()
 {
-    if (!m_Backup || m_BackupMinutes == 0 || m_PlayState != PlayState::Edit)
+    if (!m_Backup || m_PlayState != PlayState::Edit) // also when it is off: it may be switched on while playing
         return;
     if (!HasUnsavedChanges()) {
         m_BackupScene.reset();
@@ -112,7 +111,8 @@ bool Editor::BackUpNow()
 {
     if (!m_Backup || m_BackupMinutes == 0)
         return false;
-    m_BackupTime = 0.0f;
+    m_BackupTime  = 0.0f;
+    m_BackupFiles = UnsavedFiles();
     CaptureBackupScene();
     std::vector<BackupFile> files;
     std::string             error;
@@ -144,16 +144,17 @@ bool Editor::BackUpNow()
             attempt([&] { (void)SaveSoundCue(m_SoundCue.File(), m_SoundCue.state, &error); });
         if (m_ProjectDirty)
             attempt([&] { (void)m_Ctx.project->Save(&error); });
-        std::set<std::string> terrains;
-        m_Ctx.scene.GetRegistry().ViewOf<Terrain>().Each([&](Entity, Terrain& t) {
-            if (!t.data.empty() && TerrainStore::Instance().Dirty(t.data) && terrains.insert(t.data).second)
-                if (const auto data = TerrainStore::Instance().Get(t.data))
-                    attempt([&] { (void)SaveTerrain(PathFromUtf8(t.data), *data, &error); });
-        });
+        // Not only those of the scene: while playing it may be another level.
+        for (const std::string& path : TerrainStore::Instance().DirtyFiles())
+            if (const auto data = TerrainStore::Instance().Get(path))
+                attempt([&] { (void)SaveTerrain(PathFromUtf8(path), *data, &error); });
         for (auto& [file, bytes] : captured.files)
             files.push_back({file, std::move(bytes)});
     }
     std::string why;
+    for (const BackupFile& f : files)
+        if (!m_Backup->Covers(f.file))
+            error = "'" + PathToUtf8(f.file) + "' lies outside of the project folder";
     if (!m_Backup->Write(files, &why))
         error = std::move(why);
     if (error.empty())
@@ -173,7 +174,9 @@ void Editor::UpdateBackup(float dt)
         m_BackupPulse = 0.0f;
         m_Backup->Refresh();
     }
-    if (!AnythingUnsaved()) {
+    const std::vector<fs::path> unsaved = UnsavedFiles();
+    if (unsaved.empty()) {
+        m_BackupFiles.clear();
         m_BackupTime = 0.0f;
         m_BackupScene.reset();
         m_Backup->Clear();
@@ -181,6 +184,12 @@ void Editor::UpdateBackup(float dt)
     }
     // Not while something is dragged or typed: the scene is between two states and a pause would be felt.
     const bool busy = ImGui::IsAnyItemActive() || ImGui::IsAnyMouseDown() || m_GizmoEdit || m_TileStroke || m_TerrainStroke || m_Ctx.camera.IsCaptured();
+    // Something of it was saved or given up: its old copy must not come back.
+    const bool less = m_Backup->Exists() && std::ranges::any_of(m_BackupFiles, [&](const fs::path& f) { return std::ranges::find(unsaved, f) == unsaved.end(); });
+    if (less && m_PlayState == PlayState::Edit) {
+        (void)BackUpNow();
+        return;
+    }
     if (m_BackupTime >= 60.0f * static_cast<float>(m_BackupMinutes) && !busy)
         (void)BackUpNow();
 }
@@ -206,7 +215,7 @@ bool Editor::RestoreBackup()
         m_Status = "Restoring failed (see log); the backup is still there";
         return false;
     }
-    m_FoundBackup.reset();
+    m_FoundBackup = m_Backup->Find(); // of another editor that ended with this one
     for (const fs::path& file : found.files) {
         ENGINE_INFO("Restored '{}'", PathToUtf8(file));
         if (file.extension() == ".uterrain")
@@ -236,7 +245,7 @@ void Editor::DiscardBackup()
 {
     if (m_Backup && m_FoundBackup)
         m_Backup->Discard(*m_FoundBackup);
-    m_FoundBackup.reset();
+    m_FoundBackup = m_Backup ? m_Backup->Find() : std::nullopt;
 }
 
 void Editor::DrawBackupDialog()
