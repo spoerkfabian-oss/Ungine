@@ -59,6 +59,7 @@ Each phase was delivered as one or more commits and, from Phase 24 on, as one pu
 | 46 | Terrain generator: recipe of steps (noise, island, levels, terraces, smoothing, thermal and water erosion) and layer rules in the `.uterrain` file, live preview, 2D map, presets, resolution change, export of layer weights and OBJ |
 | 47 | Automation: one table of commands for the command line (`ungine-cli`), an MCP server and the remote control of the running editor; screenshots, `test_game`, player `--scene` / `--screenshot` |
 | 48 | AI: behavior trees (`.ubt`) with a window that shows them as list and boxes, senses (sight with light and crouching, hearing, touch, damage), memory, team alarm, ready-made guard, Blueprint nodes and events, automation |
+| 47b | The editor always connects to an open Timesaver (*Edit > Timesaver monitoring*) |
 
 Details of each phase's verification are in [verification.md](verification.md); decisions and lessons
 are in [MEMORY.md](../MEMORY.md).

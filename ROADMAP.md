@@ -55,6 +55,9 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 47 | Automation: command line `ungine-cli`, MCP server for AI assistants, remote control of the running editor | Merged (PR #36) |
 | 48 | AI logic: behavior trees and senses (sight, hearing, touch, damage, memory, team alarm, light and crouching) on top of the navigation, behavior window with list and boxes, ready-made guard | In review (PR #38) |
 | 49 | 2D and 2.5D games (flat pictures and / or 3D figures seen from the side); scope to be settled with the owner before it starts | Planned (owner request 2026-12-26) |
+| 47 | Automation: command line `ungine-cli`, MCP server for AI assistants, remote control of the running editor | In review |
+| 47b | The editor always connects to an open Timesaver (switch in the Edit menu) | In review |
+| 48 | AI logic: behavior trees and senses on top of the navigation | Next (owner decision 2026-12-23) |
 
 ## Candidates for future phases
 
