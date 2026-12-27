@@ -196,6 +196,7 @@ bool Editor::Undo()
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
     FlushTerrainEdit(); // an edit still open is the step to undo
+    EndTileStroke();
     const bool done = m_History->Undo();
     ValidateSelection();
     m_Ctx.scene.UpdateTransforms();
@@ -209,6 +210,7 @@ bool Editor::Redo()
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
     FlushTerrainEdit();
+    EndTileStroke();
     const bool done = m_History->Redo();
     ValidateSelection();
     m_Ctx.scene.UpdateTransforms();
@@ -644,6 +646,7 @@ void Editor::NewScene()
     ReleaseModelRefs();
     m_History->Clear();
     m_Selection.clear();
+    m_TileStroke.reset();
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
     m_ScenePath.clear();
@@ -1057,6 +1060,7 @@ void Editor::Play()
         return;
     ReloadScriptRegistry(); // type / library files may have changed
     // Finish edits in progress so they land in the history before it is frozen.
+    EndTileStroke();
     if (m_InspectorEdit)
         PushStateChange("Edit properties", std::exchange(m_InspectorEdit, std::nullopt).value());
     if (m_GizmoEdit)
@@ -1142,6 +1146,7 @@ bool Editor::PlayLevel(const std::filesystem::path& scene)
     if (m_Ctx.ai)
         m_Ctx.ai->Reset();
     m_Selection.clear();
+    m_TileStroke.reset();
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
     m_EulerEntity = NullEntity;

@@ -23,6 +23,7 @@
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Scene.h"
 #include "Engine/Sprites/Sprite.h"
+#include "Engine/Sprites/TileMap.h"
 
 #include <glm/gtc/quaternion.hpp>
 
@@ -2439,6 +2440,37 @@ std::vector<NodeDesc> BuildRegistry()
                    }
                }, "Mirrors the picture"));
 
+    // --- Tile maps ---
+    const auto tileMapOf = [](ScriptContext& c, int pin) -> TileMap* {
+        const auto e   = Target(c, pin);
+        TileMap*   map = e ? c.GetScene().GetRegistry().TryGet<TileMap>(*e) : nullptr;
+        if (e && !map)
+            c.Error("Target has no Tile Map");
+        return map;
+    };
+    const auto cellAt = [](ScriptContext& c, const TileMap& map, int target, const glm::vec3& location) {
+        return TileCellAt(map, glm::vec3(glm::inverse(World(c, *Target(c, target))) * glm::vec4(location, 1.0f)));
+    };
+    add(Pure("TileMap.GetTile", "Get Tile", "Tile Map",
+             {In("Target", P::Entity), In("Location", P::Vec3), Out("Tile", P::Int), Out("Solid", P::Bool), Out("Center", P::Vec3)},
+             [tileMapOf, cellAt](ScriptContext& c) {
+                 const TileMap* map = tileMapOf(c, 0);
+                 if (!map)
+                     return;
+                 const glm::ivec2    cell = cellAt(c, *map, 0, c.InVec3(1));
+                 const std::uint16_t tile = map->tiles.Get(cell);
+                 c.Out(2, static_cast<std::int32_t>(tile));
+                 c.Out(3, TileSolid(*map, tile));
+                 c.Out(4, glm::vec3(World(c, *Target(c, 0)) * glm::vec4(TileCenter(*map, cell), 1.0f)));
+             }, "The tile at a location of the world: its number in the image (0: empty), whether it blocks, and its middle"));
+    add(Action("TileMap.SetTile", "Set Tile", "Tile Map", {In("Target", P::Entity), In("Location", P::Vec3), In("Tile", P::Int)},
+               [tileMapOf, cellAt](ScriptContext& c) {
+                   TileMap* map = tileMapOf(c, 2);
+                   if (!map || !FiniteInput(c, c.InVec3(3)))
+                       return;
+                   (void)map->tiles.Set(cellAt(c, *map, 2, c.InVec3(3)), static_cast<std::uint16_t>(std::clamp(c.InInt(4), 0, static_cast<int>(kMaxTileNumber))));
+               }, "Changes the tile at a location of the world (0: takes it away). Solid ones block at once"));
+
     // Tags, names, hierarchy, components.
     add(Pure("Entity.HasTag", "Has Tag", "Entity", {In("Target", P::Entity), In("Tag", P::String), Out("Result", P::Bool)},
              [](ScriptContext& c) {
@@ -2522,6 +2554,7 @@ std::vector<NodeDesc> BuildRegistry()
                                      : kind == "AnimationController" ? r.Has<AnimationController>(e)
                                      : kind == "Decal"     ? r.Has<Decal>(e)
                                      : kind == "Sprite"    ? r.Has<Sprite>(e)
+                                     : kind == "TileMap"   ? r.Has<TileMap>(e)
                                      : kind == "FogVolume" ? r.Has<FogVolume>(e)
                                      : kind == "Terrain"   ? r.Has<Terrain>(e)
                                      : kind == "MaterialOverrides" ? r.Has<MaterialOverrides>(e)
@@ -2531,7 +2564,7 @@ std::vector<NodeDesc> BuildRegistry()
                        }),
                   ParamKind::Choice, "Component", "Mesh",
                   {"Mesh", "Light", "RigidBody", "Collider", "Character", "Camera", "AudioSource", "Script", "Tags", "NavAgent",
-                   "AnimationController", "Decal", "Sprite", "FogVolume", "Terrain", "MaterialOverrides"}));
+                   "AnimationController", "Decal", "Sprite", "TileMap", "FogVolume", "Terrain", "MaterialOverrides"}));
     add(Pure("Entity.GetRight", "Get Right Vector", "Transform", {In("Target", P::Entity), Out("Right", P::Vec3)},
              [](ScriptContext& c) {
                  if (const auto e = Target(c, 0))

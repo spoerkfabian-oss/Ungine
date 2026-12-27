@@ -190,6 +190,32 @@ TEST_CASE(Automation_EntitiesOnFiles)
     CHECK(w.Run("entity_list")["total"] == before);
 }
 
+TEST_CASE(Automation_TileMaps)
+{
+    Workspace w("automation_tiles");
+    CHECK(Has(w.Refused("tilemap_edit", {{"entity", w.Run("entity_create", {{"name", "Rock"}})["id"]}}), "no tileMap"));
+    (void)w.Run("entity_create", {{"name", "Level"}, {"kind", "tile_map"}, {"components", {{"tileMap", {{"columns", 4}, {"rows", 2}}}}}});
+    const Json painted = w.Run("tilemap_edit", {{"entity", "Level"},
+                                                {"rects", {{{"x", -5}, {"y", -2}, {"width", 20}, {"height", 2}, {"tile", 1}}}},
+                                                {"rows", {{0, 3}, {4, 8}}},
+                                                {"y", 0},
+                                                {"solid", {8, 1, 1}}});
+    CHECK(painted["painted"] == 43 && painted["solid"] == Json({1, 8}));
+    CHECK(painted["cells"] == Json({{"x", -5}, {"y", -2}, {"width", 20}, {"height", 4}}));
+    {
+        LoadedScene s(w.File(kMain));
+        s.scene.GetRegistry().ViewOf<TileMap>().Each([](Entity, TileMap& map) {
+            CHECK(map.tiles.Get({0, 0}) == 4 && map.tiles.Get({1, 1}) == 3 && map.tiles.Get({0, 1}) == 0 && map.tiles.Get({-5, -2}) == 1);
+        });
+    }
+    // Refused as a whole.
+    CHECK(Has(w.Refused("tilemap_edit", {{"entity", "Level"}, {"clear", true}, {"rows", {{9}}}}), "from 0 to 8"));
+    CHECK(Has(w.Refused("tilemap_edit", {{"entity", "Level"}, {"solid", {0}}}), "from 1 to 8"));
+    CHECK(Has(w.Refused("tilemap_edit", {{"entity", "Level"}, {"rects", {{{"x", 0}, {"y", 0}}}}}), "needs 'tile'"));
+    CHECK(Has(w.Refused("tilemap_edit", {{"entity", "Level"}, {"rects", {{{"x", 0}, {"y", 0}, {"tile", 1}, {"width", 60000}, {"height", 60000}}}}}), "at most"));
+    CHECK(w.Run("tilemap_edit", {{"entity", "Level"}})["painted"] == 43);
+}
+
 TEST_CASE(Automation_RefusedChangesLeaveTheFileAlone)
 {
     Workspace w("automation_refused");

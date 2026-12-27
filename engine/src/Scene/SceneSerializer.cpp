@@ -6,6 +6,7 @@
 #include "Engine/Renderer/SceneRenderer.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Sprites/TileMap.h"
 #include "../Script/ScriptJson.h"
 #include "PrefabInternal.h"
 #include "SceneJson.h"
@@ -752,6 +753,66 @@ SpriteAnimator SpriteAnimatorFromJson(const json& j)
     return a;
 }
 
+constexpr const char* kTileDrawings[] = {"flat", "isometric"};
+
+json TileMapToJson(const TileMap& m)
+{
+    json chunks = json::array();
+    for (const TileChunk& chunk : m.tiles.Chunks())
+        chunks.push_back({{"at", {chunk.at.x, chunk.at.y}}, {"tiles", TileGrid::ToText(chunk)}});
+    return {{"image", m.image},
+            {"columns", m.columns},
+            {"rows", m.rows},
+            {"tileSize", m.tileSize},
+            {"solid", m.solid},
+            {"solidDepth", m.solidDepth},
+            {"ground", m.ground},
+            {"drawing", EnumToJson(m.drawing, kTileDrawings)},
+            {"order", m.order},
+            {"color", ToJson(m.color)},
+            {"lit", m.lit},
+            {"smooth", m.smooth},
+            {"chunks", std::move(chunks)}};
+}
+
+TileMap TileMapFromJson(const json& j)
+{
+    TileMap m;
+    Read(j, "image", m.image);
+    Read(j, "columns", m.columns);
+    Read(j, "rows", m.rows);
+    Read(j, "tileSize", m.tileSize);
+    Read(j, "solidDepth", m.solidDepth);
+    Read(j, "ground", m.ground);
+    ReadEnum(j, "drawing", m.drawing, kTileDrawings);
+    Read(j, "order", m.order);
+    Read(j, "color", m.color);
+    Read(j, "lit", m.lit);
+    Read(j, "smooth", m.smooth);
+    if (const auto it = j.find("solid"); it != j.end() && it->is_array())
+        for (const json& tile : *it)
+            if (tile.is_number_unsigned() && tile.get<std::uint64_t>() <= kMaxTileNumber)
+                m.solid.push_back(tile.get<std::uint16_t>());
+    if (const auto it = j.find("chunks"); it != j.end() && it->is_array()) {
+        std::size_t broken = 0;
+        for (const json& chunk : *it) {
+            glm::ivec2 at(0);
+            const auto place = chunk.is_object() ? chunk.find("at") : chunk.end();
+            const auto tiles = chunk.is_object() ? chunk.find("tiles") : chunk.end();
+            const bool ok    = place != chunk.end() && tiles != chunk.end() && place->is_array() && place->size() == 2 &&
+                            (*place)[0].is_number_integer() && (*place)[1].is_number_integer() && tiles->is_string();
+            if (ok)
+                for (int c = 0; c < 2; ++c)
+                    at[c] = static_cast<int>(std::clamp<std::int64_t>((*place)[static_cast<std::size_t>(c)].get<std::int64_t>(), -100000, 100000));
+            broken += ok && m.tiles.AddFromText(at, tiles->get_ref<const std::string&>()) ? 0u : 1u;
+        }
+        if (broken > 0)
+            ENGINE_WARN("Tile map '{}': {} damaged part(s) of the level left out", m.image, broken);
+    }
+    SanitizeTileMap(m);
+    return m;
+}
+
 json MaterialOverridesToJson(const MaterialOverrides& m)
 {
     json materials = json::array();
@@ -1240,6 +1301,8 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
         j["sprite"] = SpriteToJson(*sprite);
     if (const auto* animator = r.TryGet<SpriteAnimator>(e))
         j["spriteAnimator"] = SpriteAnimatorToJson(*animator);
+    if (const auto* map = r.TryGet<TileMap>(e))
+        j["tileMap"] = TileMapToJson(*map);
     if (const auto* aiTarget = r.TryGet<AiTarget>(e))
         j["aiTarget"] = AiTargetToJson(*aiTarget);
     if (const auto* volume = r.TryGet<LevelStreamingVolume>(e))
@@ -1468,6 +1531,7 @@ void ApplyComponents(Scene& scene, Entity e, const json& stored, ModelRefs& mode
     ApplyOptional<AiController>(r, e, j, "aiController", AiControllerFromJson);
     ApplyOptional<Sprite>(r, e, j, "sprite", SpriteFromJson);
     ApplyOptional<SpriteAnimator>(r, e, j, "spriteAnimator", SpriteAnimatorFromJson);
+    ApplyOptional<TileMap>(r, e, j, "tileMap", TileMapFromJson);
     ApplyOptional<AiTarget>(r, e, j, "aiTarget", AiTargetFromJson);
     ApplyOptional<LevelStreamingVolume>(r, e, j, "levelStreamingVolume", [&](const json& v) {
         LevelStreamingVolume volume;
@@ -2351,7 +2415,7 @@ std::string ComponentReferenceText()
     for (const char* key : {"light", "animator", "uiCanvas", "uiWidget", "rigidBody", "collider", "character", "player", "joint", "ragdoll",
                             "cameraComponent", "script", "audioSource", "audioListener", "decal", "fogVolume", "materialOverrides",
                             "terrain", "particleSystem", "animationController", "reverbZone", "navMeshBounds", "navArea", "navLink",
-                            "navObstacle", "navAgent", "aiController", "aiTarget", "sprite", "spriteAnimator", "levelStreamingVolume", "streamingSource"})
+                            "navObstacle", "navAgent", "aiController", "aiTarget", "sprite", "spriteAnimator", "tileMap", "levelStreamingVolume", "streamingSource"})
         all[key] = json::object();
     Scene        scene;
     const Entity e = scene.CreateEntity("Entity");
@@ -2389,6 +2453,7 @@ std::string ComponentReferenceText()
                  {"joint.axes", names(kJointAxisModes)},
                  {"navObstacle.shape", names(kNavObstacleShapes)},
                  {"navAgent.avoidance", names(kNavAvoidance)},
+                 {"tileMap.drawing", names(kTileDrawings)},
                  {"uiWidget.type", std::move(widgets)},
                  {"audioSource.bus", count(AudioBus{}, kAudioBusCount)},
                  {"audioSource.attenuation", count(Attenuation{}, 3)},

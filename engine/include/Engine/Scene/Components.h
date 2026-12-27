@@ -4,6 +4,7 @@
 #include "Engine/Core/FlatMap.h"
 #include "Engine/Script/ScriptValue.h"
 #include "Engine/ECS/Entity.h"
+#include "Engine/Sprites/TileGrid.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
@@ -636,6 +637,31 @@ struct SpriteAnimator {
     {
         return clips == o.clips && clip == o.clip && speed == o.speed && automatic == o.automatic;
     }
+};
+
+// A level of tiles: pictures of one image, painted into square cells. The map lies in the entity's XY
+// plane and is seen from +Z (levels seen from above are turned by -90 degrees about X). Tiles in
+// `solid` block characters and bodies; no collider or rigid body is needed.
+enum class TileDrawing : std::uint8_t {
+    Flat,      // every tile fills its cell
+    Isometric, // pictures of diamonds, drawn upright one by one: for the isometric view of a map on the ground
+};
+
+struct TileMap {
+    std::string  image{};               // image file; `columns` x `rows` tiles of the same size, numbered from 1
+    int          columns = 1, rows = 1;
+    float        tileSize = 1.0f;       // m
+    TileGrid     tiles{};
+    std::vector<std::uint16_t> solid{}; // tiles that block (sorted)
+    float        solidDepth = 4.0f;     // m: how thick they are, half before and half behind the map
+    bool         ground     = false;    // solid ground below every painted tile (maps on the ground)
+    TileDrawing  drawing    = TileDrawing::Flat;
+    int          order      = 0;        // as Sprite::order
+    glm::vec4    color{1.0f};
+    bool         lit        = false;
+    bool         smooth     = false;    // false: pixel art
+
+    bool operator==(const TileMap&) const = default;
 };
 
 // Illuminance below which a light without explicit range is cut off (lights need a finite range

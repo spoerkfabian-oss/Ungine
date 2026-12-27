@@ -108,6 +108,8 @@
 // Sprites (SpriteBatch.h, sprite.glsl).
 #define ENGINE_SPRITE_LIT    1u
 #define ENGINE_SPRITE_SMOOTH 2u // linear filtering (else the nearest pixel: pixel art)
+#define ENGINE_SPRITE_TILES  4u // a chunk of a tile map
+#define ENGINE_TILE_CHUNK_SIZE 16u
 
 // GPU-simulated particles (GpuParticles.h, particle_simulate.comp, particle_sort.comp).
 #define ENGINE_PGPU_GROUP_SIZE    64

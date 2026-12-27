@@ -26,6 +26,7 @@ add_library(Editor STATIC
     src/Navigation.cpp
     src/TerrainTools.cpp
     src/SpriteTools.cpp
+    src/TileTools.cpp
     src/TerrainGeneratorPanel.cpp
     src/UiTheme.cpp
     src/UpdateWindow.cpp

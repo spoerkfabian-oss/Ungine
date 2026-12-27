@@ -128,6 +128,7 @@ enum class PlayState : std::uint8_t { Edit, Playing, Paused };
 // Main thread only; the ImGui dependency stays inside the Editor library.
 // How the viewport looks at the scene; all but the first without perspective.
 enum class EditorView : std::uint8_t { Perspective, Side, Above, Isometric };
+enum class TileTool : std::uint8_t { Brush, Rectangle, Fill, Eraser, Pick };
 
 class Editor {
 public:
@@ -349,6 +350,13 @@ public:
     Entity CreateSpriteEntity(const std::filesystem::path& image, const glm::vec3& position); // + undo, selected
     [[nodiscard]] std::optional<Entity> PickSprite(const ViewRay& ray) const;
     void DrawSpriteOverlay(float x, float y, float width, float height); // outlines of the selected ones
+    // Tile maps (TileTools.cpp). The new one stands or lies as the view shows it; all + undo, selected.
+    Entity CreateTileMapEntity(const std::filesystem::path& image = {});
+    Entity AddTileLayer(); // an empty one with the settings of the selected one, drawn over it
+    void   SetTileTool(std::optional<TileTool> tool) { m_TileTool = tool; } // none: the viewport selects as usual
+    [[nodiscard]] TileStamp& TileBrush() { return m_TileBrush; }
+    [[nodiscard]] bool       TileToolActive() const; // a tool chosen, editing, a tile map selected
+    bool UseTileTool(glm::ivec2 from, glm::ivec2 to, bool erase = false); // as if dragged; one undo step, false: nothing changed
 
     // A new variant of the prefab `base` next to it ("<name>_Variant.uprefab"); empty on failure.
     std::filesystem::path CreatePrefabVariantOf(const std::filesystem::path& base);
@@ -428,6 +436,15 @@ private:
     void DrawNavigationInspector(Entity entity); // inspector sections of the Nav* components
     void DrawAiInspector(Entity entity);         // AI Controller, AI Target
     void DrawSpriteInspector(Entity entity);     // Sprite, Sprite Animator
+    void DrawTileMapInspector(Entity entity);
+    void DrawTilePalette(TileMap& map);
+    static void SetTileSolid(TileMap& map, std::uint16_t tile, bool solid);
+    [[nodiscard]] std::uint64_t PaletteTexture(const TileMap& map); // ImTextureID, 0: none (yet)
+    void ReleasePalette();
+    bool UpdateTilePainting(float x, float y, float width, float height, bool clicked); // true: the click is used
+    void BeginTileStroke(glm::ivec2 cell, bool erase);
+    void TileDab(glm::ivec2 cell);
+    void EndTileStroke();
     void DrawAiOverlay(float x, float y, float width, float height); // sight, awareness, last known places, routes
     void AddFigureBody(Entity entity, const glm::vec4& body, const glm::vec4& visor); // primitives to look at
     void DrawNavigationOverlay(float x, float y, float width, float height); // navmesh, links, agents, test path
@@ -687,6 +704,21 @@ private:
     bool m_ShowNavMesh         = true;  // navmesh overlay in the viewport
     bool m_ShowAi              = true;  // sight, awareness and routes in the viewport
     bool m_ShowTerrain         = true;  // Terrain window
+    std::optional<TileTool> m_TileTool;
+    TileStamp               m_TileBrush;
+    struct TileStroke { // a held button: the entity before it
+        std::uint64_t uuid = 0;
+        std::string   before;
+        glm::ivec2    start{0}, last{0};
+        bool          erase = false;
+    };
+    std::optional<TileStroke> m_TileStroke;
+    std::string               m_PaletteImage; // the image m_PaletteTexture shows
+    TextureHandle             m_PaletteTexture;
+    glm::ivec2                m_PaletteFrom{0};        // where a drag over the palette began
+    bool                      m_TileMarkSolid = false; // the palette marks solid tiles instead of choosing the brush
+    bool                      m_TileMarkAs    = true;
+    bool                      m_TileGuess     = false; // a new image: its tile size is not known
     bool         m_TerrainToolOn = false;
     TerrainBrush m_TerrainBrush;
     struct TerrainStroke {               // a held brush: the data before it, the touched area

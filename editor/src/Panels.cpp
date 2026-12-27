@@ -280,6 +280,10 @@ void Editor::DrawHierarchy()
             CreateSpriteEntity({}, PlacementPoint(std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f));
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("A flat picture for 2D and 2.5D games; or drag an image file into the viewport");
+        if (ImGui::MenuItem("Tile Map (2D level)"))
+            CreateTileMapEntity();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A level painted from the tiles of one image. Lies on the ground in the view from above, stands in the others");
         ImGui::Separator();
         if (ImGui::MenuItem("Player Character"))
             Select(CreatePlayerEntity());
@@ -1561,6 +1565,7 @@ void Editor::DrawInspector()
     DrawNavigationInspector(e);
     DrawAiInspector(e);
     DrawSpriteInspector(e);
+    DrawTileMapInspector(e);
     DrawTerrainInspector(e);
 
     ImGui::Separator();
@@ -1657,6 +1662,8 @@ void Editor::DrawInspector()
             registry.Emplace<Sprite>(e);
         if (ImGui::MenuItem("Sprite Animator", nullptr, false, !registry.Has<SpriteAnimator>(e) && registry.Has<Sprite>(e)))
             registry.Emplace<SpriteAnimator>(e, SpriteAnimator{.clips = {SpriteClip{}}});
+        if (ImGui::MenuItem("Tile Map", nullptr, false, !registry.Has<TileMap>(e)))
+            registry.Emplace<TileMap>(e);
         if (ImGui::MenuItem("Decal", nullptr, false, !registry.Has<Decal>(e)))
             registry.Emplace<Decal>(e);
         if (ImGui::MenuItem("Fog Volume", nullptr, false, !registry.Has<FogVolume>(e)))

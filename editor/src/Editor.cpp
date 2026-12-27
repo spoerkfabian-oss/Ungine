@@ -39,6 +39,7 @@
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
 #include "Engine/Sprites/Sprite.h"
+#include "Engine/Sprites/TileMap.h"
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Script/ScriptRegistry.h"
 #include "Engine/Script/ScriptSystem.h"
@@ -234,6 +235,7 @@ Editor::~Editor()
         m_Ctx.renderer.DeferRelease(std::move(m_ViewportImage));
     }
     ReleaseTexturePreviews(true);
+    ReleasePalette();
     ReleaseTerrainMap();
     m_ParticleEditor.reset(); // its preview texture belongs to the ImGui layer
     m_AnimGraphEditor.reset();
@@ -906,6 +908,10 @@ void Editor::DrawViewport()
     // Terrain brushes: the left button sculpts / paints the selected terrain (no selection, no gizmo).
     if (TerrainToolActive())
         iconHit = UpdateTerrainBrush(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height), clicked && !iconHit) || iconHit;
+    if (TileToolActive())
+        iconHit = UpdateTilePainting(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height), clicked && !iconHit) || iconHit;
+    else
+        EndTileStroke();
     // Script prints (like UE's on-screen debug messages), newest at the top.
     if (m_Ctx.scripts && m_Ctx.scripts->Running()) {
         const auto  messages = m_Ctx.scripts->Messages();
@@ -1212,7 +1218,7 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
 {
     Registry&    registry = m_Ctx.scene.GetRegistry();
     const Entity primary  = Selected();
-    if (primary == NullEntity || TerrainToolActive()) { // terrain brushes own the left button
+    if (primary == NullEntity || TerrainToolActive() || TileToolActive()) { // the brushes own the left button
         m_GizmoEdit.reset();
         return;
     }
@@ -1887,8 +1893,12 @@ std::optional<Aabb> Editor::SelectionBounds() const
             const float     r = EffectiveRange(registry.Get<Light>(e)) * 0.25f;
             include({p - glm::vec3(r), p + glm::vec3(r)});
         }
+        const TileMap* tiles = registry.TryGet<TileMap>(e);
+        if (tiles) // all of it, not only what is in view
+            if (const auto b = TileMapBounds(*tiles, registry.Get<WorldTransform>(e).matrix))
+                include(*b);
         for (const SpriteQuad& quad : m_Ctx.sceneRenderer.Sprites())
-            if (quad.entity == e)
+            if (quad.entity == e && !tiles)
                 for (const glm::vec3& c : quad.Corners())
                     include({c, c});
         const auto& children = registry.Get<Hierarchy>(e).children;
@@ -2102,7 +2112,7 @@ void Editor::SelectInRect(glm::vec2 min, glm::vec2 max, bool additive)
             hits.push_back(e);
     });
     for (const SpriteQuad& quad : m_Ctx.sceneRenderer.Sprites())
-        if (registry.Valid(quad.entity) && inside(quad.corner + 0.5f * (quad.right + quad.up)) && std::ranges::find(hits, quad.entity) == hits.end())
+        if (registry.Valid(quad.entity) && registry.Has<Sprite>(quad.entity) && inside(quad.corner + 0.5f * (quad.right + quad.up)) && std::ranges::find(hits, quad.entity) == hits.end())
             hits.push_back(quad.entity);
     if (m_ShowLightIcons)
         registry.ViewOf<Light, WorldTransform>().Each([&](Entity e, Light&, WorldTransform& world) {
