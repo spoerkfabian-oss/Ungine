@@ -33,13 +33,22 @@ void main()
             discard;
         at = clamp(inUv - place, 0.0, 1.0);
     }
-    // Inside the cell of the sheet, half a pixel away from its neighbors.
-    const vec2 margin = min(0.5 / max(s.info.zw, vec2(1.0)), s.cell.zw * 0.5);
-    const vec2 uv     = clamp(cell + at * s.cell.zw, cell + margin, cell + s.cell.zw - margin);
-    const vec2 dx = dFdx(inUv) * s.cell.zw, dy = dFdy(inUv) * s.cell.zw;
+    // Inside the cell of the sheet, half a pixel away from its neighbors - of the mip level it is seen with,
+    // which is not smaller than half a cell.
+    const bool  smoothed  = (s.flags & ENGINE_SPRITE_SMOOTH) != 0u;
+    const vec2  size      = max(s.info.zw, vec2(1.0));
+    vec2        dx = dFdx(inUv) * s.cell.zw, dy = dFdy(inUv) * s.cell.zw;
+    const float footprint = max(max(length(dx * size), length(dy * size)), 1e-6); // pixels of the image
+    const float largest   = max(0.5 * min(s.cell.z * size.x, s.cell.w * size.y), 1.0);
+    const float shrink    = min(largest / footprint, 1.0);
+    dx *= shrink;
+    dy *= shrink;
+    const float level  = smoothed ? exp2(ceil(log2(max(footprint * shrink, 1.0)))) : 1.0;
+    const vec2  margin = min(0.5 * level / size, s.cell.zw * 0.5);
+    const vec2  uv     = clamp(cell + at * s.cell.zw, cell + margin, cell + s.cell.zw - margin);
     const uint slot = frame.textureTable.slot[s.texture_];
     vec4 color;
-    if ((s.flags & ENGINE_SPRITE_SMOOTH) != 0u)
+    if (smoothed)
         color = textureGrad(sampler2D(uTextures[nonuniformEXT(slot)], uSamplers[SAMPLER_LINEAR_CLAMP]), uv, dx, dy);
     else
         color = textureLod(sampler2D(uTextures[nonuniformEXT(slot)], uSamplers[SAMPLER_NEAREST_CLAMP]), uv, 0.0);

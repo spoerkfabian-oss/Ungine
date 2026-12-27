@@ -46,6 +46,7 @@
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
 #include "Engine/Sprites/Sprite.h"
+#include "Engine/Sprites/TileMap.h"
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Scene/SpatialIndex.h"
 #include "Engine/Script/ScriptRegistry.h"
@@ -9399,6 +9400,274 @@ TEST_CASE(Render_WithoutPerspective)
 }
 
 // The editor's 2D side: views, placing and picking pictures, playing a side view.
+// Four tiles of 8 x 8 pixels: 1 red, 2 green, 3 blue, 4 yellow with a transparent upper half.
+static fs::path TileSheet(const fs::path& dir)
+{
+    fs::create_directories(dir);
+    std::vector<std::uint8_t> pixels(16 * 16 * 4);
+    for (std::size_t y = 0; y < 16; ++y)
+        for (std::size_t x = 0; x < 16; ++x) {
+            const std::uint8_t tiles[4][4] = {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 0, 255}};
+            const std::size_t  tile        = y / 8 * 2 + x / 8;
+            std::copy_n(tiles[tile], 4, pixels.begin() + static_cast<std::ptrdiff_t>((y * 16 + x) * 4));
+            if (tile == 3 && y < 12)
+                pixels[(y * 16 + x) * 4 + 3] = 0;
+        }
+    WriteFile(dir / "tiles.png", EncodePng(pixels, 16, 16));
+    return dir / "tiles.png";
+}
+
+TEST_CASE(Render_TileMaps)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir          = fs::temp_directory_path() / "ungine_tests" / "tiles";
+    const std::string   sheet        = PathToUtf8(TileSheet(dir));
+    WriteFile(dir / "white.png", SolidPng(255, 255, 255));
+    Scene         scene;
+    Registry&     r = scene.GetRegistry();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    PlainLook(renderer, glm::vec3(1.0f)); // white
+    CameraData   camera = ParallelCamera({0.0f, 0.0f, 20.0f}, 6.0f); // 20 pixels per meter
+    const Entity level  = scene.CreateEntity("Level");
+    TileMap&     map    = r.Emplace<TileMap>(level, TileMap{.image = sheet, .columns = 2, .rows = 2});
+    const auto   render = [&](std::uint32_t expected) {
+        scene.UpdateTransforms();
+        CHECK(F().Pump([&] {
+            (void)RenderImage(renderer, scene, camera, 1);
+            return renderer.Stats().sprites == expected;
+        }));
+        return RenderImage(renderer, scene, camera, 2);
+    };
+    const auto at = [&](const std::vector<std::uint8_t>& image, float x, float y) {
+        return PixelAt(image, static_cast<int>(80.0f + x * 20.0f), static_cast<int>(60.0f - y * 20.0f));
+    };
+    const glm::ivec3 white(255), red(255, 0, 0), green(0, 255, 0), blue(0, 0, 255), yellow(255, 255, 0);
+
+    // Tiles sit in their cells, over the borders of chunks; empty ones and those the image does not have show nothing.
+    CHECK(map.tiles.Set({-1, 0}, 1) && map.tiles.Set({0, 0}, 2) && map.tiles.Set({0, -1}, 3) && map.tiles.Set({-1, -1}, 4) && map.tiles.Set({2, 0}, 5));
+    auto image = render(4);
+    CHECK(About(at(image, -0.5f, 0.5f), red) && About(at(image, 0.5f, 0.5f), green) && About(at(image, 0.5f, -0.5f), blue));
+    CHECK(About(at(image, -0.5f, -0.8f), yellow) && About(at(image, -0.5f, -0.3f), white)); // the right way up
+    CHECK(About(at(image, 1.5f, 0.5f), white) && About(at(image, 2.5f, 0.5f), white) && About(at(image, 0.5f, 1.2f), white));
+    CHECK(About(at(image, 0.05f, 0.9f), green) && About(at(image, -0.1f, 0.05f), red));
+
+    // A figure at the same place stands before the level, unless the level has the higher order.
+    const Entity figure = scene.CreateEntity("Figure");
+    r.Emplace<Sprite>(figure, Sprite{.image = PathToUtf8(dir / "white.png"), .pixelsPerMeter = 16.0f});
+    image = render(5);
+    CHECK(About(at(image, 0.3f, 0.3f), white) && About(at(image, 0.8f, 0.8f), green));
+    r.Get<TileMap>(level).order = 1;
+    image                       = render(5);
+    CHECK(About(at(image, 0.3f, 0.3f), green));
+    scene.DestroyEntity(figure);
+
+    // Moved, scaled, bigger tiles, tinted.
+    {
+        TileMap& m = r.Get<TileMap>(level);
+        m.tiles.Clear();
+        CHECK(m.tiles.Set({0, 0}, 1));
+        m.tileSize                              = 0.5f;
+        m.color                                 = {0.5f, 1.0f, 1.0f, 1.0f};
+        scene.EditTransform(level).scale        = glm::vec3(4.0f);
+        scene.EditTransform(level).position     = {-2.0f, -1.0f, 0.0f};
+        image                                   = render(1);
+        const glm::ivec3 dark                   = at(image, -0.2f, 0.8f);
+        CHECK(dark.r > 100 && dark.r < 220 && dark.g < 10 && About(at(image, 0.2f, 0.0f), white) && About(at(image, -0.2f, 1.2f), white));
+        m.color                                 = glm::vec4(1.0f);
+        m.tileSize                              = 1.0f;
+        scene.EditTransform(level).scale        = glm::vec3(0.37f);
+        scene.EditTransform(level).position     = {0.013f, 0.007f, 0.0f};
+    }
+
+    // No gaps between tiles and chunks, whatever the angle, with hard and with soft pixels.
+    CHECK(FillTiles(r.Get<TileMap>(level).tiles, {{-60, -60}, {60, 60}}, TileStamp{.width = 1, .tiles = {3}}));
+    for (const float angle : {0.0f, 0.3f, 1.1f})
+        for (const bool smooth : {false, true}) {
+            r.Get<TileMap>(level).smooth         = smooth;
+            scene.EditTransform(level).rotation  = glm::angleAxis(angle, glm::vec3(0.0f, 0.0f, 1.0f));
+            scene.UpdateTransforms();
+            image   = RenderImage(renderer, scene, camera, 2);
+            int gap = 0;
+            for (std::size_t i = 0; i < image.size(); i += 4)
+                gap += image[i] > 12 || image[i + 1] > 12 ? 1 : 0;
+            if (gap != 0)
+                std::printf("  %d pixels of gaps, angle %.1f, smooth %d, e.g. %d %d %d\n", gap, static_cast<double>(angle), smooth ? 1 : 0, image[0], image[1], image[2]);
+            CHECK(gap == 0);
+        }
+
+    // Isometric pictures: as wide as the diamond of a cell, nearer ones over farther ones, figures between them.
+    camera = CameraFromWorld(glm::translate(glm::mat4(1.0f), glm::vec3(0.0f)) *
+                                 glm::mat4_cast(glm::angleAxis(glm::radians(45.0f), glm::vec3(0, 1, 0)) * glm::angleAxis(glm::radians(-30.0f), glm::vec3(1, 0, 0))) *
+                                 glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 20.0f}),
+                             CameraComponent{.parallel = true, .viewHeight = 6.0f}, 160.0f / 120.0f);
+    {
+        TileMap& m = r.Get<TileMap>(level);
+        m          = TileMap{.image = sheet, .columns = 2, .rows = 2, .drawing = TileDrawing::Isometric};
+        // Lying on the ground: cell (0, 0) reaches from x 0 to 1 and z 0 to -1. (0, -1) is nearer to the viewer (x, z both count).
+        CHECK(m.tiles.Set({0, 0}, 1) && m.tiles.Set({1, -1}, 2));
+        Transform& t = scene.EditTransform(level);
+        t            = {};
+        t.rotation   = glm::angleAxis(-glm::half_pi<float>(), glm::vec3(1.0f, 0.0f, 0.0f));
+    }
+    image             = render(2);
+    const auto screen = [&](const glm::vec3& p) {
+        const glm::vec4 clip = camera.projection * camera.view * glm::vec4(p, 1.0f);
+        return glm::vec2(clip.x / clip.w * 4.0f, clip.y / clip.w * 3.0f); // meters in the image
+    };
+    const glm::vec2 far = screen({0.5f, 0.0f, -0.5f}), near = screen({1.5f, 0.0f, 0.5f});
+    CHECK(near.y < far.y); // lower in the image
+    CHECK(About(at(image, far.x, far.y + 0.95f), red) && About(at(image, near.x, near.y + 0.5f), green)); // 1.41 m high, the foot 0.35 m below the middle
+    CHECK(About(at(image, far.x, far.y + 0.2f), green)); // the nearer one covers it
+    CHECK(About(at(image, far.x + 0.65f, far.y + 0.95f), red) && About(at(image, far.x + 0.8f, far.y + 0.95f), white));
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_TileMaps)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      sheet        = TileSheet(fs::temp_directory_path() / "ungine_tests" / "tiles_editor");
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+    Scene         scene;
+    Registry&     r = scene.GetRegistry();
+    PhysicsWorld  physics(*F().jobs, F().events);
+    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+    sceneRenderer.shadows.resolution = 512;
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    Editor editor({.window        = *F().window,
+                   .renderer      = *F().renderer,
+                   .scene         = scene,
+                   .assets        = *F().assets,
+                   .sceneRenderer = sceneRenderer,
+                   .camera        = camera,
+                   .modelRefs     = modelRefs,
+                   .physics       = &physics,
+                   .layoutFile    = {}});
+    EventBus   inputEvents;
+    Input      input(inputEvents);
+    const auto runFrames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            F().window->PollEvents();
+            F().events.Flush();
+            inputEvents.Flush();
+            editor.UpdateCamera(input, 1.0f / 60.0f);
+            editor.FixedUpdate(1.0f / 60.0f);
+            F().assets->Update();
+            editor.Update(1.0f / 60.0f);
+            if (auto frame = F().renderer->BeginFrame()) {
+                editor.Render(*frame);
+                F().renderer->EndFrame(*frame);
+            }
+            input.NewFrame();
+        }
+    };
+    camera.position = {0.0f, 1.0f, 10.0f};
+    camera.LookAt({0.0f, 1.0f, 0.0f});
+    editor.SetView(EditorView::Side);
+    runFrames(3);
+
+    const Entity level = editor.CreateTileMapEntity(sheet);
+    const auto   map   = [&]() -> TileMap& { return r.Get<TileMap>(level); };
+    CHECK(editor.Selected() == level && !map().ground && !editor.TileToolActive());
+    map().columns = map().rows = 2;
+    editor.SetTileTool(TileTool::Brush);
+    CHECK(editor.TileToolActive());
+
+    // The tools; each use is one undo step.
+    editor.TileBrush() = {.width = 2, .tiles = {1, 2}};
+    editor.SetTileTool(TileTool::Rectangle);
+    CHECK(editor.UseTileTool({5, -1}, {-6, -3}) && map().tiles.Count() == 36 && map().tiles.Get({-6, -3}) == 1 && map().tiles.Get({5, -1}) == 2);
+    CHECK(!editor.UseTileTool({5, -1}, {-6, -3})); // the same again: no step
+    editor.SetTileTool(TileTool::Eraser);
+    CHECK(editor.UseTileTool({-6, -1}, {5, -1}) && map().tiles.Count() == 24);
+    editor.TileBrush() = {.width = 1, .tiles = {3}};
+    editor.SetTileTool(TileTool::Fill);
+    CHECK(editor.UseTileTool({0, -2}, {0, -2}) && map().tiles.Get({0, -2}) == 3 && map().tiles.Get({1, -2}) == 2); // only what is connected
+    editor.SetTileTool(TileTool::Pick);
+    CHECK(!editor.UseTileTool({1, -2}, {1, -2}) && editor.TileBrush().tiles == std::vector<std::uint16_t>{2});
+    CHECK(editor.Undo() && map().tiles.Get({0, -2}) == 1);
+    CHECK(editor.Undo() && map().tiles.Count() == 36);
+    CHECK(editor.Undo() && map().tiles.Empty());
+    CHECK(editor.Redo() && map().tiles.Count() == 36);
+
+    // Painting with the mouse: a drag is one step, without gaps; nothing is selected, no box, no gizmo.
+    CHECK(F().Pump([&] {
+        runFrames(1);
+        return !sceneRenderer.Sprites().empty();
+    }));
+    const auto screen = [&](glm::ivec2 cell) {
+        const glm::vec4  rect = editor.ViewportRect();
+        const CameraData view = camera.GetData(rect.z / std::max(rect.w, 1.0f));
+        const glm::vec4  clip = view.projection * view.view * glm::vec4(glm::vec2(cell) + 0.5f, 0.0f, 1.0f);
+        return glm::vec2(rect.x + (clip.x / clip.w * 0.5f + 0.5f) * rect.z, rect.y + (0.5f - clip.y / clip.w * 0.5f) * rect.w);
+    };
+    const auto drag = [&](glm::ivec2 from, glm::ivec2 to) {
+        for (int i = 0; i < 2; ++i) {
+            editor.SimulateMouse(screen(from));
+            runFrames(1);
+        }
+        editor.SimulateMouse(screen(from), 0, true);
+        runFrames(2);
+        for (int i = 0; i < 2; ++i) {
+            editor.SimulateMouse(screen(to));
+            runFrames(1);
+        }
+        editor.SimulateMouse(screen(to), 0, false);
+        runFrames(2);
+    };
+    editor.SetTileTool(TileTool::Brush);
+    const std::size_t before = map().tiles.Count();
+    drag({-3, 1}, {2, 1});
+    CHECK(map().tiles.Count() == before + 6 && map().tiles.Get({0, 1}) == 2 && editor.Selected() == level);
+    CHECK(editor.Undo() && map().tiles.Count() == before && editor.Redo());
+    if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT")) {
+        editor.SimulateMouse(screen({3, 3}));
+        runFrames(20);
+        CaptureScreen(shot);
+    }
+    editor.SetTileTool(TileTool::Rectangle);
+    drag({-2, 3}, {0, 4});
+    CHECK(map().tiles.Count() == before + 12 && map().tiles.Get({-2, 4}) == 2);
+
+    // A new layer lies over it and is painted for itself; both can be picked where they are painted.
+    const Entity layer = editor.AddTileLayer();
+    CHECK(layer != NullEntity && editor.Selected() == layer && r.Get<TileMap>(layer).order == map().order + 1 && r.Get<TileMap>(layer).tiles.Empty());
+    CHECK(editor.UseTileTool({0, 1}, {0, 1}) && map().tiles.Count() == before + 12);
+    runFrames(3);
+    editor.SetTileTool(std::nullopt);
+    CHECK(!editor.TileToolActive());
+    CHECK(editor.PickSprite({{0.5f, 1.5f, 50.0f}, {0.0f, 0.0f, -1.0f}}) == layer && editor.PickSprite({{1.5f, 1.5f, 50.0f}, {0.0f, 0.0f, -1.0f}}) == level);
+    CHECK(!editor.PickSprite({{1.5f, 2.5f, 50.0f}, {0.0f, 0.0f, -1.0f}}));
+
+    // Solid tiles carry the player at once; tiles changed while playing are back after Stop.
+    map().solid         = {1, 2};
+    const Entity player = scene.CreateEntity("Player");
+    scene.EditTransform(player).position = {4.5f, 0.0f, 0.0f};
+    r.Emplace<CharacterController>(player, CharacterController{.keepInPlane = true});
+    r.Emplace<PlayerController>(player, PlayerController{.view = PlayerView::Side});
+    const std::uint64_t id = r.Get<Uuid>(player).value, levelId = r.Get<Uuid>(level).value;
+    editor.SetTileTool(TileTool::Brush);
+    editor.Play();
+    CHECK(!editor.TileToolActive());
+    runFrames(40);
+    CHECK(std::abs(scene.GetTransform(scene.FindByUuid(id)).position.y) < 0.05f);
+    CHECK(r.Get<TileMap>(scene.FindByUuid(levelId)).tiles.Set({4, -1}, 0));
+    editor.Stop();
+    runFrames(2);
+    CHECK(r.Get<TileMap>(scene.FindByUuid(levelId)).tiles.Get({4, -1}) != 0);
+
+    // From above it lies on the ground.
+    editor.SetView(EditorView::Above);
+    runFrames(2);
+    const Entity ground = editor.CreateTileMapEntity();
+    CHECK(r.Get<TileMap>(ground).ground && std::abs((scene.GetTransform(ground).rotation * glm::vec3(0.0f, 0.0f, 1.0f)).y - 1.0f) < 1e-4f);
+    editor.SetTileTool(std::nullopt);
+    editor.NewScene();
+    glfwSetWindowSize(F().window->Native(), 320, 240);
+    runFrames(3);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Editor_TwoDimensions)
 {
     const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
