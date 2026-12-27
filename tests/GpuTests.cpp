@@ -45,6 +45,7 @@
 #include "Engine/Scene/LevelStreaming.h"
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Sprites/Sprite.h"
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Scene/SpatialIndex.h"
 #include "Engine/Script/ScriptRegistry.h"
@@ -9098,4 +9099,344 @@ TEST_CASE(Render_TemporalAmbientOcclusion)
     std::printf("    after the move: mean %.1f vs %.1f\n", stats(moved).first, stats(reference).first);
     CHECK(std::abs(stats(moved).first - stats(reference).first) < 3.0);
     F().assets->Release(box);
+}
+
+namespace {
+void PlainLook(SceneRenderer& renderer, const glm::vec3& background)
+{
+    renderer.taa.enabled              = false;
+    renderer.post.autoExposure        = false;
+    renderer.post.bloom               = false;
+    renderer.post.tonemapper          = Tonemapper::None;
+    renderer.shadows.resolution       = 512;
+    renderer.lighting.plainBackground = true;
+    renderer.lighting.background      = background;
+}
+CameraData ParallelCamera(const glm::vec3& position, float viewHeight)
+{
+    return CameraFromWorld(glm::translate(glm::mat4(1.0f), position), CameraComponent{.parallel = true, .viewHeight = viewHeight}, 160.0f / 120.0f);
+}
+bool About(const glm::ivec3& a, const glm::ivec3& b, int tolerance = 12)
+{
+    return std::abs(a.r - b.r) <= tolerance && std::abs(a.g - b.g) <= tolerance && std::abs(a.b - b.b) <= tolerance;
+}
+} // namespace
+
+// Pictures in the world: colors, sheets, mirroring, repeating, what lies in front, hard and soft pixels.
+TEST_CASE(Render_Sprites)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir          = fs::temp_directory_path() / "ungine_tests" / "sprites";
+    fs::create_directories(dir);
+    // A sheet of two pictures: left half red over yellow, right half green with a transparent lower half.
+    std::vector<std::uint8_t> pixels(16 * 8 * 4);
+    for (std::size_t y = 0; y < 8; ++y)
+        for (std::size_t x = 0; x < 16; ++x) {
+            const std::uint8_t cells[2][2][4] = {{{255, 0, 0, 255}, {0, 255, 0, 255}}, {{255, 255, 0, 255}, {0, 255, 0, 0}}};
+            std::copy_n(cells[y / 4][x / 8], 4, pixels.begin() + static_cast<std::ptrdiff_t>((y * 16 + x) * 4));
+        }
+    WriteFile(dir / "sheet.png", EncodePng(pixels, 16, 8));
+    WriteFile(dir / "blue.png", SolidPng(0, 0, 255));
+    // Left half white, right half black: mirroring, filters.
+    std::vector<std::uint8_t> halves;
+    for (int i = 0; i < 2 * 2; ++i)
+        halves.insert(halves.end(), 4, i % 2 == 0 ? std::uint8_t{255} : std::uint8_t{0});
+    for (std::size_t i = 3; i < halves.size(); i += 4)
+        halves[i] = 255;
+    WriteFile(dir / "halves.png", EncodePng(halves, 2, 2));
+
+    Scene         scene;
+    Registry&     r = scene.GetRegistry();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    PlainLook(renderer, glm::vec3(1.0f)); // white
+    const CameraData camera = ParallelCamera({0.0f, 0.0f, 20.0f}, 6.0f); // 20 pixels per meter
+    const auto       add    = [&](const char* file, glm::vec3 position, float pixelsPerMeter) {
+        const Entity e = scene.CreateEntity("Sprite");
+        scene.EditTransform(e).position = position;
+        r.Emplace<Sprite>(e, Sprite{.image = PathToUtf8(dir / file), .pixelsPerMeter = pixelsPerMeter});
+        return e;
+    };
+    const auto render = [&](std::uint32_t expected) {
+        scene.UpdateTransforms();
+        std::vector<std::uint8_t> image;
+        CHECK(F().Pump([&] {
+            image = RenderImage(renderer, scene, camera, 1);
+            return renderer.Stats().sprites == expected;
+        }));
+        return RenderImage(renderer, scene, camera, 2);
+    };
+    const auto at = [&](const std::vector<std::uint8_t>& image, float x, float y) {
+        return PixelAt(image, static_cast<int>(80.0f + x * 20.0f), static_cast<int>(60.0f - y * 20.0f));
+    };
+    const glm::ivec3 white(255), red(255, 0, 0), green(0, 255, 0), yellow(255, 255, 0), blue(0, 0, 255), black(0);
+
+    // One picture of the sheet, 2 x 2 m, with its true colors; its neighbor does not shine in.
+    const Entity sheet      = add("sheet.png", {0.0f, 0.0f, 0.0f}, 4.0f);
+    r.Get<Sprite>(sheet).columns = 2;
+    std::vector<std::uint8_t> image = render(1);
+    CHECK(About(at(image, -0.5f, 0.5f), red) && About(at(image, 0.9f, 0.5f), red) && About(at(image, 0.9f, -0.5f), yellow));
+    CHECK(About(at(image, 1.2f, 0.5f), white) && About(at(image, 0.0f, 1.3f), white));
+    r.Get<Sprite>(sheet).frame = 1; // transparent below
+    image                      = render(1);
+    CHECK(About(at(image, -0.9f, 0.5f), green) && About(at(image, 0.0f, -0.6f), white));
+    r.Get<Sprite>(sheet).flipY = true;
+    image                      = render(1);
+    CHECK(About(at(image, 0.0f, -0.5f), green) && About(at(image, 0.0f, 0.6f), white));
+
+    // Order before distance; without an order the nearer one is in front.
+    const Entity plate = add("blue.png", {0.0f, -0.5f, -2.0f}, 16.0f);
+    image              = render(2);
+    CHECK(About(at(image, 0.0f, -0.5f), green));
+    r.Get<Sprite>(plate).order = 1;
+    image                      = render(2);
+    CHECK(About(at(image, 0.0f, -0.5f), blue) && About(at(image, 0.8f, -0.5f), green));
+    CHECK(renderer.Sprites().size() == 2 && renderer.Sprites().back().entity == plate);
+
+    // Half transparent, tinted.
+    r.Get<Sprite>(plate).color = {0.0f, 0.0f, 0.0f, 0.5f};
+    image                      = render(2);
+    const glm::ivec3 mixed     = at(image, 0.0f, -0.5f);
+    CHECK(mixed.g > 90 && mixed.g < 215 && mixed.r < 12);
+    scene.DestroyEntity(plate);
+    scene.DestroyEntity(sheet);
+
+    // Hard pixels have an edge in the middle, soft ones a transition; mirrored; repeated.
+    const Entity pair = add("halves.png", {0.0f, 0.0f, 0.0f}, 0.5f); // 4 x 4 m
+    Sprite&      s    = r.Get<Sprite>(pair);
+    s.smooth          = false;
+    renderer.lighting.background = {0.0f, 1.0f, 0.0f};
+    image = render(1);
+    CHECK(About(at(image, -0.2f, 0.0f), white) && About(at(image, 0.2f, 0.0f), black) && About(at(image, 2.5f, 0.0f), green));
+    r.Get<Sprite>(pair).smooth = true;
+    image                      = render(1);
+    const int soft             = at(image, -0.2f, 0.0f).g;
+    CHECK(soft > 30 && soft < 235);
+    r.Get<Sprite>(pair).smooth = false;
+    r.Get<Sprite>(pair).flipX  = true;
+    image                      = render(1);
+    CHECK(About(at(image, -1.0f, 0.0f), black) && About(at(image, 1.0f, 0.0f), white));
+    r.Get<Sprite>(pair).flipX          = false;
+    r.Get<Sprite>(pair).pixelsPerMeter = 2.0f; // 1 m
+    r.Get<Sprite>(pair).repeat         = {4.0f, 1.0f};
+    image                              = render(1);
+    for (int i = 0; i < 4; ++i)
+        CHECK(About(at(image, -1.75f + static_cast<float>(i), 0.0f), white) && About(at(image, -1.25f + static_cast<float>(i), 0.0f), black));
+    scene.DestroyEntity(pair);
+
+    // A solid thing in front hides it, one behind does not.
+    const ModelHandle box = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f, .baseColor = {0.5f, 0.0f, 0.5f, 1.0f}});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    const Entity solid = scene.CreateEntity("Box");
+    r.Emplace<MeshRenderer>(solid, MeshRenderer{.model = box, .meshIndex = 0});
+    scene.EditTransform(solid).position = {0.0f, 0.0f, 2.0f};
+    const Entity wall = add("blue.png", {0.0f, 0.0f, 0.0f}, 8.0f); // 2 x 2 m
+    image             = render(1);
+    CHECK(!About(at(image, 0.0f, 0.0f), blue, 60) && About(at(image, 0.8f, 0.0f), blue));
+    scene.EditTransform(solid).position.z = -2.0f;
+    image                                 = render(1);
+    CHECK(About(at(image, 0.0f, 0.0f), blue));
+
+    // Lit: dark without light, a lamp in front lights its middle.
+    scene.DestroyEntity(solid);
+    r.Get<Sprite>(wall).lit            = true;
+    renderer.lighting.sky.sunIntensity = 0.0f;
+    renderer.lighting.sky.skyIntensity = 0.0f;
+    renderer.lighting.iblIntensity     = 0.0f;
+    image                              = render(1);
+    CHECK(About(at(image, 0.0f, 0.0f), black));
+    const Entity lamp = scene.CreateEntity("Lamp");
+    r.Emplace<Light>(lamp, Light{.type = LightType::Point, .intensity = 3.0f, .range = 1.5f});
+    scene.EditTransform(lamp).position = {0.0f, 0.0f, 0.8f};
+    image                              = render(1);
+    CHECK(at(image, 0.0f, 0.0f).b > 60 && at(image, 0.0f, 0.0f).b > at(image, 0.9f, 0.9f).b + 30);
+
+    F().assets->Release(box);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+// A scene without perspective: sizes, light, shadow, ambient occlusion and fog are where they belong.
+TEST_CASE(Render_WithoutPerspective)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const ModelHandle   box          = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f});
+    CHECK(F().Pump([&] { return Settled(box); }));
+    Scene      scene;
+    Registry&  r   = scene.GetRegistry();
+    const auto add = [&](glm::vec3 position, glm::vec3 scale) {
+        const Entity e = scene.CreateEntity("Box");
+        r.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    };
+    add({-2.0f, 0.0f, 5.0f}, glm::vec3(1.0f));
+    add({2.0f, 0.0f, -300.0f}, glm::vec3(1.0f)); // far away: the same size
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    PlainLook(renderer, glm::vec3(0.0f, 1.0f, 0.0f));
+    const CameraData camera = ParallelCamera({0.0f, 0.0f, 20.0f}, 6.0f);
+    scene.UpdateTransforms();
+    std::vector<std::uint8_t> image = RenderImage(renderer, scene, camera, 4);
+    const auto isBox = [&](int x, int y) { return !About(PixelAt(image, x, y), {0, 255, 0}, 20); };
+    int nearCount = 0, farCount = 0;
+    for (int y = 0; y < 120; ++y)
+        for (int x = 0; x < 160; ++x)
+            (x < 80 ? nearCount : farCount) += isBox(x, y) ? 1 : 0;
+    std::printf("  parallel: near box %d px, far box %d px\n", nearCount, farCount);
+    CHECK(std::abs(nearCount - 400) < 45 && std::abs(farCount - 400) < 45); // 20 x 20
+    CHECK(isBox(40, 60) && isBox(120, 60));
+
+    // From above on a floor: a lamp's light circle and the shadow of a wall are where they are in a perspective
+    // camera far above (nearly the same image).
+    Scene ground;
+    Registry& g = ground.GetRegistry();
+    const auto put = [&](glm::vec3 position, glm::vec3 scale) {
+        const Entity e = ground.CreateEntity("Box");
+        g.Emplace<MeshRenderer>(e, MeshRenderer{.model = box, .meshIndex = 0});
+        ground.EditTransform(e).position = position;
+        ground.EditTransform(e).scale    = scale;
+    };
+    put({0.0f, -0.5f, 0.0f}, {40.0f, 1.0f, 40.0f});
+    put({0.0f, 0.5f, 0.0f}, {0.3f, 1.0f, 3.0f});
+    const Entity lamp = ground.CreateEntity("Lamp");
+    g.Emplace<Light>(lamp, Light{.type = LightType::Point, .color = {1.0f, 0.1f, 0.1f}, .intensity = 6.0f, .range = 3.0f});
+    ground.EditTransform(lamp).position = {-2.0f, 1.0f, 0.5f};
+    ground.UpdateTransforms();
+    SceneRenderer groundRenderer(*F().renderer, *F().context, *F().assets); // (a renderer draws one scene)
+    PlainLook(groundRenderer, glm::vec3(0.0f, 1.0f, 0.0f));
+    groundRenderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(1.0f, -1.0f, 0.0f));
+    const glm::mat4 down = glm::rotate(glm::mat4(1.0f), -glm::half_pi<float>(), glm::vec3(1.0f, 0.0f, 0.0f));
+    const auto      seen = [&](bool parallel) {
+        const float     height = parallel ? 30.0f : 60.0f;
+        const glm::mat4 world  = glm::translate(glm::mat4(1.0f), {0.0f, height, 0.0f}) * down;
+        const CameraComponent lens{.fovY = 2.0f * std::atan(3.0f / height), .nearPlane = 0.1f, .parallel = parallel, .viewHeight = 6.0f};
+        return RenderImage(groundRenderer, ground, CameraFromWorld(world, lens, 160.0f / 120.0f), 4);
+    };
+    groundRenderer.shadows.maxDistance = 70.0f;
+    const std::vector<std::uint8_t> flat = seen(true), reference = seen(false);
+    double difference = 0.0;
+    for (std::size_t i = 0; i < flat.size(); ++i)
+        difference += std::abs(static_cast<int>(flat[i]) - static_cast<int>(reference[i]));
+    difference /= static_cast<double>(flat.size());
+    if (const char* shot = std::getenv("UNGINE_TEST_DUMP")) {
+        WriteFile(fs::path(shot) / "flat.png", EncodePng(flat, 160, 120));
+        WriteFile(fs::path(shot) / "reference.png", EncodePng(reference, 160, 120));
+    }
+    std::printf("  parallel against far perspective: mean difference %.2f\n", difference);
+    CHECK(difference < 5.0);
+    const glm::ivec3 lit = PixelAt(flat, 80 - 40, 60 + 10), plain = PixelAt(flat, 80 + 50, 60 + 50), shadow = PixelAt(flat, 80 + 12, 60);
+    CHECK(lit.r > plain.r + 15 && shadow.g < plain.g - 40);
+
+    // Fog by height and distance: nothing breaks, the farther box is hazier.
+    renderer.fog.enabled = true;
+    image                = RenderImage(renderer, scene, camera, 4);
+    CHECK(PixelAt(image, 40, 60) != PixelAt(image, 120, 60));
+    F().assets->Release(box);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+// The editor's 2D side: views, placing and picking pictures, playing a side view.
+TEST_CASE(Editor_TwoDimensions)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir          = fs::temp_directory_path() / "ungine_tests" / "sprites_editor";
+    fs::create_directories(dir);
+    WriteFile(dir / "blue.png", SolidPng(0, 0, 255));
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+    Scene         scene;
+    Registry&     r = scene.GetRegistry();
+    PhysicsWorld  physics(*F().jobs, F().events);
+    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+    sceneRenderer.shadows.resolution = 512;
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    Editor editor({.window        = *F().window,
+                   .renderer      = *F().renderer,
+                   .scene         = scene,
+                   .assets        = *F().assets,
+                   .sceneRenderer = sceneRenderer,
+                   .camera        = camera,
+                   .modelRefs     = modelRefs,
+                   .physics       = &physics,
+                   .layoutFile    = {}});
+    EventBus   inputEvents;
+    Input      input(inputEvents);
+    const auto runFrames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            F().window->PollEvents();
+            F().events.Flush();
+            inputEvents.Flush();
+            editor.UpdateCamera(input, 1.0f / 60.0f);
+            editor.FixedUpdate(1.0f / 60.0f);
+            F().assets->Update();
+            editor.Update(1.0f / 60.0f);
+            if (auto frame = F().renderer->BeginFrame()) {
+                editor.Render(*frame);
+                F().renderer->EndFrame(*frame);
+            }
+            input.NewFrame();
+        }
+    };
+    camera.position = {0.0f, 1.0f, 10.0f};
+    camera.LookAt({0.0f, 1.0f, 0.0f});
+    runFrames(3);
+    CHECK(editor.CurrentView() == EditorView::Perspective);
+    for (const EditorView view : {EditorView::Isometric, EditorView::Above, EditorView::Side}) {
+        editor.SetView(view);
+        CHECK(editor.CurrentView() == view && camera.viewHeight > 0.0f);
+        runFrames(2);
+        CHECK(editor.CurrentView() == view);
+        CHECK(glm::length(camera.position) < 150.0f); // the place in the middle stays
+    }
+    CHECK(editor.Undo() && editor.CurrentView() == EditorView::Above);
+    CHECK(editor.Redo() && editor.CurrentView() == EditorView::Side);
+
+    // Two pictures, one behind the other: a click takes the front one, beside it nothing.
+    const fs::path image = dir / "blue.png";
+    const Entity   back  = editor.CreateSpriteEntity(image, {0.0f, 1.0f, -1.0f});
+    r.Get<Sprite>(back).pixelsPerMeter = 4.0f;
+    const Entity front = editor.CreateSpriteEntity(image, {0.0f, 1.0f, 0.0f});
+    r.Get<Sprite>(front).pixelsPerMeter = 16.0f;
+    CHECK(editor.Selected() == front && r.Get<Sprite>(front).facing == SpriteFacing::Fixed);
+    CHECK(F().Pump([&] {
+        runFrames(1);
+        return sceneRenderer.Sprites().size() == 2;
+    }));
+    CHECK(editor.PickSprite({{0.2f, 1.2f, 50.0f}, {0.0f, 0.0f, -1.0f}}) == front);
+    CHECK(editor.PickSprite({{1.2f, 1.2f, 50.0f}, {0.0f, 0.0f, -1.0f}}) == back);
+    CHECK(!editor.PickSprite({{5.0f, 1.2f, 50.0f}, {0.0f, 0.0f, -1.0f}}));
+    r.Get<Sprite>(back).order = 5;
+    runFrames(2);
+    CHECK(editor.PickSprite({{0.2f, 1.2f, 50.0f}, {0.0f, 0.0f, -1.0f}}) == back);
+    CHECK(editor.Undo() && editor.Undo());
+    runFrames(2);
+    CHECK(sceneRenderer.Sprites().empty());
+    CHECK(editor.Redo() && editor.Redo());
+
+    // Playing from the side: the pointer stays free, the camera is the game's; Stop brings the view back.
+    const Entity floor = scene.CreateEntity("Floor");
+    scene.EditTransform(floor).position = {0.0f, -0.5f, 0.0f};
+    r.Emplace<RigidBody>(floor, RigidBody{.type = BodyType::Static});
+    r.Emplace<Collider>(floor, Collider{.halfExtents = {20.0f, 0.5f, 5.0f}});
+    const Entity player = scene.CreateEntity("Player");
+    r.Emplace<CharacterController>(player, CharacterController{.keepInPlane = true});
+    r.Emplace<PlayerController>(player, PlayerController{.view = PlayerView::Side, .viewHeight = 8.0f});
+    const std::uint64_t uuid = r.Get<Uuid>(player).value;
+    runFrames(1);
+    const float viewHeight = camera.viewHeight;
+    editor.Play();
+    runFrames(3);
+    CHECK(editor.FigureActive() && !camera.IsCaptured());
+    inputEvents.Publish(KeyEvent{Key::D, 0, InputAction::Press, 0});
+    runFrames(40);
+    CHECK(scene.GetTransform(scene.FindByUuid(uuid)).position.x > 0.8f);
+    inputEvents.Publish(KeyEvent{Key::D, 0, InputAction::Release, 0});
+    runFrames(1);
+    if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT"))
+        CaptureScreen(shot);
+    editor.Stop();
+    runFrames(2);
+    CHECK(camera.viewHeight == viewHeight && editor.CurrentView() == EditorView::Side);
+    glfwSetWindowSize(F().window->Native(), 320, 240);
+    runFrames(3);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }

@@ -81,6 +81,8 @@ glm::vec3 Editor::NavigationPivot(bool selection) const
     }
     const glm::vec3 origin  = m_Ctx.camera.position;
     const glm::vec3 forward = m_Ctx.camera.Forward();
+    if (m_Ctx.camera.viewHeight > 0.0f) // these cameras stand far away from what they show
+        return DropPoint({origin, forward}, true);
     const auto      hit     = m_Ctx.sceneRenderer.Spatial().Raycast(origin, forward, 10000.0f);
     return origin + forward * (hit ? std::max(hit->distance, 0.1f) : std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f);
 }
@@ -139,8 +141,11 @@ void Editor::UpdateCamera(Input& input, float dt)
             return (input.IsKeyDown(positive) ? 1.0f : 0.0f) - (input.IsKeyDown(negative) ? 1.0f : 0.0f);
         };
         nav.move = {axis(Key::D, Key::A), axis(Key::E, Key::Q), axis(Key::W, Key::S)};
-        if (!playing)
-            nav.turn = {axis(Key::Right, Key::Left), axis(Key::Up, Key::Down)};
+        const glm::vec2 arrows{axis(Key::Right, Key::Left), axis(Key::Up, Key::Down)};
+        if (!playing && camera.viewHeight > 0.0f) // 2D: they move, too
+            nav.move += glm::vec3(arrows, 0.0f);
+        else if (!playing)
+            nav.turn = arrows;
         nav.fast = input.IsKeyDown(Key::LeftShift) || input.IsKeyDown(Key::RightShift);
     }
     const glm::vec3 before = camera.position;
@@ -303,6 +308,11 @@ void Editor::DrawControlsHint(float x, float y, float width, float height)
     if (m_FigureActive) {
         text = m_Ctx.camera.IsCaptured() ? "Mouse  look     Esc  free the mouse" : "Click  look with the mouse     Arrow keys  look";
         text = "W A S D  walk     Space  jump     Shift  run     C  crouch     " + text + "     Ctrl+P  stop";
+        const auto* player = m_Ctx.scene.GetRegistry().Valid(m_Player.Figure()) ? m_Ctx.scene.GetRegistry().TryGet<PlayerController>(m_Player.Figure()) : nullptr;
+        if (player && player->view == PlayerView::Side)
+            text = "A D  walk     Space or W  jump     Shift  run     S  crouch     Ctrl+P  stop";
+        else if (player && player->view != PlayerView::ThreeD)
+            text = "W A S D  walk     Space  jump     Shift  run     C  crouch     Ctrl+P  stop";
     } else if (playing) {
         text = "Right mouse button + W A S D  fly     Ctrl+P  stop";
         if (!m_FigureProblem.empty())
@@ -310,6 +320,8 @@ void Editor::DrawControlsHint(float x, float y, float width, float height)
     } else {
         text = "W A S D  move     Q E  down / up     Shift  faster     Right mouse button or arrow keys  look     Wheel  forward / back"
                "     Middle button  pan     Alt + left button  orbit     F  focus     1 2 3  tools";
+        if (m_Ctx.camera.viewHeight > 0.0f)
+            text = "W A S D or right mouse button  move     Wheel  zoom     F  focus     1 2 3  tools     Pictures: drag them from Content into the view";
         if (!m_ViewportFocused && !m_Ctx.camera.IsCaptured())
             text = "Click into the view to move:  " + text;
     }

@@ -1,0 +1,5 @@
+{
+  "name": "2.5D from the Side",
+  "description": "A 3D figure that runs and jumps from left to right in front of painted hills. Play, then A / D and Space.",
+  "startScene": "Content/Scenes/Main.scene.json"
+}

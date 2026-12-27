@@ -140,7 +140,7 @@ void FlyCamera::Navigate(const CameraNavigation& nav, float dt)
     const glm::vec3 move = viewHeight > 0.0f ? right * nav.move.x + glm::cross(right, forward) * (nav.move.y + nav.move.z)
                                              : right * nav.move.x + up * nav.move.y + forward * nav.move.z;
     if (glm::dot(move, move) > 1e-6f)
-        position += glm::normalize(move) * moveSpeed * (nav.fast ? kFast : 1.0f) * dt;
+        position += glm::normalize(move) * (viewHeight > 0.0f ? viewHeight : moveSpeed) * (nav.fast ? kFast : 1.0f) * dt; // (flat: one image per second)
 }
 
 void FlyCamera::Update(Input& input, const Window& window, float dt)
