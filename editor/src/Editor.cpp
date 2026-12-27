@@ -55,6 +55,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <format>
 #include <string_view>
@@ -1859,27 +1860,27 @@ std::optional<Aabb> Editor::SelectionBounds() const
 {
     const Registry&     registry = m_Ctx.scene.GetRegistry();
     const SpatialIndex& spatial  = m_Ctx.sceneRenderer.Spatial();
-    std::optional<Aabb> bounds;
+    Aabb                bounds{glm::vec3(std::numeric_limits<float>::max()), glm::vec3(std::numeric_limits<float>::lowest())};
+    const auto          include = [&](const Aabb& b) { bounds = {glm::min(bounds.min, b.min), glm::max(bounds.max, b.max)}; };
     std::vector<Entity> stack(m_Selection.begin(), m_Selection.end());
     while (!stack.empty()) {
         const Entity e = stack.back();
         stack.pop_back();
-        std::optional<Aabb> b = registry.Has<MeshRenderer>(e) ? spatial.Bounds(e) : std::nullopt;
-        if (!b && registry.Has<Light>(e)) { // a quarter of the range: the light and its closest surroundings
+        if (const auto b = registry.Has<MeshRenderer>(e) ? spatial.Bounds(e) : std::nullopt) {
+            include(*b);
+        } else if (registry.Has<Light>(e)) { // a quarter of the range: the light and its closest surroundings
             const glm::vec3 p = registry.Get<WorldTransform>(e).matrix[3];
             const float     r = EffectiveRange(registry.Get<Light>(e)) * 0.25f;
-            b                 = Aabb{p - glm::vec3(r), p + glm::vec3(r)};
+            include({p - glm::vec3(r), p + glm::vec3(r)});
         }
         for (const SpriteQuad& quad : m_Ctx.sceneRenderer.Sprites())
             if (quad.entity == e)
                 for (const glm::vec3& c : quad.Corners())
-                    b = b ? Aabb{glm::min(b->min, c), glm::max(b->max, c)} : Aabb{c, c};
-        if (b)
-            bounds = bounds ? Aabb{glm::min(bounds->min, b->min), glm::max(bounds->max, b->max)} : *b;
+                    include({c, c});
         const auto& children = registry.Get<Hierarchy>(e).children;
         stack.insert(stack.end(), children.begin(), children.end());
     }
-    return bounds;
+    return bounds.min.x <= bounds.max.x ? std::optional(bounds) : std::nullopt;
 }
 
 glm::vec3 Editor::PlacementPoint(float distance) const

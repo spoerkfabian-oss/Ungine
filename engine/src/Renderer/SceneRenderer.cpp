@@ -2733,7 +2733,7 @@ void SceneRenderer::RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkExtent2D
                        .depth    = m_DepthSlot,
                        .velocity = m_VelocitySlot,
                        .feedback = std::clamp(taa.feedback, 0.0f, 0.98f),
-                       .valid    = m_HistoryValid ? 1u : 0u,
+                       .valid    = !m_HistoryValid ? 0u : m_Sprites->Quads().empty() ? 1u : 2u,
                        .pad      = 0,
                        .size      = {outputExtent.width, outputExtent.height},
                        .inputSize = {extent.width, extent.height}};

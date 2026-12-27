@@ -21,7 +21,7 @@ layout(push_constant) uniform TaaPush {
     uint      depth;
     uint      velocity;
     float     feedback; // history weight
-    uint      valid;    // 0: no usable history (first frame, resize, cut)
+    uint      valid;    // 0: no usable history (first frame, resize, cut); 2: with sprites, which have a velocity but no depth
     uint      pad;
     uvec2     size;      // output (history, target)
     uvec2     inputSize; // scene targets (current, depth, velocity)
@@ -157,7 +157,7 @@ void main()
 
     // Motion: object velocity where there is geometry, camera reprojection of the sky.
     vec2       previousUv;
-    const vec2 spriteVelocity = closest > 0.0 ? vec2(0.0) : SpriteVelocity(base);
+    const vec2 spriteVelocity = closest > 0.0 || pc.valid != 2u ? vec2(0.0) : SpriteVelocity(base);
     if (closest > 0.0) {
         const vec2 velocity = texelFetch(sampler2D(uTextures[nonuniformEXT(pc.velocity)], uSamplers[SAMPLER_NEAREST_CLAMP]),
                                          closestPixel, 0).rg;
