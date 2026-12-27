@@ -800,6 +800,7 @@ TileMap TileMapFromJson(const json& j)
                 m.solid.push_back(tile.get<std::uint16_t>());
     if (const auto it = j.find("chunks"); it != j.end() && it->is_array()) {
         std::size_t broken = 0;
+        std::vector<std::pair<glm::ivec2, const std::string*>> parts;
         for (const json& chunk : *it) {
             glm::ivec2 at(0);
             const auto place = chunk.is_object() ? chunk.find("at") : chunk.end();
@@ -809,8 +810,15 @@ TileMap TileMapFromJson(const json& j)
             if (ok)
                 for (int c = 0; c < 2; ++c)
                     at[c] = static_cast<int>(std::clamp<std::int64_t>((*place)[static_cast<std::size_t>(c)].get<std::int64_t>(), -100000, 100000));
-            broken += ok && m.tiles.AddFromText(at, tiles->get_ref<const std::string&>()) ? 0u : 1u;
+            if (ok)
+                parts.emplace_back(at, &tiles->get_ref<const std::string&>());
+            else
+                ++broken;
         }
+        // In the order of the grid: adding each one at the end is quick, also when a file has them the other way round.
+        std::ranges::stable_sort(parts, [](const auto& a, const auto& b) { return a.first.y != b.first.y ? a.first.y < b.first.y : a.first.x < b.first.x; });
+        for (const auto& [at, text] : parts)
+            broken += m.tiles.AddFromText(at, *text) ? 0u : 1u;
         if (broken > 0)
             ENGINE_WARN("Tile map '{}': {} damaged part(s) of the level left out", m.image, broken);
     }

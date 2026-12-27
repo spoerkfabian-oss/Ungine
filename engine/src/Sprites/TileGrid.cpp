@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <charconv>
 #include <cstddef>
+#include <unordered_map>
 
 namespace Engine {
 
@@ -181,7 +183,24 @@ bool PaintTiles(TileGrid& grid, glm::ivec2 lowerLeft, const TileStamp& stamp)
 bool FillTiles(TileGrid& grid, const TileRect& rect, const TileStamp& stamp)
 {
     const glm::ivec2 min = glm::max(rect.min, glm::ivec2(-kMaxTileCell - 1)), max = glm::min(rect.max, glm::ivec2(kMaxTileCell));
-    bool             changed = false;
+    if (min.x > max.x || min.y > max.y)
+        return false;
+    bool       changed = false;
+    const bool erases  = std::ranges::all_of(stamp.tiles, [](std::uint16_t t) { return t == 0; });
+    if (erases) { // only what is painted: the area may be as large as the whole grid
+        std::vector<glm::ivec2> chunks;
+        for (const TileChunk& chunk : grid.Chunks())
+            chunks.push_back(chunk.at * kTileChunkSize);
+        for (auto it = chunks.rbegin(); it != chunks.rend(); ++it) { // from the back: chunks that become empty go away
+            const glm::ivec2 from = glm::max(min, *it), to = glm::min(max, *it + kTileChunkSize - 1);
+            for (int y = from.y; y <= to.y; ++y)
+                for (int x = from.x; x <= to.x; ++x)
+                    changed |= grid.Set({x, y}, 0);
+        }
+        return changed;
+    }
+    if ((static_cast<std::int64_t>(max.x) - min.x + 1) * (static_cast<std::int64_t>(max.y) - min.y + 1) > kMaxFilledCells)
+        return false;
     for (int y = min.y; y <= max.y; ++y)
         for (int x = min.x; x <= max.x; ++x)
             changed |= grid.Set({x, y}, stamp.At(glm::ivec2(x, y) - rect.min));
@@ -196,25 +215,28 @@ bool FloodTiles(TileGrid& grid, glm::ivec2 start, const TileStamp& stamp)
     };
     if (!bounds || !within(start))
         return false;
-    const std::uint16_t     from = grid.Get(start);
-    const glm::ivec2        size = bounds->Size();
-    std::vector<bool>       seen(static_cast<std::size_t>(size.x) * static_cast<std::size_t>(size.y));
-    std::vector<glm::ivec2> open{start}, cells;
+    const std::uint16_t from = grid.Get(start);
+    // Marks per chunk: a few tiles far apart make large bounds.
+    std::unordered_map<std::uint64_t, std::bitset<kTileChunkSize * kTileChunkSize>> seen;
+    std::vector<glm::ivec2> open, cells;
     const auto              visit = [&](glm::ivec2 c) {
-        const glm::ivec2  local = c - bounds->min;
-        const std::size_t i     = static_cast<std::size_t>(local.y) * static_cast<std::size_t>(size.x) + static_cast<std::size_t>(local.x);
-        const bool        first = !seen[i];
-        seen[i]                 = true;
-        return first;
+        const glm::ivec2 at  = ChunkOf(c);
+        auto             bit = seen[(static_cast<std::uint64_t>(static_cast<std::uint32_t>(at.y)) << 32) | static_cast<std::uint32_t>(at.x)][IndexIn(c, at)];
+        const bool       first = !bit;
+        bit                    = true;
+        if (first)
+            open.push_back(c);
     };
-    (void)visit(start);
+    visit(start);
     while (!open.empty()) {
         const glm::ivec2 cell = open.back();
         open.pop_back();
         cells.push_back(cell);
+        if (static_cast<std::int64_t>(cells.size()) > kMaxFilledCells)
+            return false;
         for (const glm::ivec2 step : {glm::ivec2(1, 0), glm::ivec2(-1, 0), glm::ivec2(0, 1), glm::ivec2(0, -1)})
-            if (const glm::ivec2 next = cell + step; within(next) && grid.Get(next) == from && visit(next))
-                open.push_back(next);
+            if (const glm::ivec2 next = cell + step; within(next) && grid.Get(next) == from)
+                visit(next);
     }
     bool changed = false;
     for (const glm::ivec2 cell : cells)

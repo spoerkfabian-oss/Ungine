@@ -75,6 +75,13 @@ TEST_CASE(TileGrid_Tools)
     CHECK(FloodTiles(grid, {4, 4}, One(0)) && grid.Get({4, 4}) == 0 && FloodTiles(grid, {5, 5}, One(6)) && grid.Get({3, 6}) == 6);
     CHECK(!FloodTiles(grid, {20, 20}, One(7)) && grid.Count() == 100);
 
+    // Far apart: nothing as large as the bounds is filled or searched; emptying a large area is quick.
+    grid.Clear();
+    CHECK(grid.Set({-32768, -32768}, 1) && grid.Set({32767, 32767}, 1) && grid.Set({0, 0}, 1));
+    CHECK(!FloodTiles(grid, {5, 5}, One(2)) && !FillTiles(grid, {{-32768, -32768}, {32767, 32767}}, One(2)) && grid.Count() == 3);
+    CHECK(FloodTiles(grid, {0, 0}, One(3)) && grid.Get({0, 0}) == 3 && grid.Get({32767, 32767}) == 1);
+    CHECK(FillTiles(grid, {{-40000, -40000}, {32766, 40000}}, One(0)) && grid.Count() == 1 && grid.Get({32767, 32767}) == 1);
+
     // A quick stroke has no gaps.
     int        cells = 0;
     glm::ivec2 last(0, 0);

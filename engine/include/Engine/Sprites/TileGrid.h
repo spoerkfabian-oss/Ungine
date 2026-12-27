@@ -16,6 +16,7 @@ inline constexpr int           kTileChunkSize  = 16;      // tiles per side
 inline constexpr int           kMaxTileCell    = 32767;   // cells go from -32768 to this
 inline constexpr std::size_t   kMaxTileChunks  = 16384;   // 4 million cells
 inline constexpr std::uint32_t kMaxTileNumber  = 65535;
+inline constexpr std::int64_t  kMaxFilledCells = 4'194'304; // of one rectangle or fill
 
 struct TileChunk {
     glm::ivec2 at{0}; // chunk coordinates: its lower left cell is at * kTileChunkSize
@@ -67,7 +68,7 @@ struct TileStamp {
     [[nodiscard]] std::uint16_t At(glm::ivec2 offset) const; // repeats in every direction
 };
 
-// All return whether something changed.
+// All return whether something changed. More than kMaxFilledCells at once: nothing (emptying a rectangle has no limit).
 bool PaintTiles(TileGrid& grid, glm::ivec2 lowerLeft, const TileStamp& stamp);
 bool FillTiles(TileGrid& grid, const TileRect& rect, const TileStamp& stamp);
 // The connected cells with the same tile as `start`; stays inside of the painted area.

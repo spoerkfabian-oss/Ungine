@@ -19,6 +19,7 @@ void main()
 {
     const SpriteInstance s = pc.sprites.s[inSprite];
     FrameData frame = pc.frame;
+    vec2 dx = dFdx(inUv) * s.cell.zw, dy = dFdy(inUv) * s.cell.zw; // before any discard
     vec2 cell = s.cell.xy, at = fract(inUv);
     if ((s.flags & ENGINE_SPRITE_TILES) != 0u) { // which tile is here
         const vec2 place = clamp(floor(inUv), vec2(0.0), vec2(ENGINE_TILE_CHUNK_SIZE - 1u));
@@ -37,7 +38,6 @@ void main()
     // which is not smaller than half a cell.
     const bool  smoothed  = (s.flags & ENGINE_SPRITE_SMOOTH) != 0u;
     const vec2  size      = max(s.info.zw, vec2(1.0));
-    vec2        dx = dFdx(inUv) * s.cell.zw, dy = dFdy(inUv) * s.cell.zw;
     const float footprint = max(max(length(dx * size), length(dy * size)), 1e-6); // pixels of the image
     const float largest   = max(0.5 * min(s.cell.z * size.x, s.cell.w * size.y), 1.0);
     const float shrink    = min(largest / footprint, 1.0);

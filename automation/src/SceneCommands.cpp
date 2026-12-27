@@ -592,7 +592,7 @@ Reply TileMapEdit(Host& host, const Json& args)
     const auto tile = [&](const Json& value, int min) {
         return static_cast<std::uint16_t>(whole(value, "a tile (image of tileMap.columns x rows)", min, std::min<std::int64_t>(tiles, kMaxTileNumber)));
     };
-    constexpr std::int64_t kLargest = 4'000'000; // cells of one command
+    std::int64_t cells = 0; // of all rectangles
     if (args.value("clear", false))
         edited.tiles.Clear();
     for (const Json& rect : args.value("rects", Json::array())) {
@@ -604,8 +604,9 @@ Reply TileMapEdit(Host& host, const Json& args)
                 throw Failure(std::string("a rectangle needs '") + key + "'");
         const glm::ivec2 from(whole(rect["x"], "x", -kMaxTileCell - 1, kMaxTileCell), whole(rect["y"], "y", -kMaxTileCell - 1, kMaxTileCell));
         const int        width = rect.contains("width") ? whole(rect["width"], "width", 1, 65536) : 1, height = rect.contains("height") ? whole(rect["height"], "height", 1, 65536) : 1;
-        if (static_cast<std::int64_t>(width) * height > kLargest)
-            throw Failure(std::format("a rectangle has at most {} cells", kLargest));
+        cells += static_cast<std::int64_t>(width) * height;
+        if (cells > kMaxFilledCells)
+            throw Failure(std::format("the rectangles of one command have at most {} cells together", kMaxFilledCells));
         (void)FillTiles(edited.tiles, {from, from + glm::ivec2(width - 1, height - 1)}, TileStamp{.width = 1, .tiles = {tile(rect["tile"], 0)}});
     }
     const Json rows = args.value("rows", Json::array());

@@ -85,7 +85,7 @@ Entity Editor::AddTileLayer()
 {
     const Entity   from = Selected();
     const TileMap* map  = from != NullEntity ? m_Ctx.scene.GetRegistry().TryGet<TileMap>(from) : nullptr;
-    if (!map || m_PlayState != PlayState::Edit)
+    if (!map || m_PlayState != PlayState::Edit || IsStreamed(from))
         return NullEntity;
     EndTileStroke();
     TileMap layer = *map;
@@ -107,7 +107,7 @@ bool Editor::TileToolActive() const
     if (!m_TileTool || m_PlayState != PlayState::Edit)
         return false;
     const Entity e = Selected();
-    return e != NullEntity && m_Ctx.scene.GetRegistry().Has<TileMap>(e);
+    return e != NullEntity && !IsStreamed(e) && m_Ctx.scene.GetRegistry().Has<TileMap>(e); // streamed levels are read-only
 }
 
 void Editor::BeginTileStroke(glm::ivec2 cell, bool erase)
@@ -165,12 +165,15 @@ bool Editor::UseTileTool(glm::ivec2 from, glm::ivec2 to, bool erase)
         break;
     case TileTool::Rectangle:
         BeginTileStroke(from, erase);
-        (void)FillTiles(map.tiles, Between(from, to), erase ? nothing : m_TileBrush);
+        if (const glm::i64vec2 size = Between(from, to).Size(); !erase && size.x * size.y > kMaxFilledCells)
+            m_Status = "This rectangle is too large";
+        else
+            (void)FillTiles(map.tiles, Between(from, to), erase ? nothing : m_TileBrush);
         break;
     case TileTool::Fill:
         BeginTileStroke(from, erase);
         if (!FloodTiles(map.tiles, to, erase ? nothing : m_TileBrush))
-            m_Status = "Fill works inside of what is painted already; the rectangle fills empty areas";
+            m_Status = "Fill works inside of what is painted already; the rectangle fills empty areas (at most 4 million tiles at once)";
         break;
     case TileTool::Pick:
         if (const std::uint16_t tile = map.tiles.Get(to)) {
