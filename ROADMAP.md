@@ -57,7 +57,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 48 | AI logic: behavior trees and senses (sight, hearing, touch, damage, memory, team alarm, light and crouching) on top of the navigation, behavior window with list and boxes, ready-made guard | Merged (PR #38) |
 | 49a | 2D and 2.5D games, part 1: cameras without perspective, sprites and their animation, figures in a plane, fixed player views, template 2.5D | Merged (PR #39) |
 | 49b | 2D and 2.5D games, part 2: tile levels painted with brush, rectangle, fill and eraser, solid tiles, isometric pictures; templates 2D Platformer and 2D from Above | PR #40 |
-| 50a | Editor comfort, part 1: automatic backup of unsaved work with recovery after a crash, start argument `--window <name>` | In progress |
+| 50a | Editor comfort, part 1: automatic backup of unsaved work with recovery after a crash, start argument `--window <name>` | PR #41 |
 
 ## Planned (owner decisions 2026-12-27)
 
