@@ -429,6 +429,7 @@ TEST_CASE(Player_SpritePlaysWhatItDoes)
     // Seen from above: clips for up and down, sideways the plain one.
     f.Run({}, 1.5f);
     r.Get<PlayerController>(f.player).view = PlayerView::Above;
+    r.Get<CharacterController>(f.player).keepInPlane = false;
     r.Get<SpriteAnimator>(picture).clips.push_back({"Walk Up", 5, 1});
     r.Get<SpriteAnimator>(picture).clips.push_back({"Idle Up", 6, 1});
     CHECK(run({.move = {0.0f, 1.0f}}, 0.3f) == "Walk Up" && r.Get<Sprite>(picture).frame == 5);

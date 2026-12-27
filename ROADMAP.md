@@ -53,11 +53,40 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 45b | Moving around in the editor (camera without a held button, controls hint) and playing as a figure (Player Controller); five hardening points from an external bug list | Merged (PR #33) |
 | 46 | Terrain generator in the editor: noise, thermal and hydraulic erosion, layer rules by height / slope / moisture, 2D map, heightmap / splat map / OBJ export (list of steps; node graph later) | Merged (PR #35) |
 | 47 | Automation: command line `ungine-cli`, MCP server for AI assistants, remote control of the running editor | Merged (PR #36) |
-| 48 | AI logic: behavior trees and senses (sight, hearing, touch, damage, memory, team alarm, light and crouching) on top of the navigation, behavior window with list and boxes, ready-made guard | In review (PR #38) |
-| 49 | 2D and 2.5D games (flat pictures and / or 3D figures seen from the side); scope to be settled with the owner before it starts | Planned (owner request 2026-12-26) |
-| 47 | Automation: command line `ungine-cli`, MCP server for AI assistants, remote control of the running editor | In review |
-| 47b | The editor always connects to an open Timesaver (switch in the Edit menu) | In review |
-| 48 | AI logic: behavior trees and senses on top of the navigation | Next (owner decision 2026-12-23) |
+| 47b | The editor always connects to an open Timesaver (switch in the Edit menu) | Merged (PR #37) |
+| 48 | AI logic: behavior trees and senses (sight, hearing, touch, damage, memory, team alarm, light and crouching) on top of the navigation, behavior window with list and boxes, ready-made guard | Merged (PR #38) |
+| 49a | 2D and 2.5D games, part 1: cameras without perspective, sprites and their animation, figures in a plane, fixed player views, template 2.5D | In progress |
+
+## Planned (owner decisions 2026-12-27)
+
+The owner wants the features of Unity and Unreal that matter for games, for all genres, and answered 36
+questions about them. One topic is finished and checked before the next one starts. The order below is a
+proposal along the dependencies; the owner may change it before every phase.
+
+| Topic | What | Owner's choices |
+|---|---|---|
+| 49b | 2D, part 2 | Tile levels painted with brush, fill and eraser, solid tiles; templates 2D platformer and 2D from above |
+| 50 Editor comfort | Autosave with recovery after a crash; own key bindings in the editor and in games; colors, font size and window layout; finer graphics settings; German and English | All four settings topics; language switchable |
+| 51 Learning book | Everything important with pictures, search and "show me" buttons in the editor; the same content as a web page | Both places. The owner wants one for each of the suite's programs |
+| 52 Room acoustics | Duller through walls by material, reverb from the real room, sound around corners, 3D sound for headphones; sound paths in the editor, symbols for deaf players in the game | In Ungine *and* as an own program (Acousticon, Rust, C interface): needs its own repository from the owner. Written only from published literature, see below |
+| 53 Bounced light | Three methods to choose from per game: live on every PC, live with ray tracing cards, computed beforehand | All three; realistic and stylized looks, hardware target set per game |
+| 54 Weather, camera effects | Clouds, rain, snow, course of the day; depth of field, motion blur, color grading | |
+| 55 Upscaling, very detailed models | FSR or DLSS; LOD hierarchy per cluster (the DLSS license has to be checked first) | |
+| 56 World building | Plants by rules and brush; roads, fences and rails along lines; rooms and houses without Blender; areas filled by rules; simple deforming of models; worlds of several kilometers with automatic loading | Several kilometers are enough |
+| 57 Landscape | Generator steps wired as nodes, erosion to watch, climate zones, caves and overhangs, voxels (blocks and smooth, diggable) | Inside Ungine instead of an own program (WorldForge) |
+| 58 Water and sand | Lakes, sea, rivers, swimming and buoyancy; water, sand and lava that really flow, as an effect in games and as a playground | |
+| 59 Figures | Animations fit other bodies; body, clothes and hair kit; climbing and rolling; motion matching; lips move with speech; cloth and hair | Figures from the net, from the kit and from Blender; no motion capture for now |
+| 60 Cutscenes | Timeline with camera, figures, sound and events | Only in the game, no video export |
+| 61 Game kits | Health, weapons, abilities; inventory; quests and dialogs; saving anywhere - adaptable to different games; also a simple script language and Blueprints from a described wish | All three ways to write rules |
+| 62 Vehicles, breaking things | Cars, boats, aircraft; objects break into prepared pieces | |
+| 63 Multiplayer | On one PC (split screen), then 2-8 friends, servers for many players later | Servers later |
+| 64 Platforms | Steam Deck, Android, browser | Android and browser need a second, simpler renderer |
+| End of the list | VR, film studio technology, robots, CAD, kernel anti-cheat, cloud services; a store for the games is not chosen yet | "At the end of the list", not dropped |
+
+**Vercidium Audio:** the owner uploaded its SDK (1.12.1). Its license forbids putting it into an engine and using
+it, or knowledge of its operation, for a similar product. The package is not used and not opened; room acoustics
+are written from published literature. Its public MIT repositories (greedy meshing, texture streaming, terrain
+from the vertex index) may be used with their notice.
 
 ## Candidates for future phases
 
@@ -67,7 +96,6 @@ Not scheduled; to be discussed with the owner:
   file association, process launch) — highest priority, needs the owner's machine.
 - Rendering: mip streaming, a deferred path, area lights.
 - Paks: key rotation, an update client, DLC version checks.
-- Passed on by the owner's other sessions on 2026-12-26, to be confirmed with the owner: autosave with recovery
-  after a crash; a timeline for cutscenes (camera, figures, sound with keyframes); the window buttons shared by
-  the owner's apps instead of the system's title bar (Musiton, `window_bar.rs`).
+- Passed on by the owner's other sessions on 2026-12-26, to be confirmed with the owner: the window buttons
+  shared by the owner's apps instead of the system's title bar (Musiton, `window_bar.rs`).
 - Known limitations per system are listed in [docs/limitations.md](docs/limitations.md).
