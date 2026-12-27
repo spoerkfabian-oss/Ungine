@@ -106,6 +106,10 @@ project state materially changes.
   re-run. Not explained yet; perhaps the runner's real mouse cursor. Look into it when it returns.
 
 Rendering and shaders
+- Pictures cut out of a sheet: choose the mip level in the shader (`textureLod`). Clamping the position is not enough with
+  `textureGrad` and an anisotropic sampler, which also samples beside it (tile colors bled on Windows CI with Mesa 26.3, not with 25.2).
+- To reproduce a failure of the Windows CI's newer Mesa on Linux: `micromamba create -c conda-forge mesa-lavapipe=26.3` in a scratch
+  folder, then `VK_DRIVER_FILES=<env>/share/vulkan/icd.d/lvp_icd.x86_64.json`.
 - lavapipe: in compute shaders a `buffer_reference` read inside a branch that no invocation takes still reads
   (null pointer, crash). Mask arithmetic, and `if` instead of `?:` for reads that may be invalid.
 - ImGui draws into an sRGB target: colors for panels go through `Ui::Rgb` / the linearized style.

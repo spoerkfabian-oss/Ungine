@@ -9647,11 +9647,13 @@ TEST_CASE(Render_TileMaps)
             scene.EditTransform(level).rotation  = glm::angleAxis(angle, glm::vec3(0.0f, 0.0f, 1.0f));
             scene.UpdateTransforms();
             image   = RenderImage(renderer, scene, camera, 2);
-            int gap = 0;
-            for (std::size_t i = 0; i < image.size(); i += 4)
+            int gap = 0, most = 0;
+            for (std::size_t i = 0; i < image.size(); i += 4) {
+                most = std::max({most, static_cast<int>(image[i]), static_cast<int>(image[i + 1])});
                 gap += image[i] > 12 || image[i + 1] > 12 ? 1 : 0;
+            }
             if (gap != 0)
-                std::printf("  %d pixels of gaps, angle %.1f, smooth %d, e.g. %d %d %d\n", gap, static_cast<double>(angle), smooth ? 1 : 0, image[0], image[1], image[2]);
+                std::printf("  %d pixels of gaps, angle %.1f, smooth %d, up to %d\n", gap, static_cast<double>(angle), smooth ? 1 : 0, most);
             CHECK(gap == 0);
         }
 
