@@ -3,17 +3,23 @@
 #include "Test.h"
 
 #include "Engine/Assets/AssetPaths.h"
+#include "Engine/Events/EventBus.h"
+#include "Engine/Core/ThreadPool.h"
 #include "Engine/ECS/Registry.h"
+#include "Engine/Game/PlayerControl.h"
+#include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/Scene.h"
 #include "Engine/Scene/SceneSerializer.h"
+#include "Engine/Script/ScriptSystem.h"
 #include "Engine/Sprites/Sprite.h"
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <cmath>
+#include <filesystem>
 #include <limits>
 
 using namespace Engine;
@@ -199,4 +205,54 @@ TEST_CASE(Sprite_FilesKeepIt)
     CHECK(r.Get<RigidBody>(copy).keepInPlane && r.Get<CharacterController>(copy).keepInPlane);
     const PlayerController& player = r.Get<PlayerController>(copy);
     CHECK(player.view == PlayerView::Isometric && player.viewHeight == 8.0f && !player.parallel && player.followTime == 0.5f);
+}
+
+// The 2.5D template as it is played: walking collects a coin, the gap leads back to the start.
+TEST_CASE(Template_Side25D)
+{
+    Scene        scene;
+    Registry&    r = scene.GetRegistry();
+    EventBus      events;
+    ThreadPool    jobs{2};
+    PhysicsWorld  physics(jobs, events);
+    ScriptSystem  scripts(events, nullptr, &physics);
+    PlayerControl control;
+    const std::filesystem::path file = std::filesystem::path(ENGINE_TEST_SOURCE_DIR) / "templates" / "Side25D" / "Content" / "Scenes" / "Main.scene.json";
+    (void)LoadSceneFile(file, scene, nullptr);
+    Entity player = NullEntity;
+    r.ViewOf<PlayerController>().Each([&](Entity e, PlayerController&) { player = e; });
+    CHECK(player != NullEntity);
+    if (player == NullEntity)
+        return;
+    const auto coins = [&] {
+        int count = 0;
+        r.ViewOf<SpriteAnimator>().Each([&](Entity, SpriteAnimator&) { ++count; });
+        return count;
+    };
+    const auto x   = [&] { return scene.GetTransform(player).position.x; };
+    const auto run = [&](const PlayerInput& input, auto&& until) {
+        for (int i = 0; i < 1200; ++i) {
+            (void)control.Update(scene, physics, input, 1.0f / 60.0f);
+            physics.Step(scene, 1.0f / 60.0f);
+            events.Flush();
+            physics.Interpolate(scene, 1.0f);
+            control.UpdateView(scene, physics);
+            scripts.Update(scene, 1.0f / 60.0f);
+            if (until())
+                return true;
+        }
+        return false;
+    };
+    physics.Sync(scene);
+    scripts.Begin(scene);
+    CHECK(coins() == 6);
+    const PlayerInput right{.move = {1.0f, 0.0f}};
+    CHECK(run(right, [&] { return x() > 2.0f; })); // below the first platform it goes on along the ground
+    scene.EditTransform(player).position = {3.0f, 1.1f, 0.0f}; // onto it
+    CHECK(run(right, [&] { return coins() == 5; }));
+    const bool fell = run(right, [&] { return scene.GetTransform(player).position.y < -3.0f; });
+    CHECK(fell && run({}, [&] { return std::abs(x() + 1.0f) < 0.2f && scene.GetTransform(player).position.y > -0.2f; }));
+    for (const ScriptMessage& message : scripts.Messages())
+        CHECK(message.text.find("No audio system") != std::string::npos); // (none in this test)
+    scripts.End(scene);
 }

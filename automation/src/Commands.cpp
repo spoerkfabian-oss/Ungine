@@ -144,8 +144,8 @@ std::vector<Command> BuildCommands()
         {{"entity", Text(kEntityHelp)}}, {"entity"}, EntityGet);
     add("entity_create", "Creates an entity, with children if wanted. One undo step", Needs::Scene, Write,
         {{"name", Text("Its name")},
-         {"kind", Choice("Starting point (default empty). Shapes get a static collider; player is a playable figure; guard is an enemy that needs aiController.behavior and nav mesh bounds",
-                         {"empty", "cube", "sphere", "plane", "capsule", "point_light", "spot_light", "camera", "player", "guard"})},
+         {"kind", Choice("Starting point (default empty). Shapes get a static collider; player is a playable figure (player.view: side, above or isometric for 2D); sprite is a picture (sprite.image, for example a PNG in Content); guard is an enemy that needs aiController.behavior and nav mesh bounds",
+                         {"empty", "cube", "sphere", "plane", "capsule", "point_light", "spot_light", "camera", "sprite", "player", "guard"})},
          {"model", Text("glTF model file to place instead of a kind")},
          {"parent", Text("Entity it goes below")},
          {"position", Vector("Position in meters, y up")},

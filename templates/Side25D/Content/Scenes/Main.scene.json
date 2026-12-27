@@ -263,7 +263,7 @@
       "transform": {
         "position": [
           7.5,
-          1.7,
+          2.0,
           0
         ],
         "rotation": [
@@ -313,8 +313,8 @@
       "name": "Platform 3",
       "transform": {
         "position": [
-          11.5,
-          0.9,
+          18.5,
+          0.8,
           0
         ],
         "rotation": [
@@ -324,7 +324,7 @@
           1
         ],
         "scale": [
-          2.0,
+          2.5,
           0.3,
           3
         ]
@@ -364,8 +364,8 @@
       "name": "Platform 4",
       "transform": {
         "position": [
-          18.5,
-          0.8,
+          22.0,
+          2.0,
           0
         ],
         "rotation": [
@@ -415,8 +415,8 @@
       "name": "Platform 5",
       "transform": {
         "position": [
-          22.0,
-          1.6,
+          25.5,
+          3.0,
           0
         ],
         "rotation": [
@@ -462,57 +462,6 @@
     },
     {
       "uuid": 1010,
-      "parent": 0,
-      "name": "Platform 6",
-      "transform": {
-        "position": [
-          25.5,
-          2.4,
-          0
-        ],
-        "rotation": [
-          0,
-          0,
-          0,
-          1
-        ],
-        "scale": [
-          2.5,
-          0.3,
-          3
-        ]
-      },
-      "mesh": {
-        "model": {
-          "primitive": {
-            "shape": "box",
-            "size": 1.0,
-            "baseColor": [
-              0.55,
-              0.55,
-              0.6,
-              1.0
-            ],
-            "metallic": 0.0,
-            "roughness": 0.85
-          }
-        },
-        "index": 0
-      },
-      "rigidBody": {
-        "type": "static"
-      },
-      "collider": {
-        "shape": "box",
-        "halfExtents": [
-          0.5,
-          0.5,
-          0.5
-        ]
-      }
-    },
-    {
-      "uuid": 1011,
       "parent": 0,
       "name": "Crate 1",
       "transform": {
@@ -565,7 +514,7 @@
       }
     },
     {
-      "uuid": 1012,
+      "uuid": 1011,
       "parent": 0,
       "name": "Crate 2",
       "transform": {
@@ -618,7 +567,7 @@
       }
     },
     {
-      "uuid": 1013,
+      "uuid": 1012,
       "parent": 0,
       "name": "Crate 3",
       "transform": {
@@ -671,7 +620,7 @@
       }
     },
     {
-      "uuid": 1014,
+      "uuid": 1013,
       "parent": 0,
       "name": "Crate 4",
       "transform": {
@@ -724,7 +673,7 @@
       }
     },
     {
-      "uuid": 1015,
+      "uuid": 1014,
       "parent": 0,
       "name": "Hills Far",
       "transform": {
@@ -760,7 +709,7 @@
       }
     },
     {
-      "uuid": 1016,
+      "uuid": 1015,
       "parent": 0,
       "name": "Hills Middle",
       "transform": {
@@ -796,7 +745,7 @@
       }
     },
     {
-      "uuid": 1017,
+      "uuid": 1016,
       "parent": 0,
       "name": "Hills Near",
       "transform": {
@@ -832,13 +781,13 @@
       }
     },
     {
-      "uuid": 1018,
+      "uuid": 1017,
       "parent": 0,
       "name": "Cloud 1",
       "transform": {
         "position": [
           -9,
-          6.4,
+          7.8,
           -45
         ],
         "rotation": [
@@ -855,7 +804,39 @@
       },
       "sprite": {
         "image": "../Textures/cloud.png",
-        "pixelsPerMeter": 110,
+        "pixelsPerMeter": 60,
+        "order": -40,
+        "parallax": [
+          0.7,
+          0.5
+        ]
+      }
+    },
+    {
+      "uuid": 1018,
+      "parent": 0,
+      "name": "Cloud 2",
+      "transform": {
+        "position": [
+          1,
+          8.8,
+          -45
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "sprite": {
+        "image": "../Textures/cloud.png",
+        "pixelsPerMeter": 80,
         "order": -40,
         "parallax": [
           0.7,
@@ -866,11 +847,11 @@
     {
       "uuid": 1019,
       "parent": 0,
-      "name": "Cloud 2",
+      "name": "Cloud 3",
       "transform": {
         "position": [
-          1,
-          7.4,
+          9,
+          7.6,
           -45
         ],
         "rotation": [
@@ -887,7 +868,7 @@
       },
       "sprite": {
         "image": "../Textures/cloud.png",
-        "pixelsPerMeter": 150,
+        "pixelsPerMeter": 52,
         "order": -40,
         "parallax": [
           0.7,
@@ -898,11 +879,11 @@
     {
       "uuid": 1020,
       "parent": 0,
-      "name": "Cloud 3",
+      "name": "Cloud 4",
       "transform": {
         "position": [
-          9,
-          6.2,
+          19,
+          8.4,
           -45
         ],
         "rotation": [
@@ -919,7 +900,7 @@
       },
       "sprite": {
         "image": "../Textures/cloud.png",
-        "pixelsPerMeter": 95,
+        "pixelsPerMeter": 70,
         "order": -40,
         "parallax": [
           0.7,
@@ -930,11 +911,11 @@
     {
       "uuid": 1021,
       "parent": 0,
-      "name": "Cloud 4",
+      "name": "Cloud 5",
       "transform": {
         "position": [
-          19,
-          7.0,
+          30,
+          7.9,
           -45
         ],
         "rotation": [
@@ -951,7 +932,7 @@
       },
       "sprite": {
         "image": "../Textures/cloud.png",
-        "pixelsPerMeter": 130,
+        "pixelsPerMeter": 58,
         "order": -40,
         "parallax": [
           0.7,
@@ -961,38 +942,6 @@
     },
     {
       "uuid": 1022,
-      "parent": 0,
-      "name": "Cloud 5",
-      "transform": {
-        "position": [
-          30,
-          6.5,
-          -45
-        ],
-        "rotation": [
-          0,
-          0,
-          0,
-          1
-        ],
-        "scale": [
-          1,
-          1,
-          1
-        ]
-      },
-      "sprite": {
-        "image": "../Textures/cloud.png",
-        "pixelsPerMeter": 105,
-        "order": -40,
-        "parallax": [
-          0.7,
-          0.5
-        ]
-      }
-    },
-    {
-      "uuid": 1023,
       "parent": 0,
       "name": "Coin 1",
       "transform": {
@@ -1029,16 +978,27 @@
           }
         ],
         "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.35,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
       }
     },
     {
-      "uuid": 1024,
+      "uuid": 1023,
       "parent": 0,
       "name": "Coin 2",
       "transform": {
         "position": [
           7.5,
-          2.5,
+          2.8,
           0
         ],
         "rotation": [
@@ -1069,16 +1029,27 @@
           }
         ],
         "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.35,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
       }
     },
     {
-      "uuid": 1025,
+      "uuid": 1024,
       "parent": 0,
       "name": "Coin 3",
       "transform": {
         "position": [
           11.5,
-          1.7,
+          2.2,
           0
         ],
         "rotation": [
@@ -1109,10 +1080,21 @@
           }
         ],
         "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.35,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
       }
     },
     {
-      "uuid": 1026,
+      "uuid": 1025,
       "parent": 0,
       "name": "Coin 4",
       "transform": {
@@ -1149,16 +1131,27 @@
           }
         ],
         "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.35,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
       }
     },
     {
-      "uuid": 1027,
+      "uuid": 1026,
       "parent": 0,
       "name": "Coin 5",
       "transform": {
         "position": [
           22.0,
-          2.4,
+          2.8,
           0
         ],
         "rotation": [
@@ -1189,16 +1182,27 @@
           }
         ],
         "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.35,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
       }
     },
     {
-      "uuid": 1028,
+      "uuid": 1027,
       "parent": 0,
       "name": "Coin 6",
       "transform": {
         "position": [
           25.5,
-          3.2,
+          3.8,
           0
         ],
         "rotation": [
@@ -1229,6 +1233,55 @@
           }
         ],
         "clip": "Turn"
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "sphere",
+        "radius": 0.35,
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/Coin.ugraph"
+      }
+    },
+    {
+      "uuid": 1028,
+      "parent": 0,
+      "name": "Below",
+      "transform": {
+        "position": [
+          12,
+          -7,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "rigidBody": {
+        "type": "static"
+      },
+      "collider": {
+        "shape": "box",
+        "halfExtents": [
+          60,
+          1,
+          5
+        ],
+        "trigger": true
+      },
+      "script": {
+        "graph": "../Scripts/BackToStart.ugraph"
       }
     },
     {
@@ -1243,9 +1296,9 @@
         ],
         "rotation": [
           0,
+          -0.70710678,
           0,
-          0,
-          1
+          0.70710678
         ],
         "scale": [
           1,
@@ -1260,6 +1313,9 @@
         "keepInPlane": true,
         "rotation": "movement"
       },
+      "tags": [
+        "Player"
+      ],
       "player": {
         "walkSpeed": 3.5,
         "sprintSpeed": 6.0,
@@ -1370,12 +1426,16 @@
         0.42,
         0.66,
         0.86
-      ]
+      ],
+      "sunIntensity": 2.2,
+      "skyIntensity": 0.7,
+      "iblIntensity": 0.7
     },
     "post": {
       "autoExposure": false,
       "exposure": 1.0,
-      "bloom": false
+      "bloom": false,
+      "tonemapper": "None"
     }
   }
 }
