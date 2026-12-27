@@ -6059,6 +6059,7 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
     runFrames(10);
     CHECK(editor.DrawnBones() == foxModel->skins.at(0).joints.size());
     {
+        const glm::vec3  headAt(r.Get<WorldTransform>(head).matrix[3]);
         const glm::vec4  rect = editor.ViewportRect();
         const CameraData view = camera.GetData(rect.z / std::max(rect.w, 1.0f));
         const glm::vec4  clip = view.projection * view.view * glm::vec4(glm::vec3(r.Get<WorldTransform>(head).matrix[3]), 1.0f);
@@ -6073,6 +6074,35 @@ TEST_CASE(Editor_AnimationGraphWindowAndPlay)
             runFrames(2);
         }
         CHECK(editor.Selected() == head);
+        CHECK(atRest(rest));
+
+        // The click that selects does not drag what it selected, and a pointer that is nowhere (it left the window)
+        // never reaches the bone: it once became NaN.
+        editor.Select(boneNamed("b_LeftFoot02_018"));
+        runFrames(2);
+        editor.SimulateMouse(at);
+        runFrames(2);
+        editor.SimulateMouse(at, 0, true);
+        runFrames(2);
+        CHECK(editor.Selected() == head);
+        editor.SimulateMouse(at + glm::vec2(30.0f, -20.0f));
+        runFrames(2);
+        CHECK(atRest(rest) && glm::distance(headAt, glm::vec3(r.Get<WorldTransform>(head).matrix[3])) < 1e-5f);
+        editor.SimulateMouse(at, 0, false);
+        runFrames(2);
+        editor.SimulateMouse(at); // now it is the gizmo's
+        runFrames(2);
+        editor.SimulateMouse(at, 0, true);
+        runFrames(2);
+        editor.SimulateMouse(glm::vec2(-std::numeric_limits<float>::max()));
+        runFrames(2);
+        CHECK(atRest(rest));
+        editor.SimulateMouse(at, 0, false);
+        runFrames(3);
+        CHECK(atRest(rest));
+        while (glm::distance(headAt, glm::vec3(r.Get<WorldTransform>(head).matrix[3])) > 1e-5f && editor.Undo())
+            runFrames(1);
+        editor.Select(head);
     }
     editor.SetShowBones(false);
     if (!screenshot)

@@ -654,6 +654,7 @@ private:
 
     // Edits in progress: gizmo drag, inspector widget (one undo step each when they end).
     std::optional<std::vector<StateEdit>> m_GizmoEdit;
+    Entity                 m_GizmoEntity = NullEntity; // whose gizmo was drawn last
     GizmoTarget              m_GizmoTarget = GizmoTarget::Transform;
     std::string              m_IkGizmoGoal;                // GizmoTarget::IkGoal
     Entity                   m_IkGizmoEntity = NullEntity; // the controller m_IkGizmoTarget was set on

@@ -1176,6 +1176,18 @@ bool Editor::MoveGizmoTarget(const glm::vec3& world)
     return true;
 }
 
+namespace {
+// Without a pointer (it left the window) ImGuizmo computes NaN: nothing moves then.
+bool FiniteMatrix(const glm::mat4& m)
+{
+    for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 4; ++r)
+            if (!std::isfinite(m[c][r]))
+                return false;
+    return true;
+}
+} // namespace
+
 bool Editor::DrawTargetGizmo(const glm::mat4& view, const glm::mat4& projection)
 {
     const std::optional<glm::vec3> position = GizmoTargetPosition();
@@ -1187,7 +1199,7 @@ bool Editor::DrawTargetGizmo(const glm::mat4& view, const glm::mat4& projection)
     const bool link  = m_GizmoTarget != GizmoTarget::IkGoal;
     if (link && ImGuizmo::IsUsing() && !m_GizmoEdit)
         m_GizmoEdit.emplace(std::vector<StateEdit>{{UuidOf(Selected()), SnapshotEntityState(m_Ctx.scene, Selected())}});
-    if (moved)
+    if (moved && FiniteMatrix(frame))
         MoveGizmoTarget(glm::vec3(frame[3]));
     if (link && !ImGuizmo::IsUsing() && m_GizmoEdit) {
         PushStateChange(m_GizmoTarget == GizmoTarget::LinkStart ? "Move link start" : "Move link end", std::move(*m_GizmoEdit));
@@ -1208,7 +1220,9 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
     ImGuizmo::SetOrthographic(m_Ctx.camera.viewHeight > 0.0f);
     ImGuizmo::SetDrawlist();
     ImGuizmo::SetRect(x, y, width, height);
-    ImGuizmo::Enable(!ImGui::GetIO().KeyAlt || ImGuizmo::IsUsing()); // Alt + drag orbits, also over the gizmo
+    // Alt + drag orbits, also over the gizmo. The click that selected something does not take hold of it, too.
+    const bool selecting = std::exchange(m_GizmoEntity, primary) != primary && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    ImGuizmo::Enable((!ImGui::GetIO().KeyAlt && !selecting) || ImGuizmo::IsUsing());
 
     // The engine projection is reverse-Z with an infinite far plane; ImGuizmo handles both.
     const CameraData camera = m_Ctx.camera.GetData(width / std::max(height, 1.0f));
@@ -1230,7 +1244,7 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
                                                 ImGuizmo::LOCAL, glm::value_ptr(frame));
         if (ImGuizmo::IsUsing() && !m_GizmoEdit)
             m_GizmoEdit.emplace(std::vector<StateEdit>{{UuidOf(primary), SnapshotEntityState(m_Ctx.scene, primary)}});
-        if (moved) {
+        if (moved && FiniteMatrix(frame)) {
             joint->anchor = glm::vec3(glm::inverse(entityWorld) * frame[3]);
             joint->anchorRotation =
                 glm::normalize(glm::conjugate(glm::normalize(rotation)) * glm::normalize(glm::quat_cast(glm::mat3(frame))));
@@ -1259,7 +1273,7 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
         for (Entity e : roots)
             m_GizmoEdit->push_back({UuidOf(e), SnapshotEntityState(m_Ctx.scene, e)});
     }
-    if (changed) {
+    if (changed && FiniteMatrix(world)) {
         // The same world-space delta for all roots: they move / turn / scale about the primary's pivot.
         const glm::mat4 delta = world * glm::inverse(before);
         for (Entity e : roots)

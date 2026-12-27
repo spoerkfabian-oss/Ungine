@@ -116,9 +116,9 @@ Build and CI
   older than the Windows SDK's: SPIR-V differences (e.g. demote for `discard`) only show on Windows.
 - Compile the real targets with production warning flags; `-fsyntax-only` misses
   `-Wunused-function` (ValidPhysicsScale incident).
-- `Editor_AnimationGraphWindowAndPlay` failed once on CI (97e3700, Linux gcc: pose after Stop differs from the
-  rest pose) and in none of ~25 local runs, 80 Play/Stop rounds and 16 000 snapshot/restore rounds. Cause
-  unknown; the test now names the bones that differ, also right before Play.
+- `Editor_AnimationGraphWindowAndPlay` failed on CI twice (97e3700, 6a544ca) and never locally. Cause (2026-12-27): the click
+  that selects a bone also took hold of its gizmo, and a pointer that left the window made ImGuizmo compute NaN, which went
+  into the transform. Both fixed, the test reproduces them. Results of ImGuizmo go through `FiniteMatrix`.
 - MSVC-only failures seen repeatedly: C4458/C4456 shadowing (also a local in a nested `Impl` hiding a
   member of the outer class, e.g. never name a local `settings` in `PhysicsWorld.cpp`), C4505 unused
   functions, `fs::path` has no implicit conversion to `std::string` (use UTF-8 strings + `PathFromUtf8`),
