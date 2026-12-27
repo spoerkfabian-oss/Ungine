@@ -66,7 +66,7 @@ proposal along the dependencies; the owner may change it before every phase.
 | Topic | What | Owner's choices |
 |---|---|---|
 | 49b | 2D, part 2 | Tile levels painted with brush, fill and eraser, solid tiles; templates 2D platformer and 2D from above |
-| 50 Editor comfort | Autosave with recovery after a crash; own key bindings in the editor and in games; colors, font size and window layout; finer graphics settings; German and English | All four settings topics; language switchable |
+| 50 Editor comfort | Start argument `--window <name>` (first `terrain`) for the Creative Hub's menu, first build number into the Knowledge note; autosave with recovery after a crash; own key bindings in the editor and in games; colors, font size and window layout; finer graphics settings; German and English | All four settings topics; language switchable |
 | 51 Learning book | Everything important with pictures, search and "show me" buttons in the editor; the same content as a web page | Both places. The owner wants one for each of the suite's programs |
 | 52 Room acoustics | Duller through walls by material, reverb from the real room, sound around corners, 3D sound for headphones; sound paths in the editor, symbols for deaf players in the game | In Ungine *and* as an own program (Acousticon, Rust, C interface): needs its own repository from the owner. Written only from published literature, see below |
 | 53 Bounced light | Three methods to choose from per game: live on every PC, live with ray tracing cards, computed beforehand | All three; realistic and stylized looks, hardware target set per game |
