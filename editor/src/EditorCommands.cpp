@@ -94,7 +94,7 @@ Editor::CameraFields Editor::CaptureCameraFields() const
 
 Editor::CameraPose Editor::CaptureCameraPose() const
 {
-    return {m_Ctx.camera.position, m_Ctx.camera.yaw, m_Ctx.camera.pitch};
+    return {m_Ctx.camera.position, m_Ctx.camera.yaw, m_Ctx.camera.pitch, m_Ctx.camera.viewHeight};
 }
 
 void Editor::ResetSettingsBaselines()
@@ -165,6 +165,7 @@ void Editor::PushCameraJump(std::string label, const CameraPose& before)
         m_Ctx.camera.position = pose.position;
         m_Ctx.camera.yaw      = pose.yaw;
         m_Ctx.camera.pitch    = pose.pitch;
+        m_Ctx.camera.viewHeight = pose.viewHeight;
     };
     PushCommand({std::move(label), [apply, before] { apply(before); }, [apply, after = CaptureCameraPose()] { apply(after); }, false});
 }
@@ -646,6 +647,7 @@ void Editor::NewScene()
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
     m_ScenePath.clear();
+    m_Ctx.sceneRenderer.lighting.plainBackground = false; // the one of a 2D scene does not stay
     LoadNavigation({});
     ResetSettingsBaselines();
     m_Status = "New scene";
@@ -1249,6 +1251,7 @@ void Editor::Stop()
         m_Ctx.camera.pitch     = before.pitch;
         m_Ctx.camera.fovY      = before.fovY;
         m_Ctx.camera.nearPlane = before.nearPlane;
+        m_Ctx.camera.viewHeight = before.viewHeight;
     }
     m_ConstructedRevision = ~std::uint64_t{0}; // constructed entities of the snapshot: rebuilt
     m_StepRequested = false;

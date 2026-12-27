@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -34,6 +35,8 @@ class Frustum;
 class GpuCulling;
 class GpuScene;
 class ParticleRenderer;
+class SpriteBatch;
+struct SpriteQuad;
 class TerrainRenderer;
 class ParticleWorld;
 class Scene;
@@ -52,6 +55,8 @@ enum class DebugView : std::uint32_t { None, AmbientOcclusion, Normals, LightClu
 struct SceneLighting {
     SkySettings sky;                // sun + procedural sky (also drives the IBL maps)
     float       iblIntensity = 1.0f;
+    bool        plainBackground = false; // a plain color instead of the visible sky (light stays the same)
+    glm::vec3   background{0.1f, 0.12f, 0.16f}; // linear
 };
 
 struct PostSettings {
@@ -312,6 +317,7 @@ struct SceneRenderStats {
     std::uint32_t meshClusters      = 0; // GPU, camera: clusters of large meshes tested
     std::uint32_t meshClustersDrawn = 0; // GPU, camera: drawn of those
     std::uint32_t particleBatches   = 0; // emitter instances drawn (after frustum culling)
+    std::uint32_t sprites           = 0; // Sprite components in view
     std::uint32_t particlesDrawn    = 0; // sprites + mesh instances + ribbon points
     std::uint32_t particleDrawCalls = 0;
     std::uint32_t gpuParticles      = 0; // of the drawn ones: simulated on the GPU
@@ -358,6 +364,8 @@ public:
 
     void Render(const FrameContext& frame, Scene& scene, const CameraData& camera); // into the swapchain image
     void Render(const FrameContext& frame, Scene& scene, const CameraData& camera, const RenderOutput& output);
+    // The Sprite components the last Render drew, back to front (picking, outlines of the editor).
+    [[nodiscard]] std::span<const SpriteQuad> Sprites() const;
 
     SceneLighting                         lighting;
     PostSettings                          post;
@@ -369,6 +377,7 @@ public:
     CullingSettings                       culling;
     TaaSettings                           taa;
     DecalSettings                         decals;
+    bool                                  spriteParallax = false; // Sprite::parallax counts (games; the editor while editing: no)
     SsrSettings                           ssr;
     FogSettings                           fog;
     // The user's choices: applied on top of the settings above while rendering (these stay as they
@@ -580,6 +589,7 @@ private:
     std::unique_ptr<GpuScene>   m_GpuScene;   // persistent instances / draw records (both paths draw them)
     std::unique_ptr<GpuCulling> m_GpuCulling;
     std::unique_ptr<ParticleRenderer> m_Particles;
+    std::unique_ptr<SpriteBatch>      m_Sprites;
     std::unique_ptr<TerrainRenderer>  m_Terrain;
     bool                        m_ShadowOcclusion = false; // this frame: cascades culled against the Hi-Z
     bool                        m_CascadeHiZ      = false; // this frame: cascades in two passes, Hi-Z in between

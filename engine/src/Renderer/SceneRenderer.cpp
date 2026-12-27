@@ -2,6 +2,7 @@
 #include "GpuCulling.h"
 #include "GpuScene.h"
 #include "ParticleRenderer.h"
+#include "SpriteBatch.h"
 #include "TerrainRenderer.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Engine/Assets/AssetManager.h"
@@ -70,6 +71,7 @@ struct FrameUniforms { // mirrors FrameData in frame.glsl
     glm::uvec4 fogInfo;           // x: enabled, y: integrated volume slot, z: volume count, w: volumetric
     glm::vec4  fogGrid;           // x: grid depth, y: slices, zw: screen UV -> grid UV
     glm::vec4  materialTime;      // x: time, y: last frame's time (custom materials)
+    glm::vec4  background;        // rgb: plain color instead of the sky, w: used
     VkDeviceAddress lights;
     VkDeviceAddress clusters;
     VkDeviceAddress shadowViews;
@@ -232,6 +234,7 @@ struct GtaoPush { // mirrors GtaoPush in gtao.comp
     float         power;
     std::uint32_t stepsPerSide;
     float         noiseOffset; // temporal AO: rotates the noise every frame (0 = fixed)
+    float         farPlane;    // parallel projection (0: perspective)
 };
 
 struct AoTemporalPush { // mirrors AoTemporalPush in gtao_temporal.comp
@@ -250,7 +253,7 @@ struct DenoisePush { // mirrors DenoisePush in gtao_denoise.comp
     std::uint32_t src;
     std::uint32_t depth;
     std::uint32_t dst;
-    std::uint32_t pad;
+    float         farPlane;
     glm::vec2     invSize;
     float         nearPlane;
     float         sharpness;
@@ -391,6 +394,7 @@ SceneRenderer::SceneRenderer(Renderer& renderer, const VulkanContext& ctx, Asset
     m_GpuScene   = std::make_unique<GpuScene>(renderer);
     m_GpuCulling = std::make_unique<GpuCulling>(renderer);
     m_Particles  = std::make_unique<ParticleRenderer>(renderer, assets, kHdrFormat, kVelocityFormat, kDepthFormat);
+    m_Sprites    = std::make_unique<SpriteBatch>(renderer, assets, kHdrFormat, kVelocityFormat, kDepthFormat);
     m_Terrain    = std::make_unique<TerrainRenderer>(renderer, assets,
                                                      TerrainRenderer::Formats{.hdr      = kHdrFormat,
                                                                               .velocity = kVelocityFormat,
@@ -556,6 +560,7 @@ void SceneRenderer::RebuildPipelines()
         m_GpuScene->RebuildPipelines();
         m_GpuCulling->RebuildPipelines();
         m_Particles->CreatePipelines();
+        m_Sprites->CreatePipelines();
         m_Terrain->CreatePipelines();
         ENGINE_INFO("Scene renderer: pipelines rebuilt (shader generation {})", m_Renderer.ShaderGeneration());
     } catch (const std::exception& e) {
@@ -568,6 +573,7 @@ SceneRenderer::~SceneRenderer()
     m_GpuCulling.reset();
     m_GpuScene.reset();
     m_Particles.reset();
+    m_Sprites.reset();
     m_Terrain.reset();
     ReleaseTargets();
     ReleaseShadowMap();
@@ -1310,8 +1316,9 @@ void SceneRenderer::CullGpu(VkCommandBuffer cmd, const CameraData& camera,
     glm::vec3       regionMin(std::numeric_limits<float>::max()), regionMax(std::numeric_limits<float>::lowest());
     for (const float d : {camera.nearPlane, std::max(shadows.maxDistance, camera.nearPlane)})
         for (int corner = 0; corner < 4; ++corner) {
-            const glm::vec3 p = glm::vec3(toWorld * glm::vec4((corner & 1 ? 1.0f : -1.0f) * d * tanX,
-                                                              (corner & 2 ? 1.0f : -1.0f) * d * tanY, -d, 1.0f));
+            const float     s = camera.Parallel() ? 1.0f : d;
+            const glm::vec3 p = glm::vec3(toWorld * glm::vec4((corner & 1 ? 1.0f : -1.0f) * s * tanX,
+                                                              (corner & 2 ? 1.0f : -1.0f) * s * tanY, -d, 1.0f));
             regionMin = glm::min(regionMin, p);
             regionMax = glm::max(regionMax, p);
         }
@@ -1458,7 +1465,7 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
     // LOD: projected error in pixels = error / distance * pixelsPerUnit (vertical, at distance 1).
     const float pixelsPerUnit = 0.5f * static_cast<float>(extent.height) * std::abs(camera.projection[1][1]);
     m_LodCamera = glm::vec4(camera.position,
-                            culling.lod && culling.lodPixelError > 0.0f ? pixelsPerUnit / culling.lodPixelError : 0.0f);
+                            !camera.Parallel() && culling.lod && culling.lodPixelError > 0.0f ? pixelsPerUnit / culling.lodPixelError : 0.0f);
     m_LodForced = culling.forceLod >= 0 ? static_cast<std::uint32_t>(culling.forceLod) + 1u : 0u;
     if (!m_GpuFrame) {
         GatherDraws(frustum, glm::vec4(0.0f), m_CameraDraws, Gather::Camera);
@@ -1470,7 +1477,7 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
         GatherDraws(frustum, glm::vec4(0.0f), m_TransparentDraws, Gather::Transparent);
     CollectLights(scene, frustum);
     CollectDecals(scene, frustum);
-    m_FogThisFrame = fog.enabled && fog.volumetric;
+    m_FogThisFrame = fog.enabled && fog.volumetric && !camera.Parallel(); // (the froxel grid is a view pyramid)
     if (m_FogThisFrame) {
         if (fog != m_FogHistorySettings) { // no lag after changes (editor sliders, scripts)
             m_FogHistorySettings = fog;
@@ -1487,6 +1494,8 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
         GpuScope                        scope(profiler, cmd, "Particles");
         m_Particles->Prepare(cmd, particles ? particles->RenderData() : kNoParticles, frustum, camera.position, frame.frameIndex);
     }
+    m_Sprites->Prepare(scene, camera, frustum, spriteParallax, frame.frameIndex);
+    m_Stats.sprites = static_cast<std::uint32_t>(m_Sprites->Quads().size());
     {
         std::vector<std::optional<Frustum>> cascadeFrusta(cascadeCount);
         for (std::uint32_t c = 0; c < cascadeCount; ++c)
@@ -1523,7 +1532,7 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
     const float sliceScale   = static_cast<float>(kClusterGridZ) / std::log(clusterFar / clusterNear);
     const float sliceBias    = -std::log(clusterNear) * sliceScale;
     // Reflections need last frame's image: the TAA history, else the HDR target (still unchanged).
-    m_SsrThisFrame = ssr.enabled && ssr.intensity > 0.0f && (taa.enabled ? m_HistoryValid : m_PrevHdrValid);
+    m_SsrThisFrame = !camera.Parallel() && ssr.enabled && ssr.intensity > 0.0f && (taa.enabled ? m_HistoryValid : m_PrevHdrValid);
 
     const double previousMaterialTime = m_MaterialTime;
     m_MaterialTime += static_cast<double>(deltaTime);
@@ -1554,7 +1563,7 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
           .aoInfo          = glm::uvec4(m_AoSampled, ao.enabled ? 1u : 0u, 0u, 0u),
           .clusterParams   = glm::vec4(sliceScale, sliceBias, static_cast<float>(kClusterGridX) / static_cast<float>(extent.width),
                                        static_cast<float>(kClusterGridY) / static_cast<float>(extent.height)),
-          .clusterDepth    = glm::vec4(clusterNear, clusterFar, 0.0f, 0.0f),
+          .clusterDepth    = glm::vec4(clusterNear, clusterFar, camera.farPlane, 0.0f),
           .lightInfo       = glm::uvec4(static_cast<std::uint32_t>(m_Lights.size()), 0u, 0u, 0u),
           .localShadowInfo = glm::uvec4(m_ShadowAtlasSlot, m_ShadowAtlas ? m_ShadowAtlas.Extent().width : 0u, 0u, 0u),
           .localShadowParams = glm::vec4(localShadows.normalBias, localShadows.filterRadius, 0.0f, 0.0f),
@@ -1575,6 +1584,7 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
                                        static_cast<float>(extent.width) / static_cast<float>(fogGrid.width * kFogTileSize),
                                        static_cast<float>(extent.height) / static_cast<float>(fogGrid.height * kFogTileSize)),
           .materialTime    = glm::vec4(static_cast<float>(m_MaterialTime), static_cast<float>(previousMaterialTime), 0.0f, 0.0f),
+          .background      = glm::vec4(lighting.background, lighting.plainBackground ? 1.0f : 0.0f),
           .lights          = lightAddress,
           .clusters        = m_Clusters.Address(),
           .shadowViews     = shadowViewAddress,
@@ -1824,7 +1834,8 @@ void SceneRenderer::AssignLocalShadows(const CameraData& camera)
         const GpuLight& l = m_Lights[i];
         const float     d = glm::distance(l.position, camera.position);
         const float     importance =
-            d <= l.range ? 1.0f
+            camera.Parallel() ? std::min(1.0f, l.range * camera.projection[1][1])
+            : d <= l.range    ? 1.0f
                          : std::min(1.0f, l.range / std::sqrt(d * d - l.range * l.range) * camera.projection[1][1] * 0.5f);
         wants.push_back({.light = i, .importance = importance});
     }
@@ -2079,6 +2090,8 @@ void SceneRenderer::CollectLights(Scene& scene, const Frustum& frustum)
     });
     m_Stats.lights = static_cast<std::uint32_t>(m_Lights.size());
 }
+
+std::span<const SpriteQuad> SceneRenderer::Sprites() const { return m_Sprites->Quads(); }
 
 std::uint32_t SceneRenderer::DecalTexture(const std::string& path, TextureKind kind)
 {
@@ -2579,7 +2592,8 @@ void SceneRenderer::RenderAmbientOcclusion(VkCommandBuffer cmd, VkExtent2D exten
                         .power        = ao.power,
                         .stepsPerSide = std::max(ao.stepsPerSide, 1u),
                         .noiseOffset  = temporal ? std::fmod(static_cast<float>(m_FrameCounter % 1024) * 0.618034f, 1.0f)
-                                                 : 0.0f};
+                                                 : 0.0f,
+                        .farPlane     = camera.farPlane};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_Gtao.Handle());
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(gtao), &gtao);
     vkCmdDispatch(cmd, groupsX, groupsY, 1);
@@ -2611,7 +2625,7 @@ void SceneRenderer::RenderAmbientOcclusion(VkCommandBuffer cmd, VkExtent2D exten
     const DenoisePush denoise{.src       = denoiseSource,
                               .depth     = m_DepthSlot,
                               .dst       = m_AoStorage,
-                              .pad       = 0,
+                              .farPlane  = camera.farPlane,
                               .invSize   = invSize,
                               .nearPlane = camera.nearPlane,
                               .sharpness = ao.sharpness};
@@ -2671,6 +2685,7 @@ void SceneRenderer::RenderMain(VkCommandBuffer cmd, VkExtent2D extent, VkDeviceA
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_Sky.Handle());
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof(frameAddress), &frameAddress);
     vkCmdDraw(cmd, 3, 1, 0, 0);
+    m_Sprites->Draw(cmd, frameAddress, frameIndex);
     // Transparent surfaces last, over opaque geometry and sky (depth tested, not written).
     DrawTransparent(cmd, m_TransparentDraws, frameAddress, lodTint);
     // Particles after everything else (unlit, sorted per emitter and between emitters).
@@ -2718,7 +2733,7 @@ void SceneRenderer::RenderTaa(VkCommandBuffer cmd, VkExtent2D extent, VkExtent2D
                        .depth    = m_DepthSlot,
                        .velocity = m_VelocitySlot,
                        .feedback = std::clamp(taa.feedback, 0.0f, 0.98f),
-                       .valid    = m_HistoryValid ? 1u : 0u,
+                       .valid    = !m_HistoryValid ? 0u : m_Sprites->Quads().empty() ? 1u : 2u,
                        .pad      = 0,
                        .size      = {outputExtent.width, outputExtent.height},
                        .inputSize = {extent.width, extent.height}};

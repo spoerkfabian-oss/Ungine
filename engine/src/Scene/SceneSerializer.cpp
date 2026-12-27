@@ -188,7 +188,7 @@ json RigidBodyToJson(const RigidBody& b)
     return {{"type", EnumToJson(b.type, kBodyTypes)}, {"mass", b.mass},
             {"linearDamping", b.linearDamping},       {"angularDamping", b.angularDamping},
             {"gravityFactor", b.gravityFactor},       {"allowSleeping", b.allowSleeping},
-            {"continuous", b.continuous}};
+            {"continuous", b.continuous},             {"keepInPlane", b.keepInPlane}};
 }
 
 RigidBody RigidBodyFromJson(const json& j)
@@ -201,6 +201,7 @@ RigidBody RigidBodyFromJson(const json& j)
     Read(j, "gravityFactor", b.gravityFactor);
     Read(j, "allowSleeping", b.allowSleeping);
     Read(j, "continuous", b.continuous);
+    Read(j, "keepInPlane", b.keepInPlane);
     return b;
 }
 
@@ -362,8 +363,11 @@ json CharacterToJson(const CharacterController& c)
             {"mass", c.mass},
             {"pushStrength", c.pushStrength},
             {"slideOnSteepSlopes", c.slideOnSteepSlopes},
-            {"movingPlatforms", c.movingPlatforms}};
+            {"movingPlatforms", c.movingPlatforms},
+            {"keepInPlane", c.keepInPlane}};
 }
+
+constexpr const char* kPlayerViews[] = {"3d", "side", "above", "isometric"};
 
 json PlayerToJson(const PlayerController& p)
 {
@@ -372,7 +376,11 @@ json PlayerToJson(const PlayerController& p)
             {"eyeHeight", p.eyeHeight},
             {"cameraDistance", p.cameraDistance},
             {"mouseSensitivity", p.mouseSensitivity},
-            {"fovY", p.fovY}};
+            {"fovY", p.fovY},
+            {"view", EnumToJson(p.view, kPlayerViews)},
+            {"viewHeight", p.viewHeight},
+            {"parallel", p.parallel},
+            {"followTime", p.followTime}};
 }
 
 PlayerController PlayerFromJson(const json& j)
@@ -390,6 +398,10 @@ PlayerController PlayerFromJson(const json& j)
     read("cameraDistance", p.cameraDistance, 0.0f, 100.0f);
     read("mouseSensitivity", p.mouseSensitivity, 0.0f, 10.0f);
     read("fovY", p.fovY, 0.1f, 2.8f);
+    ReadEnum(j, "view", p.view, kPlayerViews);
+    read("viewHeight", p.viewHeight, 0.1f, 10000.0f);
+    Read(j, "parallel", p.parallel);
+    read("followTime", p.followTime, 0.0f, 10.0f);
     return p;
 }
 
@@ -407,6 +419,7 @@ CharacterController CharacterFromJson(const json& j)
     Read(j, "mass", c.mass);
     Read(j, "pushStrength", c.pushStrength);
     Read(j, "slideOnSteepSlopes", c.slideOnSteepSlopes);
+    Read(j, "keepInPlane", c.keepInPlane);
     Read(j, "movingPlatforms", c.movingPlatforms);
     c.turnSpeed    = std::max(c.turnSpeed, 0.0f);
     c.crouchHeight = std::max(c.crouchHeight, 0.0f);
@@ -650,6 +663,93 @@ json DecalToJson(const Decal& d)
             {"lifetime", d.lifetime},
             {"fadeOut", d.fadeOut},
             {"age", d.age}};
+}
+
+constexpr const char* kSpriteFacings[] = {"fixed", "camera", "upright"};
+
+json SpriteToJson(const Sprite& s)
+{
+    return {{"image", s.image},
+            {"columns", s.columns},
+            {"rows", s.rows},
+            {"frame", s.frame},
+            {"pixelsPerMeter", s.pixelsPerMeter},
+            {"pivot", ToJson(s.pivot)},
+            {"color", ToJson(s.color)},
+            {"flipX", s.flipX},
+            {"flipY", s.flipY},
+            {"order", s.order},
+            {"lit", s.lit},
+            {"smooth", s.smooth},
+            {"facing", EnumToJson(s.facing, kSpriteFacings)},
+            {"repeat", ToJson(s.repeat)},
+            {"parallax", ToJson(s.parallax)}};
+}
+
+Sprite SpriteFromJson(const json& j)
+{
+    Sprite s;
+    Read(j, "image", s.image);
+    Read(j, "columns", s.columns);
+    Read(j, "rows", s.rows);
+    Read(j, "frame", s.frame);
+    Read(j, "pixelsPerMeter", s.pixelsPerMeter);
+    Read(j, "pivot", s.pivot);
+    Read(j, "color", s.color);
+    Read(j, "flipX", s.flipX);
+    Read(j, "flipY", s.flipY);
+    Read(j, "order", s.order);
+    Read(j, "lit", s.lit);
+    Read(j, "smooth", s.smooth);
+    ReadEnum(j, "facing", s.facing, kSpriteFacings);
+    Read(j, "repeat", s.repeat);
+    Read(j, "parallax", s.parallax);
+    const Sprite normal;
+    s.columns = std::clamp(s.columns, 1, 1024);
+    s.rows    = std::clamp(s.rows, 1, 1024);
+    s.frame   = std::clamp(s.frame, 0, s.columns * s.rows - 1);
+    s.pixelsPerMeter = std::isfinite(s.pixelsPerMeter) ? std::clamp(s.pixelsPerMeter, 0.01f, 100000.0f) : normal.pixelsPerMeter;
+    for (int c = 0; c < 2; ++c) {
+        s.pivot[c]    = std::isfinite(s.pivot[c]) ? std::clamp(s.pivot[c], -100.0f, 100.0f) : normal.pivot[c];
+        s.repeat[c]   = std::isfinite(s.repeat[c]) ? std::clamp(s.repeat[c], 0.01f, 10000.0f) : normal.repeat[c];
+        s.parallax[c] = std::isfinite(s.parallax[c]) ? std::clamp(s.parallax[c], -10.0f, 10.0f) : normal.parallax[c];
+    }
+    for (int c = 0; c < 4; ++c)
+        s.color[c] = std::isfinite(s.color[c]) ? std::clamp(s.color[c], 0.0f, c == 3 ? 1.0f : 1000.0f) : 1.0f;
+    return s;
+}
+
+json SpriteAnimatorToJson(const SpriteAnimator& a)
+{
+    json clips = json::array();
+    for (const SpriteClip& c : a.clips)
+        clips.push_back({{"name", c.name}, {"first", c.first}, {"count", c.count}, {"fps", c.fps}, {"loop", c.loop}});
+    return {{"clips", std::move(clips)}, {"clip", a.clip}, {"speed", a.speed}, {"automatic", a.automatic}};
+}
+
+SpriteAnimator SpriteAnimatorFromJson(const json& j)
+{
+    SpriteAnimator a;
+    if (const auto it = j.find("clips"); it != j.end() && it->is_array())
+        for (const json& clip : *it) {
+            if (!clip.is_object())
+                continue;
+            SpriteClip c;
+            Read(clip, "name", c.name);
+            Read(clip, "first", c.first);
+            Read(clip, "count", c.count);
+            Read(clip, "fps", c.fps);
+            Read(clip, "loop", c.loop);
+            c.first = std::clamp(c.first, 0, 1024 * 1024 - 1);
+            c.count = std::clamp(c.count, 1, 1024 * 1024);
+            c.fps   = std::isfinite(c.fps) ? std::clamp(c.fps, 0.0f, 1000.0f) : 8.0f;
+            a.clips.push_back(std::move(c));
+        }
+    Read(j, "clip", a.clip);
+    Read(j, "speed", a.speed);
+    Read(j, "automatic", a.automatic);
+    a.speed = std::isfinite(a.speed) ? std::clamp(a.speed, 0.0f, 100.0f) : 1.0f;
+    return a;
 }
 
 json MaterialOverridesToJson(const MaterialOverrides& m)
@@ -1089,7 +1189,8 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
     if (r.Has<RagdollBone>(e))
         j["ragdollBone"] = json::object();
     if (const auto* cam = r.TryGet<CameraComponent>(e))
-        j["cameraComponent"] = {{"fovY", cam->fovY}, {"nearPlane", cam->nearPlane}, {"primary", cam->primary}};
+        j["cameraComponent"] = {{"fovY", cam->fovY}, {"nearPlane", cam->nearPlane}, {"primary", cam->primary},
+                                {"parallel", cam->parallel}, {"viewHeight", cam->viewHeight}};
     if (const auto* script = r.TryGet<ScriptComponent>(e)) {
         json s{{"graph", script->graph}};
         if (!script->variables.empty()) {
@@ -1135,6 +1236,10 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
         j["navAgent"] = NavAgentToJson(*navAgent);
     if (const auto* ai = r.TryGet<AiController>(e))
         j["aiController"] = AiControllerToJson(*ai, ai->behavior);
+    if (const auto* sprite = r.TryGet<Sprite>(e))
+        j["sprite"] = SpriteToJson(*sprite);
+    if (const auto* animator = r.TryGet<SpriteAnimator>(e))
+        j["spriteAnimator"] = SpriteAnimatorToJson(*animator);
     if (const auto* aiTarget = r.TryGet<AiTarget>(e))
         j["aiTarget"] = AiTargetToJson(*aiTarget);
     if (const auto* volume = r.TryGet<LevelStreamingVolume>(e))
@@ -1300,6 +1405,9 @@ void ApplyComponents(Scene& scene, Entity e, const json& stored, ModelRefs& mode
         Read(c, "fovY", cam.fovY);
         Read(c, "nearPlane", cam.nearPlane);
         Read(c, "primary", cam.primary);
+        Read(c, "parallel", cam.parallel);
+        Read(c, "viewHeight", cam.viewHeight);
+        cam.viewHeight = std::isfinite(cam.viewHeight) ? std::clamp(cam.viewHeight, 0.01f, 100000.0f) : 10.0f;
         cam.fovY      = std::clamp(cam.fovY, 0.05f, 3.0f);
         cam.nearPlane = std::max(cam.nearPlane, 1e-4f);
         return cam;
@@ -1358,6 +1466,8 @@ void ApplyComponents(Scene& scene, Entity e, const json& stored, ModelRefs& mode
     ApplyOptional<NavObstacle>(r, e, j, "navObstacle", NavObstacleFromJson);
     ApplyOptional<NavAgent>(r, e, j, "navAgent", NavAgentFromJson);
     ApplyOptional<AiController>(r, e, j, "aiController", AiControllerFromJson);
+    ApplyOptional<Sprite>(r, e, j, "sprite", SpriteFromJson);
+    ApplyOptional<SpriteAnimator>(r, e, j, "spriteAnimator", SpriteAnimatorFromJson);
     ApplyOptional<AiTarget>(r, e, j, "aiTarget", AiTargetFromJson);
     ApplyOptional<LevelStreamingVolume>(r, e, j, "levelStreamingVolume", [&](const json& v) {
         LevelStreamingVolume volume;
@@ -1445,7 +1555,8 @@ json RendererToJson(const SceneRenderer& sr)
         {"lighting",
          {{"sunDirection", ToJson(sky.sunDirection)}, {"sunColor", ToJson(sky.sunColor)},
           {"sunIntensity", sky.sunIntensity}, {"skyIntensity", sky.skyIntensity},
-          {"iblIntensity", sr.lighting.iblIntensity}}},
+          {"iblIntensity", sr.lighting.iblIntensity}, {"plainBackground", sr.lighting.plainBackground},
+          {"background", ToJson(sr.lighting.background)}}},
         {"post",
          {{"exposure", p.exposure}, {"tonemapper", ToString(p.tonemapper)}, {"bloom", p.bloom},
           {"bloomStrength", p.bloomStrength}, {"bloomRadius", p.bloomRadius}, {"autoExposure", p.autoExposure},
@@ -1487,12 +1598,19 @@ json RendererToJson(const SceneRenderer& sr)
 
 void RendererFromJson(const json& j, SceneRenderer& sr)
 {
+    // Files from before 2D do not have it: a sky, whatever scene was open before.
+    sr.lighting.plainBackground = SceneLighting{}.plainBackground;
+    sr.lighting.background      = SceneLighting{}.background;
     if (const auto it = j.find("lighting"); it != j.end()) {
         Read(*it, "sunDirection", sr.lighting.sky.sunDirection);
         Read(*it, "sunColor", sr.lighting.sky.sunColor);
         Read(*it, "sunIntensity", sr.lighting.sky.sunIntensity);
         Read(*it, "skyIntensity", sr.lighting.sky.skyIntensity);
         Read(*it, "iblIntensity", sr.lighting.iblIntensity);
+        Read(*it, "plainBackground", sr.lighting.plainBackground);
+        Read(*it, "background", sr.lighting.background);
+        for (int c = 0; c < 3; ++c)
+            sr.lighting.background[c] = std::isfinite(sr.lighting.background[c]) ? std::clamp(sr.lighting.background[c], 0.0f, 100.0f) : 0.0f;
     }
     if (const auto it = j.find("post"); it != j.end()) {
         PostSettings& p = sr.post;
@@ -1619,7 +1737,8 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
 json CameraToJson(const FlyCamera& c)
 {
     return {{"position", ToJson(c.position)}, {"yaw", c.yaw},           {"pitch", c.pitch},
-            {"fovY", c.fovY},                 {"nearPlane", c.nearPlane}, {"moveSpeed", c.moveSpeed}};
+            {"fovY", c.fovY},                 {"nearPlane", c.nearPlane}, {"moveSpeed", c.moveSpeed},
+            {"viewHeight", c.viewHeight}};
 }
 
 void CameraFromJson(const json& j, FlyCamera& c)
@@ -1630,6 +1749,9 @@ void CameraFromJson(const json& j, FlyCamera& c)
     Read(j, "fovY", c.fovY);
     Read(j, "nearPlane", c.nearPlane);
     Read(j, "moveSpeed", c.moveSpeed);
+    c.viewHeight = 0.0f; // (files from before: perspective)
+    Read(j, "viewHeight", c.viewHeight);
+    c.viewHeight = std::isfinite(c.viewHeight) ? std::clamp(c.viewHeight, 0.0f, 100000.0f) : 0.0f;
 }
 
 } // namespace
@@ -2229,7 +2351,7 @@ std::string ComponentReferenceText()
     for (const char* key : {"light", "animator", "uiCanvas", "uiWidget", "rigidBody", "collider", "character", "player", "joint", "ragdoll",
                             "cameraComponent", "script", "audioSource", "audioListener", "decal", "fogVolume", "materialOverrides",
                             "terrain", "particleSystem", "animationController", "reverbZone", "navMeshBounds", "navArea", "navLink",
-                            "navObstacle", "navAgent", "aiController", "aiTarget", "levelStreamingVolume", "streamingSource"})
+                            "navObstacle", "navAgent", "aiController", "aiTarget", "sprite", "spriteAnimator", "levelStreamingVolume", "streamingSource"})
         all[key] = json::object();
     Scene        scene;
     const Entity e = scene.CreateEntity("Entity");

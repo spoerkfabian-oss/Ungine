@@ -22,18 +22,6 @@ std::array<float, kMaxCascades> ComputeCascadeSplits(float nearPlane, float farP
     return splits;
 }
 
-glm::mat4 OrthoReverseZ(float left, float right, float bottom, float top, float zNear, float zFar)
-{
-    glm::mat4 m{1.0f};
-    m[0][0] = 2.0f / (right - left);
-    m[1][1] = 2.0f / (top - bottom);
-    m[2][2] = 1.0f / (zFar - zNear); // z_view = -near -> 1, -far -> 0
-    m[3][0] = -(right + left) / (right - left);
-    m[3][1] = -(top + bottom) / (top - bottom);
-    m[3][2] = zFar / (zFar - zNear);
-    return m;
-}
-
 std::array<Cascade, kMaxCascades> ComputeCascades(const CameraData& camera, const glm::vec3& lightDirection,
                                                   const ShadowSettings& settings)
 {
@@ -41,7 +29,7 @@ std::array<Cascade, kMaxCascades> ComputeCascades(const CameraData& camera, cons
     const std::array<float, kMaxCascades> splits =
         ComputeCascadeSplits(camera.nearPlane, settings.maxDistance, count, settings.splitLambda);
 
-    // Frustum slice geometry from the (possibly infinite) perspective matrix.
+    // Frustum slice geometry from the (possibly infinite) projection matrix.
     const float     tanX        = 1.0f / camera.projection[0][0];
     const float     tanY        = 1.0f / camera.projection[1][1];
     const glm::mat4 cameraWorld = glm::inverse(camera.view);
@@ -63,7 +51,7 @@ std::array<Cascade, kMaxCascades> ComputeCascades(const CameraData& camera, cons
         for (const float d : {sliceNear, sliceFar})
             for (const float sx : {-1.0f, 1.0f})
                 for (const float sy : {-1.0f, 1.0f})
-                    corners[n++] = glm::vec3(cameraWorld * glm::vec4(sx * d * tanX, sy * d * tanY, -d, 1.0f));
+                    corners[n++] = glm::vec3(cameraWorld * glm::vec4(glm::vec2(sx * tanX, sy * tanY) * (camera.Parallel() ? 1.0f : d), -d, 1.0f));
         glm::vec3 center(0.0f);
         for (const glm::vec3& c : corners)
             center += c * (1.0f / 8.0f);

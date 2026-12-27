@@ -282,17 +282,15 @@ bool Editor::UpdateTerrainBrush(float x, float y, float width, float height, boo
     const ImGuiIO&   io     = ImGui::GetIO();
     const CameraData cam    = m_Ctx.camera.GetData(width / std::max(height, 1.0f));
     const glm::mat4  viewProj = cam.projection * cam.view;
-    const glm::vec2  ndc((io.MousePos.x - x) / width * 2.0f - 1.0f, 1.0f - (io.MousePos.y - y) / height * 2.0f);
-    const glm::vec4  far = glm::inverse(viewProj) * glm::vec4(ndc, 0.5f, 1.0f);
-    const glm::vec3  dir = glm::normalize(glm::vec3(far) / far.w - cam.position);
+    const auto [from, dir] = CursorRay(x, y, width, height);
     // The surface under the cursor (holes: the plane of the brush's last height, so they can be filled).
-    const glm::vec3 local = cam.position - origin;
+    const glm::vec3 local = from - origin;
     if (const auto hit = RaycastTerrain(*data, local, dir, 100000.0f)) {
-        m_TerrainCursor = cam.position + dir * *hit;
+        m_TerrainCursor = from + dir * *hit;
     } else if (m_TerrainBrush.tool == TerrainTool::Holes && std::abs(dir.y) > 1e-4f) {
-        const float t = (m_TerrainPlaneY - cam.position.y) / dir.y; // the height the brush last touched
+        const float t = (m_TerrainPlaneY - from.y) / dir.y; // the height the brush last touched
         if (t > 0.0f)
-            m_TerrainCursor = cam.position + dir * t;
+            m_TerrainCursor = from + dir * t;
     }
     if (m_TerrainCursor && !m_TerrainStroke)
         m_TerrainPlaneY = m_TerrainCursor->y;

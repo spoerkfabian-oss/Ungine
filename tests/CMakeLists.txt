@@ -1,4 +1,4 @@
-add_executable(EngineTests AiTests.cpp AllocationProbe.cpp AllocationProbe.h AutomationTests.cpp CoreTests.cpp MalformedInputTests.cpp ScriptTests.cpp LifecycleTests.cpp StreamingTests.cpp CookTests.cpp PhysicsToolsTests.cpp PlayerTests.cpp AudioMixTests.cpp ParticleTests.cpp NavigationTests.cpp AnimationTests.cpp RenderingTests.cpp TerrainTests.cpp TerrainGeneratorTests.cpp MaterialTests.cpp MorphTests.cpp MorphTestUtil.h ProjectTests.cpp SelfUpdateTests.cpp AudioTests.cpp BlueprintTests.cpp Blueprint2Tests.cpp Blueprint3Tests.cpp BlueprintTestUtil.h Test.h CrashReport.cpp)
+add_executable(EngineTests AiTests.cpp AllocationProbe.cpp AllocationProbe.h AutomationTests.cpp CoreTests.cpp MalformedInputTests.cpp ScriptTests.cpp LifecycleTests.cpp StreamingTests.cpp CookTests.cpp PhysicsToolsTests.cpp PlayerTests.cpp SpriteTests.cpp AudioMixTests.cpp ParticleTests.cpp NavigationTests.cpp AnimationTests.cpp RenderingTests.cpp TerrainTests.cpp TerrainGeneratorTests.cpp MaterialTests.cpp MorphTests.cpp MorphTestUtil.h ProjectTests.cpp SelfUpdateTests.cpp AudioTests.cpp BlueprintTests.cpp Blueprint2Tests.cpp Blueprint3Tests.cpp BlueprintTestUtil.h Test.h CrashReport.cpp)
 target_compile_definitions(EngineTests PRIVATE ENGINE_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(EngineTests PRIVATE Engine Automation stb nlohmann_json::nlohmann_json)
 target_compile_definitions(EngineTests PRIVATE ENGINE_ASSET_DIR="${CMAKE_SOURCE_DIR}/assets")
@@ -55,6 +55,13 @@ if(ENGINE_GPU_TESTS)
     set_tests_properties(SmokeBasicProjectSetup PROPERTIES FIXTURES_SETUP smoke_basic)
     add_test(NAME UnginePlayerBasicSmoke COMMAND UnginePlayer ${smoke_basic}/BasicGame.ungineproj --frames 200)
     set_tests_properties(UnginePlayerBasicSmoke PROPERTIES FIXTURES_REQUIRED smoke_basic FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
+    # 2.5D template: sprites, parallax, a fixed player view, plain background.
+    set(smoke_side "${CMAKE_BINARY_DIR}/smoke_side")
+    add_test(NAME SmokeSideProjectSetup COMMAND ${CMAKE_COMMAND} -DTEMPLATE=${CMAKE_SOURCE_DIR}/templates/Side25D
+             -DDIR=${smoke_side} -DNAME=SideGame -P ${CMAKE_CURRENT_SOURCE_DIR}/MakeProject.cmake)
+    set_tests_properties(SmokeSideProjectSetup PROPERTIES FIXTURES_SETUP smoke_side)
+    add_test(NAME UnginePlayerSideSmoke COMMAND UnginePlayer ${smoke_side}/SideGame.ungineproj --frames 120)
+    set_tests_properties(UnginePlayerSideSmoke PROPERTIES FIXTURES_REQUIRED smoke_side FAIL_REGULAR_EXPRESSION "\\[ERROR\\]")
     # Open Level in the background behind a custom loading screen (Basic template + start scene).
     set(smoke_switch "${CMAKE_BINARY_DIR}/smoke_switch")
     add_test(NAME SmokeLevelSwitchProjectSetup COMMAND ${CMAKE_COMMAND} -DTEMPLATE=${CMAKE_SOURCE_DIR}/templates/Basic

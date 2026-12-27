@@ -8,7 +8,7 @@ layout(push_constant) uniform DenoisePush {
     uint  src;       // raw GTAO (sampled, GENERAL)
     uint  depth;
     uint  dst;       // storage
-    uint  _pad;
+    float farPlane;  // parallel projection (0: perspective)
     vec2  invSize;
     float nearPlane;
     float sharpness; // higher: stronger depth edge stopping
@@ -21,7 +21,7 @@ float Fetch(uint slot, ivec2 p)
 
 float ViewDistance(float depth)
 {
-    return pc.nearPlane / max(depth, 1e-7);
+    return pc.farPlane > 0.0 ? pc.farPlane - depth * (pc.farPlane - pc.nearPlane) : pc.nearPlane / max(depth, 1e-7);
 }
 
 // 5x5 depth-aware blur: removes the per-pixel slice/step noise without bleeding across edges.

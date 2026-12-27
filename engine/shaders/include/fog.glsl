@@ -14,16 +14,22 @@ float FogPhase(float cosTheta, float g)
     return (1.0 - g2) / (12.5663706 * pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4), 1.5));
 }
 
-vec3 FogForward(FrameData frame)
-{
-    return -vec3(frame.view[0][2], frame.view[1][2], frame.view[2][2]);
-}
-
 // World direction through a screen UV (top-left origin).
 vec3 FogRayDirection(FrameData frame, vec2 uv)
 {
+    if (IsParallel(frame))
+        return CameraForward(frame);
     const vec4 p = frame.invViewProj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0); // near plane
     return normalize(p.xyz / p.w - frame.cameraPosition.xyz);
+}
+
+// Where that ray starts.
+vec3 FogRayOrigin(FrameData frame, vec2 uv)
+{
+    if (!IsParallel(frame))
+        return frame.cameraPosition.xyz;
+    const vec4 p = frame.invViewProj * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0);
+    return ViewRayOrigin(frame, p.xyz / p.w);
 }
 
 float HeightFogDensity(FrameData frame, vec3 p)
@@ -60,13 +66,13 @@ vec4 SampleFogVolume(FrameData frame, vec2 screenUv, float viewDepth)
     return mix(vec4(0.0, 0.0, 0.0, 1.0), v, clamp(w * slices, 0.0, 1.0)); // in front of the first slice end
 }
 
-// Fog between the camera and a point `distance` away along `dir` (sky: sky = true). Returns rgb =
-// in-scattered light, a = transmittance: color' = color * a + rgb.
-vec4 ComputeFog(FrameData frame, vec2 screenUv, vec3 dir, float distance, bool sky)
+// Fog between the start of the view ray (ViewRayOrigin) and a point `distance` away along `dir` (sky:
+// sky = true). Returns rgb = in-scattered light, a = transmittance: color' = color * a + rgb.
+vec4 ComputeFog(FrameData frame, vec2 screenUv, vec3 origin, vec3 dir, float distance, bool sky)
 {
     if (frame.fogInfo.x == 0u)
         return vec4(0.0, 0.0, 0.0, 1.0);
-    const float cosView    = max(dot(dir, FogForward(frame)), 1e-3);
+    const float cosView    = max(dot(dir, CameraForward(frame)), 1e-3);
     const bool  volumetric = frame.fogInfo.w != 0u;
     if (sky)
         distance = 1e6;
@@ -76,7 +82,7 @@ vec4 ComputeFog(FrameData frame, vec2 screenUv, vec3 dir, float distance, bool s
     vec4        result = vec4(0.0, 0.0, 0.0, 1.0);
     const float start  = volumetric ? max(frame.fogHeight.z, frame.fogGrid.x / cosView) : frame.fogHeight.z;
     if (distance > start && frame.fogColor.w > 0.0) {
-        const float tau     = HeightFogOpticalDepth(frame, frame.cameraPosition.xyz, dir, start, distance);
+        const float tau     = HeightFogOpticalDepth(frame, origin, dir, start, distance);
         const float opacity = min(1.0 - exp(-max(tau, 0.0)), frame.fogHeight.w);
         const vec3  sun     = frame.sunRadiance.rgb * FogPhase(dot(frame.sunDirection.xyz, -dir), frame.fogLight.x);
         const vec3  light   = frame.fogColor.rgb * (sun * frame.fogLight.y + FogAmbient(frame) * frame.fogLight.z);
@@ -91,9 +97,10 @@ vec4 ComputeFog(FrameData frame, vec2 screenUv, vec3 dir, float distance, bool s
 
 vec3 ApplyFog(FrameData frame, vec3 color, vec2 screenUv, vec3 worldPos)
 {
-    const vec3  toPoint  = worldPos - frame.cameraPosition.xyz;
+    const vec3  origin   = ViewRayOrigin(frame, worldPos);
+    const vec3  toPoint  = worldPos - origin;
     const float distance = length(toPoint);
-    const vec4  fog      = ComputeFog(frame, screenUv, toPoint / max(distance, 1e-6), distance, false);
+    const vec4  fog      = ComputeFog(frame, screenUv, origin, toPoint / max(distance, 1e-6), distance, false);
     return color * fog.a + fog.rgb;
 }
 
@@ -101,7 +108,7 @@ vec3 ApplyFog(FrameData frame, vec3 color, vec2 screenUv, vec3 worldPos)
 vec4 ComputeFogAtDepth(FrameData frame, vec2 screenUv, float viewDepth)
 {
     const vec3 dir = FogRayDirection(frame, screenUv);
-    return ComputeFog(frame, screenUv, dir, viewDepth / max(dot(dir, FogForward(frame)), 1e-3), false);
+    return ComputeFog(frame, screenUv, FogRayOrigin(frame, screenUv), dir, viewDepth / max(dot(dir, CameraForward(frame)), 1e-3), false);
 }
 
 #endif

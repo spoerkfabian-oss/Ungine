@@ -14,6 +14,7 @@
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/Scene.h"
 #include "Engine/Scene/SceneSerializer.h"
+#include "Engine/Sprites/Sprite.h"
 
 #include <glm/gtc/constants.hpp>
 
@@ -340,4 +341,156 @@ TEST_CASE(AssetHandle_UsedUpSlotIsRetired)
     CHECK(NextHandleGeneration(1) == 2);
     // The counter must not start over: handles of the first generation would be valid again.
     CHECK(NextHandleGeneration(std::numeric_limits<std::uint32_t>::max()) == 0);
+}
+
+TEST_CASE(Player_SeenFromTheSide)
+{
+    PlayerFixture f;
+    f.Player({.view = PlayerView::Side, .viewHeight = 8.0f, .followTime = 0.1f}, {.keepInPlane = true});
+    f.Run({}, 0.5f);
+    const Entity     camera = f.control.Camera();
+    const Registry&  r      = f.scene.GetRegistry();
+    CHECK(r.Get<CameraComponent>(camera).parallel && r.Get<CameraComponent>(camera).viewHeight == 8.0f);
+    CHECK(Close(f.ViewDirection(), {0.0f, 0.0f, -1.0f}) && std::abs(f.Position(camera).x) < 1e-3f);
+
+    // D walks to the right, the arrow keys too; the camera comes after.
+    f.Run({.move = {1.0f, 0.0f}}, 0.1f);
+    const float figure = f.Position(f.player).x, seen = f.Position(camera).x;
+    CHECK(figure > 0.05f && seen > 0.0f && seen < figure);
+    f.Run({.arrows = {1.0f, 0.0f}}, 1.0f);
+    CHECK(f.Position(f.player).x > figure + 1.5f);
+    f.Run({}, 1.0f);
+    CHECK(std::abs(f.Position(camera).x - f.Position(f.player).x) < 0.02f);
+
+    // W does not walk into the image but jumps; the mouse does not turn anything.
+    f.Run({.move = {0.0f, 1.0f}, .look = {1.0f, 0.5f}}, 0.2f);
+    CHECK(f.Position(f.player).y > 0.3f && std::abs(f.Position(f.player).z) < 1e-4f && Close(f.ViewDirection(), {0.0f, 0.0f, -1.0f}));
+    f.Run({}, 1.5f);
+
+    // Something round pushes it aside: it stays in its plane.
+    const Entity pillar = f.scene.CreateEntity("Pillar");
+    f.scene.EditTransform(pillar).position = f.Position(f.player) + glm::vec3(1.0f, 1.0f, 0.3f);
+    f.scene.GetRegistry().Emplace<RigidBody>(pillar, RigidBody{.type = BodyType::Static});
+    f.scene.GetRegistry().Emplace<Collider>(pillar, Collider{.shape = ColliderShape::Sphere, .radius = 0.6f});
+    f.physics.Sync(f.scene);
+    f.Run({.move = {1.0f, 0.0f}}, 1.5f);
+    CHECK(std::abs(f.Position(f.player).z) < 1e-4f);
+
+    // Put somewhere else: the camera is there at once.
+    f.scene.EditTransform(f.player).position = {-40.0f, 0.0f, 0.0f};
+    f.Run({}, 0.05f);
+    CHECK(std::abs(f.Position(camera).x + 40.0f) < 0.5f);
+    CHECK(!PlayerControl::UsesMouse(f.scene, f.player));
+
+    // 2.5D: with perspective, as far away that the same height shows.
+    f.scene.GetRegistry().Get<PlayerController>(f.player).parallel = false;
+    f.Run({}, 0.1f);
+    const CameraComponent& lens = r.Get<CameraComponent>(camera);
+    CHECK(!lens.parallel && std::abs(2.0f * std::tan(lens.fovY * 0.5f) * f.Position(camera).z - 8.0f) < 1e-2f);
+}
+
+TEST_CASE(Player_SeenFromAboveAndIsometric)
+{
+    {
+        PlayerFixture f;
+        f.Player({.view = PlayerView::Above});
+        f.Run({.move = {0.0f, 1.0f}}, 1.0f);
+        CHECK(f.Position(f.player).z < -1.5f && std::abs(f.Position(f.player).x) < 1e-2f);
+        CHECK(Close(f.ViewDirection(), {0.0f, -1.0f, 0.0f}));
+    }
+    {
+        PlayerFixture f;
+        f.Player({.view = PlayerView::Isometric});
+        f.Run({.move = {0.0f, 1.0f}}, 1.0f); // up in the image: away from the viewer
+        const glm::vec3 way = f.Position(f.player);
+        CHECK(way.x > 1.0f && way.z < -1.0f && std::abs(way.x + way.z) < 0.05f);
+        CHECK(std::abs(f.ViewDirection().y + 0.5f) < 1e-3f);
+    }
+}
+
+TEST_CASE(Player_SpritePlaysWhatItDoes)
+{
+    PlayerFixture f;
+    f.Player({.view = PlayerView::Side}, {.keepInPlane = true});
+    Registry&    r       = f.scene.GetRegistry();
+    const Entity picture = f.scene.CreateEntity("Picture", f.player);
+    r.Emplace<Sprite>(picture, Sprite{.image = "a.png", .columns = 8, .rows = 1});
+    r.Emplace<SpriteAnimator>(picture, SpriteAnimator{.clips = {{"Idle", 0, 1}, {"Walk", 1, 2}, {"Jump", 3, 1}}, .automatic = true});
+    const auto run = [&](const PlayerInput& input, float seconds) {
+        f.Run(input, seconds);
+        UpdateSprites(f.scene, &f.physics, 1.0f / 60.0f);
+        return r.Get<SpriteAnimator>(picture).clip;
+    };
+    CHECK(run({}, 0.5f) == "Idle" && !r.Get<Sprite>(picture).flipX);
+    CHECK(run({.move = {-1.0f, 0.0f}}, 0.5f) == "Walk" && r.Get<Sprite>(picture).flipX);
+    CHECK(run({}, 0.5f) == "Idle" && r.Get<Sprite>(picture).flipX); // goes on looking there
+    CHECK(run({.move = {1.0f, 0.0f}, .sprint = true}, 0.5f) == "Walk" && !r.Get<Sprite>(picture).flipX); // (no "Run")
+    CHECK(run({.jump = true}, 0.1f) == "Jump");
+    // Seen from above: clips for up and down, sideways the plain one.
+    f.Run({}, 1.5f);
+    r.Get<PlayerController>(f.player).view = PlayerView::Above;
+    r.Get<CharacterController>(f.player).keepInPlane = false;
+    r.Get<SpriteAnimator>(picture).clips.push_back({"Walk Up", 5, 1});
+    r.Get<SpriteAnimator>(picture).clips.push_back({"Idle Up", 6, 1});
+    CHECK(run({.move = {0.0f, 1.0f}}, 0.3f) == "Walk Up" && r.Get<Sprite>(picture).frame == 5);
+    CHECK(run({}, 0.5f) == "Idle Up");
+    CHECK(run({.move = {0.0f, -1.0f}}, 0.3f) == "Walk"); // no "Walk Down"
+    CHECK(run({.move = {1.0f, 0.0f}}, 0.3f) == "Walk");
+}
+
+TEST_CASE(Physics_BodiesStayInThePlane)
+{
+    PlayerFixture f;
+    const auto    ball = [&](float x, bool plane) {
+        const Entity e = f.scene.CreateEntity("Ball");
+        f.scene.EditTransform(e).position = {x, 1.0f, 0.0f};
+        f.scene.GetRegistry().Emplace<RigidBody>(e, RigidBody{.keepInPlane = plane});
+        f.scene.GetRegistry().Emplace<Collider>(e);
+        return e;
+    };
+    const Entity kept = ball(0.0f, true), free = ball(5.0f, false);
+    f.physics.Sync(f.scene);
+    for (const Entity e : {kept, free})
+        f.physics.AddImpulse(e, {2.0f, 0.0f, 3.0f});
+    f.Run({}, 0.5f);
+    CHECK(f.Position(kept).x > 0.2f && std::abs(f.Position(kept).z) < 1e-4f);
+    CHECK(f.Position(free).z > 0.2f);
+}
+
+TEST_CASE(Player_ZoomAndFocusOfFixedViews)
+{
+    PlayerFixture f;
+    f.Player({.view = PlayerView::Side, .followTime = 0.0f}, {.keepInPlane = true});
+    f.Run({}, 0.5f);
+    Registry&        r    = f.scene.GetRegistry();
+    const Entity     eye  = f.control.Camera();
+    const auto       lens = [&]() -> CameraComponent& { return r.Get<CameraComponent>(eye); };
+    CHECK(lens().parallel && lens().viewHeight == 10.0f);
+    lens().viewHeight = 4.0f; // what Set View Height does: it stays
+    f.Run({}, 0.1f);
+    CHECK(lens().viewHeight == 4.0f && lens().parallel);
+    r.Get<PlayerController>(f.player).viewHeight = 6.0f;
+    f.Run({}, 0.1f);
+    CHECK(lens().viewHeight == 6.0f);
+
+    // The ears are at the figure, not at the camera far away.
+    const auto focus = [&] { return ViewFocus(f.scene, CameraFromWorld(r.Get<WorldTransform>(eye).matrix, lens(), 1.0f)); };
+    CHECK(glm::distance(f.Position(eye), f.Position(f.player)) > 20.0f);
+    CHECK(glm::distance(focus(), f.Position(f.player)) < 1.5f);
+    r.Get<PlayerController>(f.player).view = PlayerView::Isometric;
+    f.Run({}, 0.1f);
+    CHECK(glm::distance(focus(), f.Position(f.player)) < 3.0f);
+    r.Get<PlayerController>(f.player).parallel = false;
+    f.Run({}, 0.1f);
+    CHECK(!lens().parallel && glm::distance(focus(), f.Position(f.player)) < 3.0f);
+
+    // followTime 0: exactly at the interpolated figure.
+    r.Get<PlayerController>(f.player) = {.view = PlayerView::Side, .followTime = 0.0f};
+    f.Run({.move = {1.0f, 0.0f}}, 0.3f);
+    CHECK(std::abs(f.Position(eye).x - f.Position(f.player).x) < 1e-4f);
+
+    // Without a fixed view the camera itself, also when it flies around.
+    r.Get<PlayerController>(f.player).view = PlayerView::ThreeD;
+    f.Run({}, 0.1f);
+    CHECK(!lens().parallel && glm::distance(focus(), f.Position(eye)) < 1e-4f);
 }

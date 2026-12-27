@@ -28,7 +28,7 @@ void main()
     vec3 up    = vec3(view[0][1], view[1][1], view[2][1]);
     vec2 half_ = p.size.xy * 0.5;
     vec2 q     = c;
-    const vec3 toCamera = pc.frame.cameraPosition.xyz - p.position;
+    const vec3 toCamera = ToViewer(pc.frame, p.position);
     if (pc.facing == FACING_VELOCITY && dot(p.velocity, p.velocity) > 1.0e-8) {
         const float speed = length(p.velocity);
         up    = p.velocity / speed;

@@ -29,7 +29,7 @@ vec3 Side(uint i)
     vec3 tangent = pc.data.p[next].position - pc.data.p[prev].position;
     if (dot(tangent, tangent) < 1.0e-12)
         tangent = vec3(0, 1, 0);
-    vec3 side = cross(tangent, pc.frame.cameraPosition.xyz - point.position);
+    vec3 side = cross(tangent, ToViewer(pc.frame, point.position));
     if (dot(side, side) < 1.0e-12)
         side = cross(tangent, vec3(0, 0, 1));
     return normalize(side) * point.width * 0.5;
@@ -67,7 +67,7 @@ void main()
     const vec2 uv       = vec2(point.u, left ? 0.0 : 1.0);
 #ifdef CUSTOM_MATERIAL
     // Across the ribbon and towards the camera.
-    const vec3 toCamera = pc.frame.cameraPosition.xyz - point.position;
+    const vec3 toCamera = ToViewer(pc.frame, point.position);
     vec3       normal   = toCamera - side * (dot(toCamera, side) / max(dot(side, side), 1.0e-12));
     normal = dot(normal, normal) > 1.0e-12 ? normalize(normal) : vec3(0.0, 1.0, 0.0);
     const vec3 previous = ApplyParticleMaterial(point.position, normal, uv, point.color, point.age, vec3(0.0), position);

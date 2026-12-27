@@ -35,6 +35,8 @@ This list is the authoritative order of `SceneRenderer::Render`.
 history and last frame's HDR image (SSR without TAA). The editor and player call it on
 Play/Stop/New/Open and level changes.
 
+Views without perspective and sprites (drawn after the sky, before transparents): [2d.md](2d.md).
+
 ## Shading
 
 - **PBR** (`pbr.glsl`, `mesh_shading.glsl`): glTF metallic-roughness, GGX + height-correlated Smith

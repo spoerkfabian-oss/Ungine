@@ -29,7 +29,7 @@ void main()
         return;
     FrameData   frame   = pc.frame;
     const vec2  uv      = (vec2(id) + 0.5) / vec2(pc.gridX, pc.gridY) / frame.fogGrid.zw;
-    const float stretch = 1.0 / max(dot(FogRayDirection(frame, uv), FogForward(frame)), 1e-3); // ray length per view depth
+    const float stretch = 1.0 / max(dot(FogRayDirection(frame, uv), CameraForward(frame)), 1e-3); // ray length per view depth
 
     vec3  scattered     = vec3(0.0);
     float transmittance = 1.0;

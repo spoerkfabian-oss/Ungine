@@ -179,6 +179,8 @@ Preset PresetOf(const std::string& kind)
         return {"Point Light", {{"light", {{"type", "point"}, {"intensity", 20.0}, {"range", 10.0}}}}};
     if (kind == "spot_light") // pointing down
         return {"Spot Light", {{"light", {{"type", "spot"}, {"intensity", 40.0}, {"range", 15.0}}}, {"transform", {{"rotationDegrees", {-90, 0, 0}}}}}};
+    if (kind == "sprite")
+        return {"Sprite", {{"sprite", Json::object()}}};
     if (kind == "camera")
         return {"Camera", {{"cameraComponent", {{"primary", true}}}}};
     if (kind == "player" || kind == "guard") {

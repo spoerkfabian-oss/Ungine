@@ -81,6 +81,8 @@ glm::vec3 Editor::NavigationPivot(bool selection) const
     }
     const glm::vec3 origin  = m_Ctx.camera.position;
     const glm::vec3 forward = m_Ctx.camera.Forward();
+    if (m_Ctx.camera.viewHeight > 0.0f) // these cameras stand far away from what they show
+        return DropPoint({origin, forward}, true);
     const auto      hit     = m_Ctx.sceneRenderer.Spatial().Raycast(origin, forward, 10000.0f);
     return origin + forward * (hit ? std::max(hit->distance, 0.1f) : std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f);
 }
@@ -102,7 +104,7 @@ void Editor::UpdateCamera(Input& input, float dt)
     const bool       playing = m_PlayState == PlayState::Playing;
     CameraNavigation nav;
 
-    const int button = m_NavDrag == Drag::Look ? MouseButton::Right : m_NavDrag == Drag::Pan ? MouseButton::Middle : MouseButton::Left;
+    const int button = m_NavDrag == Drag::Look ? MouseButton::Right : m_NavDrag == Drag::Pan ? m_NavPanButton : MouseButton::Left;
     if (m_NavDrag != Drag::None && !input.IsMouseDown(button))
         m_NavDrag = Drag::None;
     if (m_NavDrag != Drag::None) {
@@ -115,6 +117,12 @@ void Editor::UpdateCamera(Input& input, float dt)
         else if (AltDown(input) && !playing && input.WasMousePressed(MouseButton::Left) && input.IsMouseDown(MouseButton::Left))
             m_NavDrag = Drag::Orbit;
         if (m_NavDrag != Drag::None) {
+            if (m_NavDrag == Drag::Look && camera.viewHeight > 0.0f) {
+                m_NavDrag = Drag::Pan; // nothing to look around for; Alt + drag still turns the view
+                m_NavPanButton = MouseButton::Right;
+            } else {
+                m_NavPanButton = MouseButton::Middle;
+            }
             m_NavPivot      = NavigationPivot(m_NavDrag == Drag::Orbit);
             m_FocusViewport = 1; // the keys work from now on, too
         }
@@ -133,8 +141,11 @@ void Editor::UpdateCamera(Input& input, float dt)
             return (input.IsKeyDown(positive) ? 1.0f : 0.0f) - (input.IsKeyDown(negative) ? 1.0f : 0.0f);
         };
         nav.move = {axis(Key::D, Key::A), axis(Key::E, Key::Q), axis(Key::W, Key::S)};
-        if (!playing)
-            nav.turn = {axis(Key::Right, Key::Left), axis(Key::Up, Key::Down)};
+        const glm::vec2 arrows{axis(Key::Right, Key::Left), axis(Key::Up, Key::Down)};
+        if (!playing && camera.viewHeight > 0.0f) // 2D: they move, too
+            nav.move += glm::vec3(arrows, 0.0f);
+        else if (!playing)
+            nav.turn = arrows;
         nav.fast = input.IsKeyDown(Key::LeftShift) || input.IsKeyDown(Key::RightShift);
     }
     const glm::vec3 before = camera.position;
@@ -179,7 +190,7 @@ bool Editor::UpdateFigure(Input& input, float dt)
         captured        = true;
         m_FocusViewport = 1;
     }
-    if (blocked || input.WasKeyPressed(Key::Escape))
+    if (blocked || input.WasKeyPressed(Key::Escape) || !PlayerControl::UsesMouse(m_Ctx.scene, figure))
         captured = false;
     const bool look = captured && m_Ctx.camera.IsCaptured(); // the first frame's motion still moved the cursor
     m_Ctx.camera.SetCaptured(input, m_Ctx.window, captured);
@@ -238,7 +249,10 @@ void Editor::SpawnPlayFigure()
     m_FigureProblem.clear();
     if (!m_ViewportOptions.figure || PlayerControl::Find(m_Ctx.scene) != NullEntity || SceneMovesItself())
         return;
-    const auto ground = m_Ctx.physics->Raycast(m_FigureFrom.position, glm::vec3(0.0f, -1.0f, 0.0f), kGroundSearch);
+    glm::vec3 from = m_FigureFrom.position;
+    if (m_FigureFrom.viewHeight > 0.0f && m_FigureFrom.Forward().y > -0.9f) // these stand far away: from the upper edge of the image
+        from = ViewFocus(m_Ctx.scene, m_FigureFrom.GetData(1.0f)) + glm::vec3(0.0f, 0.5f * m_FigureFrom.viewHeight, 0.0f);
+    const auto ground = m_Ctx.physics->Raycast(from, glm::vec3(0.0f, -1.0f, 0.0f), kGroundSearch);
     if (!ground) {
         m_FigureProblem = "no solid ground below the camera to walk on (give the floor a collider: Add component > Static body)";
         return;
@@ -249,8 +263,13 @@ void Editor::SpawnPlayFigure()
     Transform& t       = m_Ctx.scene.EditTransform(m_PlayFigure);
     t.position         = m_PlayFigureSpawn;
     t.rotation         = glm::angleAxis(-m_FigureFrom.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
-    registry.Emplace<CharacterController>(m_PlayFigure);
-    registry.Emplace<PlayerController>(m_PlayFigure);
+    CharacterController& character = registry.Emplace<CharacterController>(m_PlayFigure);
+    PlayerController&    player    = registry.Emplace<PlayerController>(m_PlayFigure);
+    if (const auto view = ViewOf(m_FigureFrom); m_FigureFrom.viewHeight > 0.0f && view) { // a 2D view: seen like that
+        player.view           = *view == EditorView::Side ? PlayerView::Side : *view == EditorView::Above ? PlayerView::Above : PlayerView::Isometric;
+        player.viewHeight     = m_FigureFrom.viewHeight;
+        character.keepInPlane = *view == EditorView::Side;
+    }
     m_Ctx.scene.UpdateTransforms();
     m_Ctx.physics->Sync(m_Ctx.scene);
     (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, {}, 0.0f);
@@ -286,6 +305,7 @@ void Editor::FollowGameCamera()
     m_Ctx.camera.position  = world[3];
     m_Ctx.camera.fovY      = view.fovY;
     m_Ctx.camera.nearPlane = view.nearPlane;
+    m_Ctx.camera.viewHeight = view.parallel ? view.viewHeight : 0.0f;
 }
 
 void Editor::DrawControlsHint(float x, float y, float width, float height)
@@ -297,6 +317,11 @@ void Editor::DrawControlsHint(float x, float y, float width, float height)
     if (m_FigureActive) {
         text = m_Ctx.camera.IsCaptured() ? "Mouse  look     Esc  free the mouse" : "Click  look with the mouse     Arrow keys  look";
         text = "W A S D  walk     Space  jump     Shift  run     C  crouch     " + text + "     Ctrl+P  stop";
+        const auto* player = m_Ctx.scene.GetRegistry().Valid(m_Player.Figure()) ? m_Ctx.scene.GetRegistry().TryGet<PlayerController>(m_Player.Figure()) : nullptr;
+        if (player && player->view == PlayerView::Side)
+            text = "A D  walk     Space or W  jump     Shift  run     S  crouch     Ctrl+P  stop";
+        else if (player && player->view != PlayerView::ThreeD)
+            text = "W A S D  walk     Space  jump     Shift  run     C  crouch     Ctrl+P  stop";
     } else if (playing) {
         text = "Right mouse button + W A S D  fly     Ctrl+P  stop";
         if (!m_FigureProblem.empty())
@@ -304,6 +329,8 @@ void Editor::DrawControlsHint(float x, float y, float width, float height)
     } else {
         text = "W A S D  move     Q E  down / up     Shift  faster     Right mouse button or arrow keys  look     Wheel  forward / back"
                "     Middle button  pan     Alt + left button  orbit     F  focus     1 2 3  tools";
+        if (m_Ctx.camera.viewHeight > 0.0f)
+            text = "W A S D or right mouse button  move     Wheel  zoom     F  focus     1 2 3  tools     Pictures: drag them from Content into the view";
         if (!m_ViewportFocused && !m_Ctx.camera.IsCaptured())
             text = "Click into the view to move:  " + text;
     }

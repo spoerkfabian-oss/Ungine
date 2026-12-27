@@ -27,6 +27,7 @@
 #include "Engine/Scene/LevelStreaming.h"
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Sprites/Sprite.h"
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Script/ScriptSystem.h"
 
@@ -274,6 +275,11 @@ void Editor::DrawHierarchy()
             Select(CreatePrimitiveEntity(PrimitiveShape::Sphere));
         if (ImGui::MenuItem("Capsule"))
             Select(CreatePrimitiveEntity(PrimitiveShape::Capsule));
+        ImGui::Separator();
+        if (ImGui::MenuItem("Sprite (picture)"))
+            CreateSpriteEntity({}, PlacementPoint(std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f));
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A flat picture for 2D and 2.5D games; or drag an image file into the viewport");
         ImGui::Separator();
         if (ImGui::MenuItem("Player Character"))
             Select(CreatePlayerEntity());
@@ -802,6 +808,7 @@ void Editor::DrawInspector()
             DragFloatRow("Angular damping", &body->angularDamping, 0.005f, 0.0f, 10.0f);
             CheckboxRow("Allow sleeping", &body->allowSleeping);
             CheckboxRow("Continuous (CCD)", &body->continuous);
+            CheckboxRow("Stay in the plane (2D side)", &body->keepInPlane);
         }
         if (m_Ctx.physics) {
             PropertyRow("State");
@@ -933,6 +940,7 @@ void Editor::DrawInspector()
         DragFloatRow("Push strength", &character->pushStrength, 1.0f, 0.0f, 1e6f, "%.0f N");
         CheckboxRow("Slide on steep slopes", &character->slideOnSteepSlopes);
         CheckboxRow("Moving platforms", &character->movingPlatforms);
+        CheckboxRow("Stay in the plane (2D side)", &character->keepInPlane);
         if (m_Ctx.physics) {
             if (const std::optional<CharacterState> state = m_Ctx.physics->GetCharacterState(e)) {
                 static constexpr const char* kGround[] = {"on ground", "on steep ground", "not supported", "in air"};
@@ -951,18 +959,37 @@ void Editor::DrawInspector()
         player && Ui::Header("Player Controller", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("player")) {
         DragFloatRow("Walk speed", &player->walkSpeed, 0.05f, 0.0f, 100.0f, "%.2f m/s");
         DragFloatRow("Sprint speed", &player->sprintSpeed, 0.05f, 0.0f, 100.0f, "%.2f m/s");
-        DragFloatRow("Eye height", &player->eyeHeight, 0.01f, 0.0f, 20.0f, "%.2f m");
-        DragFloatRow("Camera distance", &player->cameraDistance, 0.05f, 0.0f, 100.0f,
-                     player->cameraDistance > 0.0f ? "%.2f m" : "first person");
-        DragFloatRow("Mouse sensitivity", &player->mouseSensitivity, 0.002f, 0.0f, 10.0f, "%.3f deg/px");
-        PropertyRow("Field of view");
-        ImGui::SliderAngle("##v", &player->fovY, 20.0f, 120.0f);
+        static constexpr const char* kViews[] = {"3D", "From the side", "From above", "Isometric"};
+        int                          view     = static_cast<int>(player->view);
+        PropertyRow("View");
+        if (ImGui::Combo("##v", &view, kViews, 4))
+            player->view = static_cast<PlayerView>(view);
         ImGui::PopID();
+        const bool fixed = player->view != PlayerView::ThreeD;
+        if (fixed) {
+            DragFloatRow("Visible height", &player->viewHeight, 0.05f, 0.1f, 10000.0f, "%.1f m");
+            bool perspective = !player->parallel;
+            if (CheckboxRow("Perspective (2.5D)", &perspective))
+                player->parallel = !perspective;
+            DragFloatRow("Camera follows in", &player->followTime, 0.005f, 0.0f, 10.0f, player->followTime > 0.0f ? "%.2f s" : "at once");
+        } else {
+            DragFloatRow("Eye height", &player->eyeHeight, 0.01f, 0.0f, 20.0f, "%.2f m");
+            DragFloatRow("Camera distance", &player->cameraDistance, 0.05f, 0.0f, 100.0f,
+                         player->cameraDistance > 0.0f ? "%.2f m" : "first person");
+            DragFloatRow("Mouse sensitivity", &player->mouseSensitivity, 0.002f, 0.0f, 10.0f, "%.3f deg/px");
+        }
+        if (!fixed || !player->parallel) {
+            PropertyRow("Field of view");
+            ImGui::SliderAngle("##v", &player->fovY, 20.0f, 120.0f);
+            ImGui::PopID();
+        }
         ImGui::EndTable();
         if (!registry.Has<CharacterController>(e))
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "Needs a Character Controller on the same entity.");
         else
-            ImGui::TextDisabled("WASD, mouse, Space, Shift, C (crouch) or gamepad.");
+            ImGui::TextDisabled(player->view == PlayerView::Side ? "A / D, Space or W, Shift, S (crouch) or gamepad."
+                                : fixed                          ? "WASD, Space, Shift, C (crouch) or gamepad."
+                                                                 : "WASD, mouse, Space, Shift, C (crouch) or gamepad.");
         if (ImGui::Button("Remove player controller"))
             registry.Remove<PlayerController>(e);
     }
@@ -1127,9 +1154,14 @@ void Editor::DrawInspector()
 
     if (CameraComponent* cam = registry.TryGet<CameraComponent>(e);
         cam && Ui::Header("Camera", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("camera component")) {
-        PropertyRow("Field of view");
-        ImGui::SliderAngle("##v", &cam->fovY, 10.0f, 150.0f);
-        ImGui::PopID();
+        CheckboxRow("Without perspective (2D)", &cam->parallel);
+        if (cam->parallel) {
+            DragFloatRow("Visible height", &cam->viewHeight, 0.05f, 0.01f, 100000.0f, "%.2f m");
+        } else {
+            PropertyRow("Field of view");
+            ImGui::SliderAngle("##v", &cam->fovY, 10.0f, 150.0f);
+            ImGui::PopID();
+        }
         DragFloatRow("Near plane", &cam->nearPlane, 0.001f, 0.001f, 10.0f);
         CheckboxRow("Primary", &cam->primary);
         ImGui::EndTable();
@@ -1528,6 +1560,7 @@ void Editor::DrawInspector()
 
     DrawNavigationInspector(e);
     DrawAiInspector(e);
+    DrawSpriteInspector(e);
     DrawTerrainInspector(e);
 
     ImGui::Separator();
@@ -1620,6 +1653,10 @@ void Editor::DrawInspector()
             registry.Emplace<ParticleSystem>(e);
         if (ImGui::MenuItem("Animation Controller", nullptr, false, !registry.Has<AnimationController>(e) && registry.Has<ModelInstance>(e)))
             registry.Emplace<AnimationController>(e);
+        if (ImGui::MenuItem("Sprite", nullptr, false, !registry.Has<Sprite>(e)))
+            registry.Emplace<Sprite>(e);
+        if (ImGui::MenuItem("Sprite Animator", nullptr, false, !registry.Has<SpriteAnimator>(e) && registry.Has<Sprite>(e)))
+            registry.Emplace<SpriteAnimator>(e, SpriteAnimator{.clips = {SpriteClip{}}});
         if (ImGui::MenuItem("Decal", nullptr, false, !registry.Has<Decal>(e)))
             registry.Emplace<Decal>(e);
         if (ImGui::MenuItem("Fog Volume", nullptr, false, !registry.Has<FogVolume>(e)))
@@ -1953,6 +1990,12 @@ void Editor::DrawRendererSettings()
         DragFloatRow("Sun intensity", &sky.sunIntensity, 0.02f, 0.0f, 100.0f);
         DragFloatRow("Sky intensity", &sky.skyIntensity, 0.01f, 0.0f, 20.0f);
         DragFloatRow("IBL intensity", &sr.lighting.iblIntensity, 0.01f, 0.0f, 10.0f);
+        CheckboxRow("Plain background (2D)", &sr.lighting.plainBackground);
+        if (sr.lighting.plainBackground) {
+            PropertyRow("Background color");
+            ImGui::ColorEdit3("##v", &sr.lighting.background.x, ImGuiColorEditFlags_Float);
+            ImGui::PopID();
+        }
         ImGui::EndTable();
         ImGui::TextDisabled("Sun/sky changes regenerate the IBL maps.");
     }
@@ -2952,6 +2995,167 @@ void Editor::ReleaseTexturePreviews(bool all)
             m_ImGui->RemoveTexture(p.texture);
         return stale;
     });
+}
+
+void Editor::DrawSpriteInspector(Entity e)
+{
+    Registry& registry = m_Ctx.scene.GetRegistry();
+    Sprite*   sprite   = registry.TryGet<Sprite>(e);
+    if (sprite && Ui::Header("Sprite", ImGuiTreeNodeFlags_DefaultOpen)) {
+        bool removed = false;
+        if (BeginProperties("sprite")) {
+            PropertyRow("Image");
+            ImGui::InputTextWithHint("##v", "drag an image file here", &sprite->image);
+            if (ImGui::BeginDragDropTarget()) {
+                if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("UNGINE_CONTENT")) {
+                    const std::filesystem::path file = PathFromUtf8(static_cast<const char*>(payload->Data));
+                    std::string                 ext  = PathToUtf8(file.extension());
+                    std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".ktx2")
+                        sprite->image = PathToUtf8(file.lexically_normal());
+                    else
+                        m_Status = "A sprite shows .png, .jpg or .ktx2 images";
+                }
+                ImGui::EndDragDropTarget();
+            }
+            ImGui::PopID();
+            PropertyRow("Pictures (columns, rows)");
+            int cells[2] = {sprite->columns, sprite->rows};
+            if (ImGui::DragInt2("##v", cells, 0.05f, 1, kMaxSpriteCells, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                sprite->columns = cells[0];
+                sprite->rows    = cells[1];
+                sprite->frame   = std::min(sprite->frame, cells[0] * cells[1] - 1);
+            }
+            ImGui::PopID();
+            if (sprite->columns * sprite->rows > 1) {
+                PropertyRow("Picture");
+                ImGui::SliderInt("##v", &sprite->frame, 0, sprite->columns * sprite->rows - 1, "%d", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::PopID();
+            }
+            DragFloatRow("Pixels per meter", &sprite->pixelsPerMeter, 0.5f, 0.01f, 100000.0f, "%.1f");
+            PropertyRow("Color");
+            ImGui::ColorEdit4("##v", &sprite->color.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_AlphaPreviewHalf);
+            ImGui::PopID();
+            PropertyRow("In front (order)");
+            ImGui::InputInt("##v", &sprite->order);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Higher numbers are drawn over lower ones, whatever their distance");
+            ImGui::PopID();
+            static constexpr const char* kFacings[] = {"As placed", "To the viewer", "To the viewer, upright"};
+            int                          facing     = static_cast<int>(sprite->facing);
+            PropertyRow("Turned");
+            if (ImGui::Combo("##v", &facing, kFacings, 3))
+                sprite->facing = static_cast<SpriteFacing>(facing);
+            ImGui::PopID();
+            CheckboxRow("Flip left / right", &sprite->flipX);
+            CheckboxRow("Flip upside down", &sprite->flipY);
+            CheckboxRow("Light falls on it", &sprite->lit);
+            bool pixels = !sprite->smooth;
+            if (CheckboxRow("Pixel art (hard pixels)", &pixels))
+                sprite->smooth = !pixels;
+            PropertyRow("Pivot");
+            ImGui::DragFloat2("##v", &sprite->pivot.x, 0.01f, -100.0f, 100.0f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("The point of the picture at the entity's position:\n0.5, 0.5 middle; 0.5, 0 middle of the lower edge");
+            ImGui::PopID();
+            PropertyRow("Repeat");
+            ImGui::DragFloat2("##v", &sprite->repeat.x, 0.05f, 0.01f, 10000.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::PopID();
+            PropertyRow("Moves with the camera");
+            ImGui::DragFloat2("##v", &sprite->parallax.x, 0.005f, -10.0f, 10.0f, "%.2f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Backgrounds, seen while playing: 0 stands still, 1 is always in view,\n0.5 goes half the way and looks far away");
+            ImGui::PopID();
+            ImGui::EndTable();
+        }
+        if (!registry.Has<SpriteAnimator>(e)) {
+            if (ImGui::Button("Animate"))
+                registry.Emplace<SpriteAnimator>(e, SpriteAnimator{.clips = {SpriteClip{.count = std::max(sprite->columns * sprite->rows, 1)}}});
+            ImGui::SameLine();
+        }
+        removed = ImGui::Button("Remove sprite");
+        if (removed) {
+            registry.Remove<Sprite>(e);
+            sprite = nullptr;
+        }
+    }
+
+    if (SpriteAnimator* animator = registry.TryGet<SpriteAnimator>(e);
+        animator && Ui::Header("Sprite Animator", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (BeginProperties("spriteanimator")) {
+            CheckboxRow("By movement", &animator->automatic);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Plays Idle, Walk, Run, Jump, Fall or Crouch by what the character does and turns it\n"
+                                  "where it goes. Seen from above also \"Walk Up\" and \"Walk Down\" (or Idle Up, ...).");
+            if (!animator->automatic) {
+                PropertyRow("Plays");
+                if (ImGui::BeginCombo("##v", animator->clip.c_str())) {
+                    for (const SpriteClip& clip : animator->clips)
+                        if (ImGui::Selectable((clip.name + "##clip").c_str(), clip.name == animator->clip))
+                            (void)PlaySpriteClip(*animator, clip.name, true);
+                    ImGui::EndCombo();
+                }
+                ImGui::PopID();
+            }
+            DragFloatRow("Speed", &animator->speed, 0.01f, 0.0f, 100.0f, "%.2f x");
+            ImGui::EndTable();
+        }
+        int erase = -1;
+        if (ImGui::BeginTable("clips", 6, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
+            ImGui::TableSetupColumn("Name", 0, 3.0f);
+            ImGui::TableSetupColumn("From", 0, 1.2f);
+            ImGui::TableSetupColumn("Count", 0, 1.2f);
+            ImGui::TableSetupColumn("Per s", 0, 1.2f);
+            ImGui::TableSetupColumn("Loop", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableHeadersRow();
+            const int pictures = sprite ? std::max(sprite->columns * sprite->rows, 1) : kMaxSpriteCells * kMaxSpriteCells;
+            for (int i = 0; i < static_cast<int>(animator->clips.size()); ++i) {
+                SpriteClip& clip = animator->clips[static_cast<std::size_t>(i)];
+                ImGui::PushID(i);
+                const auto cell = [] {
+                    ImGui::TableNextColumn();
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                };
+                cell();
+                const std::string before = clip.name;
+                if (ImGui::InputText("##name", &clip.name) && animator->clip == before)
+                    animator->clip = clip.name;
+                cell();
+                ImGui::DragInt("##first", &clip.first, 0.05f, 0, pictures - 1, "%d", ImGuiSliderFlags_AlwaysClamp);
+                cell();
+                ImGui::DragInt("##count", &clip.count, 0.05f, 1, pictures, "%d", ImGuiSliderFlags_AlwaysClamp);
+                cell();
+                ImGui::DragFloat("##fps", &clip.fps, 0.1f, 0.0f, 1000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+                ImGui::TableNextColumn();
+                ImGui::Checkbox("##loop", &clip.loop);
+                ImGui::TableNextColumn();
+                if (ImGui::SmallButton("x"))
+                    erase = i;
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        if (erase >= 0)
+            animator->clips.erase(animator->clips.begin() + erase);
+        if (ImGui::Button("+ Animation")) {
+            static constexpr const char* kNames[] = {"Idle", "Walk", "Run", "Jump", "Fall", "Crouch"};
+            SpriteClip                   clip{.name = "Animation"};
+            for (const char* name : kNames)
+                if (!FindSpriteClip(*animator, name)) {
+                    clip.name = name;
+                    break;
+                }
+            if (!animator->clips.empty()) // goes on where the last one ends
+                clip.first = animator->clips.back().first + animator->clips.back().count;
+            animator->clips.push_back(std::move(clip));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Remove sprite animator"))
+            registry.Remove<SpriteAnimator>(e);
+        if (!registry.Has<Sprite>(e))
+            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Needs a Sprite on the same entity.");
+    }
 }
 
 void Editor::DrawAiInspector(Entity e)

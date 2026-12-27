@@ -25,6 +25,7 @@ add_library(Editor STATIC
     src/BehaviorEditor.cpp
     src/Navigation.cpp
     src/TerrainTools.cpp
+    src/SpriteTools.cpp
     src/TerrainGeneratorPanel.cpp
     src/UiTheme.cpp
     src/UpdateWindow.cpp

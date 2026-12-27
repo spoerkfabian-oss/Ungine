@@ -7,14 +7,14 @@ allocator is registered and released before it is.
 ## Components
 
 - `RigidBody`: Static / Kinematic / Dynamic, mass, damping, gravity factor, allow sleeping,
-  `continuous` (CCD via LinearCast), user layer.
+  `continuous` (CCD via LinearCast), user layer, `keepInPlane` (moves along X and Y only, [2d.md](2d.md)).
 - `Collider`: Box (half extents), Sphere (radius), Capsule (radius + half height along Y), Mesh;
   center, `rotation` (shape orientation), `trigger`, `material` (`.uphysmat`) and, for mesh colliders,
   `meshMaterials` (glTF material name → `.uphysmat`). Friction/restitution fields apply only without a
   material.
 - `CharacterController`: radius, height, max slope, step height, jump speed (feet = entity
   position; takes precedence over a RigidBody), rotation mode (None/Movement/Camera/Script) + turn
-  speed, crouch height, mass, push strength, slide on steep slopes, moving platforms. With a
+  speed, crouch height, mass, push strength, slide on steep slopes, moving platforms, keep in plane (stays at its Z). With a
   `PlayerController` the user walks it ([scene.md](scene.md#player-controller)).
 - `Joint` + `JointMotor`, `Ragdoll` + `RagdollBone` (see below).
 - All components implement `operator==` (change detection) and are serialized and part of undo

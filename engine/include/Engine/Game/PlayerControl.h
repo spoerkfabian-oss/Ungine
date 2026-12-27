@@ -8,11 +8,13 @@ namespace Engine {
 class Input;
 class PhysicsWorld;
 class Scene;
+struct CameraData;
 
 // What the user wants the figure to do in one frame.
 struct PlayerInput {
     glm::vec2 move{0.0f}; // x right, y forward; longer than 1 is shortened
     glm::vec2 look{0.0f}; // radians: x right, y up
+    glm::vec2 arrows{0.0f}; // arrow keys (-1..1): walk where the view has a fixed direction
     bool      jump   = false; // held: jumps as soon as the figure stands
     bool      sprint = false;
     bool      crouch = false;
@@ -59,6 +61,8 @@ public:
     [[nodiscard]] Entity Camera() const { return m_Camera; } // the "Player Camera" entity
     // Puts the camera where the figure is now (Update does it too).
     void UpdateView(Scene& scene, const PhysicsWorld& physics) const;
+    // Whether the mouse turns the view (it is captured then); false: the pointer stays free.
+    [[nodiscard]] static bool UsesMouse(const Scene& scene, Entity figure);
     void SetView(float yaw, float pitch); // radians, as FlyCamera; after the first Update
 
 private:
@@ -67,7 +71,17 @@ private:
     Entity m_Replaced = NullEntity; // the primary camera before
     float  m_Yaw    = 0.0f; // FlyCamera convention: 0 = -Z, positive turns right
     float  m_Pitch  = 0.0f;
+    glm::vec3 m_ViewAt{0.0f};     // fixed directions: the point the camera looks at (follows the figure)
+    bool      m_ViewSet = false;
+    // What the camera's lens was last set to: only changes of the Player Controller overwrite it (Set View Height stays).
+    float     m_LensHeight = 0.0f; // <= 0: not set yet
+    bool      m_LensParallel = false;
     float  m_Crouch = 0.0f; // 0 standing .. 1 crouching (the eyes follow smoothly)
 };
+
+// Where the game happens for whoever looks through `camera`: the camera itself, but for figures seen from a fixed
+// direction and for cameras without perspective, which stand far away, the point of the plane of the game in the middle of
+// the image. The ears and level streaming are there.
+[[nodiscard]] glm::vec3 ViewFocus(Scene& scene, const CameraData& camera);
 
 } // namespace Engine

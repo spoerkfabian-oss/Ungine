@@ -78,6 +78,8 @@ add_library(Engine STATIC
     src/Particles/ParticleWorld.cpp
     src/Navigation/NavigationWorld.cpp
     src/Navigation/NavJson.cpp
+    src/Sprites/Sprite.cpp
+    src/Renderer/SpriteBatch.cpp
     src/Ai/BehaviorTree.cpp
     src/Ai/AiSystem.cpp
     src/Animation/AnimGraph.cpp
@@ -161,6 +163,7 @@ set(ENGINE_SHADER_INCLUDES
     shaders/include/mesh_common.glsl
     shaders/include/mesh_shading.glsl
     shaders/include/particle.glsl
+    shaders/include/sprite.glsl
     shaders/include/particle_material.glsl
     shaders/include/pbr.glsl
     shaders/include/scene_common.glsl
@@ -208,6 +211,8 @@ engine_add_shaders(Engine SOURCES
     shaders/particle_simulate.comp
     shaders/particle_sort.comp
     shaders/scatter.comp
+    shaders/sprite.vert
+    shaders/sprite.frag
     shaders/taa.comp
     shaders/ssr_hiz.comp
     shaders/ssr_trace.comp

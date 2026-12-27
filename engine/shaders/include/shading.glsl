@@ -45,7 +45,7 @@ vec3 ShadeSurface(FrameData frame, SurfaceSample s, bool opaque)
     const vec3  cDiff = mix(base, vec3(0.0), metallic);
     const vec3  f0    = mix(vec3(0.04), base, metallic);
 
-    const vec3  V     = normalize(frame.cameraPosition.xyz - s.worldPos);
+    const vec3  V     = normalize(ToViewer(frame, s.worldPos));
     const float NdotV = clamp(dot(N, V), 1e-4, 1.0);
 
     // --- Sun (analytic directional light) ---

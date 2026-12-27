@@ -105,6 +105,10 @@
 #define ENGINE_PARTICLE_FACING_AXIS     2u // ParticleFacing::Axis
 #define ENGINE_PARTICLE_FACING_RIBBON   3u // ribbon draws
 
+// Sprites (SpriteBatch.h, sprite.glsl).
+#define ENGINE_SPRITE_LIT    1u
+#define ENGINE_SPRITE_SMOOTH 2u // linear filtering (else the nearest pixel: pixel art)
+
 // GPU-simulated particles (GpuParticles.h, particle_simulate.comp, particle_sort.comp).
 #define ENGINE_PGPU_GROUP_SIZE    64
 #define ENGINE_PGPU_CURVE_SAMPLES 128

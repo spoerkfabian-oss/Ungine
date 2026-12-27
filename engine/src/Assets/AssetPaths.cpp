@@ -28,11 +28,12 @@ constexpr StoredPathInfo kLinear{StoredPathBase::File, StoredPathKind::LinearIma
 constexpr StoredPathInfo kProject{StoredPathBase::Project, StoredPathKind::File};
 constexpr StoredPathInfo kUri{StoredPathBase::File, StoredPathKind::Uri};
 
-constexpr std::array<std::pair<std::string_view, std::string_view>, 11> kAssetPins{{
+constexpr std::array<std::pair<std::string_view, std::string_view>, 12> kAssetPins{{
     {"Audio.PlaySound", "Sound"},
     {"Audio.PlaySoundAt", "Sound"},
     {"Particles.SpawnAt", "Effect"},
     {"Decal.SpawnAt", "Texture"},
+    {"Sprite.SetImage", "Image"},
     {"Material.Set", "Material"},
     {"Entity.SpawnPrefab", "Prefab"},
     {"Game.OpenLevel", "Scene"},
@@ -95,6 +96,7 @@ void EntityPaths(Json& entity, Visit& visit)
     Leaf(At(entity, {"decal", "normal"}), kNormal, visit);
     Leaf(At(entity, {"decal", "mask"}), kLinear, visit);
     Leaf(At(entity, {"decal", "emissive"}), kColor, visit);
+    Leaf(At(entity, {"sprite", "image"}), kColor, visit);
     Leaf(At(entity, {"animationController", "graph"}), kFile, visit);
     Leaf(At(entity, {"aiController", "behavior"}), kFile, visit);
     Leaf(At(entity, {"terrain", "data"}), kFile, visit);

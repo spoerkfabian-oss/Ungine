@@ -33,7 +33,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Fr
 
     // Clustered lights
     vec4          clusterParams; // x: slice scale, y: slice bias, zw: clusters per pixel (x, y)
-    vec4          clusterDepth;  // x: near, y: far (view distance covered by the slices)
+    vec4          clusterDepth;  // x: near, y: far (view distance covered by the slices), z: far plane of a parallel
+                                 // projection (0: perspective, infinitely far)
     uvec4         lightInfo;     // x: light count (0 = no punctual lights this frame)
 
     // Local light shadows (atlas)
@@ -55,6 +56,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Fr
     uvec4 fogInfo;   // x: enabled, y: integrated volume slot, z: fog volume count, w: volumetric this frame
     vec4  fogGrid;   // x: grid depth (m), y: slices, zw: screen UV -> grid UV
     vec4  materialTime; // x: time (s), y: last frame's time (custom materials)
+    vec4  background;   // rgb: plain color instead of the sky, w: used
 
     LightBuffer      lights;
     ClusterBuffer    clusters;
@@ -76,5 +78,39 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Fr
     MorphWeightBuffer  morphWeights;     // per instance (GpuInstance.morphWeightOffset)
     MorphWeightBuffer  prevMorphWeights; // last frame's (GpuInstance.prevMorphWeightOffset)
 };
+
+// --- Camera (perspective or parallel, see Engine::CameraData) ---
+
+bool IsParallel(FrameData frame)
+{
+    return frame.clusterDepth.z > 0.0;
+}
+
+// View distance of a depth buffer value (reverse-Z: hyperbolic and infinitely far, or linear).
+float ViewDistanceOf(FrameData frame, float depth)
+{
+    return IsParallel(frame) ? frame.clusterDepth.z - depth * (frame.clusterDepth.z - frame.clusterDepth.x)
+                             : frame.clusterDepth.x / max(depth, 1.0e-7);
+}
+
+vec3 CameraForward(FrameData frame)
+{
+    return -vec3(frame.view[0][2], frame.view[1][2], frame.view[2][2]);
+}
+
+// Where the view ray through a world point starts: the eye, or its foot on the camera plane.
+vec3 ViewRayOrigin(FrameData frame, vec3 worldPos)
+{
+    if (!IsParallel(frame))
+        return frame.cameraPosition.xyz;
+    const vec3 forward = CameraForward(frame);
+    return worldPos - forward * dot(worldPos - frame.cameraPosition.xyz, forward);
+}
+
+// From a surface towards the viewer (not normalized for a perspective camera).
+vec3 ToViewer(FrameData frame, vec3 worldPos)
+{
+    return IsParallel(frame) ? -CameraForward(frame) : frame.cameraPosition.xyz - worldPos;
+}
 
 #endif

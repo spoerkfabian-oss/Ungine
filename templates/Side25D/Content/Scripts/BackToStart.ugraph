@@ -1,0 +1,108 @@
+{
+  "version": 2,
+  "nextId": 5,
+  "variables": [],
+  "nodes": [
+    {
+      "id": 1,
+      "type": "Event.CollisionBegin",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": 2,
+      "type": "Entity.HasTag",
+      "position": [
+        240,
+        160
+      ],
+      "defaults": {
+        "Tag": {
+          "type": "string",
+          "value": "Player"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "Flow.Branch",
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "id": 4,
+      "type": "Entity.SetPosition",
+      "position": [
+        720,
+        0
+      ],
+      "defaults": {
+        "Position": {
+          "type": "vec3",
+          "value": [
+            -1.0,
+            0.1,
+            0.0
+          ]
+        }
+      }
+    }
+  ],
+  "links": [
+    {
+      "from": [
+        1,
+        "Out"
+      ],
+      "to": [
+        3,
+        "In"
+      ]
+    },
+    {
+      "from": [
+        1,
+        "Other"
+      ],
+      "to": [
+        2,
+        "Target"
+      ]
+    },
+    {
+      "from": [
+        2,
+        "Result"
+      ],
+      "to": [
+        3,
+        "Condition"
+      ]
+    },
+    {
+      "from": [
+        3,
+        "True"
+      ],
+      "to": [
+        4,
+        "In"
+      ]
+    },
+    {
+      "from": [
+        1,
+        "Other"
+      ],
+      "to": [
+        4,
+        "Target"
+      ]
+    }
+  ],
+  "comments": []
+}

@@ -66,7 +66,7 @@ void main()
     for (uint c = 0u; c < 8u; ++c) {
         const vec2  ndc   = vec2((c & 1u) != 0u ? ndcMax.x : ndcMin.x, (c & 2u) != 0u ? ndcMax.y : ndcMin.y);
         const float depth = (c & 4u) != 0u ? zFar : zNear;
-        const vec3  p     = vec3(ndc * invProj * depth, -depth);
+        const vec3  p     = vec3(ndc * invProj * (IsParallel(frame) ? 1.0 : depth), -depth);
         boxMin            = min(boxMin, p);
         boxMax            = max(boxMax, p);
     }
