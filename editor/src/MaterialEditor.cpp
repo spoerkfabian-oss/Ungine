@@ -263,10 +263,15 @@ void MaterialEditor::Relocate(const std::filesystem::path& file, const DocumentR
 
 bool MaterialEditor::Dirty() const { return m_Open && (!m_Exists || Current() != m_Saved); }
 
+bool MaterialEditor::Write(std::string* error) const
+{
+    return m_IsInstance ? SaveMaterialInstance(m_File, m_Instance, error) : SaveMaterialGraph(m_File, m_Graph, error);
+}
+
 bool MaterialEditor::Save(std::string* error)
 {
     std::string why;
-    const bool  ok = m_IsInstance ? SaveMaterialInstance(m_File, m_Instance, &why) : SaveMaterialGraph(m_File, m_Graph, &why);
+    const bool  ok = Write(&why);
     if (!ok) {
         m_Status = why;
         if (error)

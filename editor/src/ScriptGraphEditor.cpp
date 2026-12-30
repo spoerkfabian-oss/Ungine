@@ -901,6 +901,13 @@ bool ScriptGraphEditor::SaveAs(const std::filesystem::path& file)
     return Save();
 }
 
+void ScriptGraphEditor::WriteUnsaved() const
+{
+    for (const auto& doc : m_Docs)
+        if (doc->revision != doc->savedRevision)
+            SaveScriptGraph(doc->path, doc->graph);
+}
+
 bool ScriptGraphEditor::SaveAll()
 {
     bool              ok     = true;

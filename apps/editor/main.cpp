@@ -67,8 +67,8 @@ public:
     // The project's start scene exists but did not open (smoke tests fail on it).
     [[nodiscard]] bool StartSceneFailed() const { return m_StartSceneFailed; }
 
-    EditorApp(const ApplicationDesc& desc, Project project, std::uint32_t exitAfterFrames, SelfUpdater& updater)
-        : Application(desc), m_Project(std::move(project)), m_Updater(updater), m_ExitAfterFrames(exitAfterFrames)
+    EditorApp(const ApplicationDesc& desc, Project project, std::uint32_t exitAfterFrames, SelfUpdater& updater, std::string window)
+        : Application(desc), m_Project(std::move(project)), m_Updater(updater), m_ExitAfterFrames(exitAfterFrames), m_Window(std::move(window))
     {
         // Closing the window with unsaved work asks first.
         m_CloseSub = GetEvents().Subscribe<WindowCloseEvent>([this](const WindowCloseEvent&) {
@@ -107,13 +107,16 @@ protected:
                                                                  .updater       = &m_Updater,
                                                                  .layoutFile    = m_Project.SavedDirectory() / "EditorLayout.ini",
                                                                  // Not in smoke tests.
-                                                                 .remoteControl = m_ExitAfterFrames == 0 ? UserConfigDirectory() : fs::path()});
+                                                                 .remoteControl = m_ExitAfterFrames == 0 ? UserConfigDirectory() : fs::path(),
+                                                                 .backup        = m_ExitAfterFrames == 0});
         m_Editor->SetPlayFigure(true); // unless the layout file says otherwise
         std::error_code ec;
         if (const fs::path start = m_Project.StartScene(); !start.empty() && fs::exists(start, ec))
             m_StartSceneFailed = !m_Editor->OpenScene(start); // logged; the editor starts with an empty scene
         else
             m_Editor->NewScene();
+        if (!m_Window.empty() && !m_Editor->ShowWindow(m_Window))
+            ENGINE_WARN("--window: there is no window '{}'", m_Window);
     }
 
     void OnFixedUpdate(double dt) override { m_Editor->FixedUpdate(static_cast<float>(dt)); }
@@ -157,6 +160,7 @@ private:
     SelfUpdater&                   m_Updater;
     std::uint32_t                  m_ExitAfterFrames = 0;
     std::uint32_t                  m_Frames          = 0;
+    std::string                    m_Window; // --window
     bool                           m_StartSceneFailed = false;
     double                         m_TitleTimer      = 1.0;
     Subscription                   m_CloseSub;
@@ -185,15 +189,18 @@ void InstallUpdate(SelfUpdater& updater, const fs::path& projectFile)
 
 int main(int argc, char** argv)
 {
-    // Usage: UngineEditor [project.ungineproj] [--frames N] [--profile | --profile=FILE.trace] [--profile-port N]
+    // Usage: UngineEditor [project.ungineproj] [--window NAME] [--frames N] [--profile | --profile=FILE.trace] [--profile-port N]
     fs::path                 projectFile;
     std::uint32_t            frames = 0;
+    std::string              window; // Editor::ShowWindow
     std::vector<std::string> args   = CommandLineUtf8(argc, argv);
     ProfileOptions           profile;
     const std::string        profileError = TakeProfileOptions(args, profile);
     for (std::size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--frames" && i + 1 < args.size())
             frames = static_cast<std::uint32_t>(std::strtoul(args[++i].c_str(), nullptr, 10));
+        else if (args[i] == "--window" && i + 1 < args.size())
+            window = args[++i];
         else
             projectFile = PathFromUtf8(args[i]);
     }
@@ -251,7 +258,7 @@ int main(int argc, char** argv)
         desc.profile.program = "Ungine";
         if constexpr (kProfilingBuilt)
             desc.profile.live |= frames == 0 && !profile.Enabled() && AlwaysProfile(UserConfigDirectory()); // not in smoke tests
-        EditorApp app(desc, std::move(*project), frames, updater);
+        EditorApp app(desc, std::move(*project), frames, updater, window);
         app.Run();
         if (frames > 0 && app.StartSceneFailed()) { // --frames (smoke tests): a broken start scene fails the run
             Log::CloseFile();

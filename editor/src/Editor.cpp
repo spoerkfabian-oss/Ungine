@@ -152,6 +152,11 @@ Editor::Editor(const EditorContext& context)
         m_Ctx.streaming->volumesEnabled = false; // edit mode: previews only
     if (m_Ctx.project && !m_Ctx.remoteControl.empty())
         m_Remote = std::make_unique<RemoteControl>(*this, m_Ctx.remoteControl);
+    RegisterBackupSettings();
+    if (m_Ctx.project && m_Ctx.backup) {
+        m_Backup      = std::make_unique<WorkBackup>(m_Ctx.project->Root(), m_Ctx.project->SavedDirectory());
+        m_FoundBackup = m_Backup->Find();
+    }
     m_AlwaysProfile = kProfilingBuilt && !m_Ctx.remoteControl.empty() && AlwaysProfile(m_Ctx.remoteControl);
 }
 
@@ -327,6 +332,10 @@ void Editor::Update(float dt)
     if (m_ShowDemo)
         ImGui::ShowDemoWindow(&m_ShowDemo);
     Ui::DrawAboutWindow(m_ShowAbout);
+    if (!m_FocusWindow.empty())
+        ImGui::SetWindowFocus(std::exchange(m_FocusWindow, {}).c_str());
+    DrawBackupDialog();
+    UpdateBackup(dt);
     if (m_Ctx.updater)
         Ui::DrawUpdateWindow(*m_Ctx.updater, m_Ctx.window);
     DrawDialogs();
@@ -427,6 +436,10 @@ void Editor::Idle()
 {
     if (m_Remote)
         m_Remote->Poll(/*minimized=*/true);
+    // No frames while minimized: the backup still has to show that this editor is alive and follow remote saves.
+    const auto now     = std::chrono::steady_clock::now();
+    const auto elapsed = std::chrono::duration<float>(now - std::exchange(m_BackupIdle, now)).count();
+    UpdateBackup(std::min(elapsed, 1.0f));
 }
 
 void Editor::ShowRemoteControl()
@@ -558,6 +571,15 @@ void Editor::DrawMenuBar()
         }
         if (ImGui::MenuItem("Save all"))
             SaveAll();
+        if (m_Backup && ImGui::BeginMenu("Automatic backup")) {
+            for (const int minutes : {0, 1, 2, 5, 10, 20, 30})
+                if (ImGui::MenuItem(minutes == 0 ? "Off" : std::format("Every {} min", minutes).c_str(), nullptr, m_BackupMinutes == minutes))
+                    SetBackupMinutes(minutes);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Back up now", nullptr, false, AnythingUnsaved()) && BackUpNow())
+                m_Status = "Backed up. Your files are unchanged: save to keep the changes";
+            ImGui::EndMenu();
+        }
         ImGui::Separator();
         if (m_Ctx.project) {
             if (ImGui::MenuItem("Project settings..."))

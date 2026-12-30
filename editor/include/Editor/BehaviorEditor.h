@@ -51,6 +51,7 @@ public:
     [[nodiscard]] bool                         Focused() const { return m_Focused; }
     void Relocate(const std::filesystem::path& file); // the file was moved / renamed
     bool Save(std::string* error = nullptr);
+    bool Write(std::string* error = nullptr) const; // the file only: the edits still count as unsaved (backups)
     void Revert();
 
     // `watched`: the selected entity (shown live when it runs this tree, else the first one that does).

@@ -22,6 +22,7 @@ add_library(Engine STATIC
     src/Core/Platform.cpp
     src/Core/Project.cpp
     src/Core/SelfUpdate.cpp
+    src/Core/WorkBackup.cpp
     src/Core/Sha256.cpp
     src/Core/ThreadPool.cpp
     src/Core/Window.cpp

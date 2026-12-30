@@ -108,6 +108,16 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   takes it again, Ctrl+P stops. Pause and breakpoints free the editor camera; Stop puts it back where it was.
   Add → **Player Character** creates a third-person one. New primitives (Add → Plane, Cube, …) get a
   static body with a fitting collider, so figures and bodies stand on them.
+- **Automatic backup** (`Backup.cpp`, `Core/WorkBackup.h`): while something is unsaved (scene, Blueprints, terrain, open asset
+  windows, project settings), copies go to `Saved/Backup` every 5 minutes (File → *Automatic backup*: 1 to 30 minutes, off,
+  *Back up now*; kept in the layout file) and before every Play. The project's own files are never touched by it. It waits while
+  something is dragged or typed. Saving everything or closing the editor removes the copies. After a crash or a power cut the next
+  start lists them: *Restore* puts them into the project (the files they replace stay in `Saved/Backup/Replaced`, the newest five times),
+  *Throw away* deletes them. Files saved again after their copy was made are not offered; saving or giving up one of several
+  things rewrites the backup at once. Two editors with the same project do not disturb each other. New savers need nothing special when they
+  write with `WriteFileAtomic`: `CapturedFileWrites` collects what they would store; add the call in `Editor::BackUpNow`.
+- **Windows by name:** `UngineEditor <project> --window terrain` opens with that window in front (`Editor::ShowWindow`: terrain, content,
+  blueprint, navigation, levels, renderer, hierarchy, inspector, stats, assets, project-settings; others are ignored with a warning).
 - **Hierarchy:** tree, selection, drag & drop reparenting (world pose kept), context menu (create
   child, focus, delete, lights, prefab operations), "Add" menu (entities, lights, audio, particles,
   volumes, decals, fog, navigation, terrain). Changes are applied after drawing. Colors: prefab

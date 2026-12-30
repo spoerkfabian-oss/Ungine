@@ -918,6 +918,15 @@ bool TerrainStore::Save(const std::string& path, std::string* error)
     return true;
 }
 
+std::vector<std::string> TerrainStore::DirtyFiles() const
+{
+    std::vector<std::string> files;
+    for (const auto& [path, entry] : m_Entries)
+        if (entry.dirty && entry.data)
+            files.push_back(path);
+    return files;
+}
+
 bool TerrainStore::Dirty(const std::string& path) const
 {
     const auto it = std::ranges::find(m_Entries, Key(path), &std::pair<std::string, Entry>::first);

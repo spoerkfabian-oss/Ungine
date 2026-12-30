@@ -1,5 +1,6 @@
 #pragma once
 #include "Editor/AssetDocument.h"
+#include "Engine/Core/WorkBackup.h"
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/Assets/Texture.h"
 #include "Engine/ECS/Entity.h"
@@ -118,6 +119,8 @@ struct EditorContext {
     // user's configuration folder: the switch and what tells programs of this editor are stored there
     // (and the switch Edit > Timesaver monitoring).
     std::filesystem::path remoteControl{};
+    // Copies unsaved work into the project's Saved/Backup now and then, and offers what a crash left there.
+    bool backup = false;
 };
 
 enum class PlayState : std::uint8_t { Edit, Playing, Paused };
@@ -266,6 +269,23 @@ public:
     void SetNavigationTestPath(const glm::vec3& start, const glm::vec3& end);
     [[nodiscard]] const NavPath& NavigationTestPath() const { return m_NavPath; }
     bool SaveAll(); // scene (if it has a file) + open blueprints
+    // Something would be lost by closing: scene, Blueprints, open asset windows, project settings.
+    [[nodiscard]] bool AnythingUnsaved() const;
+
+    // --- Automatic backup (Backup.cpp, EditorContext::backup) ---
+    // Copies everything unsaved now. False: it could not be written (status line).
+    bool BackUpNow();
+    // Minutes between backups while something is unsaved; 0: off. Kept in the layout file.
+    void              SetBackupMinutes(int minutes);
+    [[nodiscard]] int BackupMinutes() const { return m_BackupMinutes; }
+    // What a crashed editor left (asked about at the start): put it back, or throw it away.
+    [[nodiscard]] bool BackupFound() const { return m_FoundBackup.has_value(); }
+    bool               RestoreBackup();
+    void               DiscardBackup();
+
+    // Brings a window to the front: "terrain", "content", "blueprint", "navigation", "levels", "renderer", "hierarchy",
+    // "inspector", "stats", "assets", "project-settings" (`UngineEditor --window`). False: no such window.
+    bool ShowWindow(std::string_view name);
     // Terrain: a new .uterrain (Content/Terrains, saved at once) placed as an entity, + undo.
     Entity CreateTerrain(const glm::vec3& position);
     Entity PlaceTerrain(const std::filesystem::path& file, const glm::vec3& position); // existing .uterrain, + undo
@@ -501,6 +521,7 @@ private:
     bool DrawBlueprintTypes();
     bool DrawPhysicsMaterial();
     bool DrawSoundCue();
+    void WriteBlueprintType() const; // the file only; throws
     bool SaveBlueprintType();
     bool SavePhysicsMaterialWindow();
     bool SaveSoundCueWindow();
@@ -764,6 +785,27 @@ private:
     std::vector<ModelHandle> m_RelocationKeepAlive; // models with one keep-alive entry in modelRefs (content moves)
     bool m_ProjectDirty = false; // project settings changed outside the Project Settings window (audio)
     bool m_AskQuit = false, m_QuitConfirmed = false;
+
+    void UpdateBackup(float dt);
+    [[nodiscard]] std::vector<std::filesystem::path> UnsavedFiles() const; // an unsaved scene without a file: an empty path
+    void DrawBackupDialog();
+    void RegisterBackupSettings();
+    // The unsaved scene as its file would be; kept, because while playing the scene is another one.
+    struct BackupScene {
+        std::string           text;
+        std::filesystem::path file;
+        std::uint64_t         revision = 0; // of the history
+    };
+    void                             CaptureBackupScene();
+    std::unique_ptr<WorkBackup>      m_Backup;
+    std::optional<WorkBackup::Found> m_FoundBackup;
+    std::optional<BackupScene>       m_BackupScene;
+    int                              m_BackupMinutes = 5;
+    std::vector<std::filesystem::path> m_BackupFiles; // unsaved at the last backup
+    std::chrono::steady_clock::time_point m_BackupIdle{}; // minimized: the last look
+    float                            m_BackupTime    = 0.0f; // since the last one
+    float                            m_BackupPulse   = 0.0f;
+    std::string                      m_FocusWindow; // ShowWindow: its title, in the next frame
 
     // Content browser
     struct ContentItem {

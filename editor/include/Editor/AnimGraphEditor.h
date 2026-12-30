@@ -60,6 +60,7 @@ public:
     // The window has keyboard focus: Ctrl+Z / Y / S belong to it, not to the scene.
     [[nodiscard]] bool Focused() const { return m_Focused; }
     bool Save(std::string* error = nullptr);
+    bool Write(std::string* error = nullptr) const; // the file only: the edits still count as unsaved (backups)
     void Revert();
 
     void Draw(float dt);

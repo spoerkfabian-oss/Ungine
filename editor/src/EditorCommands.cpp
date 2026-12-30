@@ -1066,6 +1066,9 @@ void Editor::Play()
     if (m_GizmoEdit)
         PushStateChange("Transform", std::exchange(m_GizmoEdit, std::nullopt).value());
 
+    CaptureBackupScene(); // a game that crashes the editor does not cost the scene
+    (void)BackUpNow();
+
     if (m_Ctx.streaming) // previews are not part of the level: play streams by volumes / requests
         m_Ctx.streaming->UnloadAll(m_Ctx.scene);
     std::vector<Entity> roots;

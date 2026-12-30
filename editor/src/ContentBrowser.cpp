@@ -571,12 +571,44 @@ bool Editor::SaveAll()
     return ok;
 }
 
+std::vector<fs::path> Editor::UnsavedFiles() const
+{
+    std::vector<fs::path> files;
+    if (HasUnsavedChanges())
+        files.push_back(m_ScenePath);
+    for (std::size_t i = 0; i < m_Graphs->Count(); ++i)
+        if (m_Graphs->DocumentDirty(i))
+            files.push_back(m_Graphs->DocumentPath(i));
+    const auto window = [&](const auto& w) {
+        if (w.Dirty())
+            files.push_back(w.File());
+    };
+    window(*m_ParticleEditor);
+    window(*m_AnimGraphEditor);
+    window(*m_BehaviorEditor);
+    window(*m_MaterialEditor);
+    window(m_BlueprintType);
+    window(m_PhysicsMaterial);
+    window(m_SoundCue);
+    if (m_Ctx.project && m_ProjectDirty)
+        files.push_back(m_Ctx.project->File());
+    // Also when the scene counts as saved, but writing the terrain failed.
+    m_Ctx.scene.GetRegistry().ViewOf<Terrain>().Each([&](Entity, const Terrain& t) {
+        if (TerrainStore::Instance().Dirty(t.data))
+            files.push_back(PathFromUtf8(t.data));
+    });
+    return files;
+}
+
+bool Editor::AnythingUnsaved() const { return !UnsavedFiles().empty(); }
+
 bool Editor::ConfirmQuit()
 {
-    if (m_QuitConfirmed || (!HasUnsavedChanges() && !m_Graphs->AnyDirty() && !m_ProjectDirty && !m_ParticleEditor->Dirty() &&
-                           !m_AnimGraphEditor->Dirty() && !m_BehaviorEditor->Dirty() && !m_MaterialEditor->Dirty() && !m_BlueprintType.Dirty() &&
-                           !m_PhysicsMaterial.Dirty() && !m_SoundCue.Dirty()))
+    if (m_QuitConfirmed || !AnythingUnsaved()) {
+        if (m_Backup)
+            m_Backup->Clear(); // the user decided: nothing to restore at the next start
         return true;
+    }
     m_AskQuit = true;
     return false;
 }
@@ -2690,21 +2722,26 @@ void Editor::OpenTypeFile(const fs::path& file)
     }
 }
 
+void Editor::WriteBlueprintType() const
+{
+    std::visit(
+        [&](const auto& def) {
+            using T = std::decay_t<decltype(def)>;
+            if constexpr (std::is_same_v<T, ScriptEnum>)
+                ScriptRegistry::SaveEnumFile(m_BlueprintType.File(), def);
+            else if constexpr (std::is_same_v<T, ScriptStructDef>)
+                ScriptRegistry::SaveStructFile(m_BlueprintType.File(), def);
+            else
+                ScriptRegistry::SaveInterfaceFile(m_BlueprintType.File(), def);
+        },
+        m_BlueprintType.state);
+}
+
 bool Editor::SaveBlueprintType()
 {
     const fs::path file = m_BlueprintType.File();
     try {
-        std::visit(
-            [&](const auto& def) {
-                using T = std::decay_t<decltype(def)>;
-                if constexpr (std::is_same_v<T, ScriptEnum>)
-                    ScriptRegistry::SaveEnumFile(file, def);
-                else if constexpr (std::is_same_v<T, ScriptStructDef>)
-                    ScriptRegistry::SaveStructFile(file, def);
-                else
-                    ScriptRegistry::SaveInterfaceFile(file, def);
-            },
-            m_BlueprintType.state);
+        WriteBlueprintType();
     } catch (const std::exception& e) {
         m_Status = std::string("Save failed: ") + e.what();
         return false;
