@@ -87,17 +87,17 @@ void Editor::BuildLayout(ImGuiID dockspace, WindowLayout layout)
     const auto dock   = [](ImGuiID node, std::initializer_list<const char*> windows) {
         for (const char* window : windows)
             ImGui::DockBuilderDockWindow(window, node);
+        // The first one is the visible tab, as if the layout file said so (no focus is taken from anyone).
+        ImGui::DockBuilderGetNode(node)->SelectedTabId = ImHashStr("#TAB", 0, ImHashStr(*windows.begin()));
     };
-    // The visible tabs, once the nodes have their tabs (new ones are selected in their first frame, focus wins afterwards).
-    m_LayoutFocus     = {"Content", "Hierarchy", "Inspector", "Viewport"};
-    m_LayoutFocusTime = 2;
+    m_FocusViewport = 2; // gets the keys
     if (layout == WindowLayout::TwoD) {
         // The tiles of a map are chosen in the Inspector: room for them.
         const ImGuiID left   = split(center, ImGuiDir_Left, 0.15f);
         const ImGuiID right  = split(center, ImGuiDir_Right, 0.3f);
         const ImGuiID bottom = split(center, ImGuiDir_Down, 0.24f);
         dock(bottom, {"Content", "Stats", "Assets"});
-        dock(center, {"Blueprint", "Viewport"});
+        dock(center, {"Viewport", "Blueprint"});
         dock(left, {"Hierarchy", "Levels"});
         dock(right, {"Inspector", "Renderer", "Navigation", "Terrain"});
     } else if (layout == WindowLayout::Blueprint) {
@@ -108,24 +108,21 @@ void Editor::BuildLayout(ImGuiID dockspace, WindowLayout layout)
         dock(right, {"Viewport"});
         dock(rightInner, {"Inspector", "Renderer", "Navigation", "Terrain"});
         dock(rightLow, {"Content", "Hierarchy", "Levels", "Stats", "Assets"});
-        m_LayoutFocus = {"Content", "Inspector", "Viewport", "Blueprint"};
     } else if (layout == WindowLayout::Landscape) {
-        m_LayoutFocus = {"Content", "Hierarchy", "Terrain", "Viewport"};
         const ImGuiID right  = split(center, ImGuiDir_Right, 0.3f);
         const ImGuiID left   = split(center, ImGuiDir_Left, 0.17f);
         const ImGuiID bottom = split(center, ImGuiDir_Down, 0.22f);
         dock(bottom, {"Content", "Stats", "Assets"});
-        dock(center, {"Blueprint", "Viewport"});
+        dock(center, {"Viewport", "Blueprint"});
         dock(left, {"Hierarchy", "Levels"});
         dock(right, {"Terrain", "Inspector", "Renderer", "Navigation"});
     } else {
-        m_LayoutFocus.insert(m_LayoutFocus.begin(), "Renderer");
         const ImGuiID left        = split(center, ImGuiDir_Left, 0.18f);
         ImGuiID       right       = split(center, ImGuiDir_Right, 0.26f);
         const ImGuiID bottom      = split(center, ImGuiDir_Down, 0.28f);
         const ImGuiID rightTop    = split(right, ImGuiDir_Up, 0.45f);
         dock(bottom, {"Content", "Stats", "Assets"});
-        dock(center, {"Blueprint", "Viewport"}); // Blueprint: a tab behind the viewport
+        dock(center, {"Viewport", "Blueprint"});
         dock(left, {"Hierarchy", "Levels"});
         dock(rightTop, {"Inspector"});
         dock(right, {"Renderer", "Navigation", "Terrain"});
@@ -155,9 +152,9 @@ std::vector<std::string> Editor::SavedLayouts() const
     return names;
 }
 
-bool Editor::SaveLayout(const std::string& text)
+bool Editor::SaveLayout(const std::string& typed)
 {
-    const std::string name = Trimmed(text);
+    const std::string name = Trimmed(typed);
     if (m_Ctx.remoteControl.empty() || name.empty() || name.size() > kLongestName)
         return false;
     Json windows = Json::array();
@@ -167,6 +164,14 @@ bool Editor::SaveLayout(const std::string& text)
     const fs::path file = m_Ctx.remoteControl / "layouts.json";
     std::string    error;
     try {
+        std::error_code ec;
+        const auto      text = Vfs::ReadText(file);
+        const Json      old  = text ? Json::parse(*text, nullptr, false) : Json();
+        if (fs::exists(file, ec) && (!old.is_object() || !old.contains("layouts") || !old["layouts"].is_object())) {
+            const fs::path kept = m_Ctx.remoteControl / "layouts.damaged.json"; // may still hold layouts someone wants
+            fs::rename(file, kept);
+            ENGINE_WARN("The window layouts could not be read; the file is kept as '{}'", PathToUtf8(kept));
+        }
         Json j             = ReadLayouts(file);
         j["layouts"][name] = {{"windows", std::move(windows)}, {"ini", WindowSections(ImGui::SaveIniSettingsToMemory())}};
         if (WriteFileAtomic(file, j.dump(2) + '\n', &error)) {

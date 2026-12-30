@@ -342,12 +342,7 @@ void Editor::Update(float dt)
     if (m_ShowDemo)
         ImGui::ShowDemoWindow(&m_ShowDemo);
     Ui::DrawAboutWindow(m_ShowAbout);
-    if (m_LayoutFocusTime > 0) {
-        --m_LayoutFocusTime;
-    } else if (!m_LayoutFocus.empty()) { // one per frame: only the focused window's tab comes to front
-        ImGui::SetWindowFocus(m_LayoutFocus.front());
-        m_LayoutFocus.erase(m_LayoutFocus.begin());
-    } else if (!m_FocusWindow.empty())
+    if (!m_FocusWindow.empty() && m_FocusViewport == 0) // after a new layout: once the tabs are there
         ImGui::SetWindowFocus(std::exchange(m_FocusWindow, {}).c_str());
     DrawBackupDialog();
     DrawAppearance();

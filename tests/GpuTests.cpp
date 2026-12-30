@@ -4065,7 +4065,7 @@ TEST_CASE(Editor_WindowLayouts)
                        .layoutFile    = {},
                        .remoteControl = dir});
         const auto frames = [&] {
-            for (int i = 0; i < 12; ++i) {
+            for (int i = 0; i < 6; ++i) {
                 F().window->PollEvents();
                 F().events.Flush();
                 F().assets->Update();
@@ -4119,6 +4119,10 @@ TEST_CASE(Editor_WindowLayouts)
         CHECK(!editor.LoadLayout("a") && !editor.LoadLayout("b") && !editor.LoadLayout("c") && editor.LoadLayout("d"));
         frames(); // no docking in it: the standard one
         CHECK(rect("Viewport").z > 100.0f);
+        CHECK(editor.SaveLayout("e") && editor.SavedLayouts().size() == 5);
+        WriteFile(dir / "layouts.json", std::string_view(R"({"layouts":{"mine":)")); // damaged: kept aside, not overwritten
+        CHECK(editor.SaveLayout("new") && editor.SavedLayouts() == std::vector<std::string>{"new"});
+        CHECK(Vfs::ReadText(dir / "layouts.damaged.json") == R"({"layouts":{"mine":)");
 
         editor.ChangeLook({.theme = Ui::Theme::Light, .accent = 0x2E9E46, .fontSize = 20.0f});
         editor.SetLayout(Editor::WindowLayout::TwoD);

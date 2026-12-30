@@ -428,8 +428,10 @@ void BehaviorEditor::Draw(Entity watched)
         ImGui::SameLine();
     }
     if (m_ShowBoxes) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Rgb(34, 34, 34)); // dark in every theme
         ImGui::BeginChild("boxes", ImVec2(m_ShowList ? left - list - spacing : left, 0.0f), ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::PopStyleColor();
         {
             const Ui::DarkArea dark;
             DrawBoxes();

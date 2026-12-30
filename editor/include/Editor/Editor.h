@@ -728,8 +728,6 @@ private:
     void                                       DrawAppearance();
     std::vector<std::pair<const char*, bool*>> LayoutWindows();
     std::optional<WindowLayout>                m_BuildLayout; // in the next frame
-    std::vector<const char*>                   m_LayoutFocus; // windows to bring to front, the last one gets the keys
-    int                                        m_LayoutFocusTime = 0; // frames until then
     std::string                                m_LoadLayout;  // ini text for the next frame
     std::vector<std::string>                   m_Layouts;     // names, of the menu
     std::string                                m_LayoutName;
