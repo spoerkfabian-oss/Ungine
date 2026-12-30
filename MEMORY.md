@@ -101,6 +101,9 @@ project state materially changes.
 
 ## 4. Pitfalls and lessons
 
+- Dear ImGui: choose the visible tab of a new dock layout with the node's `SelectedTabId` (`BuildLayout`), not with
+  `SetWindowFocus`: focus reaches one window per frame, and closes popups and takes keys from whoever has them (found by the full
+  GPU suite, not by the new test alone).
 - Cloud containers can be reset between turns: push every local commit right away (at least to the
   session branch). Phase 41 existed only locally once and had to be replayed from the session transcript.
 
