@@ -430,7 +430,7 @@ void Editor::DrawTileMapInspector(Entity e)
 
     const bool editing = m_PlayState == PlayState::Edit;
     ImGui::BeginDisabled(!editing);
-    if (ImGui::RadioButton("Select", !m_TileTool))
+    if (Ui::RadioButton("Select", !m_TileTool))
         m_TileTool.reset();
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Clicks in the viewport select things as usual");
@@ -438,7 +438,7 @@ void Editor::DrawTileMapInspector(Entity e)
         ImGui::SameLine();
         if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(info.name).x + ImGui::GetFrameHeight() * 1.5f)
             ImGui::NewLine();
-        if (ImGui::RadioButton(info.name, m_TileTool == info.tool))
+        if (Ui::RadioButton(info.name, m_TileTool == info.tool))
             m_TileTool = info.tool;
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", info.help);

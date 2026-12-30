@@ -26,11 +26,6 @@ namespace Ui {
 namespace {
 constexpr float kFontSize = 16.0f;
 
-float SrgbToLinear(float c)
-{
-    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-}
-
 // ImGui's colors are authored for a UNORM target; ours is sRGB (the hardware encodes on write).
 ImVec4 Srgb(int hex, float alpha = 1.0f)
 {
@@ -334,6 +329,35 @@ ImU32 Rgb(int r, int g, int b, int a)
 {
     const auto channel = [](int v) { return static_cast<int>(SrgbToLinear(static_cast<float>(std::clamp(v, 0, 255)) / 255.0f) * 255.0f + 0.5f); };
     return IM_COL32(channel(r), channel(g), channel(b), std::clamp(a, 0, 255));
+}
+
+float SrgbToLinear(float c)
+{
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+float LinearToSrgb(float c)
+{
+    return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+}
+
+bool RadioButton(const char* label, bool active)
+{
+    if (active)
+        for (const ImGuiCol color : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive})
+            ImGui::PushStyleColor(color, Accent());
+    const bool pressed = ImGui::RadioButton(label, active);
+    if (active)
+        ImGui::PopStyleColor(3);
+    return pressed;
+}
+
+bool RadioButton(const char* label, int* value, int button)
+{
+    const bool pressed = RadioButton(label, *value == button);
+    if (pressed)
+        *value = button;
+    return pressed;
 }
 
 bool Header(const char* label, ImGuiTreeNodeFlags flags)

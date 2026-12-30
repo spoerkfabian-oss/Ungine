@@ -118,11 +118,11 @@ bool TypeCombo(const char* id, PinType& type, float width)
         if (level > 0)
             ImGui::SameLine();
         int  container = level < t.layers.size() ? static_cast<int>(t.layers[level].first) : 0;
-        bool pick      = ImGui::RadioButton("Single", &container, 0); // all three drawn (no short circuit)
+        bool pick      = Ui::RadioButton("Single", &container, 0); // all three drawn (no short circuit)
         ImGui::SameLine();
-        pick |= ImGui::RadioButton("Array", &container, 1);
+        pick |= Ui::RadioButton("Array", &container, 1);
         ImGui::SameLine();
-        pick |= ImGui::RadioButton("Map", &container, 2);
+        pick |= Ui::RadioButton("Map", &container, 2);
         if (pick) {
             if (container == 0) {
                 t.layers.resize(level);
@@ -4038,7 +4038,7 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
         ScriptTimelineTrack& track = t->tracks[i];
         ImGui::PushID(static_cast<int>(i));
         static constexpr const char* kKinds[] = {"float", "vector", "event"};
-        if (ImGui::RadioButton("##sel", m_TimelineTrack == static_cast<int>(i))) {
+        if (Ui::RadioButton("##sel", m_TimelineTrack == static_cast<int>(i))) {
             m_TimelineTrack = static_cast<int>(i);
             m_TimelineKey   = -1;
         }

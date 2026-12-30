@@ -39,6 +39,13 @@ private:
     Theme                              m_Theme;
 };
 
+// The chosen one is filled with the accent color (visible in every theme).
+bool RadioButton(const char* label, bool active);
+bool RadioButton(const char* label, int* value, int button);
+// sRGB <-> linear, one channel 0..1.
+[[nodiscard]] float SrgbToLinear(float c);
+[[nodiscard]] float LinearToSrgb(float c);
+
 // Section header of a panel (bold, neutral). The result of ImGui::CollapsingHeader.
 [[nodiscard]] bool Header(const char* label, ImGuiTreeNodeFlags flags = 0);
 

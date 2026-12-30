@@ -585,7 +585,7 @@ void Editor::DrawTerrainTools()
     if (ImGui::BeginPopup("export terrain")) {
         static constexpr int kSizes[] = {0, 512, 1024, 2048};
         for (const int size : kSizes) {
-            if (ImGui::RadioButton(size == 0 ? "As the terrain" : std::format("{} x {}", size, size).c_str(), m_TerrainExportSize == size))
+            if (Ui::RadioButton(size == 0 ? "As the terrain" : std::format("{} x {}", size, size).c_str(), m_TerrainExportSize == size))
                 m_TerrainExportSize = size;
         }
         ImGui::Separator();
@@ -611,12 +611,12 @@ void Editor::DrawTerrainTools()
     ImGui::SeparatorText("Brush");
     const bool editing = m_PlayState == PlayState::Edit;
     ImGui::BeginDisabled(!editing);
-    if (ImGui::RadioButton("Select", !m_TerrainToolOn))
+    if (Ui::RadioButton("Select", !m_TerrainToolOn))
         m_TerrainToolOn = false;
     for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(TerrainTool::Count); ++i) {
         const auto tool = static_cast<TerrainTool>(i);
         ImGui::SameLine();
-        if (ImGui::RadioButton(ToString(tool), m_TerrainToolOn && m_TerrainBrush.tool == tool)) {
+        if (Ui::RadioButton(ToString(tool), m_TerrainToolOn && m_TerrainBrush.tool == tool)) {
             m_TerrainToolOn     = true;
             m_TerrainBrush.tool = tool;
             if (tool != TerrainTool::Paint && tool != TerrainTool::Foliage)

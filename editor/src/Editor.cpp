@@ -342,7 +342,12 @@ void Editor::Update(float dt)
     if (m_ShowDemo)
         ImGui::ShowDemoWindow(&m_ShowDemo);
     Ui::DrawAboutWindow(m_ShowAbout);
-    if (!m_FocusWindow.empty())
+    if (m_LayoutFocusTime > 0) {
+        --m_LayoutFocusTime;
+    } else if (!m_LayoutFocus.empty()) { // one per frame: only the focused window's tab comes to front
+        ImGui::SetWindowFocus(m_LayoutFocus.front());
+        m_LayoutFocus.erase(m_LayoutFocus.begin());
+    } else if (!m_FocusWindow.empty())
         ImGui::SetWindowFocus(std::exchange(m_FocusWindow, {}).c_str());
     DrawBackupDialog();
     DrawAppearance();
@@ -750,8 +755,6 @@ void Editor::SaveSceneOrAsk()
 void Editor::DrawViewport()
 {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    // Default layout: the viewport becomes the visible tab once the dock node has its tabs (new
-    // tabs are selected in their first frame, focus wins afterwards).
     if (m_FocusViewport > 0 && --m_FocusViewport == 0)
         ImGui::SetNextWindowFocus();
     const bool visible = ImGui::Begin("Viewport");

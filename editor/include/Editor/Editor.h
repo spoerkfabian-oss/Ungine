@@ -634,7 +634,7 @@ private:
     glm::vec4     m_ViewportRect{0.0f};
     bool          m_ViewportHovered = false;
     bool          m_ViewportVisible = false; // drawn this frame (else the scene render is skipped)
-    int           m_FocusViewport   = 0; // frames until the viewport tab is brought to front (default layout)
+    int           m_FocusViewport   = 0; // frames until the viewport tab is brought to front
     bool          m_ExpandAudioMixer = false;
     bool          m_ExpandRendering  = false;
     bool          m_ViewportFocused = false;
@@ -728,6 +728,8 @@ private:
     void                                       DrawAppearance();
     std::vector<std::pair<const char*, bool*>> LayoutWindows();
     std::optional<WindowLayout>                m_BuildLayout; // in the next frame
+    std::vector<const char*>                   m_LayoutFocus; // windows to bring to front, the last one gets the keys
+    int                                        m_LayoutFocusTime = 0; // frames until then
     std::string                                m_LoadLayout;  // ini text for the next frame
     std::vector<std::string>                   m_Layouts;     // names, of the menu
     std::string                                m_LayoutName;

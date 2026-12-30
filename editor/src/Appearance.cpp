@@ -88,7 +88,9 @@ void Editor::BuildLayout(ImGuiID dockspace, WindowLayout layout)
         for (const char* window : windows)
             ImGui::DockBuilderDockWindow(window, node);
     };
-    m_FocusViewport = 2; // the visible tab, once the node has its tabs
+    // The visible tabs, once the nodes have their tabs (new ones are selected in their first frame, focus wins afterwards).
+    m_LayoutFocus     = {"Content", "Hierarchy", "Inspector", "Viewport"};
+    m_LayoutFocusTime = 2;
     if (layout == WindowLayout::TwoD) {
         // The tiles of a map are chosen in the Inspector: room for them.
         const ImGuiID left   = split(center, ImGuiDir_Left, 0.15f);
@@ -106,7 +108,9 @@ void Editor::BuildLayout(ImGuiID dockspace, WindowLayout layout)
         dock(right, {"Viewport"});
         dock(rightInner, {"Inspector", "Renderer", "Navigation", "Terrain"});
         dock(rightLow, {"Content", "Hierarchy", "Levels", "Stats", "Assets"});
+        m_LayoutFocus = {"Content", "Inspector", "Viewport", "Blueprint"};
     } else if (layout == WindowLayout::Landscape) {
+        m_LayoutFocus = {"Content", "Hierarchy", "Terrain", "Viewport"};
         const ImGuiID right  = split(center, ImGuiDir_Right, 0.3f);
         const ImGuiID left   = split(center, ImGuiDir_Left, 0.17f);
         const ImGuiID bottom = split(center, ImGuiDir_Down, 0.22f);
@@ -115,6 +119,7 @@ void Editor::BuildLayout(ImGuiID dockspace, WindowLayout layout)
         dock(left, {"Hierarchy", "Levels"});
         dock(right, {"Terrain", "Inspector", "Renderer", "Navigation"});
     } else {
+        m_LayoutFocus.insert(m_LayoutFocus.begin(), "Renderer");
         const ImGuiID left        = split(center, ImGuiDir_Left, 0.18f);
         ImGuiID       right       = split(center, ImGuiDir_Right, 0.26f);
         const ImGuiID bottom      = split(center, ImGuiDir_Down, 0.28f);
@@ -308,7 +313,7 @@ void Editor::DrawAppearance()
         for (std::size_t i = 0; i < Ui::kThemeNames.size(); ++i) {
             if (i > 0)
                 ImGui::SameLine();
-            if (ImGui::RadioButton(Ui::kThemeNames[i], look.theme == static_cast<Ui::Theme>(i)))
+            if (Ui::RadioButton(Ui::kThemeNames[i], look.theme == static_cast<Ui::Theme>(i)))
                 look.theme = static_cast<Ui::Theme>(i);
         }
         ImGui::Spacing();
@@ -327,14 +332,32 @@ void Editor::DrawAppearance()
             ImGui::SameLine();
         }
         ImGui::NewLine();
-        auto own = rgb(m_AccentEdit.value_or(look.accent));
-        ImGui::SetNextItemWidth(Ui::Px(220.0f));
-        if (ImGui::ColorEdit3("Own color", own.data(), ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_PickerHueWheel)) {
+        const auto pack = [](const std::array<float, 3>& c) {
             const auto channel = [](float v) { return static_cast<std::uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
-            m_AccentEdit       = channel(own[0]) << 16 | channel(own[1]) << 8 | channel(own[2]);
-            Ui::Look preview   = look;
-            preview.accent     = *m_AccentEdit;
-            Ui::SetLook(preview); // while dragging: shown, not written every frame
+            return channel(c[0]) << 16 | channel(c[1]) << 8 | channel(c[2]);
+        };
+        const std::uint32_t before = m_AccentEdit.value_or(look.accent);
+        auto                own    = rgb(before);
+        // The number is the usual sRGB one; what is drawn (button, picker) is linear like every color of this window.
+        std::array linear{Ui::SrgbToLinear(own[0]), Ui::SrgbToLinear(own[1]), Ui::SrgbToLinear(own[2])};
+        if (ImGui::ColorButton("Own color##button", ImVec4(linear[0], linear[1], linear[2], 1.0f), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, Ui::Px(ImVec2(28.0f, 28.0f))))
+            ImGui::OpenPopup("own color");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(Ui::Px(110.0f));
+        std::optional<std::uint32_t> chosen;
+        if (ImGui::ColorEdit3("Own color", own.data(), ImGuiColorEditFlags_DisplayHex | ImGuiColorEditFlags_NoPicker | ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_NoOptions))
+            chosen = pack(own);
+        if (ImGui::BeginPopup("own color")) {
+            ImGui::SetNextItemWidth(Ui::Px(220.0f));
+            if (ImGui::ColorPicker3("##picker", linear.data(), ImGuiColorEditFlags_PickerHueWheel | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoOptions))
+                chosen = pack({Ui::LinearToSrgb(linear[0]), Ui::LinearToSrgb(linear[1]), Ui::LinearToSrgb(linear[2])});
+            ImGui::EndPopup();
+        }
+        if (chosen) { // while dragging: shown, not written every frame
+            m_AccentEdit     = chosen;
+            Ui::Look preview = look;
+            preview.accent   = *chosen;
+            Ui::SetLook(preview);
         } else if (m_AccentEdit && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             look.accent = *std::exchange(m_AccentEdit, std::nullopt);
             if (!m_Ctx.remoteControl.empty() && !Ui::SaveLook(m_Ctx.remoteControl, look))

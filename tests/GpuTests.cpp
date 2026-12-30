@@ -4065,7 +4065,7 @@ TEST_CASE(Editor_WindowLayouts)
                        .layoutFile    = {},
                        .remoteControl = dir});
         const auto frames = [&] {
-            for (int i = 0; i < 5; ++i) {
+            for (int i = 0; i < 12; ++i) {
                 F().window->PollEvents();
                 F().events.Flush();
                 F().assets->Update();
@@ -4086,7 +4086,7 @@ TEST_CASE(Editor_WindowLayouts)
         editor.SetLayout(Editor::WindowLayout::Standard); // the first one was made for the small window
         frames();
         const ImVec4 standard = rect("Viewport");
-        CHECK(standard.z > 100.0f && rect("Hierarchy").z > 0.0f);
+        CHECK(standard.z > 100.0f && rect("Hierarchy").z > 0.0f && rect("Renderer").z > 0.0f);
 
         editor.SetLayout(Editor::WindowLayout::Blueprint);
         frames();
@@ -4095,6 +4095,11 @@ TEST_CASE(Editor_WindowLayouts)
         editor.SetLayout(Editor::WindowLayout::Landscape);
         frames();
         CHECK(rect("Terrain").z > 0.0f && rect("Viewport").z > view.z);
+        CHECK(rect("Inspector").z == 0.0f); // a tab behind the terrain
+        editor.SetLayout(Editor::WindowLayout::Landscape);
+        CHECK(editor.ShowWindow("inspector")); // wins over the layout's own choice
+        frames();
+        CHECK(rect("Inspector").z > 0.0f && rect("Terrain").z == 0.0f);
 
         editor.SetLayout(Editor::WindowLayout::Blueprint);
         frames();
