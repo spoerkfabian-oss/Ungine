@@ -101,8 +101,12 @@ void RegisterPerformanceSettings(SceneRenderer& renderer)
         const auto             equals = text.find('=');
         if (equals == std::string_view::npos)
             return;
-        const std::string_view key   = text.substr(0, equals);
-        const float            value = std::strtof(line + equals + 1, nullptr);
+        const std::string_view key = text.substr(0, equals);
+        if (const auto topic = GraphicsTopicFromString(key)) {
+            sr.details[*topic] = Sanitized(*topic, DetailLevelFromString(text.substr(equals + 1)).value_or(DetailLevel::Auto));
+            return;
+        }
+        const float value = std::strtof(line + equals + 1, nullptr);
         if (!std::isfinite(value))
             return;
         if (key == "Quality" && value >= 0.0f && value < static_cast<float>(kGraphicsQualityCount))
@@ -116,9 +120,12 @@ void RegisterPerformanceSettings(SceneRenderer& renderer)
     };
     handler.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
         const SceneRenderer& sr = *static_cast<const SceneRenderer*>(h->UserData);
-        out->appendf("[%s][Viewport]\nQuality=%u\nDynamicResolution=%d\nTargetFps=%.0f\nMinScale=%.2f\n\n", h->TypeName,
+        out->appendf("[%s][Viewport]\nQuality=%u\nDynamicResolution=%d\nTargetFps=%.0f\nMinScale=%.2f\n", h->TypeName,
                      static_cast<unsigned>(sr.quality), sr.dynamicResolution.enabled ? 1 : 0,
                      static_cast<double>(sr.dynamicResolution.targetFps), static_cast<double>(sr.dynamicResolution.minScale));
+        for (std::size_t i = 0; i < kGraphicsTopicCount; ++i)
+            out->appendf("%s=%s\n", ToString(static_cast<GraphicsTopic>(i)), ToString(sr.details.levels[i]));
+        out->append("\n");
     };
     ImGui::AddSettingsHandler(&handler);
 }

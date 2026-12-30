@@ -53,6 +53,13 @@ GameOptions::GameOptions(const ProjectSettings& project, fs::path file)
             m_Values.shadowQuality    = std::min(g->value("shadowQuality", m_Values.shadowQuality), 3u);
             m_Values.ambientOcclusion = g->value("ambientOcclusion", m_Values.ambientOcclusion);
             m_Values.bloom            = g->value("bloom", m_Values.bloom);
+            if (const auto d = g->find("details"); d != g->end() && d->is_object())
+                for (std::size_t i = 0; i < kGraphicsTopicCount; ++i) {
+                    const auto topic = static_cast<GraphicsTopic>(i);
+                    if (const auto l = d->find(ToString(topic)); l != d->end() && l->is_string())
+                        if (const auto level = DetailLevelFromString(l->get<std::string>()))
+                            m_Values.details[topic] = Sanitized(topic, *level);
+                }
         }
         if (const auto a = root.find("audio"); a != root.end() && a->is_object())
             for (std::size_t i = 0; i < kAudioBusCount; ++i)
@@ -101,6 +108,9 @@ bool GameOptions::Save() const
             keys.push_back({{"key", k.key}, {"scale", k.scale}});
         axes.push_back({{"name", a.name}, {"keys", std::move(keys)}});
     }
+    json details = json::object();
+    for (std::size_t i = 0; i < kGraphicsTopicCount; ++i)
+        details[ToString(static_cast<GraphicsTopic>(i))] = ToString(m_Values.details.levels[i]);
     const json root{{"version", 1},
                     {"graphics",
                      {{"fullscreen", m_Values.fullscreen},
@@ -111,7 +121,8 @@ bool GameOptions::Save() const
                       {"dynamicFps", m_Values.dynamicFps},
                       {"shadowQuality", m_Values.shadowQuality},
                       {"ambientOcclusion", m_Values.ambientOcclusion},
-                      {"bloom", m_Values.bloom}}},
+                      {"bloom", m_Values.bloom},
+                      {"details", std::move(details)}}},
                     {"audio", std::move(buses)},
                     {"input", {{"actions", std::move(actions)}, {"axes", std::move(axes)}}}};
     std::error_code ec;

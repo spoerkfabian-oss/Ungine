@@ -3260,6 +3260,34 @@ std::vector<NodeDesc> BuildRegistry()
                [](ScriptContext& c, UserSettings& u) { u.ambientOcclusion = c.InBool(2); }, "Screen-space ambient occlusion");
         setter("Options.SetBloom", "Set Bloom", In("Enabled", P::Bool),
                [](ScriptContext& c, UserSettings& u) { u.bloom = c.InBool(2); }, "Glow around bright areas");
+        // Levels as in Set Shadow Quality, -1: as Set Graphics Quality has it.
+        const auto topicParam = [](NodeDesc desc) {
+            std::vector<std::string> topics;
+            for (std::size_t i = 0; i < kGraphicsTopicCount; ++i)
+                topics.emplace_back(ToString(static_cast<GraphicsTopic>(i)));
+            return WithParam(std::move(desc), ParamKind::Choice, "Topic", "shadows", std::move(topics));
+        };
+        add(topicParam(WithDefaults(Action("Options.SetDetail", "Set Graphics Detail", "Options", {In("Level", P::Int)},
+                                           [options](ScriptContext& c) {
+                                               const auto topic = GraphicsTopicFromString(c.Param());
+                                               if (!topic)
+                                                   return c.Error("Unknown graphics topic '" + c.Param() + "'");
+                                               if (GameOptions* o = options(c)) {
+                                                   o->Edit().details[*topic] = Sanitized(*topic, static_cast<DetailLevel>(std::clamp(c.InInt(2), -1, 3) + 1));
+                                                   o->Changed();
+                                               }
+                                           }, "One topic of the graphics: -1 as the quality level, 0 off, 1 low, 2 medium, 3 high (the level's "
+                                              "settings). Fog and antiAliasing are only off or on, meshDetail has no off"),
+                                    {{"Level", -1}})));
+        add(topicParam(Pure("Options.GetDetail", "Get Graphics Detail", "Options", {Out("Level", P::Int), Out("Shown Level", P::Int)},
+                            [options](ScriptContext& c) {
+                                const UserSettings u     = options(c) ? c.Options()->Values() : UserSettings{};
+                                const auto         topic = GraphicsTopicFromString(c.Param()).value_or(GraphicsTopic::Shadows);
+                                const DetailLevel  level = u.details[topic];
+                                const DetailLevel  shown = level == DetailLevel::Auto ? LevelOf(topic, static_cast<GraphicsQuality>(u.graphicsQuality)) : level;
+                                c.Out(0, static_cast<std::int32_t>(level) - 1);
+                                c.Out(1, static_cast<std::int32_t>(shown) - 1);
+                            }, "The chosen level of a graphics topic (-1: as the quality level) and the one that results from it")));
         add(Pure("Options.GetGraphics", "Get Graphics Options", "Options",
                  {Out("Fullscreen", P::Bool), Out("VSync", P::Bool), Out("Shadow Quality", P::Int), Out("Ambient Occlusion", P::Bool),
                   Out("Bloom", P::Bool), Out("Quality", P::Int), Out("Dynamic Resolution FPS", P::Int)},

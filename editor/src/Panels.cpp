@@ -2030,8 +2030,38 @@ void Editor::DrawRendererSettings()
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Low suits integrated GPUs. Lowers the settings below while drawing; the scene keeps them.");
         ImGui::PopID();
+        static constexpr std::array<const char*, kGraphicsTopicCount> kTopics{"Shadows", "Ambient occlusion", "Reflections", "Light fog", "Smooth edges (TAA)", "Distant detail"};
+        for (std::size_t i = 0; i < kGraphicsTopicCount; ++i) {
+            const auto        topic = static_cast<GraphicsTopic>(i);
+            const bool        onOff = !HasLevel(topic, DetailLevel::Low);
+            const DetailLevel now   = sr.details[topic];
+            const auto        text  = [&](DetailLevel level) -> const char* {
+                switch (level) {
+                case DetailLevel::Off: return "Off";
+                case DetailLevel::Low: return "Low";
+                case DetailLevel::Medium: return "Medium";
+                case DetailLevel::High: return onOff ? "On" : "High";
+                default: return "Auto";
+                }
+            };
+            const auto label = [&](DetailLevel level) {
+                return level == DetailLevel::Auto ? std::format("Auto ({})", text(LevelOf(topic, sr.quality))) : std::string(text(level));
+            };
+            PropertyRow(kTopics[i]);
+            if (ImGui::BeginCombo("##v", label(now).c_str())) {
+                for (const DetailLevel level : {DetailLevel::Auto, DetailLevel::Off, DetailLevel::Low, DetailLevel::Medium, DetailLevel::High})
+                    if (HasLevel(topic, level) && ImGui::Selectable(label(level).c_str(), level == now)) {
+                        sr.details[topic] = level;
+                        changed           = true;
+                    }
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Auto follows the quality above. High is what the scene itself asks for.");
+            ImGui::PopID();
+        }
         DynamicResolutionSettings& d = sr.dynamicResolution;
-        ImGui::BeginDisabled(!sr.taa.enabled);
+        ImGui::BeginDisabled(!sr.taa.enabled || sr.details[GraphicsTopic::AntiAliasing] == DetailLevel::Off);
         changed |= CheckboxRow("Dynamic resolution", &d.enabled);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Lowers the render scale when the GPU cannot keep the target frame rate (needs TAA)");

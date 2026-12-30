@@ -1372,7 +1372,7 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
         ~Restore() { renderer.SetFeatures(settings); }
     } restore{*this, Features()};
     SceneFeatures limited = restore.settings;
-    LimitQuality(limited, quality);
+    LimitQuality(limited, quality, details);
     double gpuMilliseconds = 0.0; // whole frame, kFramesInFlight frames old
     for (const GpuTiming& t : m_Renderer.Profiler().Results())
         gpuMilliseconds += t.depth == 0 ? t.milliseconds : 0.0;

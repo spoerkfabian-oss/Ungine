@@ -21,6 +21,7 @@
 #include "Engine/Core/Project.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Physics/PhysicsMaterial.h"
+#include "Engine/Renderer/SceneRenderer.h"
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Script/ScriptRegistry.h"
@@ -1136,6 +1137,8 @@ TEST_CASE(Options_StoreRemapBlueprintsAndMenu)
     CHECK(options.RemapAxis("MoveForward", 1, "S") && options.Values().axes.empty()); // back to the project's: not stored
     options.Edit().shadowQuality = 1;
     options.Edit().vsync         = false;
+    options.Edit().details[GraphicsTopic::Fog]        = DetailLevel::Off;
+    options.Edit().details[GraphicsTopic::MeshDetail] = DetailLevel::Medium;
     options.Changed();
     CHECK(applied == 1);
     CHECK(options.Save());
@@ -1167,8 +1170,15 @@ TEST_CASE(Options_StoreRemapBlueprintsAndMenu)
         const auto quality = g.Node("Options.SetShadowQuality");
         g.Set(quality, "Quality", 2);
         g.Link(print, "Then", quality, "In");
+        const auto detail = g.Node("Options.SetDetail", "reflections");
+        g.Set(detail, "Level", 1);
+        g.Link(quality, "Then", detail, "In");
+        const auto shown = g.Node("Options.GetDetail", "reflections");
+        const auto level = g.Node("Debug.Print");
+        g.Link(detail, "Then", level, "In");
+        g.Link(shown, "Shown Level", level, "Text");
         const auto save = g.Node("Options.Save");
-        g.Link(quality, "Then", save, "In");
+        g.Link(level, "Then", save, "In");
         const auto saved = g.Node("Debug.Print");
         g.Link(save, "Then", saved, "In");
         g.Link(save, "Success", saved, "Text");
@@ -1179,6 +1189,7 @@ TEST_CASE(Options_StoreRemapBlueprintsAndMenu)
         r.scripts.Begin(r.scene);
         r.Run(0.2f);
         CHECK(r.Printed("1") && r.Printed("true")); // W is also MoveForward's
+        CHECK(options.Values().details[GraphicsTopic::Reflections] == DetailLevel::Low);
         CHECK(options.Values().shadowQuality == 2 && options.Input().FindAction("Jump")->keys[0] == "W");
         r.scripts.End(r.scene);
         r.scripts.SetGameOptions(nullptr);
@@ -1213,6 +1224,12 @@ TEST_CASE(Options_StoreRemapBlueprintsAndMenu)
         CHECK(options.Values().graphicsQuality == 0);
         CHECK(menu.Handle(scene, options, {named("Options Render resolution").at(0), UiEventType::Clicked}, closed));
         CHECK(options.Values().dynamicFps == 30);
+        for (const DetailLevel expected : {DetailLevel::High, DetailLevel::Auto, DetailLevel::Off}) { // it was off; no low, no medium
+            CHECK(menu.Handle(scene, options, {named("Options Light fog").at(0), UiEventType::Clicked}, closed));
+            CHECK(options.Values().details[GraphicsTopic::Fog] == expected);
+        }
+        CHECK(scene.GetRegistry().Get<UiWidget>(named("Options Light fog").at(0)).text == "Light fog: Off");
+        CHECK(scene.GetRegistry().Get<UiWidget>(named("Options Distant detail").at(0)).text == "Distant detail: Medium");
         CHECK(options.Save());
         {
             const GameOptions stored(project, options.File());
@@ -1416,4 +1433,48 @@ TEST_CASE(Terrain_FileSettingsRewriteKeepsThePayload)
     CHECK(ReplaceTerrainFileSettings(Bytes("not a terrain file"), "{}") == std::nullopt);
     std::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+// Single topics replace the quality level, in both directions, but never exceed the scene.
+TEST_CASE(GraphicsDetails_OnTopOfTheQuality)
+{
+    const auto limited = [](GraphicsQuality quality, const GraphicsDetails& details, SceneFeatures f = {}) {
+        LimitQuality(f, quality, details);
+        return f;
+    };
+    SceneFeatures scene;
+    scene.ssr.enabled = scene.ao.enabled = scene.shadows.enabled = scene.fog.volumetric = true;
+    GraphicsDetails details;
+    CHECK(!limited(GraphicsQuality::Low, details, scene).ssr.enabled && !limited(GraphicsQuality::Low, details, scene).fog.volumetric);
+    details[GraphicsTopic::Reflections] = DetailLevel::High;
+    details[GraphicsTopic::Shadows]     = DetailLevel::Medium;
+    SceneFeatures f = limited(GraphicsQuality::Low, details, scene);
+    CHECK(f.ssr.enabled && f.ssr.maxSteps == scene.ssr.maxSteps && !f.ao.enabled);
+    CHECK(f.shadows.resolution == std::min(scene.shadows.resolution, 2048u) && f.shadows.sunAngle == scene.shadows.sunAngle);
+    SceneFeatures without = scene;
+    without.ssr.enabled   = false; // the scene has none: stays so
+    CHECK(!limited(GraphicsQuality::High, details, without).ssr.enabled);
+    for (GraphicsTopic topic : {GraphicsTopic::Shadows, GraphicsTopic::AmbientOcclusion, GraphicsTopic::Reflections, GraphicsTopic::Fog, GraphicsTopic::AntiAliasing})
+        details[topic] = DetailLevel::Off;
+    f = limited(GraphicsQuality::High, details, scene);
+    CHECK(!f.shadows.enabled && !f.localShadows.enabled && !f.ao.enabled && !f.ssr.enabled && !f.fog.volumetric && !f.taa.enabled);
+    CHECK(f.culling.lodPixelError == scene.culling.lodPixelError);
+
+    for (std::size_t i = 0; i < kGraphicsTopicCount; ++i) {
+        const auto topic = static_cast<GraphicsTopic>(i);
+        CHECK(GraphicsTopicFromString(ToString(topic)) == topic && HasLevel(topic, DetailLevel::Auto) && HasLevel(topic, DetailLevel::High));
+        for (int l = 0; l < 9; ++l)
+            CHECK(HasLevel(topic, Sanitized(topic, static_cast<DetailLevel>(l))));
+        for (std::uint32_t q = 0; q < kGraphicsQualityCount; ++q) {
+            const DetailLevel level = LevelOf(topic, static_cast<GraphicsQuality>(q));
+            CHECK(level != DetailLevel::Auto && HasLevel(topic, level) && DetailLevelFromString(ToString(level)) == level);
+            GraphicsDetails same; // Auto and the level it stands for draw the same
+            same[topic]           = level;
+            const SceneFeatures a = limited(static_cast<GraphicsQuality>(q), {}, scene), b = limited(static_cast<GraphicsQuality>(q), same, scene);
+            CHECK(a.shadows.resolution == b.shadows.resolution && a.ao.enabled == b.ao.enabled && a.ao.stepsPerSide == b.ao.stepsPerSide &&
+                  a.ssr.enabled == b.ssr.enabled && a.ssr.maxSteps == b.ssr.maxSteps && a.fog.volumetric == b.fog.volumetric &&
+                  a.culling.lodPixelError == b.culling.lodPixelError && a.localShadows.maxLights == b.localShadows.maxLights);
+        }
+    }
+    CHECK(!GraphicsTopicFromString("nothing") && !DetailLevelFromString(""));
 }

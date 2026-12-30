@@ -2,6 +2,7 @@
 #include "Engine/Audio/AudioTypes.h"
 #include "Engine/Core/InputMap.h"
 #include "Engine/Core/MoveOnlyFunction.h"
+#include "Engine/Renderer/RenderQuality.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -25,6 +26,7 @@ struct UserSettings {
     std::uint32_t shadowQuality    = 3; // 0 off, 1 low, 2 medium, 3 high (see GameOptions::ShadowResolution)
     bool          ambientOcclusion = true;
     bool          bloom            = true;
+    GraphicsDetails details; // single topics instead of graphicsQuality; shadowQuality and ambientOcclusion stay limits on top
     AudioSettings audio; // bus volumes / mutes (occlusion stays as the project sets it)
     // Remapped bindings, whole lists by name; names the project does not have are ignored.
     std::vector<InputActionBinding> actions;

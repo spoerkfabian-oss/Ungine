@@ -1,7 +1,11 @@
 #pragma once
 // The user's performance choices on top of the scene's renderer settings: a quality level that only
 // lowers them, and a render scale that follows the GPU frame time. Neither is stored in scenes.
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 namespace Engine {
 
@@ -21,6 +25,36 @@ inline constexpr std::uint32_t kGraphicsQualityCount = 3;
     }
     return "?";
 }
+
+// Single topics on top of the quality level: Auto follows it, anything else replaces it for this topic - also
+// upwards, but never beyond what the scene itself asks for.
+enum class DetailLevel : std::uint8_t { Auto, Off, Low, Medium, High };
+enum class GraphicsTopic : std::uint8_t {
+    Shadows,          // sun and lamps
+    AmbientOcclusion, // dark corners
+    Reflections,      // screen-space reflections
+    Fog,              // volumetric fog and light shafts (Off: plain fog)
+    AntiAliasing,     // TAA; Off: also the full resolution
+    MeshDetail,       // how early distant models get simpler (no Off)
+};
+inline constexpr std::size_t kGraphicsTopicCount = 6;
+
+struct GraphicsDetails {
+    std::array<DetailLevel, kGraphicsTopicCount> levels{}; // Auto
+
+    [[nodiscard]] DetailLevel& operator[](GraphicsTopic t) { return levels[static_cast<std::size_t>(t)]; }
+    [[nodiscard]] DetailLevel  operator[](GraphicsTopic t) const { return levels[static_cast<std::size_t>(t)]; }
+    bool operator==(const GraphicsDetails&) const = default;
+};
+// Levels that make a difference for a topic; Set / parsing go to the nearest one (`Sanitized`).
+[[nodiscard]] bool        HasLevel(GraphicsTopic topic, DetailLevel level);
+[[nodiscard]] DetailLevel Sanitized(GraphicsTopic topic, DetailLevel level);
+[[nodiscard]] DetailLevel LevelOf(GraphicsTopic topic, GraphicsQuality quality); // what Auto means; never Auto
+// Names in files and Blueprints ("shadows", "auto", ...).
+[[nodiscard]] const char*                  ToString(GraphicsTopic topic);
+[[nodiscard]] const char*                  ToString(DetailLevel level);
+[[nodiscard]] std::optional<GraphicsTopic> GraphicsTopicFromString(std::string_view text);
+[[nodiscard]] std::optional<DetailLevel>   DetailLevelFromString(std::string_view text);
 
 // Dynamic resolution: the scene renders at a scale (minScale .. TaaSettings::renderScale) that keeps
 // the GPU below the frame budget; TAA reconstructs the output size. Needs TAA and GPU timestamps.
