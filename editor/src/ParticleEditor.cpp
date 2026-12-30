@@ -1,3 +1,4 @@
+#include "Editor/Keys.h"
 #include "Editor/ParticleEditor.h"
 #include "Editor/UiTheme.h"
 #include "Editor/FileDialog.h"
@@ -543,12 +544,11 @@ void ParticleEditor::Draw(float dt)
         Apply();
     m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (m_Focused && !ImGui::GetIO().WantTextInput) {
-        const bool ctrl = ImGui::GetIO().KeyCtrl;
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
-            ImGui::GetIO().KeyShift ? Redo() : Undo();
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
+        if (Keys::Pressed(Keys::Command::Undo))
+            Undo();
+        if (Keys::Pressed(Keys::Command::Redo))
             Redo();
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
+        if (Keys::Pressed(Keys::Command::Save))
             Save();
     }
     ImGui::End();

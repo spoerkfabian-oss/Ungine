@@ -8,6 +8,7 @@
 #include "Engine/Renderer/SceneRenderer.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Script/ScriptNodes.h"
 #include "Engine/Script/ScriptSystem.h"
 #include "Editor/UiTheme.h"
 
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <array>
 #include <string>
 #include <string_view>
 
@@ -33,10 +35,11 @@ bool CtrlDown(const Input& input) { return input.IsKeyDown(Key::LeftControl) || 
 
 bool AnyMoveKey(const Input& input)
 {
-    for (int key : {Key::W, Key::A, Key::S, Key::D, Key::Q, Key::E, Key::C, Key::Up, Key::Down, Key::Left, Key::Right})
+    using enum Keys::Command;
+    for (int key : {Key::W, Key::A, Key::S, Key::D, Key::C, Key::Up, Key::Down, Key::Left, Key::Right}) // the figure's, too
         if (input.IsKeyDown(key))
             return true;
-    return false;
+    return std::ranges::any_of(std::array{MoveForward, MoveBack, MoveLeft, MoveRight, MoveUp, MoveDown}, [&](Keys::Command c) { return Keys::Held(c, input); });
 }
 } // namespace
 
@@ -89,6 +92,7 @@ glm::vec3 Editor::NavigationPivot(bool selection) const
 
 void Editor::UpdateCamera(Input& input, float dt)
 {
+    ChooseCameraKey(input);
     const bool ctrl = CtrlDown(input);
     if (ctrl)
         m_NavKeysBlocked = true; // Ctrl+D is Duplicate, not a step to the right - also when Ctrl is let go first
@@ -136,11 +140,17 @@ void Editor::UpdateCamera(Input& input, float dt)
 
     // Keys: with the viewport focused, or while looking around. A playing scene keeps them.
     const bool typing = io.WantTextInput || ImGui::IsAnyItemActive() || m_FileDialog->IsOpen();
-    if ((m_NavDrag == Drag::Look || (m_ViewportFocused && !typing && !playing)) && !m_NavKeysBlocked && !AltDown(input)) {
+    const bool looking = m_NavDrag == Drag::Look || (m_NavDrag == Drag::Pan && m_NavPanButton == MouseButton::Right && !playing); // right button
+    if ((looking || (m_ViewportFocused && !typing && !playing)) && !m_NavKeysBlocked && !AltDown(input)) {
+        using enum Keys::Command;
         const auto axis = [&](int positive, int negative) {
             return (input.IsKeyDown(positive) ? 1.0f : 0.0f) - (input.IsKeyDown(negative) ? 1.0f : 0.0f);
         };
-        nav.move = {axis(Key::D, Key::A), axis(Key::E, Key::Q), axis(Key::W, Key::S)};
+        const auto held = [&](Keys::Command positive, Keys::Command negative) {
+            return (Keys::Held(positive, input) ? 1.0f : 0.0f) - (Keys::Held(negative, input) ? 1.0f : 0.0f);
+        };
+        if (looking || !Keys::MoveOnlyWithMouse())
+            nav.move = {held(MoveRight, MoveLeft), held(MoveUp, MoveDown), held(MoveForward, MoveBack)};
         const glm::vec2 arrows{axis(Key::Right, Key::Left), axis(Key::Up, Key::Down)};
         if (!playing && camera.viewHeight > 0.0f) // 2D: they move, too
             nav.move += glm::vec3(arrows, 0.0f);
@@ -198,7 +208,7 @@ bool Editor::UpdateFigure(Input& input, float dt)
     const ImGuiIO& io       = ImGui::GetIO();
     const bool     keyboard = (captured || (m_ViewportFocused && !io.WantTextInput && !ImGui::IsAnyItemActive())) && !m_NavKeysBlocked;
     const float    sensitivity = m_Ctx.scene.GetRegistry().Get<PlayerController>(figure).mouseSensitivity;
-    const PlayerInput wish     = PlayerControl::Read(input, sensitivity, {.mouse = look, .keyboard = keyboard, .menu = blocked}, dt);
+    const PlayerInput wish     = PlayerControl::Read(input, sensitivity, {.mouse = look, .keyboard = keyboard, .menu = blocked}, dt, &m_PlayInput);
     (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, wish, dt);
 
     if (figure == m_PlayFigure) {
@@ -313,24 +323,48 @@ void Editor::DrawControlsHint(float x, float y, float width, float height)
     const bool playing = m_PlayState == PlayState::Playing;
     if (!m_ViewportOptions.hint || (playing && m_Ctx.scripts && m_Ctx.scripts->DebugPaused()))
         return;
+    using enum Keys::Command;
+    const auto  label = [](Keys::Command c) { return std::string(Keys::Label(c)); };
+    const auto  keys  = [&](std::initializer_list<Keys::Command> commands) {
+        std::string out;
+        for (const Keys::Command c : commands)
+            if (const std::string key = label(c); !key.empty())
+                out += (out.empty() ? "" : " ") + key;
+        return out;
+    };
+    const std::string stop = "     " + label(Keys::Command::Play) + "  stop", move = keys({MoveForward, MoveLeft, MoveBack, MoveRight});
     std::string text;
     if (m_FigureActive) {
-        text = m_Ctx.camera.IsCaptured() ? "Mouse  look     Esc  free the mouse" : "Click  look with the mouse     Arrow keys  look";
-        text = "W A S D  walk     Space  jump     Shift  run     C  crouch     " + text + "     Ctrl+P  stop";
+        const auto figure = [&](const char* action) { // the first key of the keyboard or mouse
+            const InputActionBinding* binding = m_PlayInput.FindAction(action);
+            if (!binding)
+                binding = &*std::ranges::find(FigureActions(), action, &InputActionBinding::name);
+            for (const std::string& key : binding->keys)
+                if (!IsGamepadKey(key))
+                    return key == "LeftShift" ? std::string("Shift") : KeyLabel(key);
+            return std::string("-");
+        };
+        const std::string sides = figure("Figure Left") + " " + figure("Figure Right"), run = "     " + figure("Figure Run") + "  run     ";
+        const std::string walk  = figure("Figure Forward") + " " + figure("Figure Left") + " " + figure("Figure Back") + " " + figure("Figure Right") + "  walk     " +
+                                 figure("Figure Jump") + "  jump" + run + figure("Figure Crouch") + "  crouch";
+        text = walk + "     " + (m_Ctx.camera.IsCaptured() ? "Mouse  look     Esc  free the mouse" : "Click  look with the mouse     Arrow keys  look") + stop;
         const auto* player = m_Ctx.scene.GetRegistry().Valid(m_Player.Figure()) ? m_Ctx.scene.GetRegistry().TryGet<PlayerController>(m_Player.Figure()) : nullptr;
         if (player && player->view == PlayerView::Side)
-            text = "A D  walk     Space or W  jump     Shift  run     S  crouch     Ctrl+P  stop";
+            text = sides + "  walk     " + figure("Figure Jump") + " or " + figure("Figure Forward") + "  jump" + run + figure("Figure Back") + "  crouch" + stop;
         else if (player && player->view != PlayerView::ThreeD)
-            text = "W A S D  walk     Space  jump     Shift  run     C  crouch     Ctrl+P  stop";
+            text = walk + stop;
     } else if (playing) {
-        text = "Right mouse button + W A S D  fly     Ctrl+P  stop";
+        text = "Right mouse button + " + move + "  fly" + stop;
         if (!m_FigureProblem.empty())
             text = "No figure: " + m_FigureProblem + "\n" + text;
     } else {
-        text = "W A S D  move     Q E  down / up     Shift  faster     Right mouse button or arrow keys  look     Wheel  forward / back"
-               "     Middle button  pan     Alt + left button  orbit     F  focus     1 2 3  tools";
+        const std::string only  = Keys::MoveOnlyWithMouse() ? "Right mouse button + " : "";
+        const std::string tools = keys({ToolMove, ToolRotate, ToolScale}) + "  tools", focus = label(Focus) + "  focus     ";
+        text = only + move + "  move     " + keys({MoveDown, MoveUp}) + "  down / up     Shift  faster     Right mouse button or arrow keys  look     Wheel  forward / back"
+               "     Middle button  pan     Alt + left button  orbit     " + focus + tools;
         if (m_Ctx.camera.viewHeight > 0.0f)
-            text = "W A S D or right mouse button  move     Wheel  zoom     F  focus     1 2 3  tools     Pictures: drag them from Content into the view";
+            text = (Keys::MoveOnlyWithMouse() ? std::string("Right mouse button  move     Wheel  zoom     ") : move + " or right mouse button  move     Wheel  zoom     ") + focus +
+                   tools + "     Pictures: drag them from Content into the view";
         if (TileToolActive())
             text = "Left mouse button  paint     Ctrl + left  erase     Right mouse button  move     Wheel  zoom     Esc  stop painting";
         if (!m_ViewportFocused && !m_Ctx.camera.IsCaptured())

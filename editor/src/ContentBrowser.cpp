@@ -828,12 +828,12 @@ bool FinishAssetWindow(Document& document, const Save& save)
         return focused;
     document.Commit();
     const ImGuiIO& io = ImGui::GetIO();
-    if (focused && io.KeyCtrl && !io.WantTextInput) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
-            (void)(io.KeyShift ? document.Redo() : document.Undo());
-        if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
+    if (focused && !io.WantTextInput) {
+        if (Keys::Pressed(Keys::Command::Undo))
+            (void)document.Undo();
+        if (Keys::Pressed(Keys::Command::Redo))
             (void)document.Redo();
-        if (ImGui::IsKeyPressed(ImGuiKey_S, false) && document.Dirty())
+        if (Keys::Pressed(Keys::Command::Save) && document.Dirty())
             (void)save();
     }
     return focused;
@@ -1749,7 +1749,7 @@ bool Editor::DeleteContent(const fs::path& target)
             m_ScenePath.clear();
     };
     forget();
-    m_Status = !failure.empty() ? failure : m_Ctx.project ? "Deleted " + name + " (Ctrl+Z restores it)" : "Deleted " + name;
+    m_Status = !failure.empty() ? failure : m_Ctx.project ? "Deleted " + name + std::format(" ({} restores it)", Keys::Label(Keys::Command::Undo)) : "Deleted " + name;
     RefreshContent();
     if (!m_Ctx.project)
         return true;
@@ -1789,7 +1789,7 @@ bool Editor::DeleteContent(const fs::path& target)
                              return;
                          }
                      forget();
-                     m_Status = "Deleted " + name + " (Ctrl+Z restores it)";
+                     m_Status = "Deleted " + name + std::format(" ({} restores it)", Keys::Label(Keys::Command::Undo));
                      RefreshContent();
                  };
     PushCommand(std::move(command));
@@ -2357,8 +2357,8 @@ void Editor::DrawContentBrowser()
         ImGui::OpenPopup("Delete?");
     if (ImGui::BeginPopupModal("Delete?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (m_Ctx.project)
-            ImGui::Text("Delete '%s'? It moves to Saved/Trash for %d days; Ctrl+Z restores it.",
-                        PathToUtf8(m_DeleteTarget.filename()).c_str(), kTrashDays);
+            ImGui::Text("Delete '%s'? It moves to Saved/Trash for %d days; Undo (%s) restores it.",
+                        PathToUtf8(m_DeleteTarget.filename()).c_str(), kTrashDays, Keys::Label(Keys::Command::Undo));
         else
             ImGui::Text("Delete '%s'? This cannot be undone.", PathToUtf8(m_DeleteTarget.filename()).c_str());
         if (ImGui::Button("Delete")) {
@@ -2440,16 +2440,14 @@ void Editor::DrawProjectSettings()
     ImGui::SameLine();
     ImGui::Checkbox("VSync", &s.vsync);
     ImGui::TextDisabled("Audio mixer: Renderer panel > Audio (stored here too).");
-    // Input actions / axes for blueprints (key names as in Is Key Down, plus MouseLeft / Right / Middle).
+    // Input actions / axes for blueprints (BindableKeyNames).
     if (Ui::Header("Input")) {
         InputMap& input = s.input;
         const auto keyCombo = [&](const char* id, std::string& key) {
             bool changed = false;
             ImGui::SetNextItemWidth(Ui::Px(110.0f));
             if (ImGui::BeginCombo(id, key.c_str())) {
-                std::vector<std::string> names(KeyNames().begin(), KeyNames().end());
-                names.insert(names.end(), {"MouseLeft", "MouseRight", "MouseMiddle"});
-                for (const std::string& k : names)
+                for (const std::string& k : BindableKeyNames())
                     if (ImGui::Selectable(k.c_str(), k == key)) {
                         key     = k;
                         changed = true;
@@ -2496,6 +2494,16 @@ void Editor::DrawProjectSettings()
         if (ImGui::SmallButton("+ Action")) {
             input.actions.push_back({"Action" + std::to_string(input.actions.size() + 1), {"Space"}});
             changed = true;
+        }
+        if (const InputMap all = WithFigureActions(input); all.actions.size() > input.actions.size()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("+ Figure keys")) {
+                input   = all;
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Lists the keys of the ready-made figure (Player Controller), to choose others for this game.\n"
+                                  "Players can always change them in the options menu. The sticks of a gamepad always walk and look.");
         }
         ImGui::SeparatorText("Axes");
         std::optional<std::size_t> removeAxis;

@@ -63,7 +63,8 @@ public:
             m_RowLabels[i] = Add(scene, std::format("Binding {}", i), m_Pages[2],
                                  {.type = UiWidgetType::Text, .offsetMin = {0.0f, y + 6.0f}, .offsetMax = {290.0f, y + 40.0f},
                                   .color = {0.9f, 0.92f, 0.96f, 1.0f}, .fontSize = 20.0f});
-            m_RowKeys[i] = Button(scene, m_Pages[2], "Key", {300.0f, y}, {600.0f, y + 38.0f});
+            m_RowKeys[i] = Button(scene, m_Pages[2], "Key", {300.0f, y}, {445.0f, y + 38.0f});
+            m_RowPads[i] = Button(scene, m_Pages[2], "Gamepad", {455.0f, y}, {600.0f, y + 38.0f});
         }
         m_Hint = Add(scene, "Controls Hint", m_Pages[2],
                      {.type = UiWidgetType::Text, .offsetMin = {0.0f, 226.0f}, .offsetMax = {600.0f, 256.0f},
@@ -88,6 +89,8 @@ public:
             r.Get<UiWidget>(m_Panel).visible = visible;
         m_Capture = kNone;
         m_HintText.clear();
+        m_HasFigure = false; // its keys are shown when the level has one
+        scene.GetRegistry().ViewOf<PlayerController>().Each([&](Entity, const PlayerController&) { m_HasFigure = true; });
         if (visible)
             Refresh(scene, options);
     }
@@ -97,6 +100,8 @@ public:
     bool Handle(Scene& scene, GameOptions& options, const UiEvent& event, bool& closed)
     {
         closed = false;
+        if (!m_Pressed.empty()) // the key just bound also presses the widget below the cursor or with the focus
+            return true;
         UserSettings& u       = options.Edit();
         bool          changed = true;
         if (const auto tab = std::ranges::find(m_Tabs, event.entity); tab != m_Tabs.end()) {
@@ -128,10 +133,11 @@ public:
                    slider != m_Volumes.end() && event.type == UiEventType::ValueChanged) {
             u.audio.volume[static_cast<std::size_t>(slider - m_Volumes.begin())] = event.value;
         } else if (const auto key = std::ranges::find(m_RowKeys, event.entity); key != m_RowKeys.end()) {
-            const std::size_t row = m_Page * kRowsPerPage + static_cast<std::size_t>(key - m_RowKeys.begin());
-            m_Capture  = row < Rows(options).size() ? row : kNone;
-            m_HintText = m_Capture != kNone ? "Press a key (Escape: cancel)" : std::string();
-            changed    = false;
+            BeginCapture(options, static_cast<std::size_t>(key - m_RowKeys.begin()), false);
+            changed = false;
+        } else if (const auto pad = std::ranges::find(m_RowPads, event.entity); pad != m_RowPads.end()) {
+            BeginCapture(options, static_cast<std::size_t>(pad - m_RowPads.begin()), true);
+            changed = false;
         } else if (event.entity == m_Prev || event.entity == m_Next) {
             const std::size_t pages = std::max<std::size_t>(1, (Rows(options).size() + kRowsPerPage - 1) / kRowsPerPage);
             m_Page    = event.entity == m_Next ? (m_Page + 1) % pages : (m_Page + pages - 1) % pages;
@@ -156,9 +162,12 @@ public:
         return true;
     }
 
-    // While remapping: the next key (or mouse button) pressed is bound; Escape cancels.
+    // Every frame while the page shows. While remapping: the next key, mouse button or (gamepad column) gamepad button
+    // pressed is bound; Escape cancels.
     void Update(Scene& scene, GameOptions& options, const Input& input)
     {
+        if (!m_Pressed.empty() && !QueryKey(input, m_Pressed, KeyQuery::Down) && !QueryKey(input, m_Pressed, KeyQuery::Released))
+            m_Pressed.clear();
         if (m_Capture == kNone)
             return;
         if (QueryKey(input, "Escape", KeyQuery::Pressed)) {
@@ -167,21 +176,26 @@ public:
             Refresh(scene, options);
             return;
         }
-        for (const std::string& key : KeyNames()) {
-            if (key == "Escape" || !QueryKey(input, key, KeyQuery::Pressed))
+        for (const std::string& key : BindableKeyNames()) {
+            if (key == "Escape" || IsGamepadKey(key) != m_CapturePad || !QueryKey(input, key, KeyQuery::Pressed))
                 continue;
             const std::vector<Row> rows = Rows(options);
             if (m_Capture < rows.size()) {
-                const Row& row = rows[m_Capture];
-                const bool ok  = row.axis ? options.RemapAxis(row.name, row.index, key, row.scale)
-                                          : options.RemapAction(row.name, row.index, key);
+                const Row&   row  = rows[m_Capture];
+                const Bound& slot = m_CapturePad ? row.pad : row.key;
+                const bool   ok   = row.axis ? options.RemapAxis(row.name, slot.index, key, row.scale)
+                                             : options.RemapAction(row.name, slot.index, key);
                 if (ok) {
                     options.Changed();
-                    const std::vector<std::string> conflicts = options.Conflicts(key, row.name);
-                    m_HintText = conflicts.empty() ? std::string() : "'" + key + "' is also used by: " + Join(conflicts);
+                    std::string conflicts;
+                    for (const std::string& name : options.Conflicts(key, row.name, m_HasFigure))
+                        conflicts += (conflicts.empty() ? "" : ", ") + Title(options, name);
+                    m_HintText = conflicts.empty() ? std::string() : "'" + KeyLabel(key) + "' is also used by: " + conflicts;
                 }
             }
             m_Capture = kNone;
+            if (key == "MouseLeft" || key == "Space" || key == "Enter" || key == "GamepadA")
+                m_Pressed = key;
             Refresh(scene, options);
             return;
         }
@@ -190,31 +204,67 @@ public:
 private:
     static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
 
+    struct Bound {
+        std::string name;      // empty: none
+        std::size_t index = 0; // in the action's / axis' keys; their number: a new one
+    };
     struct Row {
-        std::string label, name, key;
-        std::size_t index = 0;
+        std::string label, name;
+        Bound       key, pad; // keyboard or mouse, gamepad
         float       scale = 1.0f;
         bool        axis  = false;
     };
 
-    static std::vector<Row> Rows(const GameOptions& options)
+    // "Figure Jump" is "Jump" for the user, unless the game has an action of that name, too.
+    static std::string Title(const GameOptions& options, const std::string& action)
+    {
+        constexpr std::string_view kPrefix = "Figure ";
+        if (!IsFigureAction(action))
+            return action;
+        std::string title = action.substr(kPrefix.size());
+        return options.ProjectInput().FindAction(title) ? action : title;
+    }
+
+    std::vector<Row> Rows(const GameOptions& options) const
     {
         std::vector<Row> rows;
         const InputMap   map = options.Input();
-        for (const InputActionBinding& a : map.actions)
-            rows.push_back({a.name, a.name, a.keys.empty() ? std::string() : a.keys.front(), 0, 1.0f, false});
-        for (const InputAxisBinding& a : map.axes)
-            for (std::size_t i = 0; i < a.keys.size(); ++i)
-                rows.push_back({std::format("{} ({:+g})", a.name, a.keys[i].scale), a.name, a.keys[i].key, i, a.keys[i].scale, true});
+        for (const InputActionBinding& a : map.actions) {
+            if (!options.Shows(a.name, m_HasFigure))
+                continue;
+            Row row{.label = Title(options, a.name), .name = a.name, .key = {{}, a.keys.size()}, .pad = {{}, a.keys.size()}};
+            for (std::size_t i = a.keys.size(); i-- > 0;) // the first of each kind
+                (IsGamepadKey(a.keys[i]) ? row.pad : row.key) = Bound{a.keys[i], i};
+            rows.push_back(std::move(row));
+        }
+        for (const InputAxisBinding& a : map.axes) { // one row per key; a gamepad key joins the row of its direction
+            const std::size_t first = rows.size();
+            for (const bool pad : {false, true})
+                for (std::size_t i = 0; i < a.keys.size(); ++i) {
+                    if (IsGamepadKey(a.keys[i].key) != pad)
+                        continue;
+                    if (pad)
+                        if (const auto row = std::find_if(rows.begin() + static_cast<std::ptrdiff_t>(first), rows.end(),
+                                                          [&](const Row& r) { return r.pad.name.empty() && (r.scale < 0.0f) == (a.keys[i].scale < 0.0f); });
+                            row != rows.end()) {
+                            row->pad = Bound{a.keys[i].key, i};
+                            continue;
+                        }
+                    Row row{.label = std::format("{} ({:+g})", a.name, a.keys[i].scale), .name = a.name, .key = {{}, a.keys.size()},
+                            .pad = {{}, a.keys.size()}, .scale = a.keys[i].scale, .axis = true};
+                    (pad ? row.pad : row.key) = Bound{a.keys[i].key, i};
+                    rows.push_back(std::move(row));
+                }
+        }
         return rows;
     }
 
-    static std::string Join(const std::vector<std::string>& names)
+    void BeginCapture(const GameOptions& options, std::size_t line, bool pad)
     {
-        std::string out;
-        for (const std::string& n : names)
-            out += (out.empty() ? "" : ", ") + n;
-        return out;
+        const std::size_t row = m_Page * kRowsPerPage + line;
+        m_Capture    = row < Rows(options).size() ? row : kNone;
+        m_CapturePad = pad;
+        m_HintText   = m_Capture == kNone ? std::string() : pad ? "Press a gamepad button (Escape: cancel)" : "Press a key or mouse button (Escape: cancel)";
     }
 
     static const char* BusLabel(AudioBus bus)
@@ -267,12 +317,15 @@ private:
             const bool        shown = row < rows.size();
             r.Get<UiWidget>(m_RowLabels[i]).visible = shown;
             r.Get<UiWidget>(m_RowKeys[i]).visible   = shown;
+            r.Get<UiWidget>(m_RowPads[i]).visible   = shown;
             if (!shown)
                 continue;
             r.Get<UiWidget>(m_RowLabels[i]).text = rows[row].label;
-            r.Get<UiWidget>(m_RowKeys[i]).text   = row == m_Capture ? std::string("...")
-                                                   : rows[row].key.empty() ? std::string("(none)")
-                                                                           : rows[row].key;
+            const auto text = [&](const Bound& bound, bool pad) {
+                return row == m_Capture && pad == m_CapturePad ? std::string("...") : bound.name.empty() ? std::string(pad ? "Pad: none" : "(none)") : KeyLabel(bound.name);
+            };
+            r.Get<UiWidget>(m_RowKeys[i]).text = text(rows[row].key, false);
+            r.Get<UiWidget>(m_RowPads[i]).text = text(rows[row].pad, true);
         }
         r.Get<UiWidget>(m_PageText).text = rows.empty() ? std::string("No input actions") : std::format("Page {} / {}", m_Page + 1, pages);
         r.Get<UiWidget>(m_Prev).visible  = pages > 1;
@@ -311,12 +364,14 @@ private:
                                            m_Quality = NullEntity, m_DynamicRes = NullEntity,
                                            m_Ao = NullEntity, m_Bloom = NullEntity;
     std::array<Entity, kAudioBusCount>     m_Volumes{};
-    std::array<Entity, kRowsPerPage>       m_RowLabels{}, m_RowKeys{};
+    std::array<Entity, kRowsPerPage>       m_RowLabels{}, m_RowKeys{}, m_RowPads{};
     Entity                                 m_Hint = NullEntity, m_Prev = NullEntity, m_Next = NullEntity,
                                            m_PageText = NullEntity, m_ResetKeys = NullEntity, m_Reset = NullEntity,
                                            m_Back = NullEntity;
     std::size_t                            m_Tab = 0, m_Page = 0, m_Capture = kNone;
     std::string                            m_HintText;
+    std::string                            m_Pressed; // bound just now and still held: its click is not one
+    bool                                   m_CapturePad = false, m_HasFigure = false;
 };
 
 } // namespace Engine

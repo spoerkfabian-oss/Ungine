@@ -1,6 +1,8 @@
 #pragma once
+#include "Editor/Keys.h"
 #include "Editor/Look.h"
 #include "Editor/AssetDocument.h"
+#include "Engine/Core/InputMap.h"
 #include "Engine/Core/WorkBackup.h"
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/Assets/Texture.h"
@@ -292,6 +294,9 @@ public:
     bool                                   LoadLayout(const std::string& name);
     bool                                   DeleteLayout(const std::string& name);
     void                                   ChangeLook(const Ui::Look& look); // + saved for this user
+
+    // Edit > Keys: waits for the new key of a command (its window opens).
+    void ChooseKey(Keys::Command command, std::size_t slot);
 
     // Brings a window to the front: "terrain", "content", "blueprint", "navigation", "levels", "renderer", "hierarchy",
     // "inspector", "stats", "assets", "project-settings" (`UngineEditor --window`). False: no such window.
@@ -722,6 +727,13 @@ private:
     bool m_ShowAssets = true, m_ShowDemo = false, m_ShowAbout = false, m_ShowBlueprint = true, m_ShowContent = true;
     bool m_ShowProjectSettings = false;
     bool m_ShowAppearance      = false;
+    bool m_ShowKeys            = false;
+
+    void                                                 DrawKeys();
+    void                                                 KeysChanged();
+    void                                                 ChooseCameraKey(const Input& input);
+    std::optional<std::pair<Keys::Command, std::size_t>> m_KeyChoice; // the next key is for this one
+    std::array<char, 64>                                 m_KeySearch{};
 
     void                                       ApplyLoadedLayout();
     void                                       DrawLayoutMenu();
@@ -875,6 +887,7 @@ private:
     enum class DialogPurpose { None, OpenScene, SaveScene, LoadModel, NewScript, AssignScript, AssignSound, Package, PackagePatch, PackageDlc, CreatePrefab, ImportContent, MoveContent, AssignLevel, PreviewLevel, AssignPhysicsMaterial, AssignCueSound, AssignEffect, AssignAnimGraph, AssignBehavior, ImportHeightmap, ExportHeightmap, ExportSplatmaps, ExportTerrainObj, TerrainAsset, AssignTerrain } m_DialogPurpose = DialogPurpose::None;
     Entity                      m_LevelTarget  = NullEntity; // entity whose streaming volume the dialog fills
     std::unique_ptr<GameOptions> m_PlayOptions;   // user options while playing (Options nodes)
+    InputMap                     m_PlayInput; // its keys (none yet: the usual ones)
     std::unique_ptr<CookReport>  m_PackageReport; // last packaging
     // Background packaging: the worker owns m_PackagingReport / m_PackageError until m_PackageDone.
     std::jthread                 m_PackageWorker;

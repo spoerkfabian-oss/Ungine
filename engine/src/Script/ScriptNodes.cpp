@@ -3136,10 +3136,9 @@ std::vector<NodeDesc> BuildRegistry()
                            float value = 0.0f;
                            if (const Input* in = c.GetInput(); in && a)
                                for (const InputAxisKey& k : a->keys)
-                                   if (QueryKey(*in, k.key, KeyQuery::Down))
-                                       value += k.scale;
+                                   value += k.scale * KeyStrength(*in, k.key);
                            c.Out(0, std::clamp(value, -1.0f, 1.0f));
-                       }, "Sum of the scales of the held keys of the axis, -1..1"),
+                       }, "Sum of the scales of the held keys of the axis, -1..1; gamepad sticks and triggers count as far as they are pushed"),
                   ParamKind::InputAxis, "Axis", "MoveForward"));
 
     // Save games: slots (files) of key -> value pairs.
@@ -3334,26 +3333,29 @@ std::vector<NodeDesc> BuildRegistry()
                                           [options](ScriptContext& c) {
                                               GameOptions*      o   = options(c);
                                               const std::string key = c.InString(3);
-                                              const bool known = key.empty() || std::ranges::find(KeyNames(), key) != KeyNames().end();
+                                              const bool known = key.empty() || std::ranges::find(BindableKeyNames(), key) != BindableKeyNames().end();
                                               if (o && !known)
                                                   c.Error("Unknown key '" + key + "'");
                                               const bool ok = o && known && o->RemapAction(c.Param(), static_cast<std::size_t>(std::max(c.InInt(2), 0)), key);
                                               if (ok)
                                                   o->Changed();
                                               std::vector<ScriptValue> conflicts;
+                                              bool figure = false; // the game shows one: its keys count, too
+                                              c.GetScene().GetRegistry().ViewOf<PlayerController>().Each([&](Entity, const PlayerController&) { figure = true; });
                                               if (ok)
-                                                  for (std::string& n : o->Conflicts(key, c.Param()))
+                                                  for (std::string& n : o->Conflicts(key, c.Param(), figure))
                                                       conflicts.emplace_back(std::move(n));
                                               c.Out(4, ok);
                                               c.Out(5, MakeArray(P::String, std::move(conflicts)));
                                           }, "Binds key Index of the action (Index = key count: adds one; empty Key: removes it); "
-                                             "Conflicts: other actions / axes using the key"),
+                                             "Conflicts: other actions / axes using the key. The ready-made figure's actions: Figure Forward / Back / "
+                                             "Left / Right / Jump / Run / Crouch"),
                                    {{"Key", std::string("Space")}}),
                       ParamKind::InputAction, "Action", "Jump"));
         add(WithParam(Pure("Input.GetActionKeys", "Get Action Keys", "Input", {Out("Keys", P::StringArray)},
                            [options](ScriptContext& c) {
                                std::vector<ScriptValue> keys;
-                               const InputMap map = c.Options() ? c.Options()->Input() : c.Inputs();
+                               const InputMap map = c.Options() ? c.Options()->Input() : WithFigureActions(c.Inputs());
                                if (const InputActionBinding* a = map.FindAction(c.Param()))
                                    for (const std::string& k : a->keys)
                                        keys.emplace_back(k);
@@ -3371,14 +3373,14 @@ std::vector<NodeDesc> BuildRegistry()
                  [](ScriptContext& c) {
                      std::string key;
                      if (const Input* in = c.GetInput())
-                         for (const std::string& name : KeyNames())
+                         for (const std::string& name : BindableKeyNames())
                              if (QueryKey(*in, name, KeyQuery::Pressed)) {
                                  key = name;
                                  break;
                              }
                      c.Out(0, key);
                      c.Out(1, !key.empty());
-                 }, "A key (or mouse button) that went down this frame: for \"press a key\" remapping screens"));
+                 }, "A key (or mouse or gamepad button) that went down this frame: for \"press a key\" remapping screens"));
     }
 
     // Levels.
@@ -3892,22 +3894,94 @@ std::pair<std::string, int> SplitTypeAndCount(std::string_view param, int fallba
     return {std::string(param), fallback};
 }
 
+namespace {
+constexpr std::array<std::pair<const char*, int>, 3>  kMouseKeys{{{"MouseLeft", MouseButton::Left}, {"MouseRight", MouseButton::Right}, {"MouseMiddle", MouseButton::Middle}}};
+constexpr std::array<std::pair<const char*, int>, 24> kGamepadKeys{{{"GamepadA", GamepadButton::South},
+                                                                    {"GamepadB", GamepadButton::East},
+                                                                    {"GamepadX", GamepadButton::West},
+                                                                    {"GamepadY", GamepadButton::North},
+                                                                    {"GamepadLB", GamepadButton::LeftBumper},
+                                                                    {"GamepadRB", GamepadButton::RightBumper},
+                                                                    {"GamepadLT", GamepadButton::LeftTrigger},
+                                                                    {"GamepadRT", GamepadButton::RightTrigger},
+                                                                    {"GamepadBack", GamepadButton::Back},
+                                                                    {"GamepadStart", GamepadButton::Start},
+                                                                    {"GamepadLeftStick", GamepadButton::LeftStick},
+                                                                    {"GamepadRightStick", GamepadButton::RightStick},
+                                                                    {"GamepadUp", GamepadButton::DpadUp},
+                                                                    {"GamepadDown", GamepadButton::DpadDown},
+                                                                    {"GamepadLeft", GamepadButton::DpadLeft},
+                                                                    {"GamepadRight", GamepadButton::DpadRight},
+                                                                    {"GamepadLeftStickUp", GamepadButton::LeftStickUp},
+                                                                    {"GamepadLeftStickDown", GamepadButton::LeftStickDown},
+                                                                    {"GamepadLeftStickLeft", GamepadButton::LeftStickLeft},
+                                                                    {"GamepadLeftStickRight", GamepadButton::LeftStickRight},
+                                                                    {"GamepadRightStickUp", GamepadButton::RightStickUp},
+                                                                    {"GamepadRightStickDown", GamepadButton::RightStickDown},
+                                                                    {"GamepadRightStickLeft", GamepadButton::RightStickLeft},
+                                                                    {"GamepadRightStickRight", GamepadButton::RightStickRight}}};
+
+template <std::size_t N>
+int FindKey(const std::array<std::pair<const char*, int>, N>& table, std::string_view name)
+{
+    for (const auto& [key, code] : table)
+        if (name == key)
+            return code;
+    return -1;
+}
+} // namespace
+
+bool IsGamepadKey(std::string_view name) { return FindKey(kGamepadKeys, name) >= 0; }
+bool IsMouseKey(std::string_view name) { return FindKey(kMouseKeys, name) >= 0; }
+
 bool QueryKey(const Input& input, std::string_view key, KeyQuery query)
 {
-    int mouse = -1;
-    if (key == "MouseLeft")
-        mouse = 0;
-    else if (key == "MouseRight")
-        mouse = 1;
-    else if (key == "MouseMiddle")
-        mouse = 2;
-    if (mouse >= 0)
+    if (const int mouse = FindKey(kMouseKeys, key); mouse >= 0)
         return query == KeyQuery::Down ? input.IsMouseDown(mouse)
                : query == KeyQuery::Pressed ? input.WasMousePressed(mouse) : input.WasMouseReleased(mouse);
+    if (const int pad = FindKey(kGamepadKeys, key); pad >= 0)
+        return query == KeyQuery::Down ? input.IsGamepadButtonDown(pad)
+               : query == KeyQuery::Pressed ? input.WasGamepadButtonPressed(pad) : input.WasGamepadButtonReleased(pad);
     const int code = KeyFromName(key);
     if (code < 0)
         return false;
     return query == KeyQuery::Down ? input.IsKeyDown(code) : query == KeyQuery::Pressed ? input.WasKeyPressed(code) : input.WasKeyReleased(code);
+}
+
+float KeyStrength(const Input& input, std::string_view key)
+{
+    if (const int pad = FindKey(kGamepadKeys, key); pad >= 0)
+        return input.GamepadStrength(pad);
+    return QueryKey(input, key, KeyQuery::Down) ? 1.0f : 0.0f;
+}
+
+std::span<const std::string> BindableKeyNames()
+{
+    static const std::vector<std::string> names = [] {
+        std::vector<std::string> n(KeyNames().begin(), KeyNames().end());
+        for (const auto& [name, code] : kMouseKeys)
+            n.emplace_back(name);
+        for (const auto& [name, code] : kGamepadKeys)
+            n.emplace_back(name);
+        return n;
+    }();
+    return names;
+}
+
+std::string KeyLabel(std::string_view name)
+{
+    std::string label;
+    if (IsGamepadKey(name)) {
+        label = "Pad ";
+        name.remove_prefix(std::string_view("Gamepad").size());
+    }
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const auto upper = [&](std::size_t at) { return name[at] >= 'A' && name[at] <= 'Z'; };
+        if (i > 0 && upper(i) && !upper(i - 1))
+            label += ' ';
+        label += name[i];
+    }
+    return label;
 }
 
 float ScriptEase(std::string_view name, float t)

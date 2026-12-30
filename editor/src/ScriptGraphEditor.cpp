@@ -1,3 +1,4 @@
+#include "Editor/Keys.h"
 #include "Editor/ScriptGraphEditor.h"
 #include "Editor/UiTheme.h"
 #include "Editor/FileDialog.h"
@@ -1812,7 +1813,7 @@ void ScriptGraphEditor::DrawToolbar(ScriptSystem* debug, Scene* scene)
             m_DialogPurpose = DialogPurpose::Open;
             m_Dialog->Open("Open blueprint", FileDialog::Mode::Open, dir, {".ugraph"});
         }
-        if (ImGui::MenuItem("Save", "Ctrl+S", false, ActiveDoc() != nullptr))
+        if (ImGui::MenuItem("Save", Keys::Label(Keys::Command::Save), false, ActiveDoc() != nullptr))
             Save();
         if (ImGui::MenuItem("Save As...", nullptr, false, ActiveDoc() != nullptr)) {
             m_DialogPurpose = DialogPurpose::SaveAs;
@@ -1820,13 +1821,13 @@ void ScriptGraphEditor::DrawToolbar(ScriptSystem* debug, Scene* scene)
                            ActiveDoc() ? PathToUtf8(ActiveDoc()->path.filename()) : std::string());
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Find in Blueprints", "Ctrl+F"))
+        if (ImGui::MenuItem("Find in Blueprints", Keys::Label(Keys::Command::Find)))
             OpenSearch({});
         ImGui::EndPopup();
     }
     ImGui::BeginDisabled(!ActiveDoc());
     ImGui::SameLine();
-    if (Ui::IconButton(Ui::Icon::Save, "save", Dirty() ? "Save (Ctrl+S): unsaved changes" : "Save (Ctrl+S)", Dirty()))
+    if (Ui::IconButton(Ui::Icon::Save, "save", (Keys::WithKey("Save", Keys::Command::Save) + (Dirty() ? ": unsaved changes" : "")).c_str(), Dirty()))
         Save();
     ImGui::SameLine();
     const std::size_t errors = ActiveDoc() ? static_cast<std::size_t>(std::ranges::count_if(
@@ -1839,16 +1840,16 @@ void ScriptGraphEditor::DrawToolbar(ScriptSystem* debug, Scene* scene)
         ActiveDoc()->diagnosed = ~std::uint64_t{0}; // validate again now
     ImGui::SameLine();
     ImGui::BeginDisabled(!CanUndo());
-    if (Ui::IconButton(Ui::Icon::Reset, "undo", "Undo (Ctrl+Z)"))
+    if (Ui::IconButton(Ui::Icon::Reset, "undo", Keys::WithKey("Undo", Keys::Command::Undo).c_str()))
         Undo();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!CanRedo());
-    if (Ui::IconButton(Ui::Icon::Redo, "redo", "Redo (Ctrl+Y)"))
+    if (Ui::IconButton(Ui::Icon::Redo, "redo", Keys::WithKey("Redo", Keys::Command::Redo).c_str()))
         Redo();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (Ui::IconButton(Ui::Icon::Frame, "frame", "Show all nodes (F)") && ActiveDoc())
+    if (Ui::IconButton(Ui::Icon::Frame, "frame", Keys::WithKey("Show all nodes", Keys::Command::Focus).c_str()) && ActiveDoc())
         FrameNodes(*ActiveDoc(), false);
     ImGui::EndDisabled();
     if (Document* doc = ActiveDoc()) {
@@ -1879,13 +1880,13 @@ void ScriptGraphEditor::DrawToolbar(ScriptSystem* debug, Scene* scene)
             ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.2f, 1.0f)), "  Paused at %s", node ? NodeTitle(desc, *node).c_str() : "?");
             ImGui::SameLine();
             ImGui::BeginDisabled(!scene);
-            if (ImGui::Button("Continue (F5)") && scene)
+            if (ImGui::Button(Keys::WithKey("Continue", Keys::Command::DebugContinue).c_str()) && scene)
                 debug->DebugContinue(*scene);
             ImGui::SameLine();
-            if (ImGui::Button("Over (F10)") && scene)
+            if (ImGui::Button(Keys::WithKey("Over", Keys::Command::DebugOver).c_str()) && scene)
                 debug->DebugStepOver(*scene);
             ImGui::SameLine();
-            if (ImGui::Button("Into (F11)") && scene)
+            if (ImGui::Button(Keys::WithKey("Into", Keys::Command::DebugInto).c_str()) && scene)
                 debug->DebugStep(*scene);
             ImGui::SameLine();
             if (ImGui::Button("Out (Shift+F11)") && scene)
@@ -2503,7 +2504,7 @@ void ScriptGraphEditor::DrawDetails(Document& doc)
     }
     if (desc->kind == NodeKind::Impure) {
         bool breakpoint = g.HasBreakpoint(node->id);
-        if (ImGui::Checkbox("Breakpoint (F9)", &breakpoint)) {
+        if (ImGui::Checkbox(Keys::WithKey("Breakpoint", Keys::Command::Breakpoint).c_str(), &breakpoint)) {
             const std::uint32_t id = node->id;
             Edit("Breakpoint", [&](ScriptGraph& graph) { graph.SetBreakpoint(id, breakpoint); });
             return;
@@ -3447,11 +3448,11 @@ void ScriptGraphEditor::DrawCreateMenu(Document& doc)
         ImGui::OpenPopup("##node");
 
     if (ImGui::BeginPopup("##node")) {
-        if (ImGui::MenuItem("Delete", "Del"))
+        if (ImGui::MenuItem("Delete", Keys::Label(Keys::Command::Delete)))
             DeleteSelection();
-        if (ImGui::MenuItem("Duplicate", "Ctrl+D"))
+        if (ImGui::MenuItem("Duplicate", Keys::Label(Keys::Command::Duplicate)))
             DuplicateSelection();
-        if (ImGui::MenuItem("Copy", "Ctrl+C"))
+        if (ImGui::MenuItem("Copy", Keys::Label(Keys::Command::Copy)))
             ImGui::SetClipboardText(CopySelection().c_str());
         if (ImGui::MenuItem("Break all links")) {
             const std::vector<std::uint32_t> nodes = doc.selected;
@@ -3461,9 +3462,9 @@ void ScriptGraphEditor::DrawCreateMenu(Document& doc)
                 });
             });
         }
-        if (ImGui::MenuItem("Comment selection", "C"))
+        if (ImGui::MenuItem("Comment selection", Keys::Label(Keys::Command::Comment)))
             CommentSelection();
-        if (ImGui::MenuItem("Toggle breakpoint", "F9"))
+        if (ImGui::MenuItem("Toggle breakpoint", Keys::Label(Keys::Command::Breakpoint)))
             ToggleBreakpoints();
         if (ImGui::MenuItem("Collapse to function"))
             m_LastError = CollapseSelection(false);
@@ -3474,13 +3475,13 @@ void ScriptGraphEditor::DrawCreateMenu(Document& doc)
                 ImGui::MenuItem(("Find references to '" + n->param + "'").c_str()))
                 OpenSearch(n->param, true);
         if (ImGui::BeginMenu("Align", doc.selected.size() >= 2)) {
-            if (ImGui::MenuItem("Left", "Shift+A"))
+            if (ImGui::MenuItem("Left", Keys::Label(Keys::Command::AlignLeft)))
                 AlignSelection(Align::Left);
-            if (ImGui::MenuItem("Right", "Shift+D"))
+            if (ImGui::MenuItem("Right", Keys::Label(Keys::Command::AlignRight)))
                 AlignSelection(Align::Right);
-            if (ImGui::MenuItem("Top", "Shift+W"))
+            if (ImGui::MenuItem("Top", Keys::Label(Keys::Command::AlignTop)))
                 AlignSelection(Align::Top);
-            if (ImGui::MenuItem("Bottom", "Shift+S"))
+            if (ImGui::MenuItem("Bottom", Keys::Label(Keys::Command::AlignBottom)))
                 AlignSelection(Align::Bottom);
             if (ImGui::MenuItem("Center horizontally"))
                 AlignSelection(Align::CenterX);
@@ -3658,61 +3659,46 @@ void ScriptGraphEditor::HandleKeys(Document& doc, ScriptSystem* debug, Scene* sc
     const ImGuiIO& io = ImGui::GetIO();
     if (io.WantTextInput || ImGui::IsAnyItemActive() || m_Dialog->IsOpen() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
         return;
-    if (ImGui::IsKeyPressed(ImGuiKey_F9, false))
+    using Key = Keys::Command;
+    if (Keys::Pressed(Key::Breakpoint))
         ToggleBreakpoints();
     if (debug && scene && debug->DebugPaused()) {
-        if (ImGui::IsKeyPressed(ImGuiKey_F5, false))
+        if (Keys::Pressed(Key::DebugContinue))
             debug->DebugContinue(*scene);
-        if (ImGui::IsKeyPressed(ImGuiKey_F10, false))
+        if (Keys::Pressed(Key::DebugOver))
             debug->DebugStepOver(*scene);
-        if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) {
-            if (io.KeyShift)
-                debug->DebugStepOut(*scene);
-            else
-                debug->DebugStep(*scene);
-        }
+        if (Keys::Pressed(Key::DebugInto))
+            debug->DebugStep(*scene);
+        if (Keys::Pressed(Key::DebugOut))
+            debug->DebugStepOut(*scene);
     }
-    if (io.KeyShift && !io.KeyCtrl) {
-        if (ImGui::IsKeyPressed(ImGuiKey_W, false))
-            AlignSelection(Align::Top);
-        if (ImGui::IsKeyPressed(ImGuiKey_S, false))
-            AlignSelection(Align::Bottom);
-        if (ImGui::IsKeyPressed(ImGuiKey_A, false))
-            AlignSelection(Align::Left);
-        if (ImGui::IsKeyPressed(ImGuiKey_D, false))
-            AlignSelection(Align::Right);
-        return;
+    for (const auto& [command, align] : {std::pair{Key::AlignTop, Align::Top}, std::pair{Key::AlignBottom, Align::Bottom}, std::pair{Key::AlignLeft, Align::Left},
+                                         std::pair{Key::AlignRight, Align::Right}})
+        if (Keys::Pressed(command))
+            AlignSelection(align);
+    if (Keys::Pressed(Key::Undo))
+        Undo();
+    if (Keys::Pressed(Key::Redo))
+        Redo();
+    if (Keys::Pressed(Key::Copy))
+        ImGui::SetClipboardText(CopySelection().c_str());
+    if (Keys::Pressed(Key::Paste)) {
+        const char* text = ImGui::GetClipboardText();
+        Paste(text ? text : "", -doc.scroll + glm::vec2(80.0f, 80.0f));
     }
-    if (io.KeyCtrl) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-            if (io.KeyShift)
-                Redo();
-            else
-                Undo();
-        }
-        if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
-            Redo();
-        if (ImGui::IsKeyPressed(ImGuiKey_C, false))
-            ImGui::SetClipboardText(CopySelection().c_str());
-        if (ImGui::IsKeyPressed(ImGuiKey_V, false)) {
-            const char* text = ImGui::GetClipboardText();
-            Paste(text ? text : "", -doc.scroll + glm::vec2(80.0f, 80.0f));
-        }
-        if (ImGui::IsKeyPressed(ImGuiKey_D, false))
-            DuplicateSelection();
-        if (ImGui::IsKeyPressed(ImGuiKey_S, false))
-            Save();
-        if (ImGui::IsKeyPressed(ImGuiKey_F, false))
-            OpenSearch(m_SearchQuery);
-        return;
-    }
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+    if (Keys::Pressed(Key::Duplicate))
+        DuplicateSelection();
+    if (Keys::Pressed(Key::Save))
+        Save();
+    if (Keys::Pressed(Key::Find))
+        OpenSearch(m_SearchQuery);
+    if (Keys::Pressed(Key::Delete))
         DeleteSelection();
-    if (ImGui::IsKeyPressed(ImGuiKey_C, false) && !doc.selected.empty()) // like UE: around the selection
+    if (Keys::Pressed(Key::Comment) && !doc.selected.empty()) // like UE: around the selection
         CommentSelection();
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false))
+    if (Keys::Pressed(Key::Focus))
         FrameNodes(doc, !doc.selected.empty());
-    if (ImGui::IsKeyPressed(ImGuiKey_M, false))
+    if (Keys::Pressed(Key::Minimap))
         doc.showMinimap = !doc.showMinimap;
 }
 

@@ -1,10 +1,12 @@
 #include "Engine/Game/PlayerControl.h"
 
 #include "Engine/Core/Input.h"
+#include "Engine/Core/InputMap.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Script/ScriptNodes.h"
 
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -66,21 +68,27 @@ Entity PlayerControl::Find(Scene& scene, Entity current)
     return found;
 }
 
-PlayerInput PlayerControl::Read(const Input& input, float degreesPerPixel, const Devices& devices, float dt)
+PlayerInput PlayerControl::Read(const Input& input, float degreesPerPixel, const Devices& devices, float dt, const InputMap* map)
 {
+    const auto held = [&](std::string_view action, bool tapped = false) {
+        const InputActionBinding* binding = map ? map->FindAction(action) : nullptr;
+        if (!binding)
+            binding = &*std::ranges::find(FigureActions(), action, &InputActionBinding::name);
+        return std::ranges::any_of(binding->keys, [&](const std::string& key) {
+            if (IsMouseKey(key) ? !devices.mouse : !devices.keyboard && !IsGamepadKey(key))
+                return false;
+            return QueryKey(input, key, KeyQuery::Down) || (tapped && QueryKey(input, key, KeyQuery::Pressed));
+        });
+    };
+    const auto axis = [](bool positive, bool negative) { return (positive ? 1.0f : 0.0f) - (negative ? 1.0f : 0.0f); };
     PlayerInput out;
-    if (devices.keyboard) {
-        const auto axis = [&](int positive, int negative) {
-            return (input.IsKeyDown(positive) ? 1.0f : 0.0f) - (input.IsKeyDown(negative) ? 1.0f : 0.0f);
-        };
-        out.move   = {axis(Key::D, Key::A), axis(Key::W, Key::S)};
-        if (!devices.menu) {
-            out.arrows = {axis(Key::Right, Key::Left), axis(Key::Up, Key::Down)};
-            out.look = out.arrows * kKeyLook * dt;
-            out.jump = input.IsKeyDown(Key::Space) || input.WasKeyPressed(Key::Space);
-        }
-        out.sprint = input.IsKeyDown(Key::LeftShift) || input.IsKeyDown(Key::RightShift);
-        out.crouch = input.IsKeyDown(Key::C);
+    out.move   = {axis(held("Figure Right"), held("Figure Left")), axis(held("Figure Forward"), held("Figure Back"))};
+    out.jump   = !devices.menu && held("Figure Jump", true);
+    out.sprint = held("Figure Run");
+    out.crouch = held("Figure Crouch");
+    if (devices.keyboard && !devices.menu) {
+        out.arrows = {axis(input.IsKeyDown(Key::Right), input.IsKeyDown(Key::Left)), axis(input.IsKeyDown(Key::Up), input.IsKeyDown(Key::Down))};
+        out.look   = out.arrows * kKeyLook * dt;
     }
     if (devices.mouse) {
         const glm::vec2 d = input.MouseDelta() * glm::radians(Limit(degreesPerPixel, 0.0f, 10.0f, 0.12f));
@@ -89,9 +97,6 @@ PlayerInput PlayerControl::Read(const Input& input, float degreesPerPixel, const
     out.move += glm::vec2(Stick(input.GamepadAxisValue(GamepadAxis::LeftX)), -Stick(input.GamepadAxisValue(GamepadAxis::LeftY)));
     out.look += glm::vec2(Stick(input.GamepadAxisValue(GamepadAxis::RightX)), -Stick(input.GamepadAxisValue(GamepadAxis::RightY))) *
                 kStickLook * dt;
-    out.jump |= !devices.menu && input.IsGamepadButtonDown(GamepadButton::South);
-    out.sprint |= input.IsGamepadButtonDown(GamepadButton::LeftBumper);
-    out.crouch |= input.IsGamepadButtonDown(GamepadButton::East);
     return out;
 }
 

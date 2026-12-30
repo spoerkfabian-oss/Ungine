@@ -6,6 +6,7 @@
 namespace Engine {
 
 class Input;
+struct InputMap;
 class PhysicsWorld;
 class Scene;
 struct CameraData;
@@ -35,9 +36,10 @@ public:
     struct Devices {
         bool mouse    = true;  // the cursor is captured
         bool keyboard = true;  // false: a text field has it
-        bool menu     = false; // clickable widgets show: arrow keys, Space and gamepad South are theirs
+        bool menu     = false; // clickable widgets show: arrow keys and those that press a button are theirs (no jump)
     };
-    [[nodiscard]] static PlayerInput Read(const Input& input, float degreesPerPixel, const Devices& devices, float dt);
+    // `map`: the keys of the figure (FigureActions); actions it does not have: the usual keys.
+    [[nodiscard]] static PlayerInput Read(const Input& input, float degreesPerPixel, const Devices& devices, float dt, const InputMap* map = nullptr);
 
     // Takes over the scene's figure (if any) before the scripts begin: a camera that BeginPlay
     // chooses stays then. After PhysicsWorld::Sync, which the bodies come from.

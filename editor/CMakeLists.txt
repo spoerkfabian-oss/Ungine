@@ -17,6 +17,7 @@ add_library(Editor STATIC
     src/EditorCommands.cpp
     src/FileDialog.cpp
     src/History.cpp
+    src/Keys.cpp
     src/Levels.cpp
     src/ImGuiLayer.cpp
     src/Panels.cpp
