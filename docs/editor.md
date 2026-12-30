@@ -116,8 +116,17 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   *Throw away* deletes them. Files saved again after their copy was made are not offered; saving or giving up one of several
   things rewrites the backup at once. Two editors with the same project do not disturb each other. New savers need nothing special when they
   write with `WriteFileAtomic`: `CapturedFileWrites` collects what they would store; add the call in `Editor::BackUpNow`.
+- **Appearance** (Edit → *Appearance...*, `Appearance.cpp`, `Editor/Look.h`): theme (dark, light, high contrast), one accent
+  color for buttons and selection, text size (12 to 32; buttons and windows grow with it). `Ui::Look` is one per process, used by
+  the project browser too, and kept per user in `look.json` in the configuration folder. Text on the accent color stays readable:
+  the ground is moved away from the text until the contrast fits. Rules for new windows: colored text through `Ui::Readable`
+  (write the color for the dark theme), grounds of lists and cards through `Ui::Surface`, areas that stay dark in every theme
+  (graphs, bars over the scene) inside a `Ui::DarkArea`.
+- **Window layouts** (View → *Window layout*): *Standard*, *2D*, *Blueprint*, *Landscape* (`Editor::SetLayout`), and own ones under a
+  name (`SaveLayout` / `LoadLayout` / `DeleteLayout`), kept per user in `layouts.json` for all projects. Only which windows are
+  shown and the `[Window]` / `[Docking]` sections are stored: other choices of the project's layout file are not touched.
 - **Windows by name:** `UngineEditor <project> --window terrain` opens with that window in front (`Editor::ShowWindow`: terrain, content,
-  blueprint, navigation, levels, renderer, hierarchy, inspector, stats, assets, project-settings; others are ignored with a warning).
+  blueprint, navigation, levels, renderer, hierarchy, inspector, stats, assets, project-settings, appearance; others are ignored with a warning).
 - **Hierarchy:** tree, selection, drag & drop reparenting (world pose kept), context menu (create
   child, focus, delete, lights, prefab operations), "Add" menu (entities, lights, audio, particles,
   volumes, decals, fog, navigation, terrain). Changes are applied after drawing. Colors: prefab
@@ -226,10 +235,10 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
   fullscreen. Caches in `Saved/` (development) or `UserConfigDirectory()/Games/<Name>`; log file
   `player.log`; prints audio/particle/navigation/animation stats on exit.
 - Open Level loads asynchronously behind a loading screen (see [scene.md](scene.md#level-streaming)).
-- The editor's own performance settings (Renderer > *Performance*: quality, dynamic resolution) apply to
+- The editor's own performance settings (Renderer > *Performance*: quality, single topics, dynamic resolution) apply to
   its viewport only and are kept in the layout file (`[Performance]` in `Saved/EditorLayout.ini`).
 - **Options** (`Core/GameOptions.h`, `apps/player/OptionsMenu.h`): `UserSettings` (fullscreen,
-  vsync, window size, quality 0–2, dynamic resolution FPS, shadow quality 0–3, AO, bloom, bus volumes/mute, remapped actions/axes) with
+  vsync, window size, quality 0–2, a level per graphics topic (`details`), dynamic resolution FPS, shadow quality 0–3, AO, bloom, bus volumes/mute, remapped actions/axes) with
   project defaults, saved as `Settings.json` (`{version, graphics, audio, input}`) per user.
   `Input()` = project map + overrides; `RemapAction / RemapAxis`, `Conflicts`, `ResetInput /
   ResetToDefaults`. `ApplyOptions`: fullscreen, `Window::SetSize`, `Renderer::SetVSync`, caps shadow/

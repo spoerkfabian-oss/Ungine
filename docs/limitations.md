@@ -168,6 +168,9 @@ These are known, accepted limitations — not regressions. Unverified platforms 
   Renaming a project changes only its name (not folder/file). No ImGui multi-viewports.
 - Automatic backup: not of files outside the project folder and not of undo steps; very large scenes pause the editor for a
   moment while they are written.
+- Appearance: the drawing areas of the Blueprint, material, animation and behavior windows and the bars over the scene stay dark in
+  the light theme. Window layouts hold positions in pixels; on a much smaller screen floating windows may have to be moved.
+- Options nodes used in the editor's Play mode change the input options only; graphics options take effect in the player.
 - Player Controller: one user, fixed keys (no remapping through the game options' actions), no swimming,
   climbing or flying. The temporary figure exists only in the editor: UnginePlayer needs a Player Controller
   in the scene. It also appears in games whose camera is moved by a Blueprint on an unrelated entity (switch it

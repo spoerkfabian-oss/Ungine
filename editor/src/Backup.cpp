@@ -291,6 +291,7 @@ bool Editor::ShowWindow(std::string_view name)
         Named{"hierarchy", "Hierarchy", &Editor::m_ShowHierarchy},    Named{"inspector", "Inspector", &Editor::m_ShowInspector},
         Named{"stats", "Stats", &Editor::m_ShowStats},                Named{"assets", "Assets", &Editor::m_ShowAssets},
         Named{"project-settings", "Project Settings", &Editor::m_ShowProjectSettings},
+        Named{"appearance", "Appearance", &Editor::m_ShowAppearance},
     };
     const auto it = std::ranges::find(kWindows, name, &Named::name);
     if (it == kWindows.end())
