@@ -957,6 +957,13 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     mouse(400.0, 0.0);
     runFrames(1);
     CHECK(camera.Forward().x > 0.5f);
+    // The figure has the mouse: Ctrl can be one of its keys and does not stop it.
+    const float beforeCtrl = camera.position.x;
+    key(Key::LeftControl, true);
+    hold(Key::W, 30);
+    key(Key::LeftControl, false);
+    runFrames(1);
+    CHECK(camera.position.x > beforeCtrl + 0.5f);
 
     // Esc gives the mouse back (the figure stays), a click takes it again.
     hold(Key::Escape, 1);
@@ -4142,6 +4149,17 @@ TEST_CASE(Editor_KeysInTheViewport)
     runFrames(2);
     press(kKeyI, "I");
     CHECK(Keys::Get(Keys::Command::MoveForward, 0).key == kKeyI);
+
+    // Going on elsewhere gives the choice up: the key does what it does.
+    editor.ChooseKey(Keys::Command::ToolScale, 0);
+    runFrames(2);
+    editor.SimulateMouse({rect.x + 20.0f, rect.y + rect.w - 20.0f}, 0, true);
+    pointer = {rect.x + 20.0f, rect.y + rect.w - 20.0f};
+    runFrames(1);
+    editor.SimulateMouse(pointer, 0, false);
+    runFrames(2);
+    press(Key::T, "T");
+    CHECK(std::string(Keys::Label(Keys::Command::ToolScale)) == "R" && editor.CurrentTool() == 0);
 
     Keys::UseSet(Keys::Set::Ungine);
     F().context->WaitIdle();

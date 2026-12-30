@@ -1299,6 +1299,24 @@ TEST_CASE(Options_StoreRemapBlueprintsAndMenu)
         menu.Show(scene, options, true);
         CHECK(menu.Handle(scene, options, {named("Options Controls").at(0), UiEventType::Clicked}, closed));
         CHECK(label(2) == "Forward");
+        // Two keys for one direction: only the first row takes the gamepad, so a choice shows where it was made.
+        CHECK(options.RemapAxis("MoveForward", options.Input().FindAxis("MoveForward")->keys.size(), "I", 1.0f));
+        CHECK(options.RemapAxis("MoveForward", options.Input().FindAxis("MoveForward")->keys.size(), "GamepadUp", 1.0f));
+        menu.Show(scene, options, true);
+        CHECK(menu.Handle(scene, options, {named("Options Controls").at(0), UiEventType::Clicked}, closed));
+        std::size_t axisRows = 0, padRows = 0;
+        for (int page = 0; page < 3; ++page) { // 2 actions, 7 of the figure, 3 keys of the axis
+            for (std::size_t row = 0; row < OptionsMenu::kRowsPerPage; ++row)
+                if (scene.GetRegistry().Get<UiWidget>(named(std::format("Binding {}", row)).at(0)).visible && label(row).starts_with("MoveForward (+1)")) {
+                    const UiWidget& column = scene.GetRegistry().Get<UiWidget>(pads.at(row));
+                    ++axisRows;
+                    padRows += column.visible;
+                    CHECK(!column.visible || column.text == "Pad Up");
+                }
+            CHECK(menu.Handle(scene, options, {named("Options >").at(0), UiEventType::Clicked}, closed));
+        }
+        CHECK(axisRows == 2 && padRows == 1);
+        options.ResetInput();
         CHECK(options.RemapAction("Figure Forward", 0, "K") && options.Save());
         CHECK(GameOptions(project, options.File()).Input().FindAction("Figure Forward")->keys[0] == "K");
         // Reset keys, then Back saves.

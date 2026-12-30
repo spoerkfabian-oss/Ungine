@@ -34,7 +34,8 @@ public:
     [[nodiscard]] static Entity Find(Scene& scene, Entity current = NullEntity);
     // What of the devices belongs to the figure.
     struct Devices {
-        bool mouse    = true;  // the cursor is captured
+        bool mouse    = true;  // the cursor is captured: its motion looks around
+        bool buttons  = true;  // of the mouse: false while they click something else
         bool keyboard = true;  // false: a text field has it
         bool menu     = false; // clickable widgets show: arrow keys and those that press a button are theirs (no jump)
     };

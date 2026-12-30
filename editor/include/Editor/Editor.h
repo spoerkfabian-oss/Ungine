@@ -735,6 +735,7 @@ private:
     void                                                 KeysChanged();
     void                                                 ChooseCameraKey(const Input& input);
     std::optional<std::pair<Keys::Command, std::size_t>> m_KeyChoice; // the next key is for this one
+    bool                                                 m_FocusKeys = false;
     std::array<char, 64>                                 m_KeySearch{};
 
     void                                       ApplyLoadedLayout();

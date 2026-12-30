@@ -1889,11 +1889,11 @@ void ScriptGraphEditor::DrawToolbar(ScriptSystem* debug, Scene* scene)
             if (ImGui::Button(Keys::WithKey("Into", Keys::Command::DebugInto).c_str()) && scene)
                 debug->DebugStep(*scene);
             ImGui::SameLine();
-            if (ImGui::Button("Out (Shift+F11)") && scene)
+            if (ImGui::Button(Keys::WithKey("Out", Keys::Command::DebugOut).c_str()) && scene)
                 debug->DebugStepOut(*scene);
             ImGui::EndDisabled();
         } else {
-            ImGui::TextColored(Ui::Readable(ImVec4(0.4f, 1.0f, 0.4f, 1.0f)), "  Playing - execution highlighted, F9 = breakpoint");
+            ImGui::TextColored(Ui::Readable(ImVec4(0.4f, 1.0f, 0.4f, 1.0f)), "  Playing - execution highlighted, %s", Keys::WithKey("breakpoint", Keys::Command::Breakpoint).c_str());
         }
     }
 }

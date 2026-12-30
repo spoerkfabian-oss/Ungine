@@ -297,7 +297,7 @@ TEST_CASE(Player_OwnKeysAndGamepadButtons)
     CHECK(read().move == glm::vec2(1.0f, 0.0f) && !read().jump && !read().sprint); // D: not listed, the usual key
     key(73, InputAction::Press); // I
     events.Publish(MouseButtonEvent{MouseButton::Right, InputAction::Press, 0});
-    CHECK(read().move == glm::vec2(1.0f, 1.0f) && read().jump && !read({.mouse = false}).jump && !read({.menu = true}).jump);
+    CHECK(read().move == glm::vec2(1.0f, 1.0f) && read().jump && read({.mouse = false}).jump && !read({.buttons = false}).jump && !read({.menu = true}).jump);
     events.Publish(MouseButtonEvent{MouseButton::Right, InputAction::Release, 0});
     input.NewFrame();
 

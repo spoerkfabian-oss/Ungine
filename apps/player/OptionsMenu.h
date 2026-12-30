@@ -213,6 +213,7 @@ private:
         Bound       key, pad; // keyboard or mouse, gamepad
         float       scale = 1.0f;
         bool        axis  = false;
+        bool        hasPad = true; // an axis: only the first row of a scale has the gamepad column
     };
 
     // "Figure Jump" is "Jump" for the user, unless the game has an action of that name, too.
@@ -245,7 +246,7 @@ private:
                         continue;
                     if (pad)
                         if (const auto row = std::find_if(rows.begin() + static_cast<std::ptrdiff_t>(first), rows.end(),
-                                                          [&](const Row& r) { return r.pad.name.empty() && (r.scale < 0.0f) == (a.keys[i].scale < 0.0f); });
+                                                          [&](const Row& r) { return r.hasPad && r.pad.name.empty() && r.scale == a.keys[i].scale; });
                             row != rows.end()) {
                             row->pad = Bound{a.keys[i].key, i};
                             continue;
@@ -253,6 +254,7 @@ private:
                     Row row{.label = std::format("{} ({:+g})", a.name, a.keys[i].scale), .name = a.name, .key = {{}, a.keys.size()},
                             .pad = {{}, a.keys.size()}, .scale = a.keys[i].scale, .axis = true};
                     (pad ? row.pad : row.key) = Bound{a.keys[i].key, i};
+                    row.hasPad = pad || std::none_of(rows.begin() + static_cast<std::ptrdiff_t>(first), rows.end(), [&](const Row& r) { return r.scale == row.scale; });
                     rows.push_back(std::move(row));
                 }
         }
@@ -261,8 +263,9 @@ private:
 
     void BeginCapture(const GameOptions& options, std::size_t line, bool pad)
     {
-        const std::size_t row = m_Page * kRowsPerPage + line;
-        m_Capture    = row < Rows(options).size() ? row : kNone;
+        const std::size_t      row  = m_Page * kRowsPerPage + line;
+        const std::vector<Row> rows = Rows(options);
+        m_Capture    = row < rows.size() && (!pad || rows[row].hasPad) ? row : kNone;
         m_CapturePad = pad;
         m_HintText   = m_Capture == kNone ? std::string() : pad ? "Press a gamepad button (Escape: cancel)" : "Press a key or mouse button (Escape: cancel)";
     }
@@ -317,7 +320,7 @@ private:
             const bool        shown = row < rows.size();
             r.Get<UiWidget>(m_RowLabels[i]).visible = shown;
             r.Get<UiWidget>(m_RowKeys[i]).visible   = shown;
-            r.Get<UiWidget>(m_RowPads[i]).visible   = shown;
+            r.Get<UiWidget>(m_RowPads[i]).visible   = shown && rows[row].hasPad;
             if (!shown)
                 continue;
             r.Get<UiWidget>(m_RowLabels[i]).text = rows[row].label;

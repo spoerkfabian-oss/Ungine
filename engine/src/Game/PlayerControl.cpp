@@ -75,7 +75,7 @@ PlayerInput PlayerControl::Read(const Input& input, float degreesPerPixel, const
         if (!binding)
             binding = &*std::ranges::find(FigureActions(), action, &InputActionBinding::name);
         return std::ranges::any_of(binding->keys, [&](const std::string& key) {
-            if (IsMouseKey(key) ? !devices.mouse : !devices.keyboard && !IsGamepadKey(key))
+            if (IsMouseKey(key) ? !devices.buttons : !devices.keyboard && !IsGamepadKey(key))
                 return false;
             return QueryKey(input, key, KeyQuery::Down) || (tapped && QueryKey(input, key, KeyQuery::Pressed));
         });

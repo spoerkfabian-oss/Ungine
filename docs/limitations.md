@@ -173,7 +173,7 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 - Editor keys: up to two per command; Escape, Enter and the arrow keys of lists, the mouse and the keys of a figure in Play are not in the
   list; shortcuts go by what is printed on a key, camera keys by its place. The Unreal and Unity sets change keys, not mouse habits.
 - Options nodes used in the editor's Play mode change the input options only; graphics options take effect in the player.
-- Player Controller: one user; the sticks and arrow keys of the figure are fixed (its other keys are not); no swimming,
+- Player Controller: one user; the sticks and arrow keys of the figure are fixed (its other keys are not); while a 2D game plays in the editor, Ctrl belongs to the editor's shortcuts; no swimming,
   climbing or flying. The temporary figure exists only in the editor: UnginePlayer needs a Player Controller
   in the scene. It also appears in games whose camera is moved by a Blueprint on an unrelated entity (switch it
   off: Show → Play as a figure). Trackpad gestures (pinch, two-finger pan) are not used by the editor camera.

@@ -206,9 +206,11 @@ bool Editor::UpdateFigure(Input& input, float dt)
     m_Ctx.camera.SetCaptured(input, m_Ctx.window, captured);
 
     const ImGuiIO& io       = ImGui::GetIO();
-    const bool     keyboard = (captured || (m_ViewportFocused && !io.WantTextInput && !ImGui::IsAnyItemActive())) && !m_NavKeysBlocked;
+    // Captured: Ctrl is a key like any other (only Play is a shortcut then).
+    const bool     keyboard = captured || (m_ViewportFocused && !io.WantTextInput && !ImGui::IsAnyItemActive() && !m_NavKeysBlocked);
+    const bool     buttons  = look || (!blocked && m_ViewportHovered && !PlayerControl::UsesMouse(m_Ctx.scene, figure));
     const float    sensitivity = m_Ctx.scene.GetRegistry().Get<PlayerController>(figure).mouseSensitivity;
-    const PlayerInput wish     = PlayerControl::Read(input, sensitivity, {.mouse = look, .keyboard = keyboard, .menu = blocked}, dt, &m_PlayInput);
+    const PlayerInput wish     = PlayerControl::Read(input, sensitivity, {.mouse = look, .buttons = buttons, .keyboard = keyboard, .menu = blocked}, dt, &m_PlayInput);
     (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, wish, dt);
 
     if (figure == m_PlayFigure) {

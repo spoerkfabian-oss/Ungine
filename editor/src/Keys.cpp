@@ -358,6 +358,7 @@ void Editor::KeysChanged()
 void Editor::ChooseKey(Keys::Command command, std::size_t slot)
 {
     m_ShowKeys  = true;
+    m_FocusKeys = true;
     m_KeyChoice = {command, slot};
 }
 
@@ -385,12 +386,14 @@ void Editor::DrawKeys()
         Keys::BlockWhileChoosing();
     ImGui::SetNextWindowSize(Ui::Px(ImVec2(620.0f, 640.0f)), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
+    if (std::exchange(m_FocusKeys, false))
+        ImGui::SetNextWindowFocus();
     if (!ImGui::Begin("Keys", &m_ShowKeys, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse)) {
         m_KeyChoice.reset();
         ImGui::End();
         return;
     }
-    if (m_KeyChoice && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    if (m_KeyChoice && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))) { // the user went on elsewhere
         m_KeyChoice.reset();
     } else if (m_KeyChoice && Keys::AreaOf(m_KeyChoice->first) != Keys::Area::Camera) {
         const ImGuiIO& io = ImGui::GetIO();
@@ -421,6 +424,8 @@ void Editor::DrawKeys()
     }
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputTextWithHint("##search", "Search: a command or a key", m_KeySearch.data(), m_KeySearch.size());
+    if (ImGui::IsItemActive())
+        m_KeyChoice.reset(); // typing
     if (m_KeyChoice)
         ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)), "Press the new key for '%s' (Esc: cancel)", Keys::Title(m_KeyChoice->first));
     else
