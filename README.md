@@ -139,7 +139,8 @@ while it is closed. Switch it off with *Edit > Timesaver monitoring*. More in [d
   `Library.Function`). In the side bar: *+ Macro* (several exec pins, delays allowed), *Custom Events*
   with parameters, *Event Dispatchers* (Call/Bind; parameters must match), *Interfaces*, *Timelines*
   (curve editor: double-click adds a key, drag moves it). Nodes include *Switch*, *Select*, *Tween*
-  (Move/Rotate/Scale To), *Save Game*, *Open Level*, *Input Actions* (Project Settings → *Input*),
+  (Move/Rotate/Scale To), *Save Game*, *Open Level*, *Input Actions* (Project Settings → *Input*;
+  keys, mouse and gamepad),
   math/vector/string/array utilities and *Async Load Model*. Latent nodes such as *Delay* and
   *AI Move To* also work inside functions.
 - **Construction Script** event: runs in the editor after every change and before BeginPlay; what it
@@ -242,11 +243,16 @@ opening its file). *Open Level* loads in the background behind a loading screen;
 *Project Settings → Loading screen* (a scene with a UI canvas; a progress bar tagged `LoadingProgress`
 shows the progress).
 
+### Your own keys
+
+*Edit → Keys...* lists every shortcut and the camera keys of the editor. Start from the keys of Ungine, Unreal or Unity, click a key
+and press the new one. Orange: another command has the same key. The keys apply to all your projects.
+
 ### Options and save games
 
 The player's pause menu has *Options*: graphics (fullscreen, VSync, shadow quality, AO, bloom), audio
-(bus volumes) and controls (rebind keys with a conflict hint, reset), saved per user
-(`Settings.json`). Blueprint categories *Options* and *Input → Remap Action*. *Project Settings → Save
+(bus volumes) and controls (rebind keys and gamepad buttons with a conflict hint, reset; also those of the ready-made
+figure), saved per user (`Settings.json`). Blueprint categories *Options* and *Input → Remap Action*. *Project Settings → Save
 version* versions save games: older slots fire *Migrate Save Game* when loaded; slots of a newer game
 version are refused (not read, not overwritten).
 

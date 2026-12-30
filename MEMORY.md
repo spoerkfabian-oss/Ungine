@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2026-12-30
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.51.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.52.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -73,8 +73,9 @@ project state materially changes.
   animated tiles.
 - **Phase 50 editor comfort** (owner choices 2026-12-27: one PR per topic, backup first, every 5 minutes): 50a automatic backup and
   `--window` (merged, PR #41); 50b look and graphics settings (same branch; owner 2026-12-30: ready-made themes plus an own color, ready-made
-  and own window layouts, graphics topics in the editor and in games); then own keys, German / English last (starts in the computer's
-  language). After the merge of 50a write
+  and own window layouts, graphics topics in the editor and in games; PR #42); 50c own keys (branch `claude/bold-lovelace-90vtc8-50c`, on top
+  of #42; owner 2026-12-30: all shortcuts and the camera in one list, sets Ungine / Unreal / Unity, in games the figure's keys and gamepad
+  buttons; a new shortcut is a `Keys::Command`, never a fixed key); German / English last (starts in the computer's language). After the merge of 50a write
   the first build number with `--window` into the Knowledge note (the Creative Hub waits for it).
 - **After phase 49** (owner 2026-12-27, 36 questions about the features of Unity and Unreal): the table in
   [ROADMAP.md](ROADMAP.md). One topic after the other, all genres. The Vercidium Audio SDK must not be used or looked into

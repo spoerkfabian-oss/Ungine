@@ -59,6 +59,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 49b | 2D and 2.5D games, part 2: tile levels painted with brush, rectangle, fill and eraser, solid tiles, isometric pictures; templates 2D Platformer and 2D from Above | Merged (PR #40) |
 | 50a | Editor comfort, part 1: automatic backup of unsaved work with recovery after a crash, start argument `--window <name>` | Merged (PR #41) |
 | 50b | Editor comfort, part 2: themes, accent color, text size, window layouts, graphics settings per topic in the editor and in games | PR #42 |
+| 50c | Editor comfort, part 3: own keys in the editor and in games, gamepad buttons for actions | Open PR, on top of #42 |
 
 ## Planned (owner decisions 2026-12-27)
 
@@ -68,7 +69,7 @@ proposal along the dependencies; the owner may change it before every phase.
 
 | Topic | What | Owner's choices |
 |---|---|---|
-| 50 Editor comfort | (50a and 50b above first.) Own key bindings in the editor and in games; at the end German and English | All four settings topics; language switchable, at first the computer's |
+| 50 Editor comfort | (50a to 50c above first.) At the end German and English | All four settings topics; language switchable, at first the computer's |
 | 51 Learning book | Everything important with pictures, search and "show me" buttons in the editor; the same content as a web page | Both places. The owner wants one for each of the suite's programs |
 | 52 Room acoustics | Duller through walls by material, reverb from the real room, sound around corners, 3D sound for headphones; sound paths in the editor, symbols for deaf players in the game | In Ungine *and* as an own program (Acousticon, Rust, C interface): needs its own repository from the owner. Written only from published literature, see below |
 | 53 Bounced light | Three methods to choose from per game: live on every PC, live with ray tracing cards, computed beforehand | All three; realistic and stylized looks, hardware target set per game |
