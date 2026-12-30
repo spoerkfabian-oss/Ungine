@@ -3984,6 +3984,148 @@ TEST_CASE(Editor_RemoteControl)
     fs::remove_all(root, ec);
 }
 
+// Every theme can be read, whatever the accent color; the choices are kept, damaged ones ignored.
+TEST_CASE(Editor_Appearance)
+{
+    ImGuiContext* previous = ImGui::GetCurrentContext();
+    ImGuiContext* context  = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    const Ui::Look before = Ui::CurrentLook();
+    Ui::SetLook({});
+    Ui::ApplyTheme();
+    const auto light    = [](const ImVec4& c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; };
+    const auto contrast = [&](const ImVec4& a, const ImVec4& b) {
+        const float x = light(a), y = light(b);
+        return (std::max(x, y) + 0.05f) / (std::min(x, y) + 0.05f);
+    };
+    const ImVec4* c    = ImGui::GetStyle().Colors;
+    const ImVec4  dark = c[ImGuiCol_WindowBg];
+    for (const Ui::Theme theme : {Ui::Theme::Dark, Ui::Theme::Light, Ui::Theme::Contrast})
+        for (const std::uint32_t accent : {0x0070E0u, 0xFFFFFFu, 0x000000u, 0xFFE000u, 0x00FF40u, 0x300060u}) {
+            Ui::SetLook({.theme = theme, .accent = accent});
+            Ui::SetScale(1.0f);
+            const float needed = theme == Ui::Theme::Dark ? 2.95f : 4.4f;
+            for (const ImGuiCol ground : {ImGuiCol_WindowBg, ImGuiCol_PopupBg, ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_MenuBarBg, ImGuiCol_Button, ImGuiCol_ButtonHovered,
+                                          ImGuiCol_ButtonActive, ImGuiCol_Header, ImGuiCol_HeaderHovered, ImGuiCol_HeaderActive, ImGuiCol_Tab, ImGuiCol_TabSelected, ImGuiCol_TableHeaderBg})
+                CHECK(contrast(c[ImGuiCol_Text], c[ground]) >= needed);
+            CHECK(contrast(c[ImGuiCol_TextDisabled], c[ImGuiCol_WindowBg]) >= needed);
+            CHECK(contrast(c[ImGuiCol_CheckMark], c[ImGuiCol_CheckboxSelectedBg]) >= 4.4f);
+            for (const ImVec4& text : {ImVec4(1.0f, 0.8f, 0.3f, 1.0f), ImVec4(0.4f, 1.0f, 0.4f, 1.0f), ImVec4(0.95f, 0.3f, 0.25f, 1.0f)})
+                CHECK(contrast(Ui::Readable(text), c[ImGuiCol_WindowBg]) >= needed);
+            const ImVec4 panel = c[ImGuiCol_WindowBg];
+            {
+                const Ui::DarkArea area;
+                CHECK(light(c[ImGuiCol_WindowBg]) <= light(dark) && Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)).x == 1.0f);
+            }
+            CHECK(c[ImGuiCol_WindowBg].x == panel.x);
+        }
+    // The text size scales everything, together with the display scaling.
+    Ui::SetLook({.fontSize = 24.0f});
+    Ui::SetScale(2.0f);
+    CHECK(Ui::Px(10.0f) == 30.0f);
+    Ui::SetLook({.accent = 0xFF123456, .fontSize = 1000.0f});
+    CHECK(Ui::CurrentLook().fontSize == Ui::kLargestFont && Ui::CurrentLook().accent == 0x123456);
+
+    const fs::path dir = fs::temp_directory_path() / "ungine_tests" / "look";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    CHECK(!Ui::LoadLook(dir));
+    const Ui::Look look{.theme = Ui::Theme::Light, .accent = 0xABCDEF, .fontSize = 20.0f};
+    CHECK(Ui::SaveLook(dir, look) && Ui::LoadLook(dir) == look);
+    WriteFile(dir / "look.json", std::string_view(R"({"theme":"pink","accent":-5,"fontSize":"big"})"));
+    CHECK(Ui::LoadLook(dir) == Ui::Look{});
+    WriteFile(dir / "look.json", std::string_view("{"));
+    CHECK(!Ui::LoadLook(dir));
+
+    Ui::SetLook(before);
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
+}
+
+// Ready-made window layouts, own ones by name; the other choices in the layout file stay as they are.
+TEST_CASE(Editor_WindowLayouts)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir          = fs::temp_directory_path() / "ungine_tests" / "layouts";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    Scene                    scene;
+    SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    const Ui::Look           look = Ui::CurrentLook();
+    {
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .layoutFile    = {},
+                       .remoteControl = dir});
+        const auto frames = [&] {
+            for (int i = 0; i < 5; ++i) {
+                F().window->PollEvents();
+                F().events.Flush();
+                F().assets->Update();
+                editor.Update(1.0f / 60.0f);
+                if (auto f = F().renderer->BeginFrame()) {
+                    editor.Render(*f);
+                    F().renderer->EndFrame(*f);
+                }
+            }
+        };
+        const auto rect = [](const char* title) { // where a window is; no width: not shown
+            const ImGuiWindow* w = ImGui::FindWindowByName(title);
+            return w && w->WasActive && !w->Hidden ? ImVec4(w->Pos.x, w->Pos.y, w->Size.x, w->Size.y) : ImVec4();
+        };
+        const auto same = [](const ImVec4& a, const ImVec4& b) { return std::abs(a.x - b.x) < 2.0f && std::abs(a.y - b.y) < 2.0f && std::abs(a.z - b.z) < 2.0f && std::abs(a.w - b.w) < 2.0f; };
+        glfwSetWindowSize(F().window->Native(), 1280, 800);
+        frames();
+        editor.SetLayout(Editor::WindowLayout::Standard); // the first one was made for the small window
+        frames();
+        const ImVec4 standard = rect("Viewport");
+        CHECK(standard.z > 100.0f && rect("Hierarchy").z > 0.0f);
+
+        editor.SetLayout(Editor::WindowLayout::Blueprint);
+        frames();
+        const ImVec4 blueprint = rect("Blueprint"), view = rect("Viewport");
+        CHECK(blueprint.z > view.z && view.x > blueprint.x && view.z > 0.0f && ImGui::FindWindowByName("Terrain")->WasActive == false);
+        editor.SetLayout(Editor::WindowLayout::Landscape);
+        frames();
+        CHECK(rect("Terrain").z > 0.0f && rect("Viewport").z > view.z);
+
+        editor.SetLayout(Editor::WindowLayout::Blueprint);
+        frames();
+        editor.SetBackupMinutes(10);
+        CHECK(!editor.SaveLayout("  ") && !editor.SaveLayout(std::string(100, 'x')) && editor.SaveLayout(" Mein Büro "));
+        CHECK(editor.SavedLayouts() == std::vector<std::string>{"Mein Büro"});
+        editor.SetBackupMinutes(20);
+        editor.SetLayout(Editor::WindowLayout::Standard);
+        frames();
+        CHECK(same(rect("Viewport"), standard) && rect("Hierarchy").z > 0.0f);
+        CHECK(editor.LoadLayout("Mein Büro") && !editor.LoadLayout("Other"));
+        frames();
+        CHECK(same(rect("Viewport"), view) && same(rect("Blueprint"), blueprint) && ImGui::FindWindowByName("Terrain")->WasActive == false);
+        CHECK(editor.BackupMinutes() == 20);
+        CHECK(editor.DeleteLayout("Mein Büro") && !editor.DeleteLayout("Mein Büro") && editor.SavedLayouts().empty());
+        WriteFile(dir / "layouts.json", std::string_view(R"({"layouts":{"a":5,"b":{"ini":7},"c":{"ini":"nonsense"},"d":{"ini":"[Docking][Data]\nrubbish\n","windows":[1,"Terrain"]}}})"));
+        CHECK(!editor.LoadLayout("a") && !editor.LoadLayout("b") && !editor.LoadLayout("c") && editor.LoadLayout("d"));
+        frames(); // no docking in it: the standard one
+        CHECK(rect("Viewport").z > 100.0f);
+
+        editor.ChangeLook({.theme = Ui::Theme::Light, .accent = 0x2E9E46, .fontSize = 20.0f});
+        editor.SetLayout(Editor::WindowLayout::TwoD);
+        frames();
+        CHECK(Ui::LoadLook(dir) == Ui::CurrentLook() && ImGui::GetStyle().Colors[ImGuiCol_WindowBg].x > 0.5f);
+        glfwSetWindowSize(F().window->Native(), 320, 240);
+        frames();
+    }
+    Ui::SetLook(look);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Editor_BackupAfterACrash)
 {
     // Unsaved work of an editor that ended without being closed is offered by the next one and comes back; closing

@@ -550,7 +550,7 @@ void Editor::DrawTerrainTools()
     TerrainStore&                store = TerrainStore::Instance();
     std::shared_ptr<TerrainData> data  = store.Get(component->data);
     if (!data) {
-        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "Terrain data not found: %s",
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.5f, 0.4f, 1.0f)), "Terrain data not found: %s",
                            component->data.empty() ? "(none)" : component->data.c_str());
         ImGui::End();
         return;
@@ -562,7 +562,7 @@ void Editor::DrawTerrainTools()
     ImGui::SameLine();
     const bool dirty = store.Dirty(component->data);
     if (dirty)
-        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "(unsaved)");
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)), "(unsaved)");
     ImGui::BeginDisabled(!dirty);
     if (ImGui::Button("Save")) {
         std::string error;
@@ -860,7 +860,7 @@ void Editor::DrawTerrainInspector(Entity e)
         ImGui::TextDisabled("%.0f m, %u samples, %zu layer(s), %zu foliage layer(s)", data->size, data->resolution, data->layers.size(),
                             data->foliage.size());
     else
-        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.4f, 1.0f), "No terrain data");
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.6f, 0.4f, 1.0f)), "No terrain data");
     if (ImGui::Button("Remove terrain"))
         registry.Remove<Terrain>(e);
 }

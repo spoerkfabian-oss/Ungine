@@ -289,6 +289,7 @@ void Editor::Update(float dt)
     else
         io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
 
+    ApplyLoadedLayout();
     m_ImGui->NewFrame();
     DrawMenuBar();
     DrawToolbar();
@@ -296,7 +297,9 @@ void Editor::Update(float dt)
 
     const ImGuiID dockspace = ImGui::GetID("EditorDockSpace");
     if (!ImGui::DockBuilderGetNode(dockspace))
-        BuildDefaultLayout(dockspace); // first run (no editor.ini yet)
+        m_BuildLayout = m_BuildLayout.value_or(WindowLayout::Standard); // first run (no editor.ini yet)
+    if (m_BuildLayout)
+        BuildLayout(dockspace, *std::exchange(m_BuildLayout, std::nullopt));
     ImGui::DockSpaceOverViewport(dockspace, ImGui::GetMainViewport());
 
     if (m_Ctx.scripts && m_Ctx.scripts->DebugPaused())
@@ -342,6 +345,7 @@ void Editor::Update(float dt)
     if (!m_FocusWindow.empty())
         ImGui::SetWindowFocus(std::exchange(m_FocusWindow, {}).c_str());
     DrawBackupDialog();
+    DrawAppearance();
     UpdateBackup(dt);
     if (m_Ctx.updater)
         Ui::DrawUpdateWindow(*m_Ctx.updater, m_Ctx.window);
@@ -524,35 +528,6 @@ void Editor::EnsureViewportTarget(std::uint32_t width, std::uint32_t height)
     m_ViewportTexture = m_ImGui->AddTexture(m_ViewportImage.View(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
-void Editor::BuildDefaultLayout(ImGuiID dockspace)
-{
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::DockBuilderRemoveNode(dockspace);
-    ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
-    ImGui::DockBuilderSetNodeSize(dockspace, viewport->WorkSize);
-
-    ImGuiID center = dockspace;
-    const ImGuiID left   = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.18f, nullptr, &center);
-    const ImGuiID right  = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.26f, nullptr, &center);
-    const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.28f, nullptr, &center);
-    ImGuiID       rightBottom = 0;
-    const ImGuiID rightTop    = ImGui::DockBuilderSplitNode(right, ImGuiDir_Up, 0.45f, nullptr, &rightBottom);
-
-    ImGui::DockBuilderDockWindow("Content", bottom);
-    ImGui::DockBuilderDockWindow("Blueprint", center); // tab behind the viewport
-    m_FocusViewport = 2;
-    ImGui::DockBuilderDockWindow("Viewport", center);
-    ImGui::DockBuilderDockWindow("Hierarchy", left);
-    ImGui::DockBuilderDockWindow("Inspector", rightTop);
-    ImGui::DockBuilderDockWindow("Renderer", rightBottom);
-    ImGui::DockBuilderDockWindow("Stats", bottom);
-    ImGui::DockBuilderDockWindow("Assets", bottom);
-    ImGui::DockBuilderDockWindow("Levels", left);
-    ImGui::DockBuilderDockWindow("Navigation", rightBottom);
-    ImGui::DockBuilderDockWindow("Terrain", rightBottom);
-    ImGui::DockBuilderFinish(dockspace);
-}
-
 void Editor::DrawMenuBar()
 {
     if (!ImGui::BeginMainMenuBar())
@@ -641,6 +616,8 @@ void Editor::DrawMenuBar()
             DeleteSelection();
         if (ImGui::MenuItem("Select none", nullptr, false, !m_Selection.empty()))
             Select(NullEntity);
+        ImGui::Separator();
+        ImGui::MenuItem("Appearance...", nullptr, &m_ShowAppearance);
         if (m_Remote) {
             ImGui::Separator();
             if (ImGui::MenuItem("Remote control...", nullptr, m_Remote->Enabled()))
@@ -681,6 +658,7 @@ void Editor::DrawMenuBar()
             m_Graphs->OpenSearch({});
         }
         ImGui::Separator();
+        DrawLayoutMenu();
         ImGui::MenuItem("ImGui demo", nullptr, &m_ShowDemo);
         ImGui::EndMenu();
     }
@@ -1004,7 +982,9 @@ void Editor::DrawViewport()
 
     // Toolbar overlay: gizmo on the left, what is shown on the right.
     const float barHeight = ImGui::GetFrameHeight() + Ui::Px(6.0f);
+    std::optional<Ui::DarkArea> dark; // over the scene
     const auto  beginBar  = [&](const char* id, float x) {
+        dark.emplace();
         ImGui::SetCursorScreenPos(ImVec2(x, origin.y + 8.0f));
         ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Rgb(22, 22, 22, 225));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Ui::Px(ImVec2(3.0f, 3.0f)));
@@ -1018,6 +998,7 @@ void Editor::DrawViewport()
         ImGui::EndChild();
         ImGui::PopStyleVar(4);
         ImGui::PopStyleColor();
+        dark.reset();
     };
     const auto tool = [&](const char* icon, const char* id, const char* tooltip, bool active) {
         const bool pressed = Ui::IconButton(icon, id, tooltip, active);

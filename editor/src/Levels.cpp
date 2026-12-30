@@ -83,7 +83,7 @@ void Editor::DrawLevels()
             if (level.state == LevelState::Preparing || level.state == LevelState::Loading) {
                 ImGui::ProgressBar(level.progress, ImVec2(-FLT_MIN, 0.0f), LevelStateName(level.state));
             } else if (level.state == LevelState::Failed) {
-                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "failed");
+                ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.4f, 0.4f, 1.0f)), "failed");
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", level.error.c_str());
             } else {

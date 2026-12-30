@@ -126,7 +126,7 @@ void Editor::DrawNavigation()
     ImGui::SameLine();
     const NavStats& stats = nav.Stats();
     if (stats.pendingTiles > 0)
-        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Building... %u tile(s) left", stats.pendingTiles);
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)), "Building... %u tile(s) left", stats.pendingTiles);
     else if (stats.tiles == 0)
         ImGui::TextDisabled("No navmesh: add a Nav Mesh Bounds volume around static colliders");
     else

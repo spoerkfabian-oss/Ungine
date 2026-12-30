@@ -154,7 +154,7 @@ void RemoteControl::DrawWindow()
         ImGui::TextDisabled("%s", "Only programs of your own user account get in; nothing is reachable from the network. "
                                   "The choice is kept for the next start.");
         if (!m_Problem.empty())
-            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", m_Problem.c_str());
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.45f, 0.35f, 1.0f)), "%s", m_Problem.c_str());
         if (!m_LastCommand.empty())
             ImGui::TextDisabled("Last command: %s", m_LastCommand.c_str());
         ImGui::Spacing();
