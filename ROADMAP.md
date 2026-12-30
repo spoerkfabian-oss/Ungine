@@ -58,7 +58,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 49a | 2D and 2.5D games, part 1: cameras without perspective, sprites and their animation, figures in a plane, fixed player views, template 2.5D | Merged (PR #39) |
 | 49b | 2D and 2.5D games, part 2: tile levels painted with brush, rectangle, fill and eraser, solid tiles, isometric pictures; templates 2D Platformer and 2D from Above | Merged (PR #40) |
 | 50a | Editor comfort, part 1: automatic backup of unsaved work with recovery after a crash, start argument `--window <name>` | Merged (PR #41) |
-| 50b | Editor comfort, part 2: themes, accent color, text size, window layouts, graphics settings per topic in the editor and in games | PR open |
+| 50b | Editor comfort, part 2: themes, accent color, text size, window layouts, graphics settings per topic in the editor and in games | PR #42 |
 
 ## Planned (owner decisions 2026-12-27)
 
