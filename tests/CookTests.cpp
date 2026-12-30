@@ -1263,6 +1263,44 @@ TEST_CASE(Options_StoreRemapBlueprintsAndMenu)
         bus.Publish(KeyEvent{Key::Escape, 0, InputAction::Press, 0});
         menu.Update(scene, options, input);
         CHECK(!menu.Capturing() && options.Input().FindAction("Jump")->keys[0] == "W");
+        // The gamepad column adds a button to an action that has none; keyboard keys do not count there.
+        const std::vector<Entity> pads = named("Options Gamepad");
+        CHECK(pads.size() == OptionsMenu::kRowsPerPage && scene.GetRegistry().Get<UiWidget>(pads.at(0)).text == "Pad: none");
+        CHECK(menu.Handle(scene, options, {pads.at(0), UiEventType::Clicked}, closed) && menu.Capturing());
+        input.NewFrame();
+        bus.Publish(KeyEvent{Key::Escape, 0, InputAction::Release, 0});
+        bus.Publish(KeyEvent{Key::K, 0, InputAction::Press, 0});
+        menu.Update(scene, options, input);
+        CHECK(menu.Capturing());
+        GamepadStateEvent pad{.connected = true};
+        pad.axes[GamepadAxis::LeftTrigger] = pad.axes[GamepadAxis::RightTrigger] = -1.0f;
+        pad.buttons[GamepadButton::South]  = 1;
+        input.NewFrame();
+        bus.Publish(pad);
+        menu.Update(scene, options, input);
+        CHECK(!menu.Capturing() && options.Input().FindAction("Jump")->keys.back() == "GamepadA" && options.Input().FindAction("Jump")->keys[0] == "W");
+        CHECK(scene.GetRegistry().Get<UiWidget>(pads.at(0)).text == "Pad A");
+        // The same press also clicks the widget with the focus: it does not ask again until the button is let go.
+        CHECK(menu.Handle(scene, options, {pads.at(0), UiEventType::Clicked}, closed) && !menu.Capturing());
+        pad.buttons[GamepadButton::South] = 0;
+        for (int frame = 0; frame < 2; ++frame) {
+            input.NewFrame();
+            bus.Publish(pad);
+            menu.Update(scene, options, input);
+        }
+        CHECK(menu.Handle(scene, options, {pads.at(0), UiEventType::Clicked}, closed) && menu.Capturing());
+        // The keys of the ready-made figure: only in a level that has one, and only then in conflicts.
+        const auto label = [&](std::size_t row) { return scene.GetRegistry().Get<UiWidget>(named(std::format("Binding {}", row)).at(0)).text; };
+        CHECK(options.Conflicts("Space", "Jump").empty() && options.Conflicts("Space", "Jump", true) == std::vector<std::string>{"Figure Jump"});
+        menu.Show(scene, options, true);
+        CHECK(menu.Handle(scene, options, {named("Options Controls").at(0), UiEventType::Clicked}, closed));
+        CHECK(label(2).starts_with("MoveForward"));
+        scene.GetRegistry().Emplace<PlayerController>(scene.CreateEntity("Figure"));
+        menu.Show(scene, options, true);
+        CHECK(menu.Handle(scene, options, {named("Options Controls").at(0), UiEventType::Clicked}, closed));
+        CHECK(label(2) == "Forward");
+        CHECK(options.RemapAction("Figure Forward", 0, "K") && options.Save());
+        CHECK(GameOptions(project, options.File()).Input().FindAction("Figure Forward")->keys[0] == "K");
         // Reset keys, then Back saves.
         CHECK(menu.Handle(scene, options, {named("Options Reset keys").at(0), UiEventType::Clicked}, closed));
         CHECK(options.Values().actions.empty() && options.Values().axes.empty());

@@ -438,11 +438,13 @@ void Editor::DrawKeys()
             const auto                 area = static_cast<Keys::Area>(a);
             std::vector<Keys::Command> shown;
             for (std::size_t i = 0; i < Keys::kCommandCount; ++i) {
-                const auto  command = static_cast<Keys::Command>(i);
-                std::string text    = Keys::Title(command);
+                const auto command = static_cast<Keys::Command>(i);
+                if (Keys::AreaOf(command) != area)
+                    continue;
+                std::string text = Keys::Title(command);
                 for (std::size_t slot = 0; slot < Keys::kSlots; ++slot)
                     text += ' ' + Keys::Label(Keys::Get(command, slot), area);
-                if (Keys::AreaOf(command) == area && lower(text).find(search) != std::string::npos)
+                if (lower(text).find(search) != std::string::npos)
                     shown.push_back(command);
             }
             if (shown.empty())

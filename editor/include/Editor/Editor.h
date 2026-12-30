@@ -295,6 +295,8 @@ public:
     bool                                   DeleteLayout(const std::string& name);
     void                                   ChangeLook(const Ui::Look& look); // + saved for this user
 
+    [[nodiscard]] int CurrentTool() const { return static_cast<int>(m_GizmoOperation); } // 0 move, 1 rotate, 2 scale
+
     // Edit > Keys: waits for the new key of a command (its window opens).
     void ChooseKey(Keys::Command command, std::size_t slot);
 

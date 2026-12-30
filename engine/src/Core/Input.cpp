@@ -49,10 +49,11 @@ Input::Input(EventBus& events)
         }
     });
     m_GamepadSub = events.Subscribe<GamepadStateEvent>([this](const GamepadStateEvent& e) {
+        m_GamepadConnected = e.connected;
         m_GamepadAxes = e.connected ? e.axes : std::array<float, GamepadAxis::Last + 1>{};
         for (std::size_t i = 0; i <= GamepadButton::LastMade; ++i) {
             const bool  before   = m_GamepadButtons.test(i);
-            const float strength = i <= GamepadButton::Last || !e.connected ? 0.0f : GamepadStrength(static_cast<int>(i));
+            const float strength = i <= GamepadButton::Last ? 0.0f : GamepadStrength(static_cast<int>(i));
             // Two limits: a stick that trembles around one of them is not pressed again and again.
             const bool down = e.connected && (i <= GamepadButton::Last ? e.buttons[i] != 0 : strength > (before ? 0.45f : 0.6f));
             if (down && !before)
@@ -111,6 +112,8 @@ bool Input::WasGamepadButtonReleased(int button) const
 }
 float Input::GamepadStrength(int button) const
 {
+    if (!m_GamepadConnected)
+        return 0.0f;
     if (button <= GamepadButton::Last)
         return IsGamepadButtonDown(button) ? 1.0f : 0.0f;
     const auto part = [&](int axis, float sign) {

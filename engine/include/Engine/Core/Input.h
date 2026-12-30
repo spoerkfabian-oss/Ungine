@@ -39,6 +39,7 @@ private:
     std::bitset<MouseButton::Last + 1> m_Buttons, m_ButtonsPressed, m_ButtonsReleased;
     std::bitset<GamepadButton::LastMade + 1> m_GamepadButtons, m_GamepadPressed, m_GamepadReleased;
     std::array<float, GamepadAxis::Last + 1> m_GamepadAxes{};
+    bool                                     m_GamepadConnected = false; // without one its triggers rest at 0, not at -1
     glm::vec2 m_MousePos{0.0f}, m_MouseDelta{0.0f};
     float     m_Scroll    = 0.0f;
     bool      m_FirstMove = true;
