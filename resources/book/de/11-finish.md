@@ -1,0 +1,30 @@
+# Speichern und weitergeben
+@part Dein fertiges Spiel
+
+Am Ende soll dein Spiel auch bei anderen laufen, ohne Ungine.
+
+## Schnell testen
+
+`Build & Run` speichert alles und startet dein Spiel in einem eigenen Fenster, so wie es später aussieht. Die Taste dafür ist {key:build-and-run|Ctrl+B}.
+@show menu > Build > Build & Run
+
+## Welche Szene kommt zuerst?
+
+In den Projekteinstellungen steht, mit welcher Szene das Spiel beginnt. Du kannst eine Szene auch in `Content` mit rechts anklicken und `Set as start scene` nehmen.
+@show menu > File > Project settings...
+
+> Der Spieler braucht etwas, durch das er schaut: eine Figur mit `Player Controller` oder ein Ding mit der Component `Camera`.
+
+## Das Spiel verpacken
+
+1. Klick auf `Package project...` und such einen Ordner aus.
+@show menu > Build > Package project...
+2. Warte, bis der Bericht erscheint. Er sagt dir, ob etwas fehlt.
+3. Gib den ganzen Ordner weiter, am besten als ZIP-Datei. Dein Spiel startet mit der Datei, die so heißt wie dein Projekt.
+
+## Später etwas ändern
+
+Mit `Package patch...` machst du eine kleine Datei, in der nur die Änderungen stecken. Leute, die dein Spiel schon haben, legen sie einfach dazu.
+@show menu > Build > Package patch...
+
+@see welcome

@@ -44,6 +44,7 @@ install(TARGETS UngineEditor UnginePlayer UngineCook UngineCli RUNTIME DESTINATI
 install(DIRECTORY "${ENGINE_SHADER_OUTPUT_DIR}/" DESTINATION bin/shaders FILES_MATCHING PATTERN "*.spv")
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/engine/shaders/" DESTINATION bin/shaders/source) # runtime material shaders
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/templates/" DESTINATION bin/templates)
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/resources/book/" DESTINATION bin/book)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets/models" "${CMAKE_SOURCE_DIR}/assets/scripts" "${CMAKE_SOURCE_DIR}/assets/sounds"
         DESTINATION bin/samples)
 install(FILES "${CMAKE_SOURCE_DIR}/resources/ungine.png" "${CMAKE_SOURCE_DIR}/resources/ungine.ico" DESTINATION bin/resources)

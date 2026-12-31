@@ -67,6 +67,8 @@ void               BlockWhileChoosing(); // every frame in which the user choose
 // "Ctrl+S"; the first key of a command, "" without one (valid until a key changes).
 [[nodiscard]] const char* Label(Command command);
 [[nodiscard]] std::string Label(const Chord& chord, Area area);
+// By the name in the file ("save"); null: no such command.
+[[nodiscard]] const char* LabelOf(std::string_view id);
 // "Save (Ctrl+S)".
 [[nodiscard]] std::string WithKey(std::string_view text, Command command);
 

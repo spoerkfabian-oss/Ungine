@@ -65,6 +65,7 @@ struct CookReport;
 class ImGuiLayer;
 class PhysicsWorld;
 class Project;
+class BookWindow;
 class RemoteControl;
 class Scene;
 class SceneRenderer;
@@ -297,6 +298,10 @@ public:
 
     [[nodiscard]] int CurrentTool() const { return static_cast<int>(m_GizmoOperation); } // 0 move, 1 rotate, 2 scale
 
+    [[nodiscard]] BookWindow& LearningBook() { return *m_Book; }
+    // As ShowWindow; the window's title.
+    std::optional<std::string> OpenWindow(std::string_view name);
+
     // Edit > Keys: waits for the new key of a command (its window opens).
     void ChooseKey(Keys::Command command, std::size_t slot);
 
@@ -402,6 +407,7 @@ public:
     std::filesystem::path CreateChildBlueprint(const std::filesystem::path& parent);
 
 private:
+    friend class BookWindow;    // the steps of the learning book
     friend class RemoteControl; // runs the commands of other programs
 
     enum class GizmoOperation { Translate, Rotate, Scale };
@@ -626,6 +632,7 @@ private:
     std::unique_ptr<MaterialEditor>    m_MaterialEditor;
 
     bool                               m_AlwaysProfile = false; // Edit > Timesaver monitoring
+    std::unique_ptr<BookWindow>        m_Book;
     std::unique_ptr<RemoteControl>     m_Remote; // null without EditorContext::remoteControl
     std::function<void(CapturedFrame)> m_ViewportCapture; // wanted picture of the next drawn viewport
 

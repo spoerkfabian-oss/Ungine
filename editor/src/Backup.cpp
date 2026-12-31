@@ -1,6 +1,7 @@
 // Automatic backup of unsaved work, what is asked after a crash, and windows by name (--window).
 #include "Editor/AnimGraphEditor.h"
 #include "Editor/BehaviorEditor.h"
+#include "Editor/BookWindow.h"
 #include "Editor/Editor.h"
 #include "Editor/History.h"
 #include "Editor/MaterialEditor.h"
@@ -279,6 +280,15 @@ void Editor::DrawBackupDialog()
 
 bool Editor::ShowWindow(std::string_view name)
 {
+    if (name == "book") {
+        m_Book->Open();
+        return true;
+    }
+    return OpenWindow(name).has_value();
+}
+
+std::optional<std::string> Editor::OpenWindow(std::string_view name)
+{
     struct Named {
         std::string_view name;
         const char*      title;
@@ -291,15 +301,20 @@ bool Editor::ShowWindow(std::string_view name)
         Named{"hierarchy", "Hierarchy", &Editor::m_ShowHierarchy},    Named{"inspector", "Inspector", &Editor::m_ShowInspector},
         Named{"stats", "Stats", &Editor::m_ShowStats},                Named{"assets", "Assets", &Editor::m_ShowAssets},
         Named{"project-settings", "Project Settings", &Editor::m_ShowProjectSettings},
+        Named{"blueprint-types", "Blueprint Types", &Editor::m_ShowTypes},
         Named{"keys", "Keys", &Editor::m_ShowKeys},
         Named{"appearance", "Appearance", &Editor::m_ShowAppearance},
     };
     const auto it = std::ranges::find(kWindows, name, &Named::name);
-    if (it == kWindows.end())
-        return false;
+    if (it == kWindows.end()) {
+        if (name != "viewport")
+            return std::nullopt;
+        m_FocusWindow = "Viewport";
+        return m_FocusWindow;
+    }
     this->*(it->shown) = true;
     m_FocusWindow      = it->title;
-    return true;
+    return m_FocusWindow;
 }
 
 } // namespace Engine

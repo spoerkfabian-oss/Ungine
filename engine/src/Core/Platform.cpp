@@ -362,6 +362,24 @@ void ShowErrorMessage(const std::string& title, const std::string& text)
 #endif
 }
 
+std::string UserLanguage()
+{
+#ifdef _WIN32
+    wchar_t   name[LOCALE_NAME_MAX_LENGTH]{};
+    const int length = LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(), SORT_DEFAULT), name, LOCALE_NAME_MAX_LENGTH, 0);
+    std::string language = length > 2 ? std::string{static_cast<char>(name[0]), static_cast<char>(name[1])} : std::string();
+#else
+    std::string language;
+    for (const char* variable : {"LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"}) // the order of gettext
+        if (const char* value = std::getenv(variable); value && *value) {
+            language = std::string(value).substr(0, 2);
+            break;
+        }
+#endif
+    const bool letters = language.size() == 2 && std::ranges::all_of(language, [](char c) { return c >= 'a' && c <= 'z'; });
+    return letters ? language : "en"; // also for "C"
+}
+
 bool OpenInFileBrowser(const fs::path& directory)
 {
 #ifdef _WIN32

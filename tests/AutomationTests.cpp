@@ -1,6 +1,8 @@
 // The commands for programs outside the editor: on project files, over the socket and as MCP tools.
 #include "Test.h"
 
+#include "Automation/Book.h"
+#include "Automation/Commands.h"
 #include "Automation/FileHost.h"
 #include "Automation/Mcp.h"
 #include "Automation/Remote.h"
@@ -647,4 +649,85 @@ TEST_CASE(Automation_McpServer)
     for (std::string line; std::getline(lines, line); ++count)
         CHECK(Json::parse(line)["jsonrpc"] == "2.0");
     CHECK(count == 6);
+}
+
+TEST_CASE(Book_Format)
+{
+    using Automation::BookBlock;
+    using Style = Automation::BookText::Style;
+    const auto c = Automation::ParseBookChapter("x", "# Title\r\n@part One\n\nText goes\non **bold** and `Add` with {key:save|Ctrl+S}.\n\n1. first\n@show hierarchy > Add >> Cube > More\n"
+                                                     "@do play\n@do camera {\"position\":[1,2,3]}\n2. second\n\n@do stop\n@see other\n![a **b**](p.png)\n> tip\n");
+    CHECK(c.problems.empty() && c.title == "Title" && c.part == "One" && c.blocks.size() == 9);
+    if (c.blocks.size() != 9)
+        return;
+    const auto& text = c.blocks[0].text;
+    CHECK(text.size() == 7 && text[0].text == "Text goes on " && text[1].style == Style::Bold && text[3].style == Style::Name);
+    CHECK(text[5].style == Style::Key && text[5].command == "save" && text[5].text == "Ctrl+S");
+    CHECK((c.blocks[2].path == std::vector<std::string>{"hierarchy", "Add", "^Cube", "More"}));
+    CHECK(Automation::BookPlace("de", c.blocks[2].path) == "Hierarchy > Add > Cube > More" && Automation::BookPlace("de", {"menu", "File"}) == "Menü > File");
+    CHECK(c.blocks[3].commands.size() == 2 && c.blocks[3].commands[1].arguments["position"][2] == 3); // lines in a row: one button
+    CHECK(c.blocks[4].number == 2 && c.blocks[5].commands.size() == 1 && c.blocks[6].target == "other");
+    CHECK(c.blocks[7].target == "p.png" && Automation::PlainText(c.blocks[7].text) == "a b" && c.blocks[8].kind == BookBlock::Kind::Tip);
+    CHECK(Automation::BookMatches(c, "CUBE  bold") && !Automation::BookMatches(c, "bold nothing"));
+    CHECK(Automation::BookMatches(Automation::ParseBookChapter("x", "# \xC3\x84pfel"), "\xC3\xA4PF"));
+    // Mistakes are told with their line; nothing breaks.
+    for (const char* bad : {"no title", "# a\n**open", "# a\n@do play [1]", "# a\n@do play {", "# a\n@what x", "# a\n@show", "# a\n![x", "# a\n{key:save}", "# a\n# b"})
+        CHECK(Automation::ParseBookChapter("x", bad).problems.size() == 1);
+}
+
+TEST_CASE(Book_BothLanguagesTellTheSame)
+{
+    using Kind = Automation::BookBlock::Kind;
+    const fs::path directory = Automation::BookDirectory();
+    const auto     english = Automation::LoadBook(directory, "en"), german = Automation::LoadBook(directory, "de");
+    CHECK(english.chapters.size() >= 11 && english.chapters.size() == german.chapters.size());
+    for (const auto& c : english.chapters) {
+        const auto* other = german.Find(c.id);
+        for (const auto* chapter : {&c, other})
+            for (const std::string& problem : chapter ? chapter->problems : std::vector<std::string>{"is missing in German"}) {
+                std::fprintf(stderr, "  %s: %s\n", c.id.c_str(), problem.c_str());
+                CHECK(false);
+            }
+        if (!other)
+            continue;
+        CHECK(c.part.empty() == other->part.empty() && c.blocks.size() == other->blocks.size());
+        for (std::size_t i = 0; i < std::min(c.blocks.size(), other->blocks.size()); ++i) {
+            const auto &a = c.blocks[i], &b = other->blocks[i];
+            bool        same = a.kind == b.kind && a.number == b.number && a.target == b.target && a.path == b.path && a.commands.size() == b.commands.size();
+            std::multiset<std::string> keys[2];
+            for (const auto* block : {&a, &b})
+                for (const auto& t : block->text)
+                    if (t.style == Automation::BookText::Style::Key)
+                        keys[block == &b].insert(t.command + '|' + t.text);
+            same &= keys[0] == keys[1];
+            for (std::size_t k = 0; same && k < a.commands.size(); ++k) {
+                same = a.commands[k].name == b.commands[k].name && a.commands[k].arguments == b.commands[k].arguments;
+                CHECK(Automation::FindCommand(a.commands[k].name) != nullptr);
+            }
+            if (!same)
+                std::fprintf(stderr, "  %s: block %zu differs: %s\n", c.id.c_str(), i, Automation::PlainText(a.text).c_str());
+            CHECK(same);
+            CHECK(a.kind != Kind::See || english.Find(a.target));
+            CHECK(a.kind != Kind::Picture || fs::exists(directory / "images" / a.target));
+        }
+    }
+    // The web page: every link leads somewhere, text is escaped.
+    const fs::path  out = fs::temp_directory_path() / "ungine_tests" / "book";
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    std::string error;
+    CHECK(Automation::WriteBookPages(directory, out, &error) && error.empty());
+    for (const auto& c : english.chapters)
+        for (const char* language : {"en", "de"}) {
+            const fs::path file = out / language / (c.id + ".html");
+            const auto     html = Vfs::ReadText(file);
+            CHECK(html.has_value());
+            static const std::regex kLink("(?:href|src)=\"([^\"]+)\"");
+            for (std::sregex_iterator it(html->begin(), html->end(), kLink), end; it != end; ++it)
+                if (!fs::exists(file.parent_path() / (*it)[1].str())) {
+                    std::fprintf(stderr, "  %s: %s\n", c.id.c_str(), (*it)[1].str().c_str());
+                    CHECK(false);
+                }
+        }
+    CHECK(!Automation::WriteBookPages(out / "nothing", out, &error) && !error.empty());
 }

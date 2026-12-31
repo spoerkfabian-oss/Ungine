@@ -1,4 +1,5 @@
 #include "Editor/Editor.h"
+#include "Editor/BookWindow.h"
 #include "RemoteControl.h"
 
 #include "Engine/Core/Profiling.h"
@@ -18,6 +19,7 @@
 #include "Editor/FileDialog.h"
 #include "Editor/History.h"
 #include "Editor/ImGuiLayer.h"
+#include "Editor/UiPointer.h"
 #include "Editor/UiTheme.h"
 #include "Editor/UpdateWindow.h"
 
@@ -159,6 +161,7 @@ Editor::Editor(const EditorContext& context)
         m_Ctx.streaming->volumesEnabled = false; // edit mode: previews only
     if (m_Ctx.project && !m_Ctx.remoteControl.empty())
         m_Remote = std::make_unique<RemoteControl>(*this, m_Ctx.remoteControl);
+    m_Book = std::make_unique<BookWindow>(*this, m_Ctx.remoteControl);
     RegisterBackupSettings();
     if (m_Ctx.project && m_Ctx.backup) {
         m_Backup      = std::make_unique<WorkBackup>(m_Ctx.project->Root(), m_Ctx.project->SavedDirectory());
@@ -229,6 +232,7 @@ std::vector<std::string> Editor::ReloadScriptRegistry()
 
 Editor::~Editor()
 {
+    m_Book.reset(); // may run a command of m_Remote; its pictures belong to the assets
     m_Remote.reset();
     if (m_ImportWorker.joinable()) {
         m_ImportWorker.request_stop();
@@ -355,6 +359,8 @@ void Editor::Update(float dt)
     DrawDialogs();
     if (m_Remote)
         m_Remote->DrawWindow();
+    m_Book->Draw();
+    Ui::DrawPointer();
 
     HandleHotkeys();
     ApplyPendingEdits();
@@ -667,6 +673,9 @@ void Editor::DrawMenuBar()
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
+        if (ImGui::MenuItem("Learning book"))
+            m_Book->Open();
+        ImGui::Separator();
         if (m_Ctx.updater) {
             Ui::UpdateMenuItems(*m_Ctx.updater);
             ImGui::Separator();
@@ -716,8 +725,11 @@ void Editor::DrawToolbar()
                 Stop();
             ImGui::EndDisabled();
         }
+        ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetFrameHeight() - Ui::Px(16.0f));
+        if (Ui::IconButton(Ui::Icon::Beginner, "book", "Learning book"))
+            m_Book->Open();
         const std::string scene = (m_ScenePath.empty() ? std::string("untitled") : PathToUtf8(m_ScenePath.filename())) + (HasUnsavedChanges() ? " *" : "");
-        ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(scene.c_str()).x - 16.0f);
+        ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(scene.c_str()).x - ImGui::GetFrameHeight() - Ui::Px(32.0f));
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%s", scene.c_str());
     }

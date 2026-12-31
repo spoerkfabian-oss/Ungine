@@ -225,6 +225,12 @@ const char* Label(Command command)
     return label.c_str();
 }
 
+const char* LabelOf(std::string_view id)
+{
+    const auto it = std::ranges::find_if(kCommands, [&](const Info& info) { return id == info.id; });
+    return it != kCommands.end() ? Label(it->command) : nullptr;
+}
+
 std::string Label(const Chord& chord, Area area)
 {
     if (area == Area::Camera) {

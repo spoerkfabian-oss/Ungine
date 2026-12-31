@@ -1,0 +1,29 @@
+# Eine Figur zum Spielen
+
+Jetzt gehst du selbst in deine Welt. Dafür gibt es eine fertige Figur, die laufen, rennen, springen und sich ducken kann.
+
+1. Klick in `Hierarchy` auf `Add` und dann auf `Player Character`. Achte darauf, dass ein Boden da ist.
+@show hierarchy > Add >> Player Character
+@do entity_create {"kind":"plane","name":"Book ground","position":[0,0.02,0],"scale":[20,1,20]}
+@do entity_create {"kind":"player","name":"Book player","position":[0,0.1,3]}
+@do camera {"lookAt":[0,1,3],"position":[4,3,9]}
+2. Klick auf den grünen Pfeil oder drück {key:play|Ctrl+P}.
+@show toolbar > play
+@do play
+3. Lauf mit W A S D, schau mit der Maus, spring mit der Leertaste. Umschalt rennt, C duckt sich.
+4. Drück Escape, damit die Maus wieder frei ist, und stopp mit {key:play|Ctrl+P}. Deine Szene ist dann wieder genau wie vorher.
+@show toolbar > stop
+@do stop
+
+> Was sich beim Spielen ändert, wird nicht gespeichert. Stell also erst **Stop**, bevor du weiterbaust.
+
+## Von wo sieht man die Figur?
+
+Wähl die Figur aus. Im `Inspector` unter `Player Controller` entscheidest du, ob der Spieler durch ihre Augen schaut oder ob die Kamera hinter ihr ist. Auch die Ansichten für 2D-Spiele sind dort, und wie schnell sie läuft.
+
+## Andere Tasten für dein Spiel
+
+Welche Tasten die Figur steuern, stellst du in den Projekteinstellungen unter `Input` ein. Dort gibst du auch Knöpfe vom Gamepad an.
+@show menu > File > Project settings...
+
+@see light

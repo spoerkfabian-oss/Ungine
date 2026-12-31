@@ -34,6 +34,7 @@ public:
     [[nodiscard]] const std::string& RedoLabel() const;
 
     // Unsaved changes: scene changes between the position and the one at the last MarkSaved (or Clear).
+    [[nodiscard]] std::size_t Position() const { return m_Position; } // steps that can be undone
     [[nodiscard]] bool Dirty() const;
     void               MarkSaved() { m_SavedPosition = m_Position; }
     // Changes with every Push / Undo / Redo / Clear (follow-up work such as construction scripts).

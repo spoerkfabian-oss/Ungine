@@ -27,6 +27,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <deque>
 #include <format>
@@ -663,6 +664,22 @@ Reply RemoteControl::EditorCommand(const std::string& name, const Json& argument
     }
     if (name == "asset_import")
         return Import(arguments);
+    if (name == "asset_open") {
+        const fs::path  file = Automation::ProjectPath(GetProject(), arguments.at("file").get<std::string>());
+        std::error_code ec;
+        std::string     type = PathToUtf8(file.extension());
+        std::ranges::transform(type, type.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!fs::is_regular_file(file, ec))
+            throw Failure("there is no file '" + arguments.at("file").get<std::string>() + "'");
+        if (type == ".json" || type == ".glb" || type == ".gltf" || type == ".uprefab" || type == ".uterrain") // these change the scene
+            throw Failure("open scenes with scene_open; place models and prefabs with entity_create and prefab_place");
+        m_Editor.m_Status.clear();
+        m_Editor.OpenAsset(file);
+        Json opened{{"opened", GetProject().Relative(file)}};
+        if (!m_Editor.m_Status.empty())
+            opened["message"] = m_Editor.m_Status;
+        return {std::move(opened)};
+    }
     if (name == "asset_move" || name == "asset_delete") {
         RequireStopped();
         const fs::path  file = Automation::ProjectPath(GetProject(), arguments.at("file").get<std::string>());

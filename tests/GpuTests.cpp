@@ -3,6 +3,7 @@
 #include "BlueprintTestUtil.h"
 #include "MorphTestUtil.h"
 
+#include "Editor/BookWindow.h"
 #include "Editor/Editor.h"
 #include "Editor/Keys.h"
 #include "Editor/ProjectLauncher.h"
@@ -12,6 +13,7 @@
 #include "Editor/BehaviorEditor.h"
 #include "Engine/Ai/AiSystem.h"
 #include "Editor/MaterialEditor.h"
+#include "Editor/UiPointer.h"
 #include "Editor/UiTheme.h"
 #include "Editor/TerrainGeneration.h"
 #include "Automation/Remote.h"
@@ -3828,6 +3830,158 @@ TEST_CASE(Editor_ContentDeleteGoesToTrashAndUndoes)
     fs::remove_all(root, ec);
 }
 
+// Every "Show me" of the learning book finds its place, every "Do it for me" works and can be taken back.
+TEST_CASE(Editor_LearningBook)
+{
+    using Kind = Automation::BookBlock::Kind;
+    glfwSetWindowSize(F().window->Native(), 1024, 700); // as large as the screen of the Windows CI allows
+    const fs::path  root = fs::temp_directory_path() / "ungine_tests" / "learning_book";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const auto templates = ProjectTemplates();
+    const auto basic     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Basic"; });
+    std::optional<Project> project = basic != templates.end() ? Project::Create(root, "BookGame", *basic) : std::nullopt;
+    CHECK(project.has_value());
+    if (!project)
+        return;
+    fs::create_directories(root / "config", ec);
+    {
+        Scene         scene;
+        PhysicsWorld  physics(*F().jobs, F().events);
+        SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+        sceneRenderer.shadows.resolution = 512;
+        FlyCamera                camera;
+        std::vector<ModelHandle> modelRefs;
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .physics       = &physics,
+                       .project       = &*project,
+                       .layoutFile    = {},
+                       .remoteControl = root / "config"});
+        CHECK(editor.OpenScene(project->StartScene()));
+        const auto run = [&](int frames) {
+            for (int i = 0; i < frames; ++i) {
+                F().window->PollEvents();
+                F().events.Flush();
+                editor.FixedUpdate(1.0f / 60.0f);
+                F().assets->Update();
+                editor.Update(1.0f / 60.0f);
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame);
+                    F().renderer->EndFrame(*frame);
+                }
+            }
+        };
+        const auto click = [&](const Ui::Mark& mark) {
+            const glm::vec2 at{0.5f * (mark.min.x + mark.max.x), 0.5f * (mark.min.y + mark.max.y)};
+            editor.SimulateMouse(at);
+            run(1);
+            editor.SimulateMouse(at, 0, true);
+            run(1);
+            editor.SimulateMouse(at, 0, false);
+            run(2);
+        };
+        BookWindow& window = editor.LearningBook();
+        CHECK(editor.ShowWindow("book"));
+        run(3);
+        window.SetLanguage("de");
+        run(2);
+        window.SetLanguage("en"); // both are drawn once
+        run(2);
+        window.Open("figure");
+        run(2);
+        const Automation::Book book = window.Content(); // a copy: the steps stay valid
+        CHECK(book.chapters.size() >= 11);
+
+        // Something to see in the Inspector; stop builds the scene anew, so by its id.
+        const std::uint64_t cube = scene.GetRegistry().Get<Uuid>(editor.CreatePrimitiveEntity(PrimitiveShape::Box)).value;
+        const auto          selectCube = [&] {
+            if (const Entity e = scene.FindByUuid(cube); editor.Selected() != e)
+                editor.Select(e);
+        };
+        selectCube();
+        run(2);
+        for (const Automation::BookChapter& chapter : book.chapters) {
+            window.Open(chapter.id);
+            run(1);
+            for (const Automation::BookBlock& b : chapter.blocks) {
+                for (const Automation::BookText& t : b.text) // the key in the text is the one of the Ungine set
+                    if (t.style == Automation::BookText::Style::Key) {
+                        const char* label = Keys::LabelOf(t.command);
+                        if (!label || t.text != label)
+                            std::fprintf(stderr, "  %s: {key:%s|%s} is %s\n", chapter.id.c_str(), t.command.c_str(), t.text.c_str(), label ? label : "unknown");
+                        CHECK(label && t.text == label);
+                    }
+                if (b.kind == Kind::Show) {
+                    CHECK(window.Show(b));
+                    const std::size_t wanted = b.path.size() - 1;
+                    run(6); // a hidden tab comes to the front, the window scrolls
+                    auto        mark = Ui::PointerMark();
+                    std::size_t found = mark ? mark->found : 0;
+                    for (; mark && found > 0 && found < wanted; found = mark ? mark->found : 0) { // open menu after menu
+                        const std::size_t before = found;
+                        click(*mark);
+                        mark = Ui::PointerMark();
+                        if (!mark || mark->found <= before)
+                            break;
+                    }
+                    if (!mark || found != wanted) {
+                        std::string path;
+                        for (const std::string& p : b.path)
+                            path += p + " / ";
+                        std::fprintf(stderr, "  %s: %s found %zu of %zu%s\n", chapter.id.c_str(), path.c_str(), found, wanted, mark ? "" : ", no window");
+                    }
+                    CHECK(mark && found == wanted);
+                    Ui::StopPointing();
+                    if (GImGui->OpenPopupStack.Size > 0) // the user's next click closes it
+                        ImGui::ClosePopupToLevel(0, false);
+                    run(1);
+                    selectCube();
+                } else if (b.kind == Kind::Do) {
+                    const std::size_t before = scene.GetRegistry().AliveCount();
+                    CHECK(window.Do(b));
+                    for (int i = 0; i < 300 && window.Busy(); ++i)
+                        run(1);
+                    if (!window.Problem().empty() || window.Busy())
+                        std::fprintf(stderr, "  %s: %s: %s\n", chapter.id.c_str(), b.commands.front().name.c_str(), window.Problem().c_str());
+                    CHECK(!window.Busy() && window.Problem().empty());
+                    run(2);
+                    if (window.CanTakeBack())
+                        window.TakeBack();
+                    run(1);
+                    const std::string& name = b.commands.front().name;
+                    CHECK(name == "play" || scene.GetRegistry().AliveCount() == before);
+                    selectCube();
+                }
+            }
+        }
+        CHECK(editor.GetPlayState() == PlayState::Edit);
+        // A click on the last place ends the pointing; a step that fails says why.
+        Automation::BookBlock step{.kind = Kind::Show, .path = {"toolbar", "undo"}};
+        CHECK(window.Show(step));
+        run(2);
+        if (const auto mark = Ui::PointerMark())
+            click(*mark);
+        CHECK(!Ui::Pointing());
+        step = {.kind = Kind::Do, .commands = {{"entity_get", {{"entity", "Nobody"}}}}};
+        CHECK(window.Do(step));
+        run(3);
+        CHECK(!window.Busy() && window.Problem().find("Nobody") != std::string::npos);
+        glfwSetWindowSize(F().window->Native(), 320, 240); // the next tests count on it
+        run(2);
+    }
+    // Language and chapter are kept.
+    const auto kept = Vfs::ReadText(root / "config" / "book.json");
+    CHECK(kept && kept->find("\"finish\"") != std::string::npos && kept->find("\"en\"") != std::string::npos);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Editor_RemoteControl)
 {
     // Commands of another program (UngineCli, an AI assistant's MCP server), once the user switched it on:
@@ -3975,6 +4129,8 @@ TEST_CASE(Editor_RemoteControl)
         // A Blueprint in its window shows the new content afterwards; one with unsaved changes is left alone.
         const fs::path hi = project->Root() / "Content/Scripts/Hi.ugraph";
         editor.OpenAsset(hi);
+        CHECK(send("asset_open", {{"file", "Content/Scripts/Hi.ugraph"}}).value("opened", "") == "Content/Scripts/Hi.ugraph" && editor.Blueprints().Count() == 1);
+        CHECK(refused(send("asset_open", {{"file", project->Relative(main)}}), "scene_open") && refused(send("asset_open", {{"file", "Content/No.umat"}}), "no file"));
         const Json print = {{{"op", "add_node"}, {"type", "Debug.Print"}}};
         CHECK(send("blueprint_edit", {{"file", "Content/Scripts/Hi.ugraph"}, {"operations", print}}).contains("newNodes"));
         CHECK(editor.Blueprints().Count() == 1 && editor.Blueprints().DocumentPath(0).filename() == hi.filename());
