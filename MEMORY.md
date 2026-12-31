@@ -105,6 +105,8 @@ project state materially changes.
 - Dear ImGui: choose the visible tab of a new dock layout with the node's `SelectedTabId` (`BuildLayout`), not with
   `SetWindowFocus`: focus reaches one window per frame, and closes popups and takes keys from whoever has them (found by the full
   GPU suite, not by the new test alone).
+- The Windows runner's screen is about 1024x768: the editor window in GPU tests is smaller there than asked for, and floating
+  windows cover most of the viewport. Click where nothing can float, and try new editor tests with a 1024x700 window, too.
 - Cloud containers can be reset between turns: push every local commit right away (at least to the
   session branch). Phase 41 existed only locally once and had to be replayed from the session transcript.
 
