@@ -38,4 +38,4 @@ Now have a look inside:
 - A red sign in the bar of the Blueprint shows mistakes. Click it to read what is missing.
 - The node `Print String` writes a text on the screen. It shows whether a place is reached.
 
-@see finish
+@see collect

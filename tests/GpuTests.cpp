@@ -3831,11 +3831,11 @@ TEST_CASE(Editor_ContentDeleteGoesToTrashAndUndoes)
 }
 
 // Every "Show me" of the learning book finds its place, every "Do it for me" works and can be taken back.
-TEST_CASE(Editor_LearningBook)
+static void WalkThroughBook(const char* name, std::size_t first, std::size_t last)
 {
     using Kind = Automation::BookBlock::Kind;
     glfwSetWindowSize(F().window->Native(), 1024, 700); // as large as the screen of the Windows CI allows
-    const fs::path  root = fs::temp_directory_path() / "ungine_tests" / "learning_book";
+    const fs::path  root = fs::temp_directory_path() / "ungine_tests" / name;
     std::error_code ec;
     fs::remove_all(root, ec);
     const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
@@ -3846,11 +3846,15 @@ TEST_CASE(Editor_LearningBook)
     if (!project)
         return;
     fs::create_directories(root / "config", ec);
+    std::string shown; // the last chapter
     {
         Scene         scene;
         PhysicsWorld  physics(*F().jobs, F().events);
         SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
         sceneRenderer.shadows.resolution = 512;
+        sceneRenderer.quality            = GraphicsQuality::Low;
+        NavigationWorld navigation(F().jobs.get(), F().assets.get(), &physics);
+        LevelStreamer streamer(*F().jobs, F().assets.get(), &F().events);
         FlyCamera                camera;
         std::vector<ModelHandle> modelRefs;
         Editor editor({.window        = *F().window,
@@ -3862,8 +3866,11 @@ TEST_CASE(Editor_LearningBook)
                        .modelRefs     = modelRefs,
                        .physics       = &physics,
                        .project       = &*project,
+                       .streaming     = &streamer,
+                       .navigation    = &navigation,
                        .layoutFile    = {},
-                       .remoteControl = root / "config"});
+                       .remoteControl = root / "config",
+                       .backup        = true});
         CHECK(editor.OpenScene(project->StartScene()));
         const auto run = [&](int frames) {
             for (int i = 0; i < frames; ++i) {
@@ -3897,7 +3904,7 @@ TEST_CASE(Editor_LearningBook)
         window.Open("figure");
         run(2);
         const Automation::Book book = window.Content(); // a copy: the steps stay valid
-        CHECK(book.chapters.size() >= 11);
+        CHECK(book.chapters.size() >= 26);
 
         // Something to see in the Inspector; stop builds the scene anew, so by its id.
         const std::uint64_t cube = scene.GetRegistry().Get<Uuid>(editor.CreatePrimitiveEntity(PrimitiveShape::Box)).value;
@@ -3907,7 +3914,8 @@ TEST_CASE(Editor_LearningBook)
         };
         selectCube();
         run(2);
-        for (const Automation::BookChapter& chapter : book.chapters) {
+        for (std::size_t c = first; c < std::min(last, book.chapters.size()); ++c) {
+            const Automation::BookChapter& chapter = book.chapters[c];
             window.Open(chapter.id);
             run(1);
             for (const Automation::BookBlock& b : chapter.blocks) {
@@ -3956,12 +3964,16 @@ TEST_CASE(Editor_LearningBook)
                         window.TakeBack();
                     run(1);
                     const std::string& name = b.commands.front().name;
-                    CHECK(name == "play" || scene.GetRegistry().AliveCount() == before);
+                    const std::size_t  after = scene.GetRegistry().AliveCount();
+                    if (name != "play" && name != "stop" && after != before) // playing streams levels in
+                        std::fprintf(stderr, "  %s: %s leaves %zu entities, %zu before\n", chapter.id.c_str(), name.c_str(), after, before);
+                    CHECK(name == "play" || name == "stop" || after == before);
                     selectCube();
                 }
             }
         }
         CHECK(editor.GetPlayState() == PlayState::Edit);
+        shown = '"' + book.chapters[std::min(last, book.chapters.size()) - 1].id + '"';
         // A click on the last place ends the pointing; a step that fails says why.
         Automation::BookBlock step{.kind = Kind::Show, .path = {"toolbar", "undo"}};
         CHECK(window.Show(step));
@@ -3978,9 +3990,12 @@ TEST_CASE(Editor_LearningBook)
     }
     // Language and chapter are kept.
     const auto kept = Vfs::ReadText(root / "config" / "book.json");
-    CHECK(kept && kept->find("\"finish\"") != std::string::npos && kept->find("\"en\"") != std::string::npos);
+    CHECK(kept && kept->find(shown) != std::string::npos && kept->find("\"en\"") != std::string::npos);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
+
+TEST_CASE(Editor_LearningBook) { WalkThroughBook("learning_book", 0, 13); }
+TEST_CASE(Editor_LearningBook2) { WalkThroughBook("learning_book_2", 13, 1000); }
 
 TEST_CASE(Editor_RemoteControl)
 {

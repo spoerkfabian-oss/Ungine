@@ -1,0 +1,24 @@
+# Making the editor yours
+@part Good to know
+
+## Look
+
+Light or dark, your favorite color and the size of the text are here:
+@show menu > Edit > Appearance...
+
+## Keys
+
+You can change every key or take over those of Unreal or Unity. This book then shows your keys.
+@show menu > Edit > Keys...
+
+## Arranging the windows
+
+Drag a window by its tab. Blue areas show where it can dock. In the menu `View`, `Window layout` saves your arrangement or gives you a ready-made one.
+@show menu > View > Window layout
+
+## Backups
+
+The editor backs up your work by itself. You decide how often. It does not change your files, so you still have to save.
+@show menu > File > Automatic backup > Every 5 min
+
+@see assistant

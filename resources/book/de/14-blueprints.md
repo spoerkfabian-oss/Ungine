@@ -38,4 +38,4 @@ Sieh dir jetzt an, wie er aufgebaut ist:
 - Ein rotes Zeichen in der Leiste des Blueprints zeigt Fehler. Klick darauf, dann steht da, was fehlt.
 - Der Node `Print String` schreibt einen Text auf den Bildschirm. So siehst du, ob eine Stelle erreicht wird.
 
-@see finish
+@see collect

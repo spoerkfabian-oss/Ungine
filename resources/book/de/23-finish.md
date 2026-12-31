@@ -27,4 +27,4 @@ In den Projekteinstellungen steht, mit welcher Szene das Spiel beginnt. Du kanns
 Mit `Package patch...` machst du eine kleine Datei, in der nur die Änderungen stecken. Leute, die dein Spiel schon haben, legen sie einfach dazu.
 @show menu > Build > Package patch...
 
-@see welcome
+@see comfort

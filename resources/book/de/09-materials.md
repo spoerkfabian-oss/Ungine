@@ -30,4 +30,4 @@ Hol ein Bild mit `Import` in dein Projekt. Im Fenster des Materials legst du es 
 
 > Brauchst du dasselbe Material in anderen Farben? Klick es in `Content` mit rechts an und nimm `Create instance`. Die Kopie ändert nur, was du änderst.
 
-@see blueprints
+@see content

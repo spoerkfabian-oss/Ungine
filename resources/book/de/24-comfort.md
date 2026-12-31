@@ -1,0 +1,24 @@
+# Den Editor zu deinem machen
+@part Gut zu wissen
+
+## Aussehen
+
+Hell oder dunkel, deine Lieblingsfarbe und die Größe der Schrift stellst du hier ein:
+@show menu > Edit > Appearance...
+
+## Tasten
+
+Du kannst jede Taste ändern oder die von Unreal oder Unity übernehmen. Dieses Buch zeigt danach deine Tasten an.
+@show menu > Edit > Keys...
+
+## Fenster anordnen
+
+Zieh ein Fenster an seinem Reiter. Blaue Flächen zeigen, wo es andocken kann. Im Menü `View` unter `Window layout` speicherst du deine Anordnung oder nimmst eine fertige.
+@show menu > View > Window layout
+
+## Sicherungen
+
+Der Editor sichert deine Arbeit von selbst. Wie oft, bestimmst du hier. Deine Dateien ändert er dabei nicht, speichern musst du weiterhin selbst.
+@show menu > File > Automatic backup > Every 5 min
+
+@see assistant

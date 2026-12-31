@@ -27,4 +27,4 @@ The project settings say which scene the game starts with. You can also right-cl
 `Package patch...` makes a small file with only the changes. People who already have your game just put it next to it.
 @show menu > Build > Package patch...
 
-@see welcome
+@see comfort
