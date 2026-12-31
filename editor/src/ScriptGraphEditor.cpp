@@ -105,7 +105,7 @@ bool TypeCombo(const char* id, PinType& type, float width)
     constexpr std::size_t kMaxDepth = 4;
     bool                  changed   = false;
     ImGui::SetNextItemWidth(width);
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(PinColor(type)));
+    ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(ImGui::ColorConvertU32ToFloat4(PinColor(type))));
     const bool open = ImGui::BeginCombo(id, DisplayName(type).c_str(), ImGuiComboFlags_HeightLarge);
     ImGui::PopStyleColor();
     if (!open)
@@ -118,11 +118,11 @@ bool TypeCombo(const char* id, PinType& type, float width)
         if (level > 0)
             ImGui::SameLine();
         int  container = level < t.layers.size() ? static_cast<int>(t.layers[level].first) : 0;
-        bool pick      = ImGui::RadioButton("Single", &container, 0); // all three drawn (no short circuit)
+        bool pick      = Ui::RadioButton("Single", &container, 0); // all three drawn (no short circuit)
         ImGui::SameLine();
-        pick |= ImGui::RadioButton("Array", &container, 1);
+        pick |= Ui::RadioButton("Array", &container, 1);
         ImGui::SameLine();
-        pick |= ImGui::RadioButton("Map", &container, 2);
+        pick |= Ui::RadioButton("Map", &container, 2);
         if (pick) {
             if (container == 0) {
                 t.layers.resize(level);
@@ -157,7 +157,7 @@ bool TypeCombo(const char* id, PinType& type, float width)
     ImGui::SeparatorText(t.layers.empty() ? "Type" : "Value");
     for (PinType base : BaseTypes(false)) {
         ImGui::PushID(ToString(base).c_str());
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(PinColor(base)));
+        ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(ImGui::ColorConvertU32ToFloat4(PinColor(base))));
         if (ImGui::Selectable(DisplayName(base).c_str(), t.base == base)) {
             t.base  = base;
             changed = true;
@@ -536,7 +536,7 @@ bool StructWidget(const char* id, ScriptValue& value, PinType type, float width)
         const ScriptStructDef* def = ScriptRegistry::FindStruct(name);
         ImGui::TextDisabled("%s", name.c_str());
         if (!def)
-            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Unknown struct");
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.4f, 0.4f, 1.0f)), "Unknown struct");
         else
             for (const ScriptStructField& f : def->fields) {
                 ImGui::PushID(f.name.c_str());
@@ -1876,7 +1876,7 @@ void ScriptGraphEditor::DrawToolbar(ScriptSystem* debug, Scene* scene)
                 if (ScriptSystem::Key(d->path) == at->file)
                     node = d->graph.FindNode(at->node);
             const NodeDesc* desc = node ? FindScriptNodeType(node->type) : nullptr;
-            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "  Paused at %s", node ? NodeTitle(desc, *node).c_str() : "?");
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.2f, 1.0f)), "  Paused at %s", node ? NodeTitle(desc, *node).c_str() : "?");
             ImGui::SameLine();
             ImGui::BeginDisabled(!scene);
             if (ImGui::Button("Continue (F5)") && scene)
@@ -1892,7 +1892,7 @@ void ScriptGraphEditor::DrawToolbar(ScriptSystem* debug, Scene* scene)
                 debug->DebugStepOut(*scene);
             ImGui::EndDisabled();
         } else {
-            ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "  Playing - execution highlighted, F9 = breakpoint");
+            ImGui::TextColored(Ui::Readable(ImVec4(0.4f, 1.0f, 0.4f, 1.0f)), "  Playing - execution highlighted, F9 = breakpoint");
         }
     }
 }
@@ -1946,7 +1946,7 @@ void ScriptGraphEditor::DrawClass(Document& doc)
         SetParentClass({});
     ImGui::EndDisabled();
     if (!doc.parentError.empty())
-        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", doc.parentError.c_str());
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.4f, 0.4f, 1.0f)), "%s", doc.parentError.c_str());
     if (!g.inherited)
         return;
     std::string chain;
@@ -2306,7 +2306,7 @@ void ScriptGraphEditor::DrawSidebar(Document& doc)
     for (std::size_t i = 0; i < g.variables.size(); ++i) {
         ScriptVariable& v = g.variables[i];
         ImGui::PushID(static_cast<int>(i));
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(PinColor(v.type)));
+        ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(ImGui::ColorConvertU32ToFloat4(PinColor(v.type))));
         ImGui::Bullet();
         ImGui::PopStyleColor();
         ImGui::SameLine();
@@ -2413,7 +2413,7 @@ void ScriptGraphEditor::DrawWatch(Document& doc, const ScriptSystem* debug)
         for (const auto& [name, value] : values) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(PinColor(TypeOf(value))));
+            ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(ImGui::ColorConvertU32ToFloat4(PinColor(TypeOf(value)))));
             ImGui::TextUnformatted(name.c_str());
             ImGui::PopStyleColor();
             ImGui::TableNextColumn();
@@ -2486,7 +2486,7 @@ void ScriptGraphEditor::DrawDetails(Document& doc)
         ImGui::SetNextItemWidth(-FLT_MIN);
         changed |= ImGui::InputTextWithHint("##condition", "Break condition, e.g. health < 10", &options.condition);
         if (const std::string error = options.condition.empty() ? std::string() : CheckScriptCondition(options.condition); !error.empty())
-            ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", error.c_str());
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.45f, 0.4f, 1.0f)), "%s", error.c_str());
         int hits = static_cast<int>(options.hitCount);
         ImGui::SetNextItemWidth(Ui::Px(80.0f));
         if (ImGui::InputInt("Break from hit", &hits)) {
@@ -2757,7 +2757,8 @@ void ScriptGraphEditor::DrawDetails(Document& doc)
 
 void ScriptGraphEditor::DrawCanvas(Document& doc, const ScriptSystem* debug)
 {
-    const float kResultsHeight = Ui::Px(110.0f);
+    const float        kResultsHeight = Ui::Px(110.0f);
+    const Ui::DarkArea dark; // node colors are made for it
     ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Rgb(28, 28, 32, 255));
     const bool shown = ImGui::BeginChild("canvas", ImVec2(0.0f, -kResultsHeight), ImGuiChildFlags_Borders,
                                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
@@ -3628,9 +3629,9 @@ void ScriptGraphEditor::DrawResults(Document& doc, const ScriptSystem* debug)
                 if (std::ranges::none_of(all, [&](const ScriptDiagnostic& x) { return x.node == d.node && x.message == d.message; }))
                     all.push_back(d);
     if (all.empty())
-        ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "Compiled: no errors");
+        ImGui::TextColored(Ui::Readable(ImVec4(0.4f, 0.9f, 0.4f, 1.0f)), "Compiled: no errors");
     if (!m_LastError.empty()) {
-        ImGui::TextColored(ImVec4(0.95f, 0.6f, 0.3f, 1.0f), "%s", m_LastError.c_str());
+        ImGui::TextColored(Ui::Readable(ImVec4(0.95f, 0.6f, 0.3f, 1.0f)), "%s", m_LastError.c_str());
         ImGui::SameLine();
         if (ImGui::SmallButton("x"))
             m_LastError.clear();
@@ -3639,7 +3640,7 @@ void ScriptGraphEditor::DrawResults(Document& doc, const ScriptSystem* debug)
         const ScriptDiagnostic& d = all[i];
         ImGui::PushID(static_cast<int>(i));
         const ImVec4 color = d.error ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f) : ImVec4(1.0f, 0.85f, 0.4f, 1.0f);
-        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(color));
         const std::string label = std::format("{} {}{}", d.error ? "Error:" : "Warning:", d.node ? std::format("[node {}] ", d.node) : "",
                                               d.message);
         if (ImGui::Selectable(label.c_str()) && d.node && doc.graph.FindNode(d.node)) {
@@ -4037,7 +4038,7 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
         ScriptTimelineTrack& track = t->tracks[i];
         ImGui::PushID(static_cast<int>(i));
         static constexpr const char* kKinds[] = {"float", "vector", "event"};
-        if (ImGui::RadioButton("##sel", m_TimelineTrack == static_cast<int>(i))) {
+        if (Ui::RadioButton("##sel", m_TimelineTrack == static_cast<int>(i))) {
             m_TimelineTrack = static_cast<int>(i);
             m_TimelineKey   = -1;
         }

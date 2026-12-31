@@ -550,7 +550,7 @@ void Editor::DrawTerrainTools()
     TerrainStore&                store = TerrainStore::Instance();
     std::shared_ptr<TerrainData> data  = store.Get(component->data);
     if (!data) {
-        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "Terrain data not found: %s",
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.5f, 0.4f, 1.0f)), "Terrain data not found: %s",
                            component->data.empty() ? "(none)" : component->data.c_str());
         ImGui::End();
         return;
@@ -562,7 +562,7 @@ void Editor::DrawTerrainTools()
     ImGui::SameLine();
     const bool dirty = store.Dirty(component->data);
     if (dirty)
-        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "(unsaved)");
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)), "(unsaved)");
     ImGui::BeginDisabled(!dirty);
     if (ImGui::Button("Save")) {
         std::string error;
@@ -585,7 +585,7 @@ void Editor::DrawTerrainTools()
     if (ImGui::BeginPopup("export terrain")) {
         static constexpr int kSizes[] = {0, 512, 1024, 2048};
         for (const int size : kSizes) {
-            if (ImGui::RadioButton(size == 0 ? "As the terrain" : std::format("{} x {}", size, size).c_str(), m_TerrainExportSize == size))
+            if (Ui::RadioButton(size == 0 ? "As the terrain" : std::format("{} x {}", size, size).c_str(), m_TerrainExportSize == size))
                 m_TerrainExportSize = size;
         }
         ImGui::Separator();
@@ -611,12 +611,12 @@ void Editor::DrawTerrainTools()
     ImGui::SeparatorText("Brush");
     const bool editing = m_PlayState == PlayState::Edit;
     ImGui::BeginDisabled(!editing);
-    if (ImGui::RadioButton("Select", !m_TerrainToolOn))
+    if (Ui::RadioButton("Select", !m_TerrainToolOn))
         m_TerrainToolOn = false;
     for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(TerrainTool::Count); ++i) {
         const auto tool = static_cast<TerrainTool>(i);
         ImGui::SameLine();
-        if (ImGui::RadioButton(ToString(tool), m_TerrainToolOn && m_TerrainBrush.tool == tool)) {
+        if (Ui::RadioButton(ToString(tool), m_TerrainToolOn && m_TerrainBrush.tool == tool)) {
             m_TerrainToolOn     = true;
             m_TerrainBrush.tool = tool;
             if (tool != TerrainTool::Paint && tool != TerrainTool::Foliage)
@@ -860,7 +860,7 @@ void Editor::DrawTerrainInspector(Entity e)
         ImGui::TextDisabled("%.0f m, %u samples, %zu layer(s), %zu foliage layer(s)", data->size, data->resolution, data->layers.size(),
                             data->foliage.size());
     else
-        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.4f, 1.0f), "No terrain data");
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.6f, 0.4f, 1.0f)), "No terrain data");
     if (ImGui::Button("Remove terrain"))
         registry.Remove<Terrain>(e);
 }

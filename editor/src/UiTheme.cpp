@@ -1,8 +1,15 @@
 #include "Editor/UiTheme.h"
 
+#include "Engine/Core/FileSystem.h"
+#include "Engine/Core/Log.h"
+#include "Engine/Core/Platform.h"
+
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <format>
 #include <string>
 
 namespace Engine {
@@ -18,11 +25,6 @@ extern const unsigned int  IconsSize;
 namespace Ui {
 namespace {
 constexpr float kFontSize = 16.0f;
-
-float SrgbToLinear(float c)
-{
-    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-}
 
 // ImGui's colors are authored for a UNORM target; ours is sRGB (the hardware encodes on write).
 ImVec4 Srgb(int hex, float alpha = 1.0f)
@@ -51,6 +53,115 @@ ImFont* AddFont(const unsigned char* data, unsigned int size, const char* name)
 } // namespace
 
 namespace {
+Look  g_Look;
+float g_Dpi     = 0.0f; // of the applied style
+bool  g_Changed = false;
+Theme g_Shown   = Theme::Dark; // the colors in use: the look's, or dark in a DarkArea
+
+struct Palette { // sRGB
+    int recess, chrome, panel, header, control, hover, popup, frameHover, border, text, disabled, strong, scroll, scrollHover, scrollActive, slider;
+};
+// Dark: grays that an 8-bit linear vertex color can represent (13, 22, 28, 34, 38, 42, 46, 50, 56, ...).
+constexpr Palette kDark{0x0D0D0D, 0x161616, 0x222222, 0x2E2E2E, 0x383838, 0x575757, 0x262626, 0x1C1C1C,
+                        0x383838, 0xD4D4D4, 0x858585, 0xFFFFFF, 0x4A4A4A, 0x6E6E6E, 0x8A8A8A, 0x5E5E5E};
+constexpr Palette kLight{0xFFFFFF, 0xDADADA, 0xF0F0F0, 0xDADADA, 0xD0D0D0, 0xBCBCBC, 0xFAFAFA, 0xE6E6E6,
+                         0xB4B4B4, 0x1A1A1A, 0x5C5C5C, 0x000000, 0xB0B0B0, 0x909090, 0x707070, 0x8A8A8A};
+constexpr Palette kContrast{0x000000, 0x000000, 0x000000, 0x262626, 0x262626, 0x4A4A4A, 0x0D0D0D, 0x262626,
+                            0xA0A0A0, 0xFFFFFF, 0xC8C8C8, 0xFFFFFF, 0x8A8A8A, 0xB0B0B0, 0xFFFFFF, 0xB0B0B0};
+
+const Palette& Colors(Theme theme) { return theme == Theme::Light ? kLight : theme == Theme::Contrast ? kContrast : kDark; }
+
+float Luminance(const ImVec4& c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; } // linear colors
+float Contrast(float a, float b) { return (std::max(a, b) + 0.05f) / (std::min(a, b) + 0.05f); }
+ImVec4 Mix(const ImVec4& a, const ImVec4& b, float t)
+{
+    return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w};
+}
+// `color` as the ground of `text`: moved away from it until it can be read.
+ImVec4 Behind(ImVec4 color, const ImVec4& text, float contrast)
+{
+    const float  lum = Luminance(text);
+    const ImVec4 far = lum > 0.2f ? ImVec4(0.0f, 0.0f, 0.0f, 1.0f) : ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+    for (int i = 0; i < 40 && Contrast(Luminance(color), lum) < contrast; ++i)
+        color = Mix(color, far, 0.08f);
+    return color;
+}
+ImVec4 MarkOn(const ImVec4& ground) // black or white
+{
+    return Luminance(ground) > 0.3f ? ImVec4(0.0f, 0.0f, 0.0f, 1.0f) : ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+}
+ImVec4 Accent() { return Srgb(static_cast<int>(g_Look.accent)); }
+
+void ApplyColors(ImVec4* c, Theme theme)
+{
+    const Palette& p      = Colors(theme);
+    const ImVec4   text   = Srgb(p.text);
+    const ImVec4   accent = Accent(), bright = Mix(accent, Srgb(theme == Theme::Light ? 0x000000 : 0xFFFFFF), 0.12f);
+    const float    needed  = theme == Theme::Dark ? 3.0f : 4.5f;
+    const ImVec4   pressed = Behind(accent, text, needed);
+    const ImVec4   row     = Behind(theme == Theme::Light ? Mix(accent, Srgb(0xFFFFFF), 0.5f) : Mix(accent, Srgb(0), 0.42f), text, needed);
+    const ImVec4   link    = Readable(Srgb(0x35A0FF));
+    c[ImGuiCol_Text]                      = text;
+    c[ImGuiCol_TextDisabled]              = Srgb(p.disabled);
+    c[ImGuiCol_WindowBg]                  = Srgb(p.panel);
+    c[ImGuiCol_ChildBg]                   = Srgb(0, 0.0f);
+    c[ImGuiCol_PopupBg]                   = Srgb(p.popup);
+    c[ImGuiCol_Border]                    = Srgb(p.border);
+    c[ImGuiCol_BorderShadow]              = Srgb(0, 0.0f);
+    c[ImGuiCol_FrameBg]                   = Srgb(p.recess);
+    c[ImGuiCol_FrameBgHovered]            = Srgb(p.frameHover);
+    c[ImGuiCol_FrameBgActive]             = Srgb(p.frameHover);
+    c[ImGuiCol_TitleBg]                   = Srgb(p.chrome);
+    c[ImGuiCol_TitleBgActive]             = Srgb(p.chrome);
+    c[ImGuiCol_TitleBgCollapsed]          = Srgb(p.chrome);
+    c[ImGuiCol_MenuBarBg]                 = Srgb(p.chrome);
+    c[ImGuiCol_ScrollbarBg]               = Srgb(0, 0.0f);
+    c[ImGuiCol_ScrollbarGrab]             = Srgb(p.scroll);
+    c[ImGuiCol_ScrollbarGrabHovered]      = Srgb(p.scrollHover);
+    c[ImGuiCol_ScrollbarGrabActive]       = Srgb(p.scrollActive);
+    c[ImGuiCol_CheckMark]                 = MarkOn(accent);
+    c[ImGuiCol_CheckboxSelectedBg]        = accent;
+    c[ImGuiCol_SliderGrab]                = Srgb(p.slider);
+    c[ImGuiCol_SliderGrabActive]          = bright;
+    c[ImGuiCol_Button]                    = Srgb(p.control);
+    c[ImGuiCol_ButtonHovered]             = Srgb(p.hover);
+    c[ImGuiCol_ButtonActive]              = pressed;
+    c[ImGuiCol_Header]                    = row; // selected rows; sections: Header()
+    c[ImGuiCol_HeaderHovered]             = Srgb(p.control);
+    c[ImGuiCol_HeaderActive]              = pressed;
+    c[ImGuiCol_Separator]                 = Srgb(p.border);
+    c[ImGuiCol_SeparatorHovered]          = accent;
+    c[ImGuiCol_SeparatorActive]           = bright;
+    c[ImGuiCol_ResizeGrip]                = Srgb(p.control);
+    c[ImGuiCol_ResizeGripHovered]         = accent;
+    c[ImGuiCol_ResizeGripActive]          = bright;
+    c[ImGuiCol_InputTextCursor]           = Srgb(p.strong);
+    c[ImGuiCol_Tab]                       = Srgb(p.chrome);
+    c[ImGuiCol_TabHovered]                = Srgb(p.control);
+    c[ImGuiCol_TabSelected]               = Srgb(p.panel);
+    c[ImGuiCol_TabSelectedOverline]       = accent;
+    c[ImGuiCol_TabDimmed]                 = Srgb(p.chrome);
+    c[ImGuiCol_TabDimmedSelected]         = Srgb(p.panel);
+    c[ImGuiCol_TabDimmedSelectedOverline] = Srgb(p.scroll);
+    c[ImGuiCol_DockingPreview]            = ImVec4(accent.x, accent.y, accent.z, 0.6f);
+    c[ImGuiCol_DockingEmptyBg]            = Srgb(p.chrome);
+    c[ImGuiCol_PlotLines]                 = link;
+    c[ImGuiCol_PlotLinesHovered]          = Srgb(p.strong);
+    c[ImGuiCol_PlotHistogram]             = accent;
+    c[ImGuiCol_PlotHistogramHovered]      = bright;
+    c[ImGuiCol_TableHeaderBg]             = Srgb(p.header);
+    c[ImGuiCol_TableBorderStrong]         = Srgb(p.border);
+    c[ImGuiCol_TableBorderLight]          = Srgb(p.chrome);
+    c[ImGuiCol_TableRowBg]                = Srgb(0, 0.0f);
+    c[ImGuiCol_TableRowBgAlt]             = Srgb(p.strong, theme == Theme::Light ? 0.04f : 0.01f);
+    c[ImGuiCol_TextLink]                  = link;
+    c[ImGuiCol_TextSelectedBg]            = ImVec4(accent.x, accent.y, accent.z, theme == Theme::Light ? 0.35f : 0.6f);
+    c[ImGuiCol_TreeLines]                 = Srgb(p.scroll);
+    c[ImGuiCol_DragDropTarget]            = bright;
+    c[ImGuiCol_NavCursor]                 = accent;
+    c[ImGuiCol_ModalWindowDimBg]          = Srgb(0, theme == Theme::Light ? 0.35f : 0.55f);
+}
+
 void ApplyStyle(float scale)
 {
     ImGuiStyle& s              = ImGui::GetStyle();
@@ -82,72 +193,11 @@ void ApplyStyle(float scale)
     s.WindowMenuButtonPosition = ImGuiDir_None;
     s.SeparatorTextBorderSize  = 1.0f;
 
-    // Grays that an 8-bit linear vertex color can represent (13, 22, 28, 34, 38, 42, 46, 50, 56, ...).
-    constexpr int kRecess = 0x0D0D0D, kChrome = 0x161616, kPanel = 0x222222, kHeader = 0x2E2E2E, kControl = 0x383838,
-                  kHover = 0x575757, kAccent = 0x0070E0, kAccentHover = 0x0E86FD, kText = 0xD4D4D4;
-    ImVec4* c = s.Colors;
-    c[ImGuiCol_Text]                      = Srgb(kText);
-    c[ImGuiCol_TextDisabled]              = Srgb(0x858585);
-    c[ImGuiCol_WindowBg]                  = Srgb(kPanel);
-    c[ImGuiCol_ChildBg]                   = Srgb(0, 0.0f);
-    c[ImGuiCol_PopupBg]                   = Srgb(0x262626);
-    c[ImGuiCol_Border]                    = Srgb(kControl);
-    c[ImGuiCol_BorderShadow]              = Srgb(0, 0.0f);
-    c[ImGuiCol_FrameBg]                   = Srgb(kRecess);
-    c[ImGuiCol_FrameBgHovered]            = Srgb(0x1C1C1C);
-    c[ImGuiCol_FrameBgActive]             = Srgb(0x1C1C1C);
-    c[ImGuiCol_TitleBg]                   = Srgb(kChrome);
-    c[ImGuiCol_TitleBgActive]             = Srgb(kChrome);
-    c[ImGuiCol_TitleBgCollapsed]          = Srgb(kChrome);
-    c[ImGuiCol_MenuBarBg]                 = Srgb(kChrome);
-    c[ImGuiCol_ScrollbarBg]               = Srgb(0, 0.0f);
-    c[ImGuiCol_ScrollbarGrab]             = Srgb(0x4A4A4A);
-    c[ImGuiCol_ScrollbarGrabHovered]      = Srgb(0x6E6E6E);
-    c[ImGuiCol_ScrollbarGrabActive]       = Srgb(0x8A8A8A);
-    c[ImGuiCol_CheckMark]                 = Srgb(0xFFFFFF);
-    c[ImGuiCol_CheckboxSelectedBg]        = Srgb(kAccent);
-    c[ImGuiCol_SliderGrab]                = Srgb(0x5E5E5E);
-    c[ImGuiCol_SliderGrabActive]          = Srgb(kAccentHover);
-    c[ImGuiCol_Button]                    = Srgb(kControl);
-    c[ImGuiCol_ButtonHovered]             = Srgb(kHover);
-    c[ImGuiCol_ButtonActive]              = Srgb(kAccent);
-    c[ImGuiCol_Header]                    = Srgb(0x0A57A8); // selected rows; sections: Header()
-    c[ImGuiCol_HeaderHovered]             = Srgb(kControl);
-    c[ImGuiCol_HeaderActive]              = Srgb(kAccent);
-    c[ImGuiCol_Separator]                 = Srgb(kControl);
-    c[ImGuiCol_SeparatorHovered]          = Srgb(kAccent);
-    c[ImGuiCol_SeparatorActive]           = Srgb(kAccentHover);
-    c[ImGuiCol_ResizeGrip]                = Srgb(kControl);
-    c[ImGuiCol_ResizeGripHovered]         = Srgb(kAccent);
-    c[ImGuiCol_ResizeGripActive]          = Srgb(kAccentHover);
-    c[ImGuiCol_InputTextCursor]           = Srgb(0xFFFFFF);
-    c[ImGuiCol_Tab]                       = Srgb(kChrome);
-    c[ImGuiCol_TabHovered]                = Srgb(kControl);
-    c[ImGuiCol_TabSelected]               = Srgb(kPanel);
-    c[ImGuiCol_TabSelectedOverline]       = Srgb(kAccent);
-    c[ImGuiCol_TabDimmed]                 = Srgb(kChrome);
-    c[ImGuiCol_TabDimmedSelected]         = Srgb(kPanel);
-    c[ImGuiCol_TabDimmedSelectedOverline] = Srgb(0x4A4A4A);
-    c[ImGuiCol_DockingPreview]            = Srgb(kAccent, 0.6f);
-    c[ImGuiCol_DockingEmptyBg]            = Srgb(kChrome);
-    c[ImGuiCol_PlotLines]                 = Srgb(0x35A0FF);
-    c[ImGuiCol_PlotLinesHovered]          = Srgb(0xFFFFFF);
-    c[ImGuiCol_PlotHistogram]             = Srgb(kAccent);
-    c[ImGuiCol_PlotHistogramHovered]      = Srgb(kAccentHover);
-    c[ImGuiCol_TableHeaderBg]             = Srgb(kHeader);
-    c[ImGuiCol_TableBorderStrong]         = Srgb(kControl);
-    c[ImGuiCol_TableBorderLight]          = Srgb(kChrome);
-    c[ImGuiCol_TableRowBg]                = Srgb(0, 0.0f);
-    c[ImGuiCol_TableRowBgAlt]             = Srgb(0xFFFFFF, 0.01f);
-    c[ImGuiCol_TextLink]                  = Srgb(0x35A0FF);
-    c[ImGuiCol_TextSelectedBg]            = Srgb(kAccent, 0.6f);
-    c[ImGuiCol_TreeLines]                 = Srgb(0x4A4A4A);
-    c[ImGuiCol_DragDropTarget]            = Srgb(kAccentHover);
-    c[ImGuiCol_NavCursor]                 = Srgb(kAccent);
-    c[ImGuiCol_ModalWindowDimBg]          = Srgb(0, 0.55f);
+    g_Shown = g_Look.theme;
+    ApplyColors(s.Colors, g_Shown);
 
     s.ScaleAllSizes(scale);
-    s.FontScaleDpi = scale;
+    s.FontScaleDpi = scale; // dynamic fonts: sharp at every size
 }
 } // namespace
 
@@ -156,13 +206,97 @@ void ApplyTheme()
     ImGuiIO& io    = ImGui::GetIO();
     io.FontDefault = AddFont(EditorFonts::RobotoRegular, EditorFonts::RobotoRegularSize, "Roboto");
     (void)AddFont(EditorFonts::RobotoBold, EditorFonts::RobotoBoldSize, "Roboto Bold"); // Fonts[1]
-    ApplyStyle(1.0f);
+    g_Dpi = 0.0f; // a new context
+    SetScale(1.0f);
 }
 
 void SetScale(float scale)
 {
-    if (scale != ImGui::GetStyle().FontScaleDpi)
-        ApplyStyle(scale);
+    if (scale == g_Dpi && !g_Changed)
+        return;
+    g_Dpi     = scale;
+    g_Changed = false;
+    ApplyStyle(scale * g_Look.fontSize / kFontSize);
+}
+
+const Look& CurrentLook() { return g_Look; }
+
+void SetLook(const Look& look)
+{
+    g_Look          = look;
+    g_Look.accent   = look.accent & 0xFFFFFF;
+    g_Look.fontSize = std::isfinite(look.fontSize) ? std::clamp(look.fontSize, kSmallestFont, kLargestFont) : Look{}.fontSize;
+    if (g_Look.theme > Theme::Contrast)
+        g_Look.theme = Theme::Dark;
+    g_Changed = true;
+}
+
+namespace {
+constexpr std::array<const char*, 3> kThemeKeys{"dark", "light", "contrast"};
+} // namespace
+
+std::optional<Look> LoadLook(const std::filesystem::path& folder)
+{
+    const std::optional<std::string> text = Vfs::ReadText(folder / "look.json");
+    const nlohmann::json             j    = text ? nlohmann::json::parse(*text, nullptr, false) : nlohmann::json();
+    if (!j.is_object())
+        return std::nullopt;
+    Look look;
+    if (const auto t = j.find("theme"); t != j.end() && t->is_string())
+        for (std::size_t i = 0; i < kThemeKeys.size(); ++i)
+            if (*t == kThemeKeys[i])
+                look.theme = static_cast<Theme>(i);
+    if (const auto a = j.find("accent"); a != j.end() && a->is_number_unsigned() && a->get<std::uint64_t>() <= 0xFFFFFF)
+        look.accent = a->get<std::uint32_t>();
+    if (const auto f = j.find("fontSize"); f != j.end() && f->is_number())
+        look.fontSize = std::clamp(f->get<float>(), kSmallestFont, kLargestFont);
+    return look;
+}
+
+bool SaveLook(const std::filesystem::path& folder, const Look& look)
+{
+    const nlohmann::json j{{"version", 1}, {"theme", kThemeKeys[static_cast<std::size_t>(look.theme)]}, {"accent", look.accent}, {"fontSize", look.fontSize}};
+    std::string          error;
+    if (WriteFileAtomic(folder / "look.json", j.dump(2) + '\n', &error))
+        return true;
+    ENGINE_WARN("The appearance could not be saved: {}", error);
+    return false;
+}
+
+ImVec4 Readable(ImVec4 color)
+{
+    const float lum = Luminance(color);
+    if (g_Shown == Theme::Light && lum > 0.12f) {
+        const float k = 0.12f / lum;
+        return {color.x * k, color.y * k, color.z * k, color.w};
+    }
+    if (g_Shown == Theme::Contrast && lum < 0.35f)
+        return Mix(color, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), (0.35f - lum) / (1.0f - lum));
+    return color;
+}
+
+ImU32 Readable(ImU32 color) { return g_Shown == Theme::Dark ? color : ImGui::ColorConvertFloat4ToU32(Readable(ImGui::ColorConvertU32ToFloat4(color))); }
+
+ImU32 Surface(int gray)
+{
+    const int shown = g_Shown == Theme::Light ? 252 - gray / 2 : g_Shown == Theme::Contrast ? gray / 2 : gray;
+    return Rgb(shown, shown, shown);
+}
+
+DarkArea::DarkArea() : m_Theme(g_Shown)
+{
+    ImVec4* colors = ImGui::GetStyle().Colors;
+    std::copy_n(colors, m_Colors.size(), m_Colors.begin());
+    if (m_Theme == Theme::Light) { // the high contrast is dark as it is
+        g_Shown = Theme::Dark;
+        ApplyColors(colors, g_Shown);
+    }
+}
+
+DarkArea::~DarkArea()
+{
+    std::ranges::copy(m_Colors, ImGui::GetStyle().Colors);
+    g_Shown = m_Theme;
 }
 
 float Px(float size)
@@ -197,11 +331,41 @@ ImU32 Rgb(int r, int g, int b, int a)
     return IM_COL32(channel(r), channel(g), channel(b), std::clamp(a, 0, 255));
 }
 
+float SrgbToLinear(float c)
+{
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+float LinearToSrgb(float c)
+{
+    return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+}
+
+bool RadioButton(const char* label, bool active)
+{
+    if (active)
+        for (const ImGuiCol color : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive})
+            ImGui::PushStyleColor(color, Accent());
+    const bool pressed = ImGui::RadioButton(label, active);
+    if (active)
+        ImGui::PopStyleColor(3);
+    return pressed;
+}
+
+bool RadioButton(const char* label, int* value, int button)
+{
+    const bool pressed = RadioButton(label, *value == button);
+    if (pressed)
+        *value = button;
+    return pressed;
+}
+
 bool Header(const char* label, ImGuiTreeNodeFlags flags)
 {
-    ImGui::PushStyleColor(ImGuiCol_Header, Srgb(0x2E2E2E));
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, Srgb(0x383838));
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, Srgb(0x424242));
+    const Palette& p = Colors(g_Shown);
+    ImGui::PushStyleColor(ImGuiCol_Header, Srgb(p.header));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, Srgb(p.control));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, Srgb(p.hover));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
     ImGui::PushFont(BoldFont(), 0.0f);
     const bool open = ImGui::CollapsingHeader(label, flags);
@@ -213,11 +377,11 @@ bool Header(const char* label, ImGuiTreeNodeFlags flags)
 
 bool IconButton(const char* icon, const char* id, const char* tooltip, bool active, ImU32 color)
 {
-    ImGui::PushStyleColor(ImGuiCol_Button, active ? Srgb(0x0070E0) : Srgb(0, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_Button, active ? Accent() : Srgb(0, 0.0f));
     if (color != 0)
-        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        ImGui::PushStyleColor(ImGuiCol_Text, Readable(color));
     else if (active)
-        ImGui::PushStyleColor(ImGuiCol_Text, Srgb(0xFFFFFF));
+        ImGui::PushStyleColor(ImGuiCol_Text, MarkOn(Accent()));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Px(ImVec2(6.0f, 4.0f)));
     const bool pressed = ImGui::Button((std::string(icon) + "##" + id).c_str());

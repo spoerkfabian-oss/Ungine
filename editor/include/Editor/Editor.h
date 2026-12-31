@@ -1,4 +1,5 @@
 #pragma once
+#include "Editor/Look.h"
 #include "Editor/AssetDocument.h"
 #include "Engine/Core/WorkBackup.h"
 #include "Engine/Assets/AssetHandle.h"
@@ -117,7 +118,7 @@ struct EditorContext {
     std::filesystem::path layoutFile = "editor.ini";
     // Optional: remote control for the command line and AI assistants (Edit > Remote control). The
     // user's configuration folder: the switch and what tells programs of this editor are stored there
-    // (and the switch Edit > Timesaver monitoring).
+    // (and the switch Edit > Timesaver monitoring, the appearance and the user's window layouts).
     std::filesystem::path remoteControl{};
     // Copies unsaved work into the project's Saved/Backup now and then, and offers what a crash left there.
     bool backup = false;
@@ -283,6 +284,15 @@ public:
     bool               RestoreBackup();
     void               DiscardBackup();
 
+    // Where the windows are (View > Window layout): ready-made ones, and own ones by name (for all projects of this user).
+    enum class WindowLayout : std::uint8_t { Standard, TwoD, Blueprint, Landscape };
+    void                                   SetLayout(WindowLayout layout);
+    [[nodiscard]] std::vector<std::string> SavedLayouts() const;
+    bool                                   SaveLayout(const std::string& name); // replaces the one with this name
+    bool                                   LoadLayout(const std::string& name);
+    bool                                   DeleteLayout(const std::string& name);
+    void                                   ChangeLook(const Ui::Look& look); // + saved for this user
+
     // Brings a window to the front: "terrain", "content", "blueprint", "navigation", "levels", "renderer", "hierarchy",
     // "inspector", "stats", "assets", "project-settings" (`UngineEditor --window`). False: no such window.
     bool ShowWindow(std::string_view name);
@@ -400,7 +410,7 @@ private:
     };
 
     // Layout and panels
-    void BuildDefaultLayout(unsigned int dockspace);
+    void BuildLayout(unsigned int dockspace, WindowLayout layout); // an ImGuiID
     void DrawMenuBar();
     void DrawToolbar();   // save, undo, play controls
     void DrawStatusBar(); // last message, frame rate
@@ -624,7 +634,7 @@ private:
     glm::vec4     m_ViewportRect{0.0f};
     bool          m_ViewportHovered = false;
     bool          m_ViewportVisible = false; // drawn this frame (else the scene render is skipped)
-    int           m_FocusViewport   = 0; // frames until the viewport tab is brought to front (default layout)
+    int           m_FocusViewport   = 0; // frames until the viewport tab is brought to front
     bool          m_ExpandAudioMixer = false;
     bool          m_ExpandRendering  = false;
     bool          m_ViewportFocused = false;
@@ -711,6 +721,18 @@ private:
     bool m_ShowHierarchy = true, m_ShowInspector = true, m_ShowRenderer = true, m_ShowStats = true;
     bool m_ShowAssets = true, m_ShowDemo = false, m_ShowAbout = false, m_ShowBlueprint = true, m_ShowContent = true;
     bool m_ShowProjectSettings = false;
+    bool m_ShowAppearance      = false;
+
+    void                                       ApplyLoadedLayout();
+    void                                       DrawLayoutMenu();
+    void                                       DrawAppearance();
+    std::vector<std::pair<const char*, bool*>> LayoutWindows();
+    std::optional<WindowLayout>                m_BuildLayout; // in the next frame
+    std::string                                m_LoadLayout;  // ini text for the next frame
+    std::vector<std::string>                   m_Layouts;     // names, of the menu
+    std::string                                m_LayoutName;
+    bool                                       m_AskLayoutName = false;
+    std::optional<std::uint32_t>               m_AccentEdit; // color being dragged
     bool m_ShowPackageReport   = false;
     bool m_ShowTypes           = false; // Blueprint Types window
     bool m_ShowPhysicsMaterial = false; // physics material (.uphysmat) editor

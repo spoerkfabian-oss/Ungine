@@ -651,7 +651,7 @@ void ParticleEditor::DrawEmitters()
         m_Emitter = *down + 1;
     }
     for (const std::string& problem : m_Problems)
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "! %s", problem.c_str());
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.75f, 0.3f, 1.0f)), "! %s", problem.c_str());
 }
 
 void ParticleEditor::DrawEmitter(ParticleEmitter& emitter)

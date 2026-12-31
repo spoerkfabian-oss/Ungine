@@ -1,7 +1,10 @@
 #pragma once
 // The editor's look: fonts (Roboto, Material Icons), colors and the few widgets shared by its windows.
+#include "Editor/Look.h"
+
 #include <imgui.h>
 
+#include <array>
 #include <string>
 
 namespace Engine::Ui {
@@ -17,6 +20,31 @@ void                SetScale(float scale);
 
 // Colors as designed (sRGB) for a draw list: the target encodes on write, IM_COL32 comes out brighter.
 [[nodiscard]] ImU32 Rgb(int r, int g, int b, int a = 255);
+
+// A color made for text on dark ground, so that it can be read in the current theme.
+[[nodiscard]] ImVec4 Readable(ImVec4 color);
+[[nodiscard]] ImU32  Readable(ImU32 color);
+// Ground of a list or a card: `gray` (0..255) in the dark theme, the fitting one in the others.
+[[nodiscard]] ImU32 Surface(int gray);
+// While it lives the dark colors are used: for areas that stay dark in every theme (graphs, bars over the scene).
+class DarkArea {
+public:
+    DarkArea();
+    ~DarkArea();
+    DarkArea(const DarkArea&)            = delete;
+    DarkArea& operator=(const DarkArea&) = delete;
+
+private:
+    std::array<ImVec4, ImGuiCol_COUNT> m_Colors;
+    Theme                              m_Theme;
+};
+
+// The chosen one is filled with the accent color (visible in every theme).
+bool RadioButton(const char* label, bool active);
+bool RadioButton(const char* label, int* value, int button);
+// sRGB <-> linear, one channel 0..1.
+[[nodiscard]] float SrgbToLinear(float c);
+[[nodiscard]] float LinearToSrgb(float c);
 
 // Section header of a panel (bold, neutral). The result of ImGui::CollapsingHeader.
 [[nodiscard]] bool Header(const char* label, ImGuiTreeNodeFlags flags = 0);

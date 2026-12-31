@@ -153,7 +153,7 @@ void ProjectLauncher::Update()
     if (ImGui::BeginChild("new", ImVec2(0.0f, -ImGui::GetFrameHeightWithSpacing() * 2.0f), ImGuiChildFlags_Borders)) {
         ImGui::SeparatorText("New project");
         if (m_Templates.empty())
-            ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "No templates found in %s", PathToUtf8(TemplateDirectory()).c_str());
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.5f, 0.3f, 1.0f)), "No templates found in %s", PathToUtf8(TemplateDirectory()).c_str());
         for (std::size_t i = 0; i < m_Templates.size(); ++i) {
             const ProjectTemplate& t = m_Templates[i];
             ImGui::PushID(static_cast<int>(i));
@@ -179,7 +179,7 @@ void ProjectLauncher::Update()
         }
         const bool validName = IsValidProjectName(m_Name);
         if (!validName)
-            ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Name: letters, digits, '_', '-' and spaces");
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.5f, 0.3f, 1.0f)), "Name: letters, digits, '_', '-' and spaces");
         else
             ImGui::TextDisabled("Creates %s", PathToUtf8(PathFromUtf8(m_Location) / PathFromUtf8(m_Name)).c_str());
         ImGui::BeginDisabled(!validName || m_Templates.empty());
@@ -208,7 +208,7 @@ void ProjectLauncher::Update()
     }
     if (!m_Error.empty()) {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", m_Error.c_str());
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.4f, 0.4f, 1.0f)), "%s", m_Error.c_str());
     }
     ImGui::End();
     if (m_Updater)

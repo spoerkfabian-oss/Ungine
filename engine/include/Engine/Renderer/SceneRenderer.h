@@ -200,7 +200,7 @@ struct SceneFeatures {
     TaaSettings         taa;
     CullingSettings     culling;
 };
-void LimitQuality(SceneFeatures& features, GraphicsQuality quality); // never raises anything
+void LimitQuality(SceneFeatures& features, GraphicsQuality quality, const GraphicsDetails& details = {}); // never raises anything
 
 // Projected decals (Decal components): clustered like the lights, applied to opaque surfaces
 // before lighting, in sort order.
@@ -383,6 +383,7 @@ public:
     // The user's choices: applied on top of the settings above while rendering (these stay as they
     // are), not stored in scenes.
     GraphicsQuality                       quality = GraphicsQuality::High;
+    GraphicsDetails                       details; // single topics, instead of the quality level
     DynamicResolutionSettings             dynamicResolution;
     // Particle effects to draw (ParticleWorld::RenderData, after its Update); null: none.
     const ParticleWorld*                  particles = nullptr;

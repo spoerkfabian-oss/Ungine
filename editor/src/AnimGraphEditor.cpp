@@ -441,7 +441,10 @@ void AnimGraphEditor::Draw(float dt)
     ImGui::BeginChild("middle", ImVec2(middle, 0.0f));
     ImGui::BeginChild("canvas", ImVec2(0.0f, ImGui::GetContentRegionAvail().y * 0.55f), ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    DrawCanvas();
+    {
+        const Ui::DarkArea dark;
+        DrawCanvas();
+    }
     ImGui::EndChild();
     ImGui::BeginChild("preview", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
     DrawPreview(dt);
@@ -537,7 +540,7 @@ void AnimGraphEditor::DrawSidebar()
         DrawIk();
     if (!m_Problems.empty() && Ui::Header("Problems", ImGuiTreeNodeFlags_DefaultOpen))
         for (const std::string& p : m_Problems)
-            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "%s", p.c_str());
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)), "%s", p.c_str());
 }
 
 void AnimGraphEditor::DrawGraphSettings()

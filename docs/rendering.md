@@ -235,6 +235,10 @@ mapping pass reads IDs and debug textures at `gl_FragCoord × inputScale`; picki
   settings for the frame and never raises one. Low: 1024² cascades without PCSS, 2 shadowed lights, no
   AO, SSR or volumetric fog, 75 % render scale, LOD error 2 px. Medium: 2048² cascades, 4 shadowed
   lights, 32 SSR steps, LOD error 1.5 px. High: the scene's settings.
+- `details` (`GraphicsDetails`, one `DetailLevel` per `GraphicsTopic`: shadows, ambient occlusion, reflections, light fog,
+  smooth edges, distant detail): *Auto* follows the quality, any other level replaces it in both directions, but never exceeds the
+  scene's own settings. `HasLevel` tells which levels a topic has (fog and smooth edges: on and off), `LevelOf` what *Auto* means.
+  Set in the editor's *Performance* section, in the player's options menu and with the nodes *Set / Get Graphics Detail*.
 - `dynamicResolution` (target FPS, lowest scale; needs TAA and GPU timestamps):
   `RenderScaleController` averages 12 GPU frame times and moves the scale in steps of 5 %: down when
   the average exceeds 92 % of the budget, up when the next step is predicted to fit, no way up for 600

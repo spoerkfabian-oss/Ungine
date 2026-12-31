@@ -55,28 +55,108 @@ float RenderScaleController::Update(const DynamicResolutionSettings& settings, f
     return m_Scale;
 }
 
-void LimitQuality(SceneFeatures& f, GraphicsQuality quality)
+namespace {
+constexpr std::array<const char*, kGraphicsTopicCount> kTopicNames{"shadows", "ambientOcclusion", "reflections", "fog", "antiAliasing", "meshDetail"};
+constexpr std::array<const char*, 5>                   kLevelNames{"auto", "off", "low", "medium", "high"};
+} // namespace
+
+const char* ToString(GraphicsTopic topic)
+{
+    const auto i = static_cast<std::size_t>(topic);
+    return i < kTopicNames.size() ? kTopicNames[i] : "?";
+}
+
+const char* ToString(DetailLevel level)
+{
+    const auto i = static_cast<std::size_t>(level);
+    return i < kLevelNames.size() ? kLevelNames[i] : "?";
+}
+
+std::optional<GraphicsTopic> GraphicsTopicFromString(std::string_view text)
+{
+    for (std::size_t i = 0; i < kTopicNames.size(); ++i)
+        if (text == kTopicNames[i])
+            return static_cast<GraphicsTopic>(i);
+    return std::nullopt;
+}
+
+std::optional<DetailLevel> DetailLevelFromString(std::string_view text)
+{
+    for (std::size_t i = 0; i < kLevelNames.size(); ++i)
+        if (text == kLevelNames[i])
+            return static_cast<DetailLevel>(i);
+    return std::nullopt;
+}
+
+bool HasLevel(GraphicsTopic topic, DetailLevel level)
+{
+    switch (topic) {
+    case GraphicsTopic::Fog:
+    case GraphicsTopic::AntiAliasing: return level == DetailLevel::Auto || level == DetailLevel::Off || level == DetailLevel::High;
+    case GraphicsTopic::MeshDetail: return level != DetailLevel::Off;
+    default: return true;
+    }
+}
+
+DetailLevel Sanitized(GraphicsTopic topic, DetailLevel level)
+{
+    if (level > DetailLevel::High)
+        return DetailLevel::Auto;
+    if (HasLevel(topic, level))
+        return level;
+    return level == DetailLevel::Off ? DetailLevel::Low : DetailLevel::High; // mesh detail : on / off topics
+}
+
+DetailLevel LevelOf(GraphicsTopic topic, GraphicsQuality quality)
 {
     if (quality == GraphicsQuality::High)
-        return;
-    const bool low = quality == GraphicsQuality::Low;
-    f.shadows.resolution = std::min(f.shadows.resolution, low ? 1024u : 2048u);
-    if (low)
-        f.shadows.sunAngle = 0.0f; // fixed PCF instead of PCSS
-    f.localShadows.atlasSize   = std::min(f.localShadows.atlasSize, low ? 1024u : 2048u);
-    f.localShadows.maxTileSize = std::min(f.localShadows.maxTileSize, low ? 256u : 512u);
-    f.localShadows.minTileSize = std::min(f.localShadows.minTileSize, f.localShadows.maxTileSize);
-    f.localShadows.maxLights   = std::min(f.localShadows.maxLights, low ? 2u : 4u);
-    f.ao.stepsPerSide          = std::min(f.ao.stepsPerSide, 3u);
-    f.ao.sliceCount            = std::min(f.ao.sliceCount, 2u);
-    f.ssr.maxSteps             = std::min(f.ssr.maxSteps, 32u);
-    f.culling.lodPixelError    = std::max(f.culling.lodPixelError, low ? 2.0f : 1.5f);
-    if (low) {
-        f.ao.enabled      = false;
-        f.ssr.enabled     = false;
-        f.fog.volumetric  = false; // the analytic height fog stays
-        f.taa.renderScale = std::min(f.taa.renderScale, 0.75f);
+        return DetailLevel::High;
+    if (quality == GraphicsQuality::Medium)
+        return Sanitized(topic, DetailLevel::Medium);
+    switch (topic) {
+    case GraphicsTopic::AmbientOcclusion:
+    case GraphicsTopic::Reflections:
+    case GraphicsTopic::Fog: return DetailLevel::Off;
+    default: return Sanitized(topic, DetailLevel::Low);
     }
+}
+
+void LimitQuality(SceneFeatures& f, GraphicsQuality quality, const GraphicsDetails& details)
+{
+    const auto level = [&](GraphicsTopic topic) {
+        const DetailLevel chosen = Sanitized(topic, details[topic]);
+        return chosen == DetailLevel::Auto ? LevelOf(topic, quality) : chosen;
+    };
+    if (const DetailLevel l = level(GraphicsTopic::Shadows); l == DetailLevel::Off) {
+        f.shadows.enabled = f.localShadows.enabled = false;
+    } else if (l != DetailLevel::High) {
+        const bool low       = l == DetailLevel::Low;
+        f.shadows.resolution = std::min(f.shadows.resolution, low ? 1024u : 2048u);
+        if (low)
+            f.shadows.sunAngle = 0.0f; // fixed PCF instead of PCSS
+        f.localShadows.atlasSize   = std::min(f.localShadows.atlasSize, low ? 1024u : 2048u);
+        f.localShadows.maxTileSize = std::min(f.localShadows.maxTileSize, low ? 256u : 512u);
+        f.localShadows.minTileSize = std::min(f.localShadows.minTileSize, f.localShadows.maxTileSize);
+        f.localShadows.maxLights   = std::min(f.localShadows.maxLights, low ? 2u : 4u);
+    }
+    if (const DetailLevel l = level(GraphicsTopic::AmbientOcclusion); l == DetailLevel::Off) {
+        f.ao.enabled = false;
+    } else if (l != DetailLevel::High) {
+        f.ao.stepsPerSide = std::min(f.ao.stepsPerSide, l == DetailLevel::Low ? 2u : 3u);
+        f.ao.sliceCount   = std::min(f.ao.sliceCount, l == DetailLevel::Low ? 1u : 2u);
+    }
+    if (const DetailLevel l = level(GraphicsTopic::Reflections); l == DetailLevel::Off)
+        f.ssr.enabled = false;
+    else if (l != DetailLevel::High)
+        f.ssr.maxSteps = std::min(f.ssr.maxSteps, l == DetailLevel::Low ? 16u : 32u);
+    if (level(GraphicsTopic::Fog) == DetailLevel::Off)
+        f.fog.volumetric = false; // the analytic height fog stays
+    if (level(GraphicsTopic::AntiAliasing) == DetailLevel::Off)
+        f.taa.enabled = false;
+    if (const DetailLevel l = level(GraphicsTopic::MeshDetail); l != DetailLevel::High)
+        f.culling.lodPixelError = std::max(f.culling.lodPixelError, l == DetailLevel::Low ? 2.0f : 1.5f);
+    if (quality == GraphicsQuality::Low)
+        f.taa.renderScale = std::min(f.taa.renderScale, 0.75f);
 }
 
 } // namespace Engine

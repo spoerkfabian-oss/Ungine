@@ -428,9 +428,14 @@ void BehaviorEditor::Draw(Entity watched)
         ImGui::SameLine();
     }
     if (m_ShowBoxes) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Rgb(34, 34, 34)); // dark in every theme
         ImGui::BeginChild("boxes", ImVec2(m_ShowList ? left - list - spacing : left, 0.0f), ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        DrawBoxes();
+        ImGui::PopStyleColor();
+        {
+            const Ui::DarkArea dark;
+            DrawBoxes();
+        }
         ImGui::EndChild();
         ImGui::SameLine();
     }
@@ -551,7 +556,7 @@ bool BehaviorEditor::DrawTypeMenu(std::uint32_t wrap)
                 continue;
             if (!std::exchange(heading, true))
                 ImGui::SeparatorText(KindHeading(kind));
-            ImGui::PushStyleColor(ImGuiCol_Text, KindColor(kind));
+            ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(KindColor(kind)));
             ImGui::Bullet();
             ImGui::PopStyleColor();
             ImGui::SameLine();
@@ -613,7 +618,7 @@ void BehaviorEditor::DrawList()
         for (std::size_t i = 0; i < m_Problems.size(); ++i) {
             const BehaviorProblem& problem = m_Problems[i];
             ImGui::PushID(static_cast<int>(i));
-            ImGui::PushStyleColor(ImGuiCol_Text, kProblemColor);
+            ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(kProblemColor));
             ImGui::TextWrapped("%s", problem.message.c_str());
             ImGui::PopStyleColor();
             if (problem.node && ImGui::IsItemClicked())
@@ -846,14 +851,14 @@ void BehaviorEditor::DrawLive()
     if (m_Info->heard)
         ImGui::TextUnformatted("It has heard a noise");
     if (!m_Info->problem.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, kProblemColor);
+        ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(kProblemColor));
         ImGui::TextWrapped("%s", m_Info->problem.c_str());
         ImGui::PopStyleColor();
     }
     for (const BehaviorStatus status : {BehaviorStatus::Running, BehaviorStatus::Success, BehaviorStatus::Failure, BehaviorStatus::Idle}) {
         if (status != BehaviorStatus::Running)
             ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, StatusColor(status));
+        ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(StatusColor(status)));
         ImGui::TextUnformatted(StatusText(status));
         ImGui::PopStyleColor();
     }
@@ -867,14 +872,14 @@ void BehaviorEditor::DrawDetails()
     const BehaviorNodeDesc& desc = Describe(node->type);
     const bool              root = node == &Tree().root;
     ImGui::PushID(static_cast<int>(node->id));
-    ImGui::PushStyleColor(ImGuiCol_Text, KindColor(desc.kind));
+    ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(KindColor(desc.kind)));
     ImGui::TextUnformatted(desc.title.c_str());
     ImGui::PopStyleColor();
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextWrapped("%s", desc.tooltip.c_str());
     ImGui::PopStyleColor();
     if (const std::string* problem = ProblemOf(node->id)) {
-        ImGui::PushStyleColor(ImGuiCol_Text, kProblemColor);
+        ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(kProblemColor));
         ImGui::TextWrapped("%s", problem->c_str());
         ImGui::PopStyleColor();
     }

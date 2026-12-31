@@ -11,6 +11,7 @@
 #include <array>
 #include <format>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Engine {
@@ -38,13 +39,17 @@ public:
                               .background = {0.0f, 0.0f, 0.0f, 0.0f}, .visible = i == 0});
         }
         // Graphics.
-        m_Fullscreen = Check(scene, m_Pages[0], "Fullscreen", 0.0f);
-        m_VSync      = Check(scene, m_Pages[0], "VSync", 48.0f);
-        m_Quality    = Button(scene, m_Pages[0], "Quality", {0.0f, 96.0f}, {600.0f, 138.0f});
-        m_DynamicRes = Button(scene, m_Pages[0], "Render resolution", {0.0f, 144.0f}, {600.0f, 186.0f});
-        m_Shadows    = Button(scene, m_Pages[0], "Shadows", {0.0f, 192.0f}, {600.0f, 234.0f});
-        m_Ao         = Check(scene, m_Pages[0], "Ambient occlusion", 240.0f);
-        m_Bloom      = Check(scene, m_Pages[0], "Bloom", 288.0f);
+        m_Fullscreen = Check(scene, m_Pages[0], "Fullscreen", {0.0f, 0.0f});
+        m_VSync      = Check(scene, m_Pages[0], "VSync", {310.0f, 0.0f});
+        m_Quality    = Button(scene, m_Pages[0], "Quality", {0.0f, 48.0f}, {600.0f, 90.0f});
+        m_DynamicRes = Button(scene, m_Pages[0], "Render resolution", {0.0f, 96.0f}, {600.0f, 138.0f});
+        m_Shadows    = Button(scene, m_Pages[0], "Shadows", {0.0f, 144.0f}, {290.0f, 186.0f});
+        for (std::size_t i = 0; i < kDetails.size(); ++i) { // right of Shadows, then two per row
+            const float x = (i + 1) % 2 == 0 ? 0.0f : 310.0f, y = 144.0f + 48.0f * static_cast<float>((i + 1) / 2);
+            m_Details[i]  = Button(scene, m_Pages[0], kDetails[i].second, {x, y}, {x + 290.0f, y + 42.0f});
+        }
+        m_Ao    = Check(scene, m_Pages[0], "Ambient occlusion", {310.0f, 240.0f});
+        m_Bloom = Check(scene, m_Pages[0], "Bloom", {0.0f, 288.0f});
         // Audio: one slider per mixer bus.
         for (std::size_t i = 0; i < kAudioBusCount; ++i) {
             const float y = 60.0f * static_cast<float>(i);
@@ -108,6 +113,13 @@ public:
             u.dynamicFps = u.dynamicFps == 0 ? 30 : u.dynamicFps < 60 ? 60 : u.dynamicFps < 120 ? 120 : 0;
         } else if (event.entity == m_Shadows && event.type == UiEventType::Clicked) {
             u.shadowQuality = (u.shadowQuality + 1) % 4;
+        } else if (const auto detail = std::ranges::find(m_Details, event.entity); detail != m_Details.end() && event.type == UiEventType::Clicked) {
+            const GraphicsTopic topic = kDetails[static_cast<std::size_t>(detail - m_Details.begin())].first;
+            DetailLevel         level = u.details[topic];
+            do
+                level = level == DetailLevel::High ? DetailLevel::Auto : static_cast<DetailLevel>(static_cast<int>(level) + 1);
+            while (!HasLevel(topic, level));
+            u.details[topic] = level;
         } else if (event.entity == m_Ao && event.type == UiEventType::CheckedChanged) {
             u.ambientOcclusion = event.checked;
         } else if (event.entity == m_Bloom && event.type == UiEventType::CheckedChanged) {
@@ -235,6 +247,13 @@ private:
         r.Get<UiWidget>(m_DynamicRes).text    = u.dynamicFps == 0 ? std::string("Render resolution: Fixed")
                                                                   : std::format("Render resolution: Auto ({} FPS)", u.dynamicFps);
         r.Get<UiWidget>(m_Shadows).text       = std::string("Shadows: ") + kQuality[std::min<std::uint32_t>(u.shadowQuality, 3)];
+        for (std::size_t i = 0; i < kDetails.size(); ++i) {
+            const auto [topic, title] = kDetails[i];
+            const DetailLevel level   = u.details[topic];
+            const bool        onOff   = !HasLevel(topic, DetailLevel::Low);
+            r.Get<UiWidget>(m_Details[i]).text =
+                std::string(title) + ": " + (level == DetailLevel::Auto ? "Auto" : onOff && level == DetailLevel::High ? "On" : kQuality[static_cast<std::size_t>(level) - 1]);
+        }
         r.Get<UiWidget>(m_Ao).checked         = u.ambientOcclusion;
         r.Get<UiWidget>(m_Bloom).checked      = u.bloom;
         for (std::size_t i = 0; i < kAudioBusCount; ++i)
@@ -273,13 +292,19 @@ private:
                    {.type = UiWidgetType::Button, .offsetMin = min, .offsetMax = max, .color = {1.0f, 1.0f, 1.0f, 1.0f},
                     .background = {0.14f, 0.2f, 0.3f, 1.0f}, .text = text, .fontSize = 20.0f});
     }
-    static Entity Check(Scene& scene, Entity parent, const char* text, float top)
+    static Entity Check(Scene& scene, Entity parent, const char* text, glm::vec2 at)
     {
         return Add(scene, std::string("Options ") + text, parent,
-                   {.type = UiWidgetType::Checkbox, .offsetMin = {0.0f, top}, .offsetMax = {600.0f, top + 42.0f},
+                   {.type = UiWidgetType::Checkbox, .offsetMin = at, .offsetMax = at + glm::vec2(290.0f, 42.0f),
                     .color = {1.0f, 1.0f, 1.0f, 1.0f}, .text = text, .fontSize = 20.0f});
     }
 
+    // Topics of their own next to Shadows and Ambient occlusion.
+    static constexpr std::array<std::pair<GraphicsTopic, const char*>, 4> kDetails{{{GraphicsTopic::Reflections, "Reflections"},
+                                                                                    {GraphicsTopic::Fog, "Light fog"},
+                                                                                    {GraphicsTopic::AntiAliasing, "Smooth edges"},
+                                                                                    {GraphicsTopic::MeshDetail, "Distant detail"}}};
+    std::array<Entity, kDetails.size()>    m_Details{};
     Entity                                 m_Panel = NullEntity;
     std::array<Entity, 3>                  m_Tabs{}, m_Pages{};
     Entity                                 m_Fullscreen = NullEntity, m_VSync = NullEntity, m_Shadows = NullEntity,

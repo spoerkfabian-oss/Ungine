@@ -477,6 +477,7 @@ void MaterialEditor::Draw(float dt)
     ImGui::EndChild();
     ImGui::SameLine();
     if (!m_IsInstance) {
+        const Ui::DarkArea dark;
         ImGui::BeginChild("canvas", ImVec2(avail.x - sideWidth - previewWidth - 16.0f, 0.0f), ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove);
         DrawCanvas();
@@ -545,7 +546,7 @@ void MaterialEditor::DrawToolbar()
             if (info.reloading || info.state == AssetState::Loading)
                 ImGui::TextDisabled("compiling...");
             else if (info.state == AssetState::Failed || !info.error.empty())
-                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "error (see problems)");
+                ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.4f, 0.3f, 1.0f)), "error (see problems)");
             else
                 ImGui::TextDisabled("compiled%s", info.shaderCacheHit ? " (cached)" : "");
             if (!info.error.empty() && ImGui::IsItemHovered())
@@ -760,7 +761,7 @@ void MaterialEditor::DrawProblems()
             if (const MaterialNode* n = m_Graph.FindNode(p.node))
                 if (const MaterialNodeDesc* d = Describe(*n))
                     text = d->title + ": " + text;
-        ImGui::PushStyleColor(ImGuiCol_Text, color);
+        ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(color));
         if (ImGui::Selectable((text + "##" + std::to_string(&p - m_Problems.data())).c_str()) && p.node)
             m_Selected = {p.node};
         ImGui::PopStyleColor();
@@ -769,7 +770,7 @@ void MaterialEditor::DrawProblems()
     for (const MaterialInfo& info : m_Ctx.assets.Materials())
         if (SameFile(PathFromUtf8(info.path), m_File) && !info.error.empty()) {
             any = true;
-            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "%s", info.error.c_str());
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.4f, 0.3f, 1.0f)), "%s", info.error.c_str());
         }
     if (!any)
         ImGui::TextDisabled("No problems");
@@ -839,7 +840,7 @@ void MaterialEditor::DrawInstance()
     }
     ImGui::Separator();
     for (const MaterialProblem& p : m_Problems)
-        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "%s", p.message.c_str());
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.4f, 0.3f, 1.0f)), "%s", p.message.c_str());
 }
 
 glm::vec2 MaterialEditor::NodeScreenPosition(std::uint32_t id) const

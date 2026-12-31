@@ -410,14 +410,14 @@ void Editor::DrawHierarchyNode(Entity entity)
     const bool   streamed    = IsStreamed(entity);
     const bool   tinted = constructed || streamed || prefabRoot != NullEntity || registry.Has<MeshRenderer>(entity) || registry.Has<Light>(entity);
     if (constructed) // made by a construction script: rebuilt, not saved
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.55f, 0.55f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(ImVec4(0.55f, 0.55f, 0.55f, 1.0f)));
     else if (streamed) // part of a streamed sub-level: read-only, not saved
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.4f, 0.8f, 0.75f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(ImVec4(0.4f, 0.8f, 0.75f, 1.0f)));
     else if (prefabRoot != NullEntity) // prefab instances: root bright blue, members lighter
-        ImGui::PushStyleColor(ImGuiCol_Text, prefabRoot == entity ? ImVec4(0.35f, 0.65f, 1.0f, 1.0f) : ImVec4(0.6f, 0.78f, 1.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(prefabRoot == entity ? ImVec4(0.35f, 0.65f, 1.0f, 1.0f) : ImVec4(0.6f, 0.78f, 1.0f, 1.0f)));
     else if (tinted)
-        ImGui::PushStyleColor(ImGuiCol_Text, registry.Has<Light>(entity) ? ImVec4(1.0f, 0.85f, 0.4f, 1.0f)
-                                                                        : ImVec4(0.65f, 0.85f, 1.0f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(registry.Has<Light>(entity) ? ImVec4(1.0f, 0.85f, 0.4f, 1.0f)
+                                                                        : ImVec4(0.65f, 0.85f, 1.0f, 1.0f)));
     const char* icon = registry.Has<Light>(entity)            ? Ui::Icon::Light
                        : registry.Has<CameraComponent>(entity) ? Ui::Icon::Camera
                        : registry.Has<Terrain>(entity)        ? Ui::Icon::Terrain
@@ -581,7 +581,7 @@ void Editor::DrawInspector()
         BeginProperties("mesh")) {
         const AssetState state = m_Ctx.assets.State(mesh->model);
         PropertyRow("Model");
-        ImGui::TextColored(StateColor(state), "#%u  %s", mesh->model.index, ToString(state));
+        ImGui::TextColored(Ui::Readable(StateColor(state)), "#%u  %s", mesh->model.index, ToString(state));
         ImGui::PopID();
         if (const Model* model = m_Ctx.assets.Get(mesh->model)) {
             PropertyRow("Asset");
@@ -829,7 +829,7 @@ void Editor::DrawInspector()
         }
         ImGui::EndTable();
         if (!registry.Has<Collider>(e))
-            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Needs a Collider");
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.6f, 0.3f, 1.0f)), "Needs a Collider");
         if (ImGui::Button("Remove rigid body"))
             registry.Remove<RigidBody>(e);
     }
@@ -911,7 +911,7 @@ void Editor::DrawInspector()
         ImGui::EndTable();
         if (collider->shape == ColliderShape::Mesh && registry.Has<RigidBody>(e) &&
             registry.Get<RigidBody>(e).type == BodyType::Dynamic)
-            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Mesh colliders are static or kinematic");
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.6f, 0.3f, 1.0f)), "Mesh colliders are static or kinematic");
         const std::optional<std::pair<glm::vec3, glm::vec3>> bounds = MeshBounds(e);
         if (bounds && collider->shape != ColliderShape::Mesh) {
             if (ImGui::Button("Fit to mesh")) {
@@ -990,7 +990,7 @@ void Editor::DrawInspector()
         }
         ImGui::EndTable();
         if (!registry.Has<CharacterController>(e))
-            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "Needs a Character Controller on the same entity.");
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.75f, 0.35f, 1.0f)), "Needs a Character Controller on the same entity.");
         else
             ImGui::TextDisabled(player->view == PlayerView::Side ? "A / D, Space or W, Shift, S (crouch) or gamepad."
                                 : fixed                          ? "WASD, Space, Shift, C (crouch) or gamepad."
@@ -1135,7 +1135,7 @@ void Editor::DrawInspector()
         }
         ImGui::EndTable();
         if (!registry.Has<RigidBody>(e) && joint->ownerBody == 0)
-            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "Needs a Rigid Body (or a Body set above)");
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.6f, 0.3f, 1.0f)), "Needs a Rigid Body (or a Body set above)");
         if (ImGui::Button("Remove joint"))
             registry.Remove<Joint>(e);
     }
@@ -1207,9 +1207,9 @@ void Editor::DrawInspector()
             if (const ScriptDebugInfo* info = m_Ctx.scripts->Debug(script->graph)) {
                 const auto errors = std::ranges::count_if(info->diagnostics, [](const ScriptDiagnostic& d) { return d.error; });
                 if (errors)
-                    ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%d error(s) - see the Blueprint window", static_cast<int>(errors));
+                    ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.4f, 0.4f, 1.0f)), "%d error(s) - see the Blueprint window", static_cast<int>(errors));
                 else
-                    ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "Running");
+                    ImGui::TextColored(Ui::Readable(ImVec4(0.4f, 1.0f, 0.4f, 1.0f)), "Running");
             }
         DrawScriptVariables(*script);
         if (ImGui::Button("Remove script"))
@@ -1423,7 +1423,7 @@ void Editor::DrawInspector()
             ImGui::EndTable();
         }
         if (!m_Ctx.sceneRenderer.fog.enabled || !m_Ctx.sceneRenderer.fog.volumetric)
-            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Needs fog + volumetric enabled (Renderer panel)");
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)), "Needs fog + volumetric enabled (Renderer panel)");
         if (ImGui::Button("Remove fog volume"))
             registry.Remove<FogVolume>(e);
     }
@@ -1444,7 +1444,7 @@ void Editor::DrawInspector()
                 OpenAsset(PathFromUtf8(controller->graph));
         }
         if (!registry.Has<ModelInstance>(e))
-            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Needs a model instance root (the entity a model was placed as)");
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)), "Needs a model instance root (the entity a model was placed as)");
         if (BeginProperties("animcontroller")) {
             CheckboxRow("Enabled", &controller->enabled);
             DragFloatRow("Speed", &controller->speed, 0.01f, 0.0f, 10.0f, "%.2fx");
@@ -1760,9 +1760,10 @@ void Editor::DrawPrefabHeader(Entity entity)
     const Entity    root     = PrefabInstanceRoot(m_Ctx.scene, entity);
     const auto&     instance = registry.Get<PrefabInstance>(root);
     const bool      edit     = m_PlayState == PlayState::Edit;
+    const Ui::DarkArea dark; // a blue card
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.12f, 0.2f, 0.32f, 1.0f));
     ImGui::BeginChild("prefab", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Borders);
-    ImGui::TextColored(ImVec4(0.45f, 0.72f, 1.0f, 1.0f), "Prefab %s", PathToUtf8(PathFromUtf8(instance.prefab).filename()).c_str());
+    ImGui::TextColored(Ui::Readable(ImVec4(0.45f, 0.72f, 1.0f, 1.0f)), "Prefab %s", PathToUtf8(PathFromUtf8(instance.prefab).filename()).c_str());
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", instance.prefab.c_str());
     if (const std::string base = PrefabBase(PathFromUtf8(instance.prefab)); !base.empty()) {
@@ -1786,7 +1787,7 @@ void Editor::DrawPrefabHeader(Entity entity)
         }
     }
     if (!instance.built && instance.unresolved)
-        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "The prefab file is missing: the instance keeps its saved data");
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.5f, 0.4f, 1.0f)), "The prefab file is missing: the instance keeps its saved data");
     if (root != entity) {
         ImGui::SameLine();
         ImGui::TextDisabled("member of '%s'", registry.Get<Name>(root).value.c_str());
@@ -2030,8 +2031,38 @@ void Editor::DrawRendererSettings()
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Low suits integrated GPUs. Lowers the settings below while drawing; the scene keeps them.");
         ImGui::PopID();
+        static constexpr std::array<const char*, kGraphicsTopicCount> kTopics{"Shadows", "Ambient occlusion", "Reflections", "Light fog", "Smooth edges (TAA)", "Distant detail"};
+        for (std::size_t i = 0; i < kGraphicsTopicCount; ++i) {
+            const auto        topic = static_cast<GraphicsTopic>(i);
+            const bool        onOff = !HasLevel(topic, DetailLevel::Low);
+            const DetailLevel now   = sr.details[topic];
+            const auto        text  = [&](DetailLevel level) -> const char* {
+                switch (level) {
+                case DetailLevel::Off: return "Off";
+                case DetailLevel::Low: return "Low";
+                case DetailLevel::Medium: return "Medium";
+                case DetailLevel::High: return onOff ? "On" : "High";
+                default: return "Auto";
+                }
+            };
+            const auto label = [&](DetailLevel level) {
+                return level == DetailLevel::Auto ? std::format("Auto ({})", text(LevelOf(topic, sr.quality))) : std::string(text(level));
+            };
+            PropertyRow(kTopics[i]);
+            if (ImGui::BeginCombo("##v", label(now).c_str())) {
+                for (const DetailLevel level : {DetailLevel::Auto, DetailLevel::Off, DetailLevel::Low, DetailLevel::Medium, DetailLevel::High})
+                    if (HasLevel(topic, level) && ImGui::Selectable(label(level).c_str(), level == now)) {
+                        sr.details[topic] = level;
+                        changed           = true;
+                    }
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Auto follows the quality above. High is what the scene itself asks for.");
+            ImGui::PopID();
+        }
         DynamicResolutionSettings& d = sr.dynamicResolution;
-        ImGui::BeginDisabled(!sr.taa.enabled);
+        ImGui::BeginDisabled(!sr.taa.enabled || sr.details[GraphicsTopic::AntiAliasing] == DetailLevel::Off);
         changed |= CheckboxRow("Dynamic resolution", &d.enabled);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Lowers the render scale when the GPU cannot keep the target frame rate (needs TAA)");
@@ -2353,7 +2384,7 @@ void Editor::DrawStats()
     const std::uint32_t validationErrors = VulkanContext::ValidationErrorCount();
     if (validationErrors > 0) {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.25f, 1.0f), "  %u validation errors", validationErrors);
+        ImGui::TextColored(Ui::Readable(ImVec4(0.95f, 0.3f, 0.25f, 1.0f)), "  %u validation errors", validationErrors);
     }
 
     // CPU frame time (ring buffer, oldest first via the offset).
@@ -2541,10 +2572,10 @@ std::string Bytes(std::uint64_t bytes)
 // State plus "reloading" and the error of a failed reload (the old content stays in use).
 void StateCell(AssetState state, bool reloading, const std::string& error)
 {
-    ImGui::TextColored(StateColor(state), "%s%s", ToString(state), reloading ? " ..." : "");
+    ImGui::TextColored(Ui::Readable(StateColor(state)), "%s%s", ToString(state), reloading ? " ..." : "");
     if (!error.empty() && state == AssetState::Ready) {
         ImGui::SameLine(0.0f, 4.0f);
-        ImGui::TextColored(StateColor(AssetState::Failed), "(!)");
+        ImGui::TextColored(Ui::Readable(StateColor(AssetState::Failed)), "(!)");
     }
     if (ImGui::IsItemHovered() && (!error.empty() || reloading))
         ImGui::SetTooltip("%s%s%s", reloading ? "Reloading - the current content stays in use\n" : "",
@@ -2592,7 +2623,7 @@ void Editor::DrawAssets()
         ImGui::TextDisabled("shaders: %zu watched, %u recompiled", shaders->WatchedShaders(), shaders->Recompiled());
         if (!shaders->LastError().empty()) {
             ImGui::SameLine();
-            ImGui::TextColored(StateColor(AssetState::Failed), "compile error");
+            ImGui::TextColored(Ui::Readable(StateColor(AssetState::Failed)), "compile error");
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", shaders->LastError().c_str());
         }
@@ -3167,7 +3198,7 @@ void Editor::DrawSpriteInspector(Entity e)
         if (ImGui::Button("Remove sprite animator"))
             registry.Remove<SpriteAnimator>(e);
         if (!registry.Has<Sprite>(e))
-            ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Needs a Sprite on the same entity.");
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)), "Needs a Sprite on the same entity.");
     }
 }
 
@@ -3179,7 +3210,7 @@ void Editor::DrawAiInspector(Entity e)
         ImGui::InputTextWithHint("##v", hint, value);
         ImGui::PopID();
     };
-    const auto warn = [](const char* text) { ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "%s", text); };
+    const auto warn = [](const char* text) { ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)), "%s", text); };
     if (AiController* ai = registry.TryGet<AiController>(e); ai && Ui::Header("AI Controller", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##behavior", "path/to/behavior.ubt", &ai->behavior);
@@ -3349,7 +3380,7 @@ void Editor::DrawNavigationInspector(Entity e)
         PropertyRow(label);
         const bool known = std::ranges::find(names, *value) != names.end();
         if (!known)
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.35f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, Ui::Readable(ImVec4(1.0f, 0.45f, 0.35f, 1.0f)));
         if (ImGui::BeginCombo("##v", value->c_str())) {
             if (!known)
                 ImGui::PopStyleColor();

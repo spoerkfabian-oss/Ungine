@@ -204,7 +204,7 @@ std::optional<std::filesystem::path> FileDialog::Draw()
     ImGui::EndChild();
 
     if (!m_Overwrite.empty()) {
-        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.25f, 1.0f), "'%s' exists. Overwrite?", Utf8(m_Overwrite.filename()).c_str());
+        ImGui::TextColored(Ui::Readable(ImVec4(0.95f, 0.75f, 0.25f, 1.0f)), "'%s' exists. Overwrite?", Utf8(m_Overwrite.filename()).c_str());
         ImGui::SameLine();
         if (ImGui::Button("Overwrite"))
             result = m_Overwrite;
@@ -236,7 +236,7 @@ std::optional<std::filesystem::path> FileDialog::Draw()
         }
     }
     if (!m_Error.empty())
-        ImGui::TextColored(ImVec4(0.95f, 0.3f, 0.25f, 1.0f), "%s", m_Error.c_str());
+        ImGui::TextColored(Ui::Readable(ImVec4(0.95f, 0.3f, 0.25f, 1.0f)), "%s", m_Error.c_str());
     else if (!m_Extensions.empty()) {
         std::string filter;
         for (const std::string& ext : m_Extensions)

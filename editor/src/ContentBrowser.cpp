@@ -761,9 +761,9 @@ void Editor::DrawPackageReport()
     }
     const CookReport& r = *m_PackageReport;
     if (r.Ok())
-        ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "Packaged into %s", PathToUtf8(m_PackageOutput).c_str());
+        ImGui::TextColored(Ui::Readable(ImVec4(0.4f, 0.9f, 0.4f, 1.0f)), "Packaged into %s", PathToUtf8(m_PackageOutput).c_str());
     else
-        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.3f, 1.0f), "Packaging failed");
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.4f, 0.3f, 1.0f)), "Packaging failed");
     ImGui::Text("%u raw files (%.2f MB), %u replaced by cooked models", r.rawFiles, r.rawBytes / 1048576.0, r.replacedFiles);
     ImGui::Text("%u models, %u textures cooked (%.2f MB); pak %.2f MB in %.1f s", r.cookedModels, r.cookedTextures,
                 r.cookedBytes / 1048576.0, r.pakBytes / 1048576.0, r.seconds);
@@ -773,7 +773,7 @@ void Editor::DrawPackageReport()
         if (lines.empty() || !Ui::Header(std::format("{} ({})", title, lines.size()).c_str(), ImGuiTreeNodeFlags_DefaultOpen))
             return;
         for (const std::string& line : lines)
-            ImGui::TextColored(color, "%s", line.c_str());
+            ImGui::TextColored(Ui::Readable(color), "%s", line.c_str());
     };
     list("Errors", r.errors, ImVec4(1.0f, 0.4f, 0.3f, 1.0f));
     list("Warnings", r.warnings, ImVec4(1.0f, 0.8f, 0.3f, 1.0f));
@@ -2056,7 +2056,7 @@ void Editor::DrawContentBrowser()
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
     }
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Rgb(28, 28, 28));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, Ui::Surface(28));
     const bool itemsVisible = ImGui::BeginChild("items", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
     ImGui::PopStyleColor();
     if (itemsVisible) {
@@ -2077,11 +2077,11 @@ void Editor::DrawContentBrowser()
                 { // the card: the type's icon over a stripe in its color (folders without a card)
                     ImDrawList*  draw     = ImGui::GetWindowDrawList();
                     const bool   folder   = item.kind == ContentItem::Kind::Folder;
-                    const ImU32  color    = KindColor(kind);
+                    const ImU32  color    = Ui::Readable(KindColor(kind));
                     const float  iconSize = folder ? 60.0f : 38.0f; // PushFont adds the UI scale
                     const ImVec2 lo(tile.x + 5.0f, tile.y + 4.0f), hi(tile.x + kTileWidth - 5.0f, tile.y + 4.0f + kTileCard - 6.0f);
                     if (!folder) {
-                        draw->AddRectFilled(lo, hi, Ui::Rgb(46, 46, 46), 5.0f);
+                        draw->AddRectFilled(lo, hi, Ui::Surface(46), 5.0f);
                         draw->AddRectFilled(ImVec2(lo.x, hi.y - 3.0f), hi, color, 5.0f, ImDrawFlags_RoundCornersBottom);
                     }
                     ImGui::PushFont(nullptr, iconSize);
@@ -2392,7 +2392,7 @@ void Editor::DrawProjectSettings()
     ImGui::TextDisabled("%s", PathToUtf8(project.File()).c_str());
     ImGui::InputText("Name", &s.name);
     if (!IsValidProjectName(s.name))
-        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Letters, digits, '_', '-' and spaces only");
+        ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.5f, 0.3f, 1.0f)), "Letters, digits, '_', '-' and spaces only");
 
     // Start scene: any scene file below Content/.
     if (ImGui::BeginCombo("Start scene", s.startScene.empty() ? "(none)" : s.startScene.c_str())) {
@@ -2658,7 +2658,7 @@ void Editor::DrawProjectSettings()
             if (present)
                 ImGui::TextDisabled("Private key: %s (keep a backup; copy it to build machines)", PathToUtf8(file).c_str());
             else
-                ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "The private key is not on this machine (%s): packaging fails",
+                ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.5f, 0.3f, 1.0f)), "The private key is not on this machine (%s): packaging fails",
                                    PathToUtf8(file).c_str());
             if (ImGui::Button("Stop signing")) {
                 s.pakPublicKey.clear();
@@ -2937,7 +2937,7 @@ bool Editor::DrawBlueprintTypes()
         UndoRedoButtons(m_BlueprintType);
         // Problems of all definitions.
         for (const std::string& problem : ScriptRegistry::Validate())
-            ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.35f, 1.0f), "%s", problem.c_str());
+            ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.5f, 0.35f, 1.0f)), "%s", problem.c_str());
     }
     ImGui::EndChild();
     const bool focused = FinishAssetWindow(m_BlueprintType, [this] { return SaveBlueprintType(); });

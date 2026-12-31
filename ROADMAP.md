@@ -56,8 +56,9 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 47b | The editor always connects to an open Timesaver (switch in the Edit menu) | Merged (PR #37) |
 | 48 | AI logic: behavior trees and senses (sight, hearing, touch, damage, memory, team alarm, light and crouching) on top of the navigation, behavior window with list and boxes, ready-made guard | Merged (PR #38) |
 | 49a | 2D and 2.5D games, part 1: cameras without perspective, sprites and their animation, figures in a plane, fixed player views, template 2.5D | Merged (PR #39) |
-| 49b | 2D and 2.5D games, part 2: tile levels painted with brush, rectangle, fill and eraser, solid tiles, isometric pictures; templates 2D Platformer and 2D from Above | PR #40 |
-| 50a | Editor comfort, part 1: automatic backup of unsaved work with recovery after a crash, start argument `--window <name>` | PR #41 |
+| 49b | 2D and 2.5D games, part 2: tile levels painted with brush, rectangle, fill and eraser, solid tiles, isometric pictures; templates 2D Platformer and 2D from Above | Merged (PR #40) |
+| 50a | Editor comfort, part 1: automatic backup of unsaved work with recovery after a crash, start argument `--window <name>` | Merged (PR #41) |
+| 50b | Editor comfort, part 2: themes, accent color, text size, window layouts, graphics settings per topic in the editor and in games | PR #42 |
 
 ## Planned (owner decisions 2026-12-27)
 
@@ -67,7 +68,7 @@ proposal along the dependencies; the owner may change it before every phase.
 
 | Topic | What | Owner's choices |
 |---|---|---|
-| 50 Editor comfort | (50a above first.) Own key bindings in the editor and in games; colors, font size and window layout; finer graphics settings; German and English | All four settings topics; language switchable |
+| 50 Editor comfort | (50a and 50b above first.) Own key bindings in the editor and in games; at the end German and English | All four settings topics; language switchable, at first the computer's |
 | 51 Learning book | Everything important with pictures, search and "show me" buttons in the editor; the same content as a web page | Both places. The owner wants one for each of the suite's programs |
 | 52 Room acoustics | Duller through walls by material, reverb from the real room, sound around corners, 3D sound for headphones; sound paths in the editor, symbols for deaf players in the game | In Ungine *and* as an own program (Acousticon, Rust, C interface): needs its own repository from the owner. Written only from published literature, see below |
 | 53 Bounced light | Three methods to choose from per game: live on every PC, live with ray tracing cards, computed beforehand | All three; realistic and stylized looks, hardware target set per game |

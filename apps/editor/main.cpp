@@ -3,6 +3,7 @@
 // the project browser first (recent projects, new project from a template, open).
 #include "Editor/Editor.h"
 #include "Editor/ProjectLauncher.h"
+#include "Editor/Look.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Audio/AudioSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
@@ -221,6 +222,9 @@ int main(int argc, char** argv)
         Log::CloseFile();
         return 1;
     };
+    if (frames == 0) // not in smoke tests
+        if (const auto look = Ui::LoadLook(UserConfigDirectory()))
+            Ui::SetLook(*look);
     try {
         if (projectFile.empty()) {
             ApplicationDesc desc;
