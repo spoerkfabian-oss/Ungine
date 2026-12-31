@@ -73,7 +73,7 @@ project state materially changes.
   animated tiles.
 - **Phase 50 editor comfort** (owner choices 2026-12-27: one PR per topic, backup first, every 5 minutes): 50a automatic backup and
   `--window` (merged, PR #41); 50b look and graphics settings (same branch; owner 2026-12-30: ready-made themes plus an own color, ready-made
-  and own window layouts, graphics topics in the editor and in games; PR #42); 50c own keys (branch `claude/bold-lovelace-90vtc8-50c`, on top
+  and own window layouts, graphics topics in the editor and in games; PR #42); 50c own keys (PR #43, branch `claude/bold-lovelace-90vtc8-50c`, on top
   of #42; owner 2026-12-30: all shortcuts and the camera in one list, sets Ungine / Unreal / Unity, in games the figure's keys and gamepad
   buttons; a new shortcut is a `Keys::Command`, never a fixed key); German / English last (starts in the computer's language). After the merge of 50a write
   the first build number with `--window` into the Knowledge note (the Creative Hub waits for it).
