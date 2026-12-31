@@ -109,7 +109,7 @@ void DrawPointer()
     bool done = ImGui::GetTime() - g_Pointer.start > kSeconds;
     if (g_Pointer.shown) {
         const Mark& m = *g_Pointer.shown;
-        done |= m.found == g_Pointer.labels.size() && m.found > 0 && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::IsMouseHoveringRect(m.min, m.max, false);
+        done |= m.found == g_Pointer.labels.size() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::IsMouseHoveringRect(m.min, m.max, false);
         const float  pulse = 0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime() - g_Pointer.start) * 6.0f);
         const float  gap   = Px(m.found > 0 ? 2.0f + 3.0f * pulse : -2.0f);
         const ImVec2 min(m.min.x - gap, m.min.y - gap), max(m.max.x + gap, m.max.y + gap);

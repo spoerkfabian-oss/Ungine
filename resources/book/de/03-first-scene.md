@@ -11,7 +11,7 @@ Eine **Szene** ist ein Ort in deinem Spiel, zum Beispiel ein Level oder ein Men�
 @do entity_create {"kind":"cube","name":"Book cube","position":[0,0.52,0]}
 @do camera {"lookAt":[0,0.5,0],"position":[2.2,1.9,3.4]}
 3. Klick den Würfel im `Viewport` an. Er bekommt bunte Pfeile, und `Inspector` zeigt seine Einstellungen.
-4. Speichere mit {key:save|Ctrl+S}. Beim ersten Mal fragt der Editor nach einem Namen.
+4. Speichere mit {key:save|Ctrl+S}. Bei einer neuen Szene fragt der Editor nach einem Namen.
 @show toolbar > save
 
 ![Ein Würfel auf einem Boden](first-scene.png)

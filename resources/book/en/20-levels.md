@@ -14,7 +14,7 @@ While the new scene loads, your game shows a loading screen. You can choose your
 
 ## A large world without a break
 
-If your world is too large, split it into several scenes. A `Streaming Volume` is an invisible box: when the player comes in, Ungine loads that part. When they leave, it goes away again.
+If your world is too large, split it into several scenes. A `Streaming Volume` is an invisible box: when the player comes in, Ungine loads that part. When they leave, it goes away again. In the `Inspector`, `Browse...` chooses which scene that is.
 @show hierarchy > Add >> Streaming Volume
 
 The window `Levels` shows all parts and loads them for a preview.

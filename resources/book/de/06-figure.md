@@ -15,7 +15,7 @@ Jetzt gehst du selbst in deine Welt. Dafür gibt es eine fertige Figur, die lauf
 @show toolbar > stop
 @do stop
 
-> Was sich beim Spielen ändert, wird nicht gespeichert. Stell also erst **Stop**, bevor du weiterbaust.
+> Was sich beim Spielen ändert, wird nicht gespeichert. Stopp also erst, bevor du weiterbaust.
 
 ## Von wo sieht man die Figur?
 
@@ -23,7 +23,7 @@ Wähl die Figur aus. Im `Inspector` unter `Player Controller` entscheidest du, o
 
 ## Andere Tasten für dein Spiel
 
-Welche Tasten die Figur steuern, stellst du in den Projekteinstellungen unter `Input` ein. Dort gibst du auch Knöpfe vom Gamepad an.
+Welche Tasten die Figur steuern, stellst du in den Projekteinstellungen ein. Klapp dort `Input` auf und klick auf `+ Figure keys`. Dort gibst du auch Knöpfe vom Gamepad an.
 @show menu > File > Project settings...
 
 @see light

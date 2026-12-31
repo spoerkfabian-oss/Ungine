@@ -11,7 +11,7 @@ A **scene** is one place in your game, for example a level or a menu. A project 
 @do entity_create {"kind":"cube","name":"Book cube","position":[0,0.52,0]}
 @do camera {"lookAt":[0,0.5,0],"position":[2.2,1.9,3.4]}
 3. Click the cube in the `Viewport`. It gets colored arrows, and `Inspector` shows its settings.
-4. Save with {key:save|Ctrl+S}. The first time the editor asks for a name.
+4. Save with {key:save|Ctrl+S}. For a new scene the editor asks for a name.
 @show toolbar > save
 
 ![A cube on a floor](first-scene.png)

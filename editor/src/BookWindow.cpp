@@ -53,7 +53,11 @@ BookWindow::BookWindow(Editor& editor, fs::path settings) : m_Editor(editor), m_
     m_Language = std::ranges::find(Automation::kBookLanguages, language) != Automation::kBookLanguages.end() ? language : "en";
 }
 
-BookWindow::~BookWindow() { ReleasePictures(); }
+BookWindow::~BookWindow()
+{
+    Ui::StopPointing();
+    ReleasePictures();
+}
 
 void BookWindow::Open(std::string_view chapter)
 {
@@ -161,26 +165,30 @@ void BookWindow::Update()
             nlohmann::json                 arguments = command.arguments;
             Fill(arguments, m_New);
             m_Reply = Automation::Run(*m_Editor.m_Remote, command.name, arguments);
-            m_Files |= (command.name == "asset_write" || command.name == "blueprint_edit");
+            m_Files |= (command.name == "asset_write" || command.name == "blueprint_edit" || command.name == "prefab_create");
             return;
         }
         m_StepDone = std::exchange(m_Step, nullptr);
         m_After    = m_Editor.m_History->Position();
+        m_Revision = m_Editor.m_History->Revision();
     } catch (const std::exception& e) {
         m_Reply.reset();
         m_Problem    = e.what();
         m_StepFailed = std::exchange(m_Step, nullptr);
         m_After      = m_Editor.m_History->Position();
+        m_Revision   = m_Editor.m_History->Revision();
     }
 }
 
 bool BookWindow::CanTakeBack() const
 {
-    return m_After > m_Before && m_Editor.m_History->Position() == m_After && m_Editor.CanUndo();
+    return !m_Step && m_After > m_Before && m_Editor.m_History->Revision() == m_Revision && m_Editor.GetPlayState() == PlayState::Edit && m_Editor.CanUndo();
 }
 
 void BookWindow::TakeBack()
 {
+    if (!CanTakeBack())
+        return;
     while (m_Editor.m_History->Position() > m_Before && m_Editor.Undo()) {
     }
     m_StepDone = m_StepFailed = nullptr;

@@ -23,7 +23,7 @@ Select the figure. In the `Inspector`, `Player Controller` decides whether the p
 
 ## Other keys for your game
 
-The project settings hold the keys of the figure under `Input`. You also set the buttons of a gamepad there.
+The keys of the figure are in the project settings. Open `Input` there and click `+ Figure keys`. You also set the buttons of a gamepad there.
 @show menu > File > Project settings...
 
 @see light

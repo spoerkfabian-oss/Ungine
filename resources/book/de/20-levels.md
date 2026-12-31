@@ -14,7 +14,7 @@ Während die neue Szene lädt, zeigt dein Spiel einen Ladebildschirm. In den Pro
 
 ## Eine große Welt ohne Pause
 
-Ist deine Welt zu groß, teil sie in mehrere Szenen. Ein `Streaming Volume` ist ein unsichtbarer Kasten: Kommt der Spieler hinein, lädt Ungine den Teil. Geht er weg, verschwindet er wieder.
+Ist deine Welt zu groß, teil sie in mehrere Szenen. Ein `Streaming Volume` ist ein unsichtbarer Kasten: Kommt der Spieler hinein, lädt Ungine den Teil. Geht er weg, verschwindet er wieder. Welche Szene das ist, wählst du im `Inspector` mit `Browse...` aus.
 @show hierarchy > Add >> Streaming Volume
 
 Im Fenster `Levels` siehst du alle Teile und kannst sie zum Anschauen laden.

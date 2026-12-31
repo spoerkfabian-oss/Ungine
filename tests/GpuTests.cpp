@@ -3974,6 +3974,38 @@ static void WalkThroughBook(const char* name, std::size_t first, std::size_t las
         }
         CHECK(editor.GetPlayState() == PlayState::Edit);
         shown = '"' + book.chapters[std::min(last, book.chapters.size()) - 1].id + '"';
+        // Undo in the book never takes back what the user did after the step, nor works while playing.
+        Automation::BookBlock create{.kind = Kind::Do, .commands = {{"entity_create", {{"kind", "cube"}}}}};
+        const auto            make = [&] {
+            CHECK(window.Do(create));
+            for (int i = 0; i < 300 && window.Busy(); ++i)
+                run(1);
+            CHECK(window.CanTakeBack());
+        };
+        make();
+        const std::size_t made = scene.GetRegistry().AliveCount();
+        editor.Play();
+        window.TakeBack();
+        CHECK(!window.CanTakeBack());
+        editor.Stop();
+        run(1);
+        CHECK(scene.GetRegistry().AliveCount() == made);
+        CHECK(editor.Undo());
+        editor.DuplicateSelection(); // as many steps as after the book's
+        selectCube();
+        editor.DuplicateSelection();
+        const std::size_t own = scene.GetRegistry().AliveCount();
+        window.TakeBack();
+        CHECK(!window.CanTakeBack() && scene.GetRegistry().AliveCount() == own);
+        // A click into a window that is only shown ends the pointing, too.
+        CHECK(window.Show({.kind = Kind::Show, .path = {"hierarchy"}}));
+        run(3);
+        if (auto mark = Ui::PointerMark()) {
+            mark->max.x = mark->min.x + 20.0f; // at the edge: the book may lie on the middle
+            mark->min.y = mark->max.y - 20.0f;
+            click(*mark);
+        }
+        CHECK(!Ui::Pointing());
         // A click on the last place ends the pointing; a step that fails says why.
         Automation::BookBlock step{.kind = Kind::Show, .path = {"toolbar", "undo"}};
         CHECK(window.Show(step));
@@ -4146,6 +4178,7 @@ TEST_CASE(Editor_RemoteControl)
         editor.OpenAsset(hi);
         CHECK(send("asset_open", {{"file", "Content/Scripts/Hi.ugraph"}}).value("opened", "") == "Content/Scripts/Hi.ugraph" && editor.Blueprints().Count() == 1);
         CHECK(refused(send("asset_open", {{"file", project->Relative(main)}}), "scene_open") && refused(send("asset_open", {{"file", "Content/No.umat"}}), "no file"));
+        CHECK(WriteFileAtomic(project->Root() / "Content/Note.txt", std::string_view("x")) && refused(send("asset_open", {{"file", "Content/Note.txt"}}), "no window"));
         const Json print = {{{"op", "add_node"}, {"type", "Debug.Print"}}};
         CHECK(send("blueprint_edit", {{"file", "Content/Scripts/Hi.ugraph"}, {"operations", print}}).contains("newNodes"));
         CHECK(editor.Blueprints().Count() == 1 && editor.Blueprints().DocumentPath(0).filename() == hi.filename());

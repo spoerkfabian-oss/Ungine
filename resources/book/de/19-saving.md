@@ -19,7 +19,7 @@ Im fertigen Spiel öffnet Escape ein Menü. Dort stellt der Spieler Bild, Lautst
 
 ## Eigene Tasten für dein Spiel
 
-In den Projekteinstellungen unter `Input` legst du Aktionen an, zum Beispiel „Türe öffnen“ auf E und auf einen Gamepad-Knopf. In deinem Blueprint gibt es dann einen Node für diese Aktion.
+In den Projekteinstellungen unter `Input` legst du Aktionen an, zum Beispiel „Tür öffnen“ auf E und auf einen Gamepad-Knopf. In deinem Blueprint gibt es dann einen Node für diese Aktion.
 @show project-settings > Input
 
 @see levels

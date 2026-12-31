@@ -65,6 +65,7 @@ private:
     std::string                      m_New;                     // id of the last entity made
     bool                             m_Files = false;           // files were written: undo does not cover them
     std::size_t                      m_Before = 0, m_After = 0; // undo steps
+    std::uint64_t                    m_Revision = 0; // of the history after the step: anything else done since changes it
     std::optional<Automation::Reply> m_Reply;
 
     std::map<std::string, TextureHandle> m_Pictures; // of this chapter
