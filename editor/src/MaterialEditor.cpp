@@ -1,3 +1,4 @@
+#include "Editor/Keys.h"
 #include "Editor/MaterialEditor.h"
 #include "Editor/UiTheme.h"
 #include "Editor/FileDialog.h"
@@ -496,12 +497,11 @@ void MaterialEditor::Draw(float dt)
         Apply();
     m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (m_Focused && !ImGui::GetIO().WantTextInput) {
-        const bool ctrl = ImGui::GetIO().KeyCtrl;
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
-            ImGui::GetIO().KeyShift ? Redo() : Undo();
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
+        if (Keys::Pressed(Keys::Command::Undo))
+            Undo();
+        if (Keys::Pressed(Keys::Command::Redo))
             Redo();
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
+        if (Keys::Pressed(Keys::Command::Save))
             Save();
     }
     ImGui::End();
@@ -1070,7 +1070,7 @@ void MaterialEditor::DrawCanvas()
             ImGui::OpenPopup("palette");
         }
     }
-    if (ImGui::IsWindowFocused() && !io.WantTextInput && (ImGui::IsKeyPressed(ImGuiKey_Delete, false))) {
+    if (ImGui::IsWindowFocused() && !io.WantTextInput && Keys::Pressed(Keys::Command::Delete)) {
         for (const std::uint32_t id : m_Selected)
             m_Graph.RemoveNode(id);
         m_Selected.clear();

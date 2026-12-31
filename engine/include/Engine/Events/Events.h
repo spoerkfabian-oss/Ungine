@@ -25,9 +25,14 @@ inline constexpr int Last = 7;
 
 namespace GamepadButton {
 inline constexpr int South = 0, East = 1, West = 2, North = 3;
-inline constexpr int LeftBumper = 4, RightBumper = 5, Back = 6, Start = 7;
+inline constexpr int LeftBumper = 4, RightBumper = 5, Back = 6, Start = 7, LeftStick = 9, RightStick = 10;
 inline constexpr int DpadUp = 11, DpadRight = 12, DpadDown = 13, DpadLeft = 14;
-inline constexpr int Last = 14;
+inline constexpr int Last = 14; // of the device
+// Made from the axes by Input: a trigger or a stick pushed more than halfway.
+inline constexpr int LeftTrigger = 15, RightTrigger = 16;
+inline constexpr int LeftStickUp = 17, LeftStickDown = 18, LeftStickLeft = 19, LeftStickRight = 20;
+inline constexpr int RightStickUp = 21, RightStickDown = 22, RightStickLeft = 23, RightStickRight = 24;
+inline constexpr int LastMade = 24;
 } // namespace GamepadButton
 
 namespace GamepadAxis {

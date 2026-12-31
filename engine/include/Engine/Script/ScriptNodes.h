@@ -226,14 +226,23 @@ struct NodeDesc {
 [[nodiscard]] float                        ScriptEase(std::string_view name, float t);
 [[nodiscard]] std::span<const std::string> ScriptEaseNames();
 
-// A keyboard key (KeyNames) or "MouseLeft" / "MouseRight" / "MouseMiddle": held, pressed or
-// released this frame. Unknown names: false.
+// A key of BindableKeyNames: held, pressed or released this frame. Unknown names: false.
 enum class KeyQuery : std::uint8_t { Down, Pressed, Released };
 [[nodiscard]] bool QueryKey(const Input& input, std::string_view key, KeyQuery query);
+// How far it is pushed, 0..1 (keys and buttons: 0 or 1).
+[[nodiscard]] float KeyStrength(const Input& input, std::string_view key);
 
 // Key names for key events / Is Key Down ("A".."Z", "0".."9", "Space", "Enter", "Escape", "Tab",
 // "Left", "Right", "Up", "Down", "LeftShift", "LeftControl", "F1".."F12"). -1: unknown.
 [[nodiscard]] int                           KeyFromName(std::string_view name);
 [[nodiscard]] std::span<const std::string> KeyNames();
+// What an input action can be bound to: KeyNames, then "MouseLeft", "MouseRight", "MouseMiddle", then the gamepad: "GamepadA"
+// / B / X / Y (Xbox names of the four buttons), "GamepadLB" / RB / LT / RT, "GamepadBack" / Start, "GamepadLeftStick" /
+// RightStick (pressed), "GamepadUp" / Down / Left / Right, "GamepadLeftStickUp" / ... and "GamepadRightStickUp" / ...
+[[nodiscard]] std::span<const std::string> BindableKeyNames();
+[[nodiscard]] bool                          IsGamepadKey(std::string_view name);
+[[nodiscard]] bool                          IsMouseKey(std::string_view name);
+// For people: "Pad A", "Mouse left", "Left Shift", "W".
+[[nodiscard]] std::string KeyLabel(std::string_view name);
 
 } // namespace Engine

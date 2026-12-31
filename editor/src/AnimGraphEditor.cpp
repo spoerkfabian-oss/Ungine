@@ -1,3 +1,4 @@
+#include "Editor/Keys.h"
 #include "Editor/AnimGraphEditor.h"
 #include "Editor/UiTheme.h"
 #include "ViewportProjector.h"
@@ -461,12 +462,11 @@ void AnimGraphEditor::Draw(float dt)
         Apply();
     m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (m_Focused && !ImGui::GetIO().WantTextInput) {
-        const bool ctrl = ImGui::GetIO().KeyCtrl;
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
-            ImGui::GetIO().KeyShift ? Redo() : Undo();
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
+        if (Keys::Pressed(Keys::Command::Undo))
+            Undo();
+        if (Keys::Pressed(Keys::Command::Redo))
             Redo();
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
+        if (Keys::Pressed(Keys::Command::Save))
             Save();
     }
     ImGui::End();
@@ -1087,7 +1087,7 @@ void AnimGraphEditor::DrawCanvas()
         }
         ImGui::EndPopup();
     }
-    if ((hovered || ImGui::IsWindowFocused()) && ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !ImGui::GetIO().WantTextInput) {
+    if ((hovered || ImGui::IsWindowFocused()) && Keys::Pressed(Keys::Command::Delete) && !ImGui::GetIO().WantTextInput) {
         if (m_Transition >= 0 && static_cast<std::size_t>(m_Transition) < layer.transitions.size()) {
             layer.transitions.erase(layer.transitions.begin() + m_Transition);
             m_Transition = -1;

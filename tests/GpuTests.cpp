@@ -4,6 +4,7 @@
 #include "MorphTestUtil.h"
 
 #include "Editor/Editor.h"
+#include "Editor/Keys.h"
 #include "Editor/ProjectLauncher.h"
 #include "Editor/ScriptGraphEditor.h"
 #include "Editor/ParticleEditor.h"
@@ -956,6 +957,13 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     mouse(400.0, 0.0);
     runFrames(1);
     CHECK(camera.Forward().x > 0.5f);
+    // The figure has the mouse: Ctrl can be one of its keys and does not stop it.
+    const float beforeCtrl = camera.position.x;
+    key(Key::LeftControl, true);
+    hold(Key::W, 30);
+    key(Key::LeftControl, false);
+    runFrames(1);
+    CHECK(camera.position.x > beforeCtrl + 0.5f);
 
     // Esc gives the mouse back (the figure stays), a click takes it again.
     hold(Key::Escape, 1);
@@ -3985,6 +3993,179 @@ TEST_CASE(Editor_RemoteControl)
 }
 
 // Every theme can be read, whatever the accent color; the choices are kept, damaged ones ignored.
+TEST_CASE(Editor_Keys)
+{
+    ImGuiContext* previous = ImGui::GetCurrentContext();
+    ImGuiContext* context  = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    using enum Keys::Command;
+    using Keys::Area, Keys::Chord;
+    // Every key of the sets can be read, and no set has two commands on one key.
+    for (const Keys::Set set : {Keys::Set::Ungine, Keys::Set::Unreal, Keys::Set::Unity}) {
+        Keys::UseSet(set);
+        for (std::size_t i = 0; i < Keys::kCommandCount; ++i) {
+            const auto command = static_cast<Keys::Command>(i);
+            CHECK(Keys::Get(command, 0).key != 0 && *Keys::Label(command) && !Keys::Changed(command));
+            for (std::size_t slot = 0; slot < Keys::kSlots; ++slot) {
+                CHECK(Keys::Conflicts(command, slot).empty());
+                if (const Chord chord = Keys::Get(command, slot); chord.key != 0)
+                    CHECK(Keys::FromText(Keys::ToText(chord, Keys::AreaOf(command)), Keys::AreaOf(command)) == chord);
+            }
+        }
+    }
+    Keys::UseSet(Keys::Set::Ungine);
+    CHECK(std::string(Keys::Label(Redo)) == "Ctrl+Y" && std::string(Keys::Label(Delete)) == "Del" && Keys::WithKey("Save", Save) == "Save (Ctrl+S)");
+    for (const char* text : {"", "Ctrl+", "Escape", "LeftShift", "Ctrl+Ctrl+S", "MouseLeft", "Pink"})
+        CHECK(!Keys::FromText(text, Area::Scene));
+    for (const char* text : {"", "Escape", "Up", "LeftShift", "Ctrl+W", "GamepadA"})
+        CHECK(!Keys::FromText(text, Area::Camera));
+
+    // Conflicts: only where both can be meant. The camera and the tools share keys when the camera needs the mouse.
+    Keys::Change(ToolMove, 0, *Keys::FromText("W", Area::Tools));
+    CHECK(Keys::Conflicts(ToolMove, 0) == std::vector{MoveForward} && Keys::Conflicts(MoveForward, 0) == std::vector{ToolMove});
+    Keys::SetMoveOnlyWithMouse(true);
+    CHECK(Keys::Conflicts(ToolMove, 0).empty());
+    Keys::Change(Comment, 0, *Keys::FromText("Ctrl+N", Area::Blueprint)); // another window
+    CHECK(Keys::Conflicts(Comment, 0).empty());
+    Keys::Change(Comment, 1, *Keys::FromText("Ctrl+S", Area::Blueprint));
+    CHECK(Keys::Conflicts(Comment, 1) == std::vector{Save});
+    // Removing the first key moves the second one up; the same key twice is one.
+    Keys::Change(Redo, 0, {});
+    CHECK(std::string(Keys::Label(Redo)) == "Ctrl+Shift+Z" && Keys::Get(Redo, 1).key == 0);
+    Keys::Change(Redo, 1, Keys::Get(Redo, 0));
+    CHECK(Keys::Get(Redo, 1).key == 0);
+    Keys::Change(Duplicate, 0, {});
+    CHECK(*Keys::Label(Duplicate) == 0 && Keys::WithKey("Duplicate", Duplicate) == "Duplicate");
+
+    // The file keeps the set and the changes, removed keys too.
+    const fs::path dir = fs::temp_directory_path() / "ungine_tests" / "keys";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    CHECK(Keys::Save(dir));
+    Keys::UseSet(Keys::Set::Unity);
+    Keys::Load(dir);
+    CHECK(Keys::CurrentSet() == Keys::Set::Ungine && Keys::MoveOnlyWithMouse() && Keys::Get(Duplicate, 0).key == 0);
+    CHECK(std::string(Keys::Label(ToolMove)) == "W" && std::string(Keys::Label(Redo)) == "Ctrl+Shift+Z" && Keys::Conflicts(Comment, 1) == std::vector{Save});
+    Keys::Reset(ToolMove);
+    CHECK(std::string(Keys::Label(ToolMove)) == "1" && !Keys::Changed(ToolMove));
+    // Damaged: what can be read counts.
+    WriteFile(dir / "keys.json", std::string_view(R"({"set":"unreal","moveOnlyWithMouse":3,"changes":{"save":["Pink"],"undo":[4,"Ctrl+U"],"redo":"x","new":["A"]}})"));
+    Keys::Load(dir);
+    CHECK(Keys::CurrentSet() == Keys::Set::Unreal && Keys::MoveOnlyWithMouse() && !Keys::Changed(Save) && !Keys::Changed(Redo));
+    CHECK(std::string(Keys::Label(Undo)) == "Ctrl+U" && std::string(Keys::Label(Play)) == "Alt+P");
+    WriteFile(dir / "keys.json", std::string_view("{"));
+    Keys::Load(dir);
+    CHECK(Keys::CurrentSet() == Keys::Set::Ungine && !Keys::MoveOnlyWithMouse() && !Keys::Changed(Undo));
+
+    Keys::UseSet(Keys::Set::Ungine);
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
+}
+
+// Unreal's keys in the viewport: W is the move tool, and the camera's forward only with the right mouse button. A key
+// chosen in the window works at once and does nothing while it is chosen.
+TEST_CASE(Editor_KeysInTheViewport)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+    Scene         scene;
+    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+    sceneRenderer.shadows.resolution = 512;
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    Editor editor({.window        = *F().window,
+                   .renderer      = *F().renderer,
+                   .scene         = scene,
+                   .assets        = *F().assets,
+                   .sceneRenderer = sceneRenderer,
+                   .camera        = camera,
+                   .modelRefs     = modelRefs,
+                   .layoutFile    = {}});
+    EventBus   inputEvents;
+    Input      input(inputEvents);
+    glm::vec2  pointer(-1.0f);
+    const auto runFrames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            F().window->PollEvents();
+            F().events.Flush();
+            inputEvents.Flush();
+            if (pointer.x >= 0.0f && !camera.IsCaptured())
+                editor.SimulateMouse(pointer);
+            editor.UpdateCamera(input, 1.0f / 60.0f);
+            F().assets->Update();
+            editor.Update(1.0f / 60.0f);
+            if (auto frame = F().renderer->BeginFrame()) {
+                editor.Render(*frame);
+                F().renderer->EndFrame(*frame);
+            }
+            input.NewFrame();
+        }
+    };
+    // A key of the keyboard: for the camera and for the shortcuts.
+    const auto press = [&](int code, const char* name, int frames = 3) {
+        inputEvents.Publish(KeyEvent{code, 0, InputAction::Press, 0});
+        editor.SimulateKey(name, true);
+        runFrames(frames);
+        inputEvents.Publish(KeyEvent{code, 0, InputAction::Release, 0});
+        editor.SimulateKey(name, false);
+        runFrames(2);
+    };
+    constexpr int kKeyI = 73;
+    Keys::UseSet(Keys::Set::Unreal);
+    camera.position = {0.0f, 1.7f, 6.0f};
+    camera.LookAt({0.0f, 1.7f, 0.0f});
+    runFrames(5);
+    const glm::vec4 rect = editor.ViewportRect();
+    pointer              = {rect.x + rect.z * 0.5f, rect.y + rect.w * 0.5f};
+    runFrames(2);
+    editor.SimulateMouse(pointer, 0, true);
+    runFrames(1);
+    editor.SimulateMouse(pointer, 0, false);
+    runFrames(2);
+    const glm::vec3 rest = camera.position;
+    press(Key::E, "E");
+    CHECK(editor.CurrentTool() == 1);
+    press(Key::W, "W");
+    CHECK(editor.CurrentTool() == 0 && camera.position == rest);
+    press(Key::E, "E");
+    inputEvents.Publish(MouseButtonEvent{MouseButton::Right, InputAction::Press, 0});
+    runFrames(1);
+    press(Key::W, "W", 10);
+    inputEvents.Publish(MouseButtonEvent{MouseButton::Right, InputAction::Release, 0});
+    runFrames(2);
+    CHECK(editor.CurrentTool() == 1 && camera.position.z < rest.z - 0.1f);
+
+    // Choose T for the move tool (with the window open the viewport keeps its keys, too).
+    editor.ChooseKey(Keys::Command::ToolMove, 0);
+    runFrames(2);
+    press(Key::T, "T");
+    CHECK(std::string(Keys::Label(Keys::Command::ToolMove)) == "T" && editor.CurrentTool() == 1);
+    // A key of the camera; Escape chooses nothing.
+    editor.ChooseKey(Keys::Command::MoveForward, 0);
+    runFrames(2);
+    press(Key::Escape, "Escape");
+    CHECK(Keys::Get(Keys::Command::MoveForward, 0).key == Key::W);
+    editor.ChooseKey(Keys::Command::MoveForward, 0);
+    runFrames(2);
+    press(kKeyI, "I");
+    CHECK(Keys::Get(Keys::Command::MoveForward, 0).key == kKeyI);
+
+    // Going on elsewhere gives the choice up: the key does what it does.
+    editor.ChooseKey(Keys::Command::ToolScale, 0);
+    runFrames(2);
+    pointer = {rect.x * 0.25f, rect.y + rect.w * 0.5f}; // the hierarchy: on a small screen the window covers most of the view
+    editor.SimulateMouse(pointer, 0, true);
+    runFrames(1);
+    editor.SimulateMouse(pointer, 0, false);
+    runFrames(2);
+    press(Key::T, "T");
+    CHECK(std::string(Keys::Label(Keys::Command::ToolScale)) == "R");
+
+    Keys::UseSet(Keys::Set::Ungine);
+    F().context->WaitIdle();
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Editor_Appearance)
 {
     ImGuiContext* previous = ImGui::GetCurrentContext();

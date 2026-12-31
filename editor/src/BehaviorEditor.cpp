@@ -1,3 +1,4 @@
+#include "Editor/Keys.h"
 #include "Editor/BehaviorEditor.h"
 #include "Editor/UiTheme.h"
 #include "Engine/Core/Platform.h"
@@ -447,18 +448,17 @@ void BehaviorEditor::Draw(Entity watched)
 
     m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (m_Focused && !ImGui::GetIO().WantTextInput) {
-        const bool ctrl = ImGui::GetIO().KeyCtrl;
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Z, false))
-            m_Pending.emplace_back([this, redo = ImGui::GetIO().KeyShift] { redo ? Redo() : Undo(); });
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_Y, false))
+        if (Keys::Pressed(Keys::Command::Undo))
+            m_Pending.emplace_back([this] { Undo(); });
+        if (Keys::Pressed(Keys::Command::Redo))
             m_Pending.emplace_back([this] { Redo(); });
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
+        if (Keys::Pressed(Keys::Command::Save))
             m_Pending.emplace_back([this] { Save(); });
-        if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D, false))
+        if (Keys::Pressed(Keys::Command::Duplicate))
             m_Pending.emplace_back([this] { Duplicate(m_Selected); });
-        if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+        if (Keys::Pressed(Keys::Command::Delete))
             m_Pending.emplace_back([this] { Remove(m_Selected); });
-        if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_F, false))
+        if (Keys::Pressed(Keys::Command::Focus))
             ShowAllBoxes();
     }
     ImGui::End();
@@ -525,7 +525,7 @@ void BehaviorEditor::DrawToolbar()
         m_ShowBoxes = boxes, m_ShowList = m_ShowList || !boxes;
     if (m_ShowBoxes) {
         ImGui::SameLine();
-        if (Ui::IconButton(Ui::Icon::Frame, "fit", "Show all boxes (F)"))
+        if (Ui::IconButton(Ui::Icon::Frame, "fit", Keys::WithKey("Show all boxes", Keys::Command::Focus).c_str()))
             ShowAllBoxes();
     }
     if (!m_Status.empty()) {
@@ -595,7 +595,7 @@ void BehaviorEditor::DrawNodeMenu(const BehaviorNode& node)
         (void)DrawTypeMenu(id);
         ImGui::EndMenu();
     }
-    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !root))
+    if (ImGui::MenuItem("Duplicate", Keys::Label(Keys::Command::Duplicate), false, !root))
         m_Pending.emplace_back([this, id] { Duplicate(id); });
     if (ImGui::MenuItem(node.enabled ? "Switch off" : "Switch on", nullptr, false, !root))
         m_Pending.emplace_back([this, id] {
@@ -603,7 +603,7 @@ void BehaviorEditor::DrawNodeMenu(const BehaviorNode& node)
                 n->enabled = !n->enabled;
         });
     ImGui::Separator();
-    if (ImGui::MenuItem("Delete", "Del", false, !root))
+    if (ImGui::MenuItem("Delete", Keys::Label(Keys::Command::Delete), false, !root))
         m_Pending.emplace_back([this, id] { Remove(id); });
 }
 

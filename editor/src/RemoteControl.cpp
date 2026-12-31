@@ -150,7 +150,7 @@ void RemoteControl::DrawWindow()
                 m_Problem = "The choice could not be saved: it is forgotten when the editor closes.";
         }
         ImGui::TextUnformatted("AI assistants such as Claude Code and the command line tool ungine-cli can then change the open scene, play it "
-                               "and take pictures. Changes to the scene can be undone (Ctrl+Z); files they write, such as Blueprints, cannot.");
+                               "and take pictures. Changes to the scene can be undone; files they write, such as Blueprints, cannot.");
         ImGui::TextDisabled("%s", "Only programs of your own user account get in; nothing is reachable from the network. "
                                   "The choice is kept for the next start.");
         if (!m_Problem.empty())

@@ -458,11 +458,11 @@ void Editor::DrawHierarchyNode(Entity entity)
         if (ImGui::MenuItem("Create spot light", nullptr, false, editable))
             Select(CreateLight(LightType::Spot, entity));
         ImGui::Separator();
-        if (ImGui::MenuItem("Focus", "F"))
+        if (ImGui::MenuItem("Focus", Keys::Label(Keys::Command::Focus)))
             FocusSelected();
-        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, editable))
+        if (ImGui::MenuItem("Duplicate", Keys::Label(Keys::Command::Duplicate), false, editable))
             m_PendingDuplicate = true;
-        if (ImGui::MenuItem("Delete", "Del", false, editable))
+        if (ImGui::MenuItem("Delete", Keys::Label(Keys::Command::Delete), false, editable))
             m_PendingDelete = m_Selection; // after the tree was drawn
         if (streamed && ImGui::MenuItem("Open level"))
             RequestSceneChange([this, file = PathFromUtf8(StreamedLevelOf(entity))] { OpenScene(file); });

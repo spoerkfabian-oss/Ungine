@@ -47,7 +47,8 @@ the figure; *Set Active Camera* can switch to another camera and back, also in B
 scripts). With several figures the lowest UUID
 is played; one that is streamed in later does not take over. A visible clickable widget
 (`UiSystem::HasInteractive`) frees the mouse for the game's menu, which then also gets the arrow keys, Space
-and gamepad South.
+and gamepad South. The keys are the actions of `FigureActions()` (`Core/InputMap.h`), which the project and the player's options can
+change; the sticks and arrow keys stay.
 
 ## Prefabs
 

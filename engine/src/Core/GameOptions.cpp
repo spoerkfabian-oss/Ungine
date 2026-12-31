@@ -35,9 +35,37 @@ T* FindByName(std::vector<T>& list, std::string_view name)
 
 } // namespace
 
-GameOptions::GameOptions(const ProjectSettings& project, fs::path file)
-    : m_File(std::move(file)), m_ProjectInput(project.input), m_Defaults(DefaultsFrom(project)), m_Values(m_Defaults)
+const std::vector<InputActionBinding>& FigureActions()
 {
+    static const std::vector<InputActionBinding> actions{{"Figure Forward", {"W"}},
+                                                         {"Figure Back", {"S"}},
+                                                         {"Figure Left", {"A"}},
+                                                         {"Figure Right", {"D"}},
+                                                         {"Figure Jump", {"Space", "GamepadA"}},
+                                                         {"Figure Run", {"LeftShift", "RightShift", "GamepadLB"}},
+                                                         {"Figure Crouch", {"C", "GamepadB"}}};
+    return actions;
+}
+
+bool IsFigureAction(std::string_view name)
+{
+    return std::ranges::find(FigureActions(), name, &InputActionBinding::name) != FigureActions().end();
+}
+
+InputMap WithFigureActions(InputMap map)
+{
+    for (const InputActionBinding& a : FigureActions())
+        if (!map.FindAction(a.name))
+            map.actions.push_back(a);
+    return map;
+}
+
+GameOptions::GameOptions(const ProjectSettings& project, fs::path file)
+    : m_File(std::move(file)), m_ProjectInput(WithFigureActions(project.input)), m_Defaults(DefaultsFrom(project)), m_Values(m_Defaults)
+{
+    for (const InputActionBinding& a : project.input.actions)
+        if (IsFigureAction(a.name))
+            m_OwnFigure.push_back(a.name);
     std::ifstream in(m_File, std::ios::binary);
     if (!in)
         return; // first start: the defaults
@@ -193,19 +221,24 @@ bool GameOptions::RemapAxis(std::string_view axis, std::size_t index, const std:
     return true;
 }
 
-std::vector<std::string> GameOptions::Conflicts(std::string_view key, std::string_view except) const
+std::vector<std::string> GameOptions::Conflicts(std::string_view key, std::string_view except, bool figure) const
 {
     std::vector<std::string> names;
     if (key.empty())
         return names;
     const InputMap map = Input();
     for (const InputActionBinding& a : map.actions)
-        if (a.name != except && std::ranges::find(a.keys, key) != a.keys.end())
+        if (a.name != except && Shows(a.name, figure) && std::ranges::find(a.keys, key) != a.keys.end())
             names.push_back(a.name);
     for (const InputAxisBinding& a : map.axes)
         if (a.name != except && std::ranges::find(a.keys, key, &InputAxisKey::key) != a.keys.end())
             names.push_back(a.name);
     return names;
+}
+
+bool GameOptions::Shows(std::string_view action, bool figure) const
+{
+    return figure || !IsFigureAction(action) || std::ranges::find(m_OwnFigure, action) != m_OwnFigure.end();
 }
 
 std::uint32_t GameOptions::ShadowResolution(std::uint32_t quality)

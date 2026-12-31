@@ -275,9 +275,9 @@ protected:
         }
         // Mouse / camera nodes work in window coordinates of the whole window.
         Scripts().SetViewport({.origin = glm::vec2(0.0f), .size = GetWindow().WindowSize()});
-        if (m_OptionsMenu.Capturing()) // "press a key": Escape cancels the capture, not the pause
-            m_OptionsMenu.Update(m_Scene, m_Options, GetInput());
-        else if (GetInput().WasKeyPressed(Key::Escape))
+        const bool capturing = m_OptionsMenu.Capturing(); // "press a key": Escape cancels the capture, not the pause
+        m_OptionsMenu.Update(m_Scene, m_Options, GetInput());
+        if (!capturing && GetInput().WasKeyPressed(Key::Escape))
             SetPaused(!m_Paused);
         UpdateFigure(static_cast<float>(dt));
         if (!m_Paused)
@@ -342,7 +342,7 @@ protected:
             return;
         }
         const float sensitivity = m_Scene.GetRegistry().Get<PlayerController>(figure).mouseSensitivity;
-        (void)m_Figure.Update(m_Scene, Physics(), PlayerControl::Read(GetInput(), sensitivity, {.mouse = look, .menu = menu}, dt), dt);
+        (void)m_Figure.Update(m_Scene, Physics(), PlayerControl::Read(GetInput(), sensitivity, {.mouse = look, .buttons = !menu, .menu = menu}, dt, &m_Input), dt);
     }
 
     void OnRender(const FrameContext& frame, double alpha) override
@@ -438,7 +438,8 @@ private:
             Audio().Engine().SetBusVolume(bus, u.audio.volume[i]);
             Audio().Engine().SetBusMuted(bus, paused || u.audio.muted[i]);
         }
-        Scripts().SetInputMap(options.Input());
+        m_Input = options.Input();
+        Scripts().SetInputMap(m_Input);
     }
 
     // The level's shadow / AO / bloom settings, capped by the graphics options.
@@ -560,6 +561,7 @@ private:
     Entity                        m_MenuQuit = NullEntity;
     OptionsMenu                   m_OptionsMenu;
     GameOptions                   m_Options;
+    InputMap                      m_Input; // of the options
     ShadowSettings                m_LevelShadows;      // the level's renderer settings (before the
     LocalShadowSettings           m_LevelLocalShadows; // options cap them)
     AoSettings                    m_LevelAo;

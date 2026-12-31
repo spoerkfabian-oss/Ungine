@@ -182,11 +182,13 @@ void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
 
 void Editor::SimulateKey(std::string_view key, bool down)
 {
-    if (key == "Ctrl") { // the modifier as the platform backend reports it
-        ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, down);
-        ImGui::GetIO().AddKeyEvent(ImGuiKey_LeftCtrl, down);
-        return;
-    }
+    for (const auto& [name, mod, left] : {std::tuple{"Ctrl", ImGuiMod_Ctrl, ImGuiKey_LeftCtrl}, std::tuple{"Shift", ImGuiMod_Shift, ImGuiKey_LeftShift},
+                                          std::tuple{"Alt", ImGuiMod_Alt, ImGuiKey_LeftAlt}})
+        if (key == name) { // the modifier as the platform backend reports it
+            ImGui::GetIO().AddKeyEvent(mod, down);
+            ImGui::GetIO().AddKeyEvent(left, down);
+            return;
+        }
     const ImGuiKey k = key == "Enter" ? ImGuiKey_Enter : key == "Escape" ? ImGuiKey_Escape : key == "Delete" ? ImGuiKey_Delete
                      : key == "Tab"   ? ImGuiKey_Tab
                      : key == "Up"    ? ImGuiKey_UpArrow
@@ -346,6 +348,7 @@ void Editor::Update(float dt)
         ImGui::SetWindowFocus(std::exchange(m_FocusWindow, {}).c_str());
     DrawBackupDialog();
     DrawAppearance();
+    DrawKeys();
     UpdateBackup(dt);
     if (m_Ctx.updater)
         Ui::DrawUpdateWindow(*m_Ctx.updater, m_Ctx.window);
@@ -533,18 +536,18 @@ void Editor::DrawMenuBar()
     if (!ImGui::BeginMainMenuBar())
         return;
     if (ImGui::BeginMenu("File")) {
-        if (ImGui::MenuItem("New scene", "Ctrl+N"))
+        if (ImGui::MenuItem("New scene", Keys::Label(Keys::Command::NewScene)))
             RequestSceneChange([this] { NewScene(); });
-        if (ImGui::MenuItem("Open scene...", "Ctrl+O"))
+        if (ImGui::MenuItem("Open scene...", Keys::Label(Keys::Command::OpenScene)))
             RequestSceneChange([this] {
                 m_DialogPurpose = DialogPurpose::OpenScene;
                 m_FileDialog->Open("Open scene", FileDialog::Mode::Open,
                                    m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
                                    {".json"});
             });
-        if (ImGui::MenuItem("Save scene", "Ctrl+S"))
+        if (ImGui::MenuItem("Save scene", Keys::Label(Keys::Command::Save)))
             SaveSceneOrAsk();
-        if (ImGui::MenuItem("Save scene as...", "Ctrl+Shift+S")) {
+        if (ImGui::MenuItem("Save scene as...", Keys::Label(Keys::Command::SaveAs))) {
             m_DialogPurpose = DialogPurpose::SaveScene;
             m_FileDialog->Open("Save scene", FileDialog::Mode::Save,
                                m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
@@ -570,12 +573,12 @@ void Editor::DrawMenuBar()
                 (void)OpenInFileBrowser(m_Ctx.project->Root());
             ImGui::Separator();
         }
-        if (ImGui::MenuItem("Exit", "Esc"))
+        if (ImGui::MenuItem("Exit"))
             m_Ctx.window.RequestClose();
         ImGui::EndMenu();
     }
     if (m_Ctx.project && ImGui::BeginMenu("Build")) {
-        if (ImGui::MenuItem("Build & Run", "Ctrl+B"))
+        if (ImGui::MenuItem("Build & Run", Keys::Label(Keys::Command::BuildAndRun)))
             BuildAndRun();
         if (ImGui::MenuItem("Package project...", nullptr, false, !m_PackageWorker.joinable())) {
             m_DialogPurpose = DialogPurpose::Package;
@@ -605,19 +608,20 @@ void Editor::DrawMenuBar()
     if (ImGui::BeginMenu("Edit")) {
         const std::string undo = "Undo " + m_History->UndoLabel();
         const std::string redo = "Redo " + m_History->RedoLabel();
-        if (ImGui::MenuItem(undo.c_str(), "Ctrl+Z", false, CanUndo()))
+        if (ImGui::MenuItem(undo.c_str(), Keys::Label(Keys::Command::Undo), false, CanUndo()))
             Undo();
-        if (ImGui::MenuItem(redo.c_str(), "Ctrl+Y", false, CanRedo()))
+        if (ImGui::MenuItem(redo.c_str(), Keys::Label(Keys::Command::Redo), false, CanRedo()))
             Redo();
         ImGui::Separator();
-        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !m_Selection.empty()))
+        if (ImGui::MenuItem("Duplicate", Keys::Label(Keys::Command::Duplicate), false, !m_Selection.empty()))
             DuplicateSelection();
-        if (ImGui::MenuItem("Delete", "Del", false, !m_Selection.empty()))
+        if (ImGui::MenuItem("Delete", Keys::Label(Keys::Command::Delete), false, !m_Selection.empty()))
             DeleteSelection();
         if (ImGui::MenuItem("Select none", nullptr, false, !m_Selection.empty()))
             Select(NullEntity);
         ImGui::Separator();
         ImGui::MenuItem("Appearance...", nullptr, &m_ShowAppearance);
+        ImGui::MenuItem("Keys...", nullptr, &m_ShowKeys);
         if (m_Remote) {
             ImGui::Separator();
             if (ImGui::MenuItem("Remote control...", nullptr, m_Remote->Enabled()))
@@ -653,7 +657,7 @@ void Editor::DrawMenuBar()
         if (m_Ctx.navigation)
             ImGui::MenuItem("Navigation", nullptr, &m_ShowNavigation);
         ImGui::MenuItem("Terrain", nullptr, &m_ShowTerrain);
-        if (ImGui::MenuItem("Find in Blueprints", "Ctrl+F (Blueprint)")) {
+        if (ImGui::MenuItem("Find in Blueprints", Keys::Label(Keys::Command::Find))) {
             m_ShowBlueprint = true;
             m_Graphs->OpenSearch({});
         }
@@ -681,12 +685,12 @@ void Editor::DrawToolbar()
     if (ImGui::BeginViewportSideBar("##toolbar", ImGui::GetMainViewport(), ImGuiDir_Up, height,
                                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::BeginDisabled(m_PlayState != PlayState::Edit);
-        if (Ui::IconButton(Ui::Icon::Save, "save", "Save scene (Ctrl+S)"))
+        if (Ui::IconButton(Ui::Icon::Save, "save", Keys::WithKey("Save scene", Keys::Command::Save).c_str()))
             SaveSceneOrAsk();
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(!CanUndo());
-        if (Ui::IconButton(Ui::Icon::Reset, "undo", ("Undo " + m_History->UndoLabel() + " (Ctrl+Z)").c_str()))
+        if (Ui::IconButton(Ui::Icon::Reset, "undo", Keys::WithKey("Undo " + m_History->UndoLabel(), Keys::Command::Undo).c_str()))
             Undo();
         ImGui::EndDisabled();
         if (m_Ctx.physics || m_Ctx.scripts) { // centered, like the player's controls
@@ -695,7 +699,7 @@ void Editor::DrawToolbar()
             const float width   = 4.0f * (ImGui::GetFontSize() + 12.0f) + 3.0f * ImGui::GetStyle().ItemSpacing.x;
             ImGui::SameLine((ImGui::GetWindowWidth() - width) * 0.5f);
             ImGui::BeginDisabled(playing);
-            if (Ui::IconButton(Ui::Icon::Play, "play", edit ? "Play (Ctrl+P)" : "Resume", false, Ui::Rgb(90, 210, 100)))
+            if (Ui::IconButton(Ui::Icon::Play, "play", (edit ? Keys::WithKey("Play", Keys::Command::Play) : std::string("Resume")).c_str(), false, Ui::Rgb(90, 210, 100)))
                 Play();
             ImGui::EndDisabled();
             ImGui::SameLine();
@@ -708,7 +712,7 @@ void Editor::DrawToolbar()
             if (Ui::IconButton(Ui::Icon::Step, "step", "Step one frame"))
                 StepOnce();
             ImGui::SameLine();
-            if (Ui::IconButton(Ui::Icon::Stop, "stop", "Stop (Ctrl+P)", false, Ui::Rgb(235, 85, 75)))
+            if (Ui::IconButton(Ui::Icon::Stop, "stop", Keys::WithKey("Stop", Keys::Command::Play).c_str(), false, Ui::Rgb(235, 85, 75)))
                 Stop();
             ImGui::EndDisabled();
         }
@@ -938,7 +942,8 @@ void Editor::DrawViewport()
                                             0.0f, 3.0f);
         if (breakpoint)
             ImGui::GetWindowDrawList()->AddText(ImVec2(origin.x + 10.0f, origin.y + static_cast<float>(height) - Ui::Px(24.0f)),
-                                                IM_COL32(255, 120, 120, 255), "Breakpoint - see the Blueprint window (F5 continue, F10 step)");
+                                                IM_COL32(255, 120, 120, 255), std::format("Breakpoint - see the Blueprint window ({} continue, {} step)", Keys::Label(Keys::Command::DebugContinue),
+                                                            Keys::Label(Keys::Command::DebugOver)).c_str());
     }
     // Left button: a click picks (on release), a drag selects everything in the box.
     const ImGuiIO&  io    = ImGui::GetIO();
@@ -1013,11 +1018,11 @@ void Editor::DrawViewport()
         return pressed;
     };
     beginBar("##gizmobar", origin.x + 8.0f);
-    if (tool(Ui::Icon::Move, "move", "Move (1)", m_GizmoOperation == GizmoOperation::Translate))
+    if (tool(Ui::Icon::Move, "move", Keys::WithKey("Move", Keys::Command::ToolMove).c_str(), m_GizmoOperation == GizmoOperation::Translate))
         m_GizmoOperation = GizmoOperation::Translate;
-    if (tool(Ui::Icon::Rotate, "rotate", "Rotate (2)", m_GizmoOperation == GizmoOperation::Rotate))
+    if (tool(Ui::Icon::Rotate, "rotate", Keys::WithKey("Rotate", Keys::Command::ToolRotate).c_str(), m_GizmoOperation == GizmoOperation::Rotate))
         m_GizmoOperation = GizmoOperation::Rotate;
-    if (tool(Ui::Icon::Scale, "scale", "Scale (3)", m_GizmoOperation == GizmoOperation::Scale))
+    if (tool(Ui::Icon::Scale, "scale", Keys::WithKey("Scale", Keys::Command::ToolScale).c_str(), m_GizmoOperation == GizmoOperation::Scale))
         m_GizmoOperation = GizmoOperation::Scale;
     if (tool(m_GizmoLocal ? Ui::Icon::Local : Ui::Icon::World, "space", m_GizmoLocal ? "Local axes" : "World axes", false))
         m_GizmoLocal = !m_GizmoLocal;
@@ -1928,84 +1933,74 @@ glm::vec3 Editor::PlacementPoint(float distance) const
 
 void Editor::HandleHotkeys()
 {
-    const ImGuiIO& io = ImGui::GetIO();
-    if (m_FigureActive && m_Ctx.camera.IsCaptured() && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
+    using Key = Keys::Command;
+    const ImGuiIO& io       = ImGui::GetIO();
+    const auto     playStop = [&] {
+        if (m_PlayState == PlayState::Edit)
+            Play();
+        else
+            Stop();
+    };
+    if (m_FigureActive && m_Ctx.camera.IsCaptured() && Keys::Pressed(Key::Play)) {
         Stop(); // the figure has the mouse: the toolbar is out of reach
         return;
     }
     if (io.WantTextInput || m_Ctx.camera.IsCaptured() || ImGui::IsAnyItemActive() || m_FileDialog->IsOpen())
         return;
-    // Document windows have their own undo / save (and copy / delete) keys: only Play stays global.
-    if (m_Graphs->Focused() || m_MaterialEditor->Focused() || m_ParticleEditor->Focused() || m_AnimGraphEditor->Focused() || m_BehaviorEditor->Focused() ||
-        m_AssetWindowFocused) {
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
-            if (m_PlayState == PlayState::Edit)
-                Play();
-            else
-                Stop();
-        }
+    if (Keys::Pressed(Key::Play)) {
+        playStop();
         return;
     }
+    // Document windows have their own undo / save (and copy / delete) keys: only Play stays global.
+    if (m_Graphs->Focused() || m_MaterialEditor->Focused() || m_ParticleEditor->Focused() || m_AnimGraphEditor->Focused() || m_BehaviorEditor->Focused() ||
+        m_AssetWindowFocused)
+        return;
+    if (m_FigureActive && !io.KeyCtrl && !io.KeyAlt)
+        return; // the keys are the game's
 
     // Global shortcuts (any editor window).
-    if (io.KeyCtrl) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
-            if (io.KeyShift)
-                Redo();
-            else
-                Undo();
-        }
-        if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
-            Redo();
-        if (ImGui::IsKeyPressed(ImGuiKey_D, false))
-            DuplicateSelection();
-        if (ImGui::IsKeyPressed(ImGuiKey_P, false)) {
-            if (m_PlayState == PlayState::Edit)
-                Play();
-            else
-                Stop();
-        }
-        if (ImGui::IsKeyPressed(ImGuiKey_B, false) && m_Ctx.project)
-            BuildAndRun();
-        if (ImGui::IsKeyPressed(ImGuiKey_N, false))
-            RequestSceneChange([this] { NewScene(); });
-        if (ImGui::IsKeyPressed(ImGuiKey_O, false))
-            RequestSceneChange([this] {
-                m_DialogPurpose = DialogPurpose::OpenScene;
-                m_FileDialog->Open("Open scene", FileDialog::Mode::Open,
-                                   m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
-                                   {".json"});
-            });
-        if (ImGui::IsKeyPressed(ImGuiKey_S, false)) {
-            if (m_ScenePath.empty() || io.KeyShift) {
-                m_DialogPurpose = DialogPurpose::SaveScene;
-                m_FileDialog->Open("Save scene", FileDialog::Mode::Save,
-                                   m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
-                                   {".scene.json", ".json"},
-                                   m_ScenePath.empty() ? "untitled.scene.json" : PathToUtf8(m_ScenePath.filename()));
-            } else {
-                SaveScene(m_ScenePath);
-            }
-        }
-        return;
+    if (Keys::Pressed(Key::Undo))
+        Undo();
+    if (Keys::Pressed(Key::Redo))
+        Redo();
+    if (Keys::Pressed(Key::Duplicate))
+        DuplicateSelection();
+    if (Keys::Pressed(Key::BuildAndRun) && m_Ctx.project)
+        BuildAndRun();
+    if (Keys::Pressed(Key::NewScene))
+        RequestSceneChange([this] { NewScene(); });
+    if (Keys::Pressed(Key::OpenScene))
+        RequestSceneChange([this] {
+            m_DialogPurpose = DialogPurpose::OpenScene;
+            m_FileDialog->Open("Open scene", FileDialog::Mode::Open,
+                               m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
+                               {".json"});
+        });
+    const bool save = Keys::Pressed(Key::Save);
+    if (Keys::Pressed(Key::SaveAs) || (save && m_ScenePath.empty())) {
+        m_DialogPurpose = DialogPurpose::SaveScene;
+        m_FileDialog->Open("Save scene", FileDialog::Mode::Save,
+                           m_ScenePath.empty() ? ContentRoot() : m_ScenePath.parent_path(),
+                           {".scene.json", ".json"},
+                           m_ScenePath.empty() ? "untitled.scene.json" : PathToUtf8(m_ScenePath.filename()));
+    } else if (save) {
+        SaveScene(m_ScenePath);
     }
 
     // Viewport tools.
-    if (!(m_ViewportHovered || m_ViewportFocused))
+    if (m_FigureActive || !(m_ViewportHovered || m_ViewportFocused))
         return;
-    if (m_FigureActive)
-        return; // the keys are the game's
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
         SetTileTool(std::nullopt);
-    if (ImGui::IsKeyPressed(ImGuiKey_1, false)) // W/A/S/D and Q/E move the camera (UpdateCamera)
+    if (Keys::Pressed(Key::ToolMove)) // the camera keys: UpdateCamera
         m_GizmoOperation = GizmoOperation::Translate;
-    if (ImGui::IsKeyPressed(ImGuiKey_2, false))
+    if (Keys::Pressed(Key::ToolRotate))
         m_GizmoOperation = GizmoOperation::Rotate;
-    if (ImGui::IsKeyPressed(ImGuiKey_3, false))
+    if (Keys::Pressed(Key::ToolScale))
         m_GizmoOperation = GizmoOperation::Scale;
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false))
+    if (Keys::Pressed(Key::Focus))
         FocusSelected();
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+    if (Keys::Pressed(Key::Delete))
         DeleteSelection();
 }
 
