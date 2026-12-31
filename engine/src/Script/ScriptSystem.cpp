@@ -1711,6 +1711,7 @@ struct ScriptSystem::Impl {
         waiting.clear();
         collisions.clear();
         brokenJoints.clear();
+        aiEvents.clear();
         levelEvents.clear();
         paused.reset();
         queued.clear();

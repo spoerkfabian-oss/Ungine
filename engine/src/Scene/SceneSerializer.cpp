@@ -421,6 +421,7 @@ Health HealthFromJson(const json& j)
     ReadLimited(j, "max", h.max, 0.0f, 1e9f);
     h.current = h.max; // a file may give the maximum only
     ReadLimited(j, "current", h.current, 0.0f, 1e9f);
+    h.current = std::min(h.current, h.max);
     Read(j, "team", h.team);
     h.team = std::clamp(h.team, kTeamNeutral, 1000);
     ReadLimited(j, "removeAfter", h.removeAfter, 0.0f, 3600.0f);

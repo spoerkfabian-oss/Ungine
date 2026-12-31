@@ -1,6 +1,7 @@
 // Project, asset and packaging commands.
 #include "CommandImpl.h"
 
+#include "Engine/AI/Behavior.h"
 #include "Engine/Animation/AnimGraph.h"
 #include "Engine/Assets/AssetPaths.h"
 #include "Engine/Assets/GltfLoader.h"
@@ -39,7 +40,7 @@ std::string Lower(std::string text)
     return text;
 }
 
-constexpr std::array<std::pair<std::string_view, const char*>, 30> kKinds{{
+constexpr std::array<std::pair<std::string_view, const char*>, 31> kKinds{{
     {".scene.json", "scene"},      {".uprefab", "prefab"},          {".ugraph", "blueprint"},      {".umat", "material"},
     {".uminst", "material_instance"}, {".umatfn", "material_function"}, {".uparticle", "particle_effect"}, {".uanim", "anim_graph"},
     {".ucue", "sound_cue"},        {".uphysmat", "physics_material"}, {".uenum", "enum"},          {".ustruct", "struct"},
@@ -47,7 +48,7 @@ constexpr std::array<std::pair<std::string_view, const char*>, 30> kKinds{{
     {".png", "texture"},           {".jpg", "texture"},             {".jpeg", "texture"},          {".ktx2", "texture"},
     {".wav", "sound"},             {".ogg", "sound"},               {".mp3", "sound"},             {".flac", "sound"},
     {".ttf", "font"},              {".otf", "font"},                {".txt", "text"},              {".md", "text"},
-    {".unav", "navigation"},       {".bin", "data"},
+    {".unav", "navigation"},       {".bin", "data"},                {".ubehavior", "behavior"},
 }};
 
 struct Problems {
@@ -168,6 +169,8 @@ Checked CheckText(Host& host, const fs::path& file, const std::string& kind, con
             if (parsed(graph, [&](const AnimGraph& g) { return AnimGraphToJson(g, folder); }))
                 for (const std::string& problem : ValidateAnimGraph(*graph))
                     out.problems.Add(false, problem);
+        } else if (kind == "behavior") {
+            parsed(ParseBehavior(text, &error), [](const BehaviorAsset& b) { return WriteBehavior(b); });
         } else {
             const TemporaryFile copy(file.extension(), text);
             if (kind == "sound_cue")
@@ -521,7 +524,7 @@ Reply AssetWrite(Host& host, const Json& args)
     if (kind == "scene" || kind == "prefab")
         throw Failure("scenes and prefabs are made with the scene, entity and prefab commands");
     static constexpr std::string_view kWritable[] = {"blueprint", "material",  "material_function", "material_instance", "particle_effect", "anim_graph",
-                                                     "sound_cue", "physics_material", "enum",       "struct",            "interface"};
+                                                     "sound_cue", "physics_material", "enum",       "struct",            "interface", "behavior"};
     if (std::ranges::find(kWritable, kind) == std::end(kWritable))
         throw Failure("the extension of '" + project.Relative(file) + "' is not one of an asset that can be written (asset_example shows them)");
     return {WriteAsset(host, file, args.at("content").dump(), args.value("force", false))};
@@ -558,7 +561,7 @@ Reply AssetExample(Host&, const Json& args)
     const std::string kind = args.at("kind").get<std::string>();
     Json              content;
     const char*       file = "";
-    const char*       note = "";
+    std::string       note;
     if (kind == "blueprint") {
         ScriptGraph graph;
         graph.variables.push_back({.name = "Speed", .type = PinType::Float, .value = 90.0f, .exposed = true});
@@ -593,6 +596,19 @@ Reply AssetExample(Host&, const Json& args)
     } else if (kind == "anim_graph") {
         content = Json::parse(AnimGraphToJson(MakeDefaultAnimGraph(), {}));
         file    = "Content/Animations/Hero.uanim";
+    } else if (kind == "behavior") {
+        content = Json::parse(WriteBehavior(DefaultBehavior()));
+        file    = "Content/AI/Enemy.ubehavior";
+        const auto names = []<class E>(E, std::size_t count) {
+            std::string out;
+            for (std::size_t i = 0; i < count; ++i)
+                out += (i ? ", " : "") + std::string(ToString(static_cast<E>(i)));
+            return out;
+        };
+        note = "first tries its entries from top to bottom all the time, a higher one interrupts a lower one. An entry works while all "
+               "its conditions hold (\"not\": true turns one around). Kinds: " + names(BehaviorKind{}, kBehaviorKindCount) +
+               ". Goals: " + names(BehaviorGoal{}, kBehaviorGoalCount) + ". Checks: " + names(BehaviorCheck{}, kBehaviorCheckCount) +
+               ". The entity needs behaviorTree, aiSenses, health, character and navAgent: entity_create with kind enemy adds them";
     } else if (kind == "sound_cue") {
         content = {{"version", 1},     {"variants", {{{"sound", "../Sounds/step1.wav"}, {"weight", 1.0}, {"volume", 1.0}, {"pitch", 1.0}}}},
                    {"volumeMin", 0.9}, {"volumeMax", 1.0}, {"pitchMin", 0.95}, {"pitchMax", 1.05}, {"noRepeat", true},
@@ -615,7 +631,7 @@ Reply AssetExample(Host&, const Json& args)
         file    = "Content/Types/Damageable.uinterface";
     }
     Json j{{"kind", kind}, {"file", file}, {"content", std::move(content)}};
-    if (*note)
+    if (!note.empty())
         j["note"] = note;
     return {j};
 }

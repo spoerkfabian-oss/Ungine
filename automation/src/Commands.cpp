@@ -144,8 +144,9 @@ std::vector<Command> BuildCommands()
         {{"entity", Text(kEntityHelp)}}, {"entity"}, EntityGet);
     add("entity_create", "Creates an entity, with children if wanted. One undo step", Needs::Scene, Write,
         {{"name", Text("Its name")},
-         {"kind", Choice("Starting point (default empty). Shapes get a static collider; player is a playable figure",
-                         {"empty", "cube", "sphere", "plane", "capsule", "point_light", "spot_light", "camera", "player"})},
+         {"kind", Choice("Starting point (default empty). Shapes get a static collider; player is a playable figure, "
+                         "enemy patrols and attacks it",
+                         {"empty", "cube", "sphere", "plane", "capsule", "point_light", "spot_light", "camera", "player", "enemy"})},
          {"model", Text("glTF model file to place instead of a kind")},
          {"parent", Text("Entity it goes below")},
          {"position", Vector("Position in meters, y up")},
@@ -199,8 +200,8 @@ std::vector<Command> BuildCommands()
     add("asset_check", "Finds problems of an asset file: wrong format, broken links, unknown nodes, missing files", Needs::Project, Read,
         {{"file", Text("File, relative to the project folder")}}, {"file"}, AssetCheck);
     add("asset_write",
-        "Writes a blueprint, material, material instance or function, particle effect, animation graph, sound cue, physics material, enum, struct "
-        "or interface after checking it. asset_example shows the format, node_list the nodes",
+        "Writes a blueprint, material, material instance or function, particle effect, animation graph, sound cue, physics material, enum, struct, "
+        "interface or behavior (what an enemy does) after checking it. asset_example shows the format, node_list the nodes",
         Needs::Project, Overwrite,
         {{"file", Text("File, relative to the project folder; its extension says what it is (.ugraph, .umat, .uparticle, ...)")},
          {"content", Object("The whole content")},
@@ -210,7 +211,7 @@ std::vector<Command> BuildCommands()
         {{"source", Text("Absolute path of the file")}, {"folder", Text("Target folder (default Content)")}}, {"source"});
     add("asset_example", "A small valid asset of a kind: the format for asset_write", Needs::Project, Read,
         {{"kind", Choice("Kind of asset", {"blueprint", "material", "material_function", "material_instance", "particle_effect", "anim_graph",
-                                           "sound_cue", "physics_material", "enum", "struct", "interface"})}},
+                                           "sound_cue", "physics_material", "enum", "struct", "interface", "behavior"})}},
         {"kind"}, AssetExample);
     add("node_list", "The nodes of blueprints or materials with their pins, parameters and defaults", Needs::Project, Read,
         {{"graph", Choice("Which nodes (default blueprint)", {"blueprint", "material"})},

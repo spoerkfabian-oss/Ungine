@@ -4872,7 +4872,7 @@ TEST_CASE(GameSystems_ConstructorFailureLeavesNothingDangling)
 {
     SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
     AudioEngine   engine(AudioEngineDesc{.device = false});
-    for (std::uint32_t failAfter = 1; failAfter <= 7; ++failAfter) {
+    for (std::uint32_t failAfter = 1; failAfter <= 8; ++failAfter) {
         bool threw = false;
         try {
             GameSystems systems({.jobs = *F().jobs, .events = F().events, .assets = *F().assets, .audio = engine,

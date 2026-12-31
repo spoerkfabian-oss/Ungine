@@ -1856,8 +1856,9 @@ std::vector<NodeDesc> BuildRegistry()
     add(WithDefaults(Action("AI.MakeNoise", "Make Noise", "AI", {In("Location", P::Vec3), In("Range", P::Float), In("Source", P::Entity)},
                             [ai](ScriptContext& c) {
                                 if (AiWorld* world = ai(c))
-                                    world->ReportNoise(c.GetScene(), c.InVec3(2), c.InFloat(3), c.Connected(4) ? c.InEntity(4) : c.Self());
-                            }, "Enemies of Source (unconnected: this entity) within Range metres hear it; walls shorten the range"),
+                                    world->ReportNoise(c.GetScene(), c.Connected(2) ? c.InVec3(2) : glm::vec3(World(c, c.Self())[3]), c.InFloat(3),
+                                                       c.Connected(4) ? c.InEntity(4) : c.Self());
+                            }, "Enemies of Source within Range metres hear it; walls shorten the range. Unconnected, Location and Source are this entity"),
                      {{"Range", 15.0f}}));
     add(Pure("AI.GetTarget", "Get AI Target", "AI",
              {In("Target", P::Entity), Out("Enemy", P::Entity), Out("Known", P::Bool), Out("Sees", P::Bool)},

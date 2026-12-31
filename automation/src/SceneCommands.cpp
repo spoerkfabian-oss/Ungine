@@ -2,6 +2,7 @@
 // it: the editor makes an undo step of it, FileHost saves the file.
 #include "CommandImpl.h"
 
+#include "Engine/AI/Behavior.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Scene/Components.h"
@@ -162,6 +163,26 @@ Json Shape(const char* shape, const char* collider, Json size)
     return {{"mesh", {{"model", {{"primitive", {{"shape", shape}, {"size", 1.0}}}}}}}, {"rigidBody", {{"type", "static"}}}, {"collider", std::move(size)}};
 }
 
+// The look of a figure: a capsule as wide and high as its controller, a visor shows where it faces.
+Json Figure(Json body, Json visor)
+{
+    const auto part = [](const char* name, Json primitive, Json position, Json scale) {
+        return Json{{"name", name},
+                    {"position", std::move(position)},
+                    {"scale", std::move(scale)},
+                    {"components", {{"mesh", {{"model", {{"primitive", std::move(primitive)}}}}}}}};
+    };
+    const CharacterController c;
+    const double              radius = c.radius, height = c.height;
+    return Json::array(
+        {part("Body", {{"shape", "capsule"}, {"size", 2.0 * radius}, {"baseColor", std::move(body)}}, {0.0, 0.5 * height, 0.0},
+              {1.0, height / (4.0 * radius), 1.0}),
+         part("Visor", {{"shape", "box"}, {"size", 1.0}, {"baseColor", std::move(visor)}, {"roughness", 0.25}},
+              {0.0, 0.82 * height, -0.8 * radius}, {0.36, 0.13, 0.2})});
+}
+
+constexpr const char* kEnemyBehavior = "Content/AI/Enemy.ubehavior";
+
 Preset PresetOf(const std::string& kind)
 {
     if (kind == "cube")
@@ -178,32 +199,43 @@ Preset PresetOf(const std::string& kind)
         return {"Spot Light", {{"light", {{"type", "spot"}, {"intensity", 40.0}, {"range", 15.0}}}, {"transform", {{"rotationDegrees", {-90, 0, 0}}}}}};
     if (kind == "camera")
         return {"Camera", {{"cameraComponent", {{"primary", true}}}}};
-    if (kind == "player") {
-        const auto part = [](const char* name, Json primitive, Json position, Json scale) {
-            return Json{{"name", name},
-                        {"position", std::move(position)},
-                        {"scale", std::move(scale)},
-                        {"components", {{"mesh", {{"model", {{"primitive", std::move(primitive)}}}}}}}};
-        };
-        const CharacterController c; // a capsule as wide and high as the figure, a visor shows where it faces
-        const double radius = c.radius, height = c.height;
-        return {"Player",
-                {{"character", {{"rotation", "movement"}}}, {"player", {{"cameraDistance", 4.0}}}},
-                {part("Body", {{"shape", "capsule"}, {"size", 2.0 * radius}, {"baseColor", {0.85, 0.87, 0.9, 1.0}}}, {0.0, 0.5 * height, 0.0},
-                      {1.0, height / (4.0 * radius), 1.0}),
-                 part("Visor", {{"shape", "box"}, {"size", 1.0}, {"baseColor", {0.05, 0.35, 0.9, 1.0}}, {"roughness", 0.25}},
-                      {0.0, 0.82 * height, -0.8 * radius}, {0.36, 0.13, 0.2})}};
-    }
+    if (kind == "player")
+        return {"Player", {{"character", {{"rotation", "movement"}}}, {"player", {{"cameraDistance", 4.0}}}},
+                Figure({0.85, 0.87, 0.9, 1.0}, {0.05, 0.35, 0.9, 1.0})};
+    if (kind == "enemy") // as the editor's Add > Enemy
+        return {"Enemy",
+                {{"character", {{"rotation", "script"}}},
+                 {"navAgent", {{"maxSpeed", 1.8}}},
+                 {"health", {{"team", kTeamEnemies}, {"removeAfter", 4.0}, {"fallOver", true}}},
+                 {"aiSenses", Json::object()},
+                 {"behaviorTree", {{"file", kEnemyBehavior}}}},
+                Figure({0.75, 0.2, 0.18, 1.0}, {1.0, 0.75, 0.1, 1.0})};
     return {"Entity", Json::object()};
 }
 
 void Append(std::vector<std::string>& notes, std::vector<std::string> more) { std::ranges::move(more, std::back_inserter(notes)); }
+
+// What an enemy needs besides itself: the behavior all of them share, and a navmesh to walk on.
+void PrepareEnemy(Host& host, std::vector<std::string>& notes)
+{
+    const std::filesystem::path file = ProjectPath(host.GetProject(), kEnemyBehavior);
+    if (std::error_code ec; !std::filesystem::exists(file, ec)) {
+        (void)WriteAsset(host, file, WriteBehavior(DefaultBehavior()), false);
+        notes.push_back(std::string("made ") + kEnemyBehavior + ", what every enemy does");
+    }
+    bool bounds = false;
+    host.GetScene().GetRegistry().ViewOf<NavMeshBounds>().Each([&](Entity, const NavMeshBounds&) { bounds = true; });
+    if (!bounds)
+        notes.push_back("it cannot walk yet: the scene needs an entity with navMeshBounds around the ground it walks on");
+}
 
 // One entity of entity_create with its children.
 Entity CreateOne(Host& host, const Json& spec, Entity parent, std::vector<std::string>& notes)
 {
     Scene&       scene  = host.GetScene();
     const Preset preset = PresetOf(spec.value("kind", std::string("empty")));
+    if (preset.name == std::string_view("Enemy"))
+        PrepareEnemy(host, notes);
     const Entity entity = scene.CreateEntity(spec.value("name", std::string(preset.name)), parent);
     try {
         Json components = preset.components;
