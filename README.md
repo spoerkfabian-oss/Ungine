@@ -57,6 +57,9 @@ options: [docs/build-and-test.md](docs/build-and-test.md).
 
 ## Working with the editor
 
+**New here?** *Help > Learning book* explains everything step by step, in English and German: it shows you where to click
+and can do each step for you.
+
 ### Projects
 
 1. Start **UngineEditor** → project browser: recent projects, a new project from a template (*Blank*,

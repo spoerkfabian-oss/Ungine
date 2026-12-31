@@ -220,6 +220,11 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
   `CreateTerrain`, `BakeNavigation`, `CreateChildBlueprint`, `CreatePrefabVariantOf`,
   `ExpandAudioMixer`, `ExpandRenderingSections`, `UndoLabel`).
 
+## Learning book
+
+*Help > Learning book*: a tutorial whose buttons point at things in the editor or do a step. See
+[learning-book.md](learning-book.md).
+
 ## Build menu
 
 - **Build & Run** (Ctrl+B): Save all, set a start scene if none, launch `UnginePlayer <project>`

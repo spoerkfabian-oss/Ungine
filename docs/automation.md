@@ -42,7 +42,7 @@ one that is open in an editor. `status` tells which one is used and what is open
 | Entities | `component_list`, `entity_list`, `entity_get`, `entity_create`, `entity_set`, `entity_delete`, `entity_duplicate`, `entity_parent` |
 | Tile maps | `tilemap_edit` (rectangles, rows of tile numbers, clear, solid tiles) |
 | Prefabs | `prefab_create`, `prefab_place`, `prefab_edit` (apply, revert, unlink) |
-| Assets | `asset_list`, `asset_read`, `asset_check`, `asset_write`, `asset_example`, `asset_import`, `asset_move` *(editor)*, `asset_delete` *(editor)* |
+| Assets | `asset_list`, `asset_read`, `asset_check`, `asset_write`, `asset_example`, `asset_import`, `asset_open` *(editor)*, `asset_move` *(editor)*, `asset_delete` *(editor)* |
 | Blueprints, materials, behaviors | `node_list` (also the boxes of behavior trees: `graph` = `behavior`), `blueprint_edit` |
 | Game | `test_game` (own process: messages, errors, picture of the last frame), `package`, `run_game` *(editor)* |
 | Editor | `play`, `pause`, `stop`, `screenshot`, `camera`, `select`, `undo`, `redo`, `log`, `navigation_bake` *(all editor)* |
@@ -74,6 +74,8 @@ Conventions in arguments and answers:
 - A component patch follows RFC 7396: fields left out stay, `null` removes a component. Unknown fields and values
   the engine would not take are refused with the reason, and nothing changes.
 - After a change the answer holds only the components it was about; `entity_get` shows all.
+
+`ungine-cli book <folder>` writes the [learning book](learning-book.md) as web pages (`index.html` picks the language).
 
 ## How it is built
 

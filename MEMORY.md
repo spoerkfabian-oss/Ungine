@@ -4,9 +4,9 @@ Leading handover file: current state, decisions, lessons and priorities. Technic
 [docs/](docs/README.md); working rules in [CLAUDE.md](CLAUDE.md). Update this file whenever the
 project state materially changes.
 
-- Last updated: 2026-12-30
+- Last updated: 2026-12-31
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.52.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.53.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–50a, the debug pass and the one-click release are merged
-  (last: phase 50a, PR #41, 38009ce; see [docs/history.md](docs/history.md)).
+- Phases 1–50b, the debug pass and the one-click release are merged
+  (last: phase 50b, PR #42; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -73,10 +73,14 @@ project state materially changes.
   animated tiles.
 - **Phase 50 editor comfort** (owner choices 2026-12-27: one PR per topic, backup first, every 5 minutes): 50a automatic backup and
   `--window` (merged, PR #41); 50b look and graphics settings (same branch; owner 2026-12-30: ready-made themes plus an own color, ready-made
-  and own window layouts, graphics topics in the editor and in games; PR #42); 50c own keys (PR #43, branch `claude/bold-lovelace-90vtc8-50c`, on top
+  and own window layouts, graphics topics in the editor and in games; PR #42); 50c own keys (PR #44: #43 was merged into the branch of #42 after that had gone to `main`; branch `claude/bold-lovelace-90vtc8-50c`, on top
   of #42; owner 2026-12-30: all shortcuts and the camera in one list, sets Ungine / Unreal / Unity, in games the figure's keys and gamepad
   buttons; a new shortcut is a `Keys::Command`, never a fixed key); German / English last (starts in the computer's language). After the merge of 50a write
   the first build number with `--window` into the Knowledge note (the Creative Hub waits for it).
+- **Phase 51 learning book** (owner choices 2026-12-31: German *and* English from the start; all features, as a tutorial; both buttons,
+  one shows the place, one does the step; editor and web page): 26 chapters, see [docs/learning-book.md](docs/learning-book.md).
+  The web pages are not published anywhere: ask the owner first. The translation of the program itself comes at the very end
+  of the list. New features also need their paragraph in the book.
 - **After phase 49** (owner 2026-12-27, 36 questions about the features of Unity and Unreal): the table in
   [ROADMAP.md](ROADMAP.md). One topic after the other, all genres. The Vercidium Audio SDK must not be used or looked into
   (license); its public MIT repositories may.
@@ -107,6 +111,8 @@ project state materially changes.
   GPU suite, not by the new test alone).
 - The Windows runner's screen is about 1024x768: the editor window in GPU tests is smaller there than asked for, and floating
   windows cover most of the viewport. Click where nothing can float, and try new editor tests with a 1024x700 window, too.
+- A PR on top of another PR's branch: change its base to `main` before the owner merges it. #43 was merged into the branch of #42
+  after #42 was in `main`, so its work was missing there and needed PR #44. Better: open PRs only against `main`.
 - Cloud containers can be reset between turns: push every local commit right away (at least to the
   session branch). Phase 41 existed only locally once and had to be replayed from the session transcript.
 
