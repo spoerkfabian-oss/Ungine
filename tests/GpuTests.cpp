@@ -81,6 +81,7 @@
 #include <filesystem>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <random>
 #include <thread>
@@ -3619,6 +3620,162 @@ TEST_CASE(Render_RuntimeUiOverlay)
     F().assets->Release(texture);
     std::error_code ec;
     fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+// The rotation rings: taken from beside them and from the edge, turned about the right axis by as much as the pointer moves.
+TEST_CASE(Editor_RotateGizmo)
+{
+    using Ring = RotateGizmo::Ring;
+    const glm::vec4 rect{100.0f, 50.0f, 1000.0f, 800.0f};
+    const glm::vec2 middle{600.0f, 450.0f};
+    constexpr float kRadius = 120.0f; // of the rings in this viewport
+    const auto turnAt = [&](FlyCamera camera, glm::vec2 from, glm::vec2 to, bool local, glm::mat4 matrix, float* degrees, int steps = 20) {
+        const CameraData view = camera.GetData(rect.z / rect.w);
+        RotateGizmo      gizmo;
+        int              count = 0;
+        const auto       frame = [&](glm::vec2 at, bool pressed, bool down) {
+            gizmo.Begin(++count);
+            (void)gizmo.Update(view.view, view.projection, rect, 1.0f, local, {.position = at, .pressed = pressed, .down = down}, matrix);
+        };
+        const glm::mat4 before = matrix;
+        frame(from, false, false);
+        frame(from, true, true);
+        const Ring ring = gizmo.ActiveRing();
+        for (int i = 1; i <= steps; ++i)
+            frame(glm::mix(from, to, static_cast<float>(i) / static_cast<float>(steps)), false, true);
+        frame(to, false, false);
+        CHECK(!gizmo.Active() && glm::vec3(matrix[3]) == glm::vec3(before[3]));
+        const glm::quat turned = glm::normalize(glm::quat_cast(glm::mat3(matrix) * glm::inverse(glm::mat3(before))));
+        const glm::vec3 axis   = ring == Ring::X ? glm::vec3(1, 0, 0) : ring == Ring::Y ? glm::vec3(0, 1, 0) : glm::vec3(0, 0, 1);
+        *degrees = glm::degrees(2.0f * std::atan2(glm::dot(glm::vec3(turned.x, turned.y, turned.z), axis), turned.w));
+        return ring;
+    };
+    float degrees = 0.0f;
+    for (const float viewHeight : {0.0f, 6.0f}) { // with and without perspective
+        FlyCamera camera;
+        camera.position   = {0.0f, 0.0f, 10.0f}; // looks along -Z: Z is a circle, X and Y are lines
+        camera.viewHeight = viewHeight;
+        const glm::mat4 cube(1.0f);
+        // Z: 14 pixels beside the ring, a quarter around the center (counterclockwise on the screen).
+        CHECK(turnAt(camera, middle + glm::vec2(0.7071f, 0.7071f) * (kRadius - 14.0f), middle + glm::vec2(0.7071f, -0.7071f) * kRadius, false,
+                     cube, &degrees) == Ring::Z);
+        CHECK(std::abs(degrees - 90.0f) < 1.0f);
+        // Y, seen from its edge: 12 pixels above it, along it to the right: the front follows the pointer.
+        CHECK(turnAt(camera, middle + glm::vec2(40.0f, -12.0f), middle + glm::vec2(40.0f + kRadius, -60.0f), false, cube, &degrees) == Ring::Y);
+        CHECK(degrees > 45.0f && degrees < 65.0f);
+        CHECK(turnAt(camera, middle + glm::vec2(12.0f, 40.0f), middle + glm::vec2(12.0f, 40.0f + kRadius), false, cube, &degrees) == Ring::X);
+        CHECK(degrees > 45.0f && degrees < 65.0f);
+        // Inside the rings and far outside: nothing (a click selects).
+        CHECK(turnAt(camera, middle + glm::vec2(55.0f, 50.0f), middle, false, cube, &degrees) == Ring::None && degrees == 0.0f);
+        CHECK(turnAt(camera, middle + glm::vec2(230.0f, 0.0f), middle, false, cube, &degrees) == Ring::None);
+        CHECK(turnAt(camera, middle + glm::vec2(kRadius * 0.9f, kRadius * 0.9f), middle + glm::vec2(0.0f, -150.0f), false, cube, &degrees) == Ring::Screen);
+        CHECK(degrees > 100.0f);
+    }
+    // Around and back again; a pointer that leaves the window, rings that were not shown, and objects behind the camera.
+    FlyCamera camera;
+    camera.position       = {0.0f, 0.0f, 10.0f};
+    const CameraData view = camera.GetData(rect.z / rect.w);
+    RotateGizmo      gizmo;
+    glm::mat4        matrix = glm::scale(glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 0.0f}), {2.0f, 0.5f, 1.0f});
+    int              count  = 0;
+    const auto       step   = [&](glm::vec2 at, bool pressed, bool down) {
+        gizmo.Begin(++count);
+        (void)gizmo.Update(view.view, view.projection, rect, 1.0f, true, {.position = at, .pressed = pressed, .down = down}, matrix);
+    };
+    const auto on = [&](float angle) { return middle + glm::vec2(std::cos(glm::radians(angle)), -std::sin(glm::radians(angle))) * kRadius; };
+    step(on(45.0f), false, false);
+    step(on(45.0f), true, true);
+    CHECK(gizmo.ActiveRing() == Ring::Z);
+    for (int a = 45; a <= 45 + 270; a += 10)
+        step(on(static_cast<float>(a)), false, true);
+    for (int a = 45 + 270; a >= 45 + 120; a -= 10)
+        step(on(static_cast<float>(a)), false, true);
+    step(on(45.0f + 120.0f), false, true);
+    const glm::mat4 turned120 = glm::rotate(glm::mat4(1.0f), glm::radians(120.0f), {0.0f, 0.0f, 1.0f}) * glm::scale(glm::mat4(1.0f), {2.0f, 0.5f, 1.0f});
+    const auto      near      = [](const glm::mat4& a, const glm::mat4& b) {
+        float worst = 0.0f;
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 4; ++r)
+                worst = std::max(worst, std::abs(a[c][r] - b[c][r]));
+        return worst < 0.03f;
+    };
+    CHECK(near(matrix, turned120));
+    step(glm::vec2(-std::numeric_limits<float>::max()), false, true);
+    CHECK(gizmo.Active());
+    step(glm::vec2(-std::numeric_limits<float>::max()), false, false); // the window lost the focus
+    CHECK(!gizmo.Active() && near(matrix, turned120));
+    step(on(45.0f), true, true);
+    CHECK(gizmo.Active());
+    ++count; // a frame without the rings
+    gizmo.Begin(++count);
+    CHECK(!gizmo.Active() && gizmo.RingAt(on(45.0f)) == Ring::None);
+    camera.position       = {0.0f, 0.0f, -10.0f};
+    const CameraData away = camera.GetData(1.0f);
+    CHECK(!gizmo.Update(away.view, away.projection, rect, 1.0f, false, {.position = middle, .pressed = true, .down = true}, matrix) && !gizmo.Active());
+
+    // In the editor: from beside the ring, one undo step, and the selection stays.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+    Scene         scene;
+    const Entity  object = scene.CreateEntity("Object");
+    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+    sceneRenderer.shadows.resolution = 512;
+    FlyCamera editorCamera;
+    editorCamera.position = {0.0f, 0.0f, 10.0f};
+    std::vector<ModelHandle> modelRefs;
+    Editor editor({.window = *F().window, .renderer = *F().renderer, .scene = scene, .assets = *F().assets, .sceneRenderer = sceneRenderer,
+                   .camera = editorCamera, .modelRefs = modelRefs, .layoutFile = {}});
+    const auto runFrames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            F().window->PollEvents();
+            F().events.Flush();
+            F().assets->Update();
+            editor.Update(1.0f / 60.0f);
+            if (auto frame = F().renderer->BeginFrame()) {
+                editor.Render(*frame, 0.5f);
+                F().renderer->EndFrame(*frame);
+            }
+        }
+    };
+    const auto mouse = [&](glm::vec2 at, int button = -1, bool down = false) {
+        for (int i = 0; i < 2; ++i) {
+            editor.SimulateMouse(at);
+            runFrames(1);
+        }
+        if (button >= 0) {
+            editor.SimulateMouse(at, button, down);
+            runFrames(2);
+        }
+    };
+    runFrames(3);
+    editor.Select(object);
+    const glm::vec4 area   = editor.ViewportRect();
+    const glm::vec2 center = glm::vec2(area) + 0.5f * glm::vec2(area.z, area.w);
+    const float     radius = std::clamp(0.16f * std::min(area.z, area.w), 70.0f, 120.0f);
+    mouse(center);
+    editor.SimulateKey("2", true);
+    runFrames(2);
+    editor.SimulateKey("2", false);
+    const glm::vec2 from = center + glm::vec2(0.7071f) * (radius - 10.0f);
+    mouse(from, 0, true);
+    mouse(center + glm::vec2(radius, 0.0f));
+    mouse(center + glm::vec2(0.7071f, -0.7071f) * radius);
+    if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT"))
+        CaptureScreen(shot);
+    mouse(center + glm::vec2(0.7071f, -0.7071f) * radius, 0, false);
+    const glm::quat turned = scene.GetTransform(object).rotation;
+    CHECK(std::abs(std::abs(glm::degrees(2.0f * std::atan2(turned.z, turned.w))) - 90.0f) < 3.0f);
+    CHECK(editor.Selected() == object && editor.UndoLabel() == "Rotate");
+    editor.Undo();
+    CHECK(std::abs(scene.GetTransform(object).rotation.z) < 1e-4f);
+
+    // "Keep the frame rate": the 0 of older layout files was never a choice.
+    sceneRenderer.dynamicResolution.enabled = true;
+    ImGui::LoadIniSettingsFromMemory("[Performance][Viewport]\nDynamicResolution=0\n");
+    CHECK(sceneRenderer.dynamicResolution.enabled);
+    ImGui::LoadIniSettingsFromMemory("[Performance][Viewport]\nKeepFps=0\n");
+    CHECK(!sceneRenderer.dynamicResolution.enabled);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
 

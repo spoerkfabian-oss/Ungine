@@ -1543,6 +1543,66 @@ TEST_CASE(Physics_CharacterWalksClimbsAndJumps)
     CHECK(!f.physics.HasBody(player) && f.physics.Stats().characters == 0);
 }
 
+// A jump (1.25 m high) that ends just below an edge still gets onto it, from every side of a turning box; what is higher
+// than the jump and a step is not climbed.
+TEST_CASE(Physics_CharacterJumpsOntoEdges)
+{
+    const auto jump = [](float height, float angle, float stepHeight = 0.35f) {
+        PhysicsFixture f;
+        f.Ground();
+        Collider box;
+        box.halfExtents   = {0.5f, 0.5f, 0.5f};
+        const Entity cube = f.Body("Cube", {0.0f, height - 0.5f, 0.0f}, BodyType::Kinematic, box);
+        const Entity e    = f.scene.CreateEntity("Figure");
+        f.scene.EditTransform(e).position = {0.1f, 0.02f, 1.3f};
+        f.scene.GetRegistry().Emplace<CharacterController>(e, CharacterController{.stepHeight = stepHeight});
+        f.Run(0.1f);
+        bool stood = false;
+        for (int i = 0; i < 180; ++i) { // walks against it, one jump, walks on
+            f.scene.EditTransform(cube).rotation = glm::angleAxis(glm::radians(angle + 0.75f * static_cast<float>(i)), glm::vec3(0.0f, 1.0f, 0.0f));
+            const glm::vec3 at = f.WorldPosition(e);
+            const glm::vec3 to{-at.x, 0.0f, -at.z};
+            f.physics.SetCharacterInput(e, glm::length(to) > 0.05f ? glm::normalize(to) * 3.0f : glm::vec3(0.0f), i == 60);
+            f.Run(1.1f / 60.0f);
+            const auto state = f.physics.GetCharacterState(e);
+            stood |= state && state->onGround && std::abs(f.WorldPosition(e).y - height) < 0.05f;
+        }
+        return stood;
+    };
+    int stood = 0;
+    for (int i = 0; i < 12; ++i)
+        stood += jump(1.5f, 7.5f * static_cast<float>(i)) ? 1 : 0; // the basic template's cube
+    CHECK(stood == 12);
+    CHECK(!jump(1.8f, 0.0f) && !jump(1.8f, 30.0f));
+    CHECK(!jump(1.5f, 0.0f, 0.0f)); // without steps
+
+    // A long fall along a wall is not stopped by a ledge; a figure that stays in its plane does not step out of it.
+    PhysicsFixture f;
+    f.Ground();
+    Collider box;
+    box.halfExtents = {0.5f, 0.5f, 0.5f};
+    f.Body("Ledge", {1.0f, 4.0f, 0.0f}, BodyType::Static, box);
+    f.Body("Beside", {10.0f, 0.5f, 0.81f}, BodyType::Static, box); // 1 m high, its side just outside the plane
+    const auto figure = [&](glm::vec3 at, bool keepInPlane) {
+        const Entity e = f.scene.CreateEntity("Figure");
+        f.scene.EditTransform(e).position = at;
+        f.scene.GetRegistry().Emplace<CharacterController>(e, CharacterController{.keepInPlane = keepInPlane});
+        return e;
+    };
+    const Entity falling = figure({0.15f, 12.0f, 0.0f}, false), flat = figure({10.0f, 0.02f, 0.0f}, true);
+    f.Run(0.1f);
+    float highest = 0.0f;
+    for (int i = 0; i < 180; ++i) {
+        f.physics.SetCharacterInput(falling, {3.0f, 0.0f, 0.0f}, false);
+        f.physics.SetCharacterInput(flat, {0.0f, 0.0f, 3.0f}, i == 10);
+        f.Run(1.1f / 60.0f);
+        const auto state = f.physics.GetCharacterState(flat);
+        highest          = state && state->onGround ? std::max(highest, f.WorldPosition(flat).y) : highest;
+    }
+    CHECK(f.WorldPosition(falling).y < 0.1f);
+    CHECK(highest < 0.1f && std::abs(f.WorldPosition(flat).z) < 1e-3f);
+}
+
 // Between two steps a script moves, tilts or removes something that is in motion: showing the motion must not undo that.
 TEST_CASE(Physics_InterpolationKeepsWhatScriptsDo)
 {
@@ -2455,6 +2515,49 @@ TEST_CASE(Profiling_SwitchIsOnByDefault)
     CHECK(SetAlwaysProfile(true, folder) && AlwaysProfile(folder));
     std::ofstream(folder / "timesaver.json") << "{broken";
     CHECK(AlwaysProfile(folder));
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+}
+
+// The last seconds stay on disk when the program crashes or ends with an exception, and go when it ends well.
+TEST_CASE(Profiling_KeepsTheLastSecondsAfterAnError)
+{
+    const fs::path folder = fs::temp_directory_path() / std::format("ungine-crash-{}", std::random_device{}());
+    fs::create_directories(folder);
+    ProfileOptions options;
+    options.live        = true;
+    options.port        = 47; // nobody listens; not the usual one, which would start an installed Timesaver
+    options.program     = "Ungine test program";
+    options.crashMemory = true;
+    options.crashFolder = folder;
+    const auto recorded = [&] {
+        std::string text;
+        for (const auto& entry : fs::directory_iterator(folder))
+            if (std::ifstream in(entry.path(), std::ios::binary); in && entry.path().extension() == ".trace")
+                text.append(std::istreambuf_iterator<char>(in), {});
+        return text;
+    };
+    {
+        ProfilingSession session(options);
+        CHECK(session.Active() == kProfilingBuilt && timesaver::keeps_crash_memory() == kProfilingBuilt);
+        TS_ZONE("Ended well");
+    }
+    CHECK(recorded().empty());
+    try {
+        ProfilingSession session(options);
+        TS_ZONE("Before the error");
+        throw std::runtime_error("test");
+    } catch (const std::exception&) {
+    }
+    const std::string text = recorded();
+    CHECK((text.find("Before the error") != std::string::npos) == kProfilingBuilt && text.find("Ended well") == std::string::npos);
+    CHECK((text.find("Main") != std::string::npos) == kProfilingBuilt);
+
+    options.crashMemory = false; // the next session without it again
+    {
+        ProfilingSession session(options);
+        CHECK(!timesaver::keeps_crash_memory());
+    }
     std::error_code ec;
     fs::remove_all(folder, ec);
 }

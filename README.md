@@ -116,8 +116,8 @@ Claude Code and other AI assistants use the same commands:
 ### Monitoring with Timesaver
 
 The downloads contain [Timesaver](https://github.com/spoerkfabian-oss/Timesaver) monitoring. When Timesaver is open on this
-computer, the editor connects to it and shows what every thread does; nothing is sent anywhere else, and nothing is recorded
-while it is closed. Switch it off with *Edit > Timesaver monitoring*. More in [docs/profiling.md](docs/profiling.md).
+computer, the editor connects to it and shows what every thread does; nothing is sent anywhere else. The last
+minute stays on this computer after a crash, so that Timesaver can show what happened. Switch it off with *Edit > Timesaver monitoring*. More in [docs/profiling.md](docs/profiling.md).
 
 ### Blueprints (visual scripting)
 

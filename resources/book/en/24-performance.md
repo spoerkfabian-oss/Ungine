@@ -28,7 +28,7 @@ The window `Stats` shows what your computer is busy with.
 
 ## Looking very closely
 
-**Timesaver** is a program that shows what your game does in every thousandth of a second. When it is open, Ungine connects to it by itself.
+**Timesaver** is a program that shows what your game does in every thousandth of a second. When it is open, Ungine connects to it by itself. If the editor ever crashes, "Recordings" there shows what it did last.
 @show menu > Edit > Timesaver monitoring
 
 @see finish

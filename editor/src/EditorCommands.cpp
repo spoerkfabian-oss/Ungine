@@ -5,6 +5,7 @@
 #include "Editor/BehaviorEditor.h"
 #include "Engine/Ai/AiSystem.h"
 #include "Engine/Animation/AnimationSystem.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Particles/ParticleWorld.h"
 #include "Editor/FileDialog.h"
 #include "Editor/History.h"
@@ -660,6 +661,7 @@ void Editor::NewScene()
 
 bool Editor::OpenScene(const std::filesystem::path& file)
 {
+    TS_ZONE("Open scene");
     // Parse into a scratch scene first: a broken file must not destroy the current one. Its model
     // refs are held until the real load has taken its own (cache hits: nothing loads twice).
     std::vector<ModelHandle> probe;
@@ -1050,6 +1052,7 @@ Entity Editor::CreateParticleEntity(const std::filesystem::path& effect, const g
 
 void Editor::Play()
 {
+    TS_ZONE("Start playing");
     if (!m_Ctx.physics && !m_Ctx.scripts && !m_Ctx.audio)
         return;
     if (m_PlayState == PlayState::Paused) {
@@ -1208,6 +1211,7 @@ void Editor::StepOnce()
 
 void Editor::Stop()
 {
+    TS_ZONE("Stop playing");
     if (m_PlayState == PlayState::Edit)
         return;
     if (m_GizmoTarget == GizmoTarget::IkGoal) // IK targets were runtime state of the play session

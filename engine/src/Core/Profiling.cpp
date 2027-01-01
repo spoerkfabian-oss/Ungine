@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <exception>
 #include <optional>
 #include <system_error>
 
@@ -61,7 +62,7 @@ bool SetAlwaysProfile(bool enabled, const std::filesystem::path& folder)
     return WriteFileAtomic(folder / "timesaver.json", nlohmann::json{{"enabled", enabled}}.dump(2) + '\n');
 }
 
-ProfilingSession::ProfilingSession(const ProfileOptions& options)
+ProfilingSession::ProfilingSession(const ProfileOptions& options) : m_Exceptions(std::uncaught_exceptions())
 {
     if (!options.Enabled())
         return;
@@ -79,16 +80,24 @@ ProfilingSession::ProfilingSession(const ProfileOptions& options)
         else
             ENGINE_WARN("Profiling: cannot create '{}'", PathToUtf8(options.file));
     } else {
+        if (options.crashMemory)
+            timesaver::enable_crash_memory(options.crashFolder.empty() ? nullptr : PathToUtf8(options.crashFolder).c_str());
+        else
+            timesaver::disable_crash_memory();
         m_Active = timesaver::start_live(options.port);
         if (m_Active)
-            ENGINE_INFO("Profiling: ready for Timesaver on 127.0.0.1:{} (records only while it is open)", options.port);
+            ENGINE_INFO("Profiling: ready for Timesaver on 127.0.0.1:{} ({})", options.port,
+                        options.crashMemory ? "keeps the last seconds for the case of a crash" : "records only while it is open");
         else
             ENGINE_WARN("Profiling: live streaming could not start");
     }
+    timesaver::register_thread("Main");
 }
 
 ProfilingSession::~ProfilingSession()
 {
+    if (std::uncaught_exceptions() > m_Exceptions)
+        timesaver::save_recent(); // the program ends with an error: what it did before must not be deleted
     if (m_Active && !timesaver::finish())
         ENGINE_WARN("Profiling: the trace file is incomplete (disk full?)");
 }

@@ -1,5 +1,6 @@
 #include "Engine/Renderer/Vulkan/VulkanContext.h"
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Core/Window.h"
 #include "Engine/Renderer/Vulkan/Pipeline.h"
 #include "Renderer/Vulkan/VkbUtil.h"
@@ -35,6 +36,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(VkDebugUtilsMessageSeverityFlagBits
 
 VulkanContext::VulkanContext(const Window& window, const VulkanContextDesc& desc)
 {
+    TS_ZONE("Start Vulkan");
     try {
         VK_CHECK(volkInitialize());
         CreateInstance(desc);

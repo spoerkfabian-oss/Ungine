@@ -1,4 +1,5 @@
 #include "Engine/Assets/MeshOptimizer.h"
+#include "Engine/Core/Profiling.h"
 
 #include <meshoptimizer.h>
 
@@ -113,6 +114,7 @@ void BuildMeshClusters(ModelData& data)
 
 MeshOptimizeStats OptimizeMeshes(ModelData& data, const MeshOptimizeSettings& settings)
 {
+    TS_ZONE("Optimize model");
     MeshOptimizeStats stats;
     const std::uint32_t lodCount = std::clamp(settings.lodCount, 1u, kMaxLods);
     if (data.optimized) // cooked: already done (a second pass would add LODs of LODs)

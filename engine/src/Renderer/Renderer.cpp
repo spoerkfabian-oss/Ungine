@@ -1,5 +1,6 @@
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Core/Window.h"
 #include "Engine/Events/Events.h"
 #include "Engine/Renderer/Vulkan/VkUtils.h"
@@ -26,6 +27,7 @@ constexpr std::uint32_t kSwapchainAttempts = 200; // ... after this many tries: 
 Renderer::Renderer(VulkanContext& ctx, Window& window, EventBus& events, const RendererDesc& desc)
     : m_Ctx(ctx), m_Window(window), m_PresentFences(ctx.SupportsSwapchainMaintenance())
 {
+    TS_ZONE("Start renderer");
     // Started minimized: a swapchain needs a non-empty surface, so wait until the window shows.
     while (window.IsMinimized())
         window.WaitEvents();

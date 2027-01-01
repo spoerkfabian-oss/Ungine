@@ -262,6 +262,7 @@ int main(int argc, char** argv)
         desc.profile.program = "Ungine";
         if constexpr (kProfilingBuilt)
             desc.profile.live |= frames == 0 && !profile.Enabled() && AlwaysProfile(UserConfigDirectory()); // not in smoke tests
+        desc.profile.crashMemory = frames == 0 && AlwaysProfile(UserConfigDirectory());
         EditorApp app(desc, std::move(*project), frames, updater, window);
         app.Run();
         if (frames > 0 && app.StartSceneFailed()) { // --frames (smoke tests): a broken start scene fails the run

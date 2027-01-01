@@ -6,6 +6,7 @@
 #include "Engine/Animation/AnimationSystem.h"
 #include "Editor/ParticleEditor.h"
 #include "Editor/MaterialEditor.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Particles/ParticleEffect.h"
 #include "Editor/ScriptGraphEditor.h"
@@ -540,6 +541,7 @@ fs::path Editor::ContentRoot() const
 
 bool Editor::SaveAll()
 {
+    TS_ZONE("Save all");
     bool ok = true;
     if (!m_ScenePath.empty() && m_PlayState == PlayState::Edit)
         ok = SaveScene(m_ScenePath) && ok;
@@ -615,6 +617,7 @@ bool Editor::ConfirmQuit()
 
 bool Editor::BuildAndRun()
 {
+    TS_ZONE("Build & Run");
     if (!m_Ctx.project)
         return false;
     if (m_PlayState != PlayState::Edit)
@@ -675,6 +678,7 @@ bool Editor::StartPackaging(const fs::path& outputDirectory, bool patch, const s
     m_Status = "Packaging " + m_Ctx.project->settings.name + "...";
     m_PackageWorker = std::jthread([this, project = *m_Ctx.project, player = SiblingExecutable("UnginePlayer"),
                                     outputDirectory, patch, dlc, report = m_PackagingReport.get()] {
+        timesaver::register_thread("Package");
         PackageOptions callbacks;
         callbacks.progress = [this](float value, const std::string& step) {
             m_PackageProgress.store(value, std::memory_order_relaxed);
@@ -1216,6 +1220,8 @@ void Editor::ImportContentFile(const fs::path& source)
     m_ImportFile = target;
     m_Status = "Importing " + PathToUtf8(source.filename());
     m_ImportWorker = std::jthread([this, copies = std::move(copies), bundleRoot, gltfBundle, target, total](std::stop_token stop) {
+        timesaver::register_thread("Import");
+        TS_ZONE("Import files");
         std::string result;
         bool success = false;
         std::vector<fs::path> temporaries;

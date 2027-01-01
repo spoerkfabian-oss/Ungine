@@ -2,6 +2,7 @@
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Profiling.h"
 
 #include <glslang/Public/ResourceLimits.h>
 #include <glslang/Public/ShaderLang.h>
@@ -113,6 +114,7 @@ std::mutex                 g_SourceHashMutex;
 
 ShaderCompileResult CompileGlsl(ShaderStage stage, const ShaderSource& source, const ShaderCompileOptions& options)
 {
+    TS_ZONE("Compile shader");
     InitGlslang();
     ShaderCompileResult result;
     const EShLanguage   language = Language(stage);

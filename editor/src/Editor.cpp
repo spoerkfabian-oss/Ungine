@@ -114,7 +114,7 @@ void RegisterPerformanceSettings(SceneRenderer& renderer)
             return;
         if (key == "Quality" && value >= 0.0f && value < static_cast<float>(kGraphicsQualityCount))
             sr.quality = static_cast<GraphicsQuality>(static_cast<std::uint32_t>(value));
-        else if (key == "DynamicResolution")
+        else if (key == "KeepFps" || (key == "DynamicResolution" && value != 0.0f)) // 0 there was the old default, no choice
             sr.dynamicResolution.enabled = value != 0.0f;
         else if (key == "TargetFps")
             sr.dynamicResolution.targetFps = std::clamp(value, 20.0f, 240.0f);
@@ -123,7 +123,7 @@ void RegisterPerformanceSettings(SceneRenderer& renderer)
     };
     handler.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
         const SceneRenderer& sr = *static_cast<const SceneRenderer*>(h->UserData);
-        out->appendf("[%s][Viewport]\nQuality=%u\nDynamicResolution=%d\nTargetFps=%.0f\nMinScale=%.2f\n", h->TypeName,
+        out->appendf("[%s][Viewport]\nQuality=%u\nKeepFps=%d\nTargetFps=%.0f\nMinScale=%.2f\n", h->TypeName,
                      static_cast<unsigned>(sr.quality), sr.dynamicResolution.enabled ? 1 : 0,
                      static_cast<double>(sr.dynamicResolution.targetFps), static_cast<double>(sr.dynamicResolution.minScale));
         for (std::size_t i = 0; i < kGraphicsTopicCount; ++i)
@@ -150,6 +150,9 @@ Editor::Editor(const EditorContext& context)
       m_MaterialEditor(std::make_unique<MaterialEditor>(MaterialEditor::Context{context.renderer, context.assets, *m_ImGui}))
 {
     m_Ctx.sceneRenderer.overlay.picking = true;
+    // Graphics built into the processor are often just fast enough: one late frame halves the rate (vsync).
+    m_Ctx.sceneRenderer.dynamicResolution.enabled =
+        m_Ctx.renderer.GetContext().Properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     RegisterPerformanceSettings(m_Ctx.sceneRenderer); // before the first frame reads the layout file
     m_Graphs->RegisterSettings();
     RegisterViewportSettings(m_ViewportOptions);
@@ -653,7 +656,8 @@ void Editor::DrawMenuBar()
                 }
             }
             static constexpr const char* kHint = kProfilingBuilt ? "Shows in Timesaver what this editor does, for example to find a stutter.\n"
-                                                                   "Records only while Timesaver is open on this computer; nothing leaves it."
+                                                                   "Keeps the last minute on this computer, so that Timesaver can show what\n"
+                                                                   "happened before a crash. Ungine sends nothing anywhere."
                                                                  : "This build has no Timesaver support (the downloads have it)";
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("%s", kHint);
@@ -758,7 +762,7 @@ void Editor::DrawStatusBar()
                                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
         const char* state = m_PlayState == PlayState::Playing ? "Playing" : m_PlayState == PlayState::Paused ? "Paused" : "Ready";
         ImGui::TextDisabled("%s", m_Status.empty() ? state : m_Status.c_str());
-        const std::string fps = std::format("{}{:.0f} FPS   {:.1f} ms", (timesaver::is_connected() ? "Timesaver connected     " : "") + std::string(m_Remote && m_Remote->Enabled() ? "Remote control on     " : ""), ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 0.01f));
+        const std::string fps = std::format("{}{:.0f} FPS   {:.1f} ms", (timesaver::is_connected() ? "Timesaver records     " : "") + std::string(m_Remote && m_Remote->Enabled() ? "Remote control on     " : ""), ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 0.01f));
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(fps.c_str()).x - 12.0f);
         ImGui::TextDisabled("%s", fps.c_str());
     }
@@ -895,7 +899,9 @@ void Editor::DrawViewport()
         m_UiEvents.insert(m_UiEvents.end(), events.begin(), events.end());
         uiPointer = m_UiSystem.CapturesPointer();
     }
-    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing() &&
+    m_RotateGizmo.Begin(ImGui::GetFrameCount());
+    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !GizmoInUse() &&
+                         m_RotateGizmo.RingAt({ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y}) == RotateGizmo::Ring::None &&
                          !uiPointer && !m_FigureActive && !ImGui::GetIO().KeyAlt; // Alt + drag orbits
     bool iconHit = DrawLightOverlay(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height), clicked);
     if (m_ShowAudio)
@@ -980,7 +986,7 @@ void Editor::DrawViewport()
     }
     if (m_ViewportPress) {
         const glm::vec2 lo = glm::min(m_PressPos, mouse), hi = glm::max(m_PressPos, mouse);
-        if (!m_BoxSelecting && glm::distance(m_PressPos, mouse) > 4.0f && !ImGuizmo::IsUsing())
+        if (!m_BoxSelecting && glm::distance(m_PressPos, mouse) > 4.0f && !GizmoInUse())
             m_BoxSelecting = true;
         if (m_BoxSelecting) {
             ImDrawList* list = ImGui::GetWindowDrawList();
@@ -1252,6 +1258,25 @@ bool Editor::DrawTargetGizmo(const glm::mat4& view, const glm::mat4& projection)
     return true;
 }
 
+bool Editor::GizmoInUse() const { return ImGuizmo::IsUsing() || m_RotateGizmo.Active(); }
+
+bool Editor::TurnWithGizmo(const glm::mat4& view, const glm::mat4& projection, const glm::vec4& rect, bool local, bool enabled,
+                           glm::mat4& matrix)
+{
+    const ImVec2               mouse = ImGui::GetIO().MousePos;
+    const bool                 free  = enabled && ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive();
+    const RotateGizmo::Pointer pointer{.position = {mouse.x, mouse.y},
+                                       .usable   = free && ImGui::IsMousePosValid(),
+                                       .pressed  = free && ImGui::IsMouseClicked(ImGuiMouseButton_Left),
+                                       .down     = ImGui::IsMouseDown(ImGuiMouseButton_Left)};
+    const bool changed = m_RotateGizmo.Update(view, projection, rect, Ui::Px(1.0f), local, pointer, matrix);
+    ImDrawList* list   = ImGui::GetWindowDrawList();
+    list->PushClipRect({rect.x, rect.y}, {rect.x + rect.z, rect.y + rect.w}, true);
+    m_RotateGizmo.Draw(*list);
+    list->PopClipRect();
+    return changed;
+}
+
 void Editor::DrawGizmo(float x, float y, float width, float height)
 {
     Registry&    registry = m_Ctx.scene.GetRegistry();
@@ -1265,8 +1290,12 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
     ImGuizmo::SetDrawlist();
     ImGuizmo::SetRect(x, y, width, height);
     // Alt + drag orbits, also over the gizmo. The click that selected something does not take hold of it, too.
-    const bool selecting = std::exchange(m_GizmoEntity, primary) != primary && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-    ImGuizmo::Enable((!ImGui::GetIO().KeyAlt && !selecting) || ImGuizmo::IsUsing());
+    const bool other     = std::exchange(m_GizmoEntity, primary) != primary;
+    const bool selecting = other && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    if (other)
+        m_RotateGizmo = {}; // a drag does not go on with another entity
+    const bool enabled = !ImGui::GetIO().KeyAlt && !selecting;
+    ImGuizmo::Enable(enabled || ImGuizmo::IsUsing());
 
     // The engine projection is reverse-Z with an infinite far plane; ImGuizmo handles both.
     const CameraData camera = m_Ctx.camera.GetData(width / std::max(height, 1.0f));
@@ -1283,17 +1312,18 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
         glm::decompose(entityWorld, scale, rotation, translation, skew, perspective);
         glm::mat4 frame = glm::translate(glm::mat4(1.0f), glm::vec3(entityWorld * glm::vec4(joint->anchor, 1.0f))) *
                           glm::mat4_cast(glm::normalize(rotation) * glm::normalize(joint->anchorRotation));
-        const bool moved = ImGuizmo::Manipulate(glm::value_ptr(camera.view), glm::value_ptr(camera.projection),
-                                                m_GizmoOperation == GizmoOperation::Translate ? ImGuizmo::TRANSLATE : ImGuizmo::ROTATE,
-                                                ImGuizmo::LOCAL, glm::value_ptr(frame));
-        if (ImGuizmo::IsUsing() && !m_GizmoEdit)
+        const bool moved = m_GizmoOperation == GizmoOperation::Rotate
+                               ? TurnWithGizmo(camera.view, camera.projection, {x, y, width, height}, true, enabled, frame)
+                               : ImGuizmo::Manipulate(glm::value_ptr(camera.view), glm::value_ptr(camera.projection), ImGuizmo::TRANSLATE,
+                                                      ImGuizmo::LOCAL, glm::value_ptr(frame));
+        if (GizmoInUse() && !m_GizmoEdit)
             m_GizmoEdit.emplace(std::vector<StateEdit>{{UuidOf(primary), SnapshotEntityState(m_Ctx.scene, primary)}});
         if (moved && FiniteMatrix(frame)) {
             joint->anchor = glm::vec3(glm::inverse(entityWorld) * frame[3]);
             joint->anchorRotation =
                 glm::normalize(glm::conjugate(glm::normalize(rotation)) * glm::normalize(glm::quat_cast(glm::mat3(frame))));
         }
-        if (!ImGuizmo::IsUsing() && m_GizmoEdit) {
+        if (!GizmoInUse() && m_GizmoEdit) {
             PushStateChange("Move joint anchor", std::move(*m_GizmoEdit));
             m_GizmoEdit.reset();
         }
@@ -1303,16 +1333,16 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
     const glm::mat4  before = registry.Get<WorldTransform>(primary).matrix;
     glm::mat4        world  = before;
 
-    const ImGuizmo::OPERATION op = m_GizmoOperation == GizmoOperation::Translate ? ImGuizmo::TRANSLATE
-                                   : m_GizmoOperation == GizmoOperation::Rotate  ? ImGuizmo::ROTATE
-                                                                                 : ImGuizmo::SCALE;
+    const bool                turning = m_GizmoOperation == GizmoOperation::Rotate;
+    const ImGuizmo::OPERATION op      = m_GizmoOperation == GizmoOperation::Translate ? ImGuizmo::TRANSLATE : ImGuizmo::SCALE;
     const ImGuizmo::MODE mode = m_GizmoLocal || op == ImGuizmo::SCALE ? ImGuizmo::LOCAL : ImGuizmo::WORLD;
-    const bool changed = ImGuizmo::Manipulate(glm::value_ptr(camera.view), glm::value_ptr(camera.projection), op, mode,
-                                              glm::value_ptr(world));
+    const bool changed = turning ? TurnWithGizmo(camera.view, camera.projection, {x, y, width, height}, m_GizmoLocal, enabled, world)
+                                 : ImGuizmo::Manipulate(glm::value_ptr(camera.view), glm::value_ptr(camera.projection), op, mode,
+                                                        glm::value_ptr(world));
 
     // One undo step per drag, covering every moved root.
     const std::vector<Entity> roots = SelectionRoots();
-    if (ImGuizmo::IsUsing() && !m_GizmoEdit) {
+    if (GizmoInUse() && !m_GizmoEdit) {
         m_GizmoEdit.emplace();
         for (Entity e : roots)
             m_GizmoEdit->push_back({UuidOf(e), SnapshotEntityState(m_Ctx.scene, e)});
@@ -1321,10 +1351,11 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
         // The same world-space delta for all roots: they move / turn / scale about the primary's pivot.
         const glm::mat4 delta = world * glm::inverse(before);
         for (Entity e : roots)
-            SetWorldMatrix(m_Ctx.scene, e, e == primary ? world : delta * registry.Get<WorldTransform>(e).matrix);
+            if (e == primary || FiniteMatrix(delta)) // not when the primary is flat (scale 0)
+                SetWorldMatrix(m_Ctx.scene, e, e == primary ? world : delta * registry.Get<WorldTransform>(e).matrix);
     }
-    if (!ImGuizmo::IsUsing() && m_GizmoEdit) {
-        const char* label = op == ImGuizmo::TRANSLATE ? "Move" : op == ImGuizmo::ROTATE ? "Rotate" : "Scale";
+    if (!GizmoInUse() && m_GizmoEdit) {
+        const char* label = turning ? "Rotate" : op == ImGuizmo::TRANSLATE ? "Move" : "Scale";
         PushStateChange(label, std::move(*m_GizmoEdit));
         m_GizmoEdit.reset();
     }

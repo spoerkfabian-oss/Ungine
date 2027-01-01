@@ -2,6 +2,7 @@
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Core/Log.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Renderer/SceneRenderer.h"
 #include "Engine/Scene/Camera.h"
@@ -1876,6 +1877,7 @@ void SaveSceneFile(const std::filesystem::path& file, const Scene& scene, const 
 void SaveSceneFile(const std::filesystem::path& file, const Scene& scene, const AssetManager* assets,
                    const SceneFileOptions& options)
 {
+    TS_ZONE("Save scene");
     // Write next to the target, then replace it: a failed save never truncates the old file.
     if (std::string error; !WriteFileAtomic(file, SceneFileText(file, scene, assets, options), &error))
         throw std::runtime_error(error);
@@ -1952,6 +1954,7 @@ struct PreparedScene {
 
 std::shared_ptr<const PreparedScene> PrepareSceneFile(const std::filesystem::path& file)
 {
+    TS_ZONE("Read scene");
     auto prepared     = std::make_shared<PreparedScene>();
     prepared->file    = file;
     prepared->baseDir = std::filesystem::absolute(file).parent_path();
@@ -2048,6 +2051,7 @@ void AcquireSceneModels(const PreparedScene& prepared, AssetManager& assets, Sce
 std::vector<Entity> InstantiatePreparedScene(const PreparedScene& prepared, Scene& scene, AssetManager* assets,
                                              SceneModels& sceneModels, const SceneFileOptions& options)
 {
+    TS_ZONE("Build scene");
     const json& root = prepared.root;
     ModelRefs   models;
     models.mode        = PathMode::File;

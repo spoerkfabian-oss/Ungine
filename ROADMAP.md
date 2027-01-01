@@ -60,9 +60,11 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 50a | Editor comfort, part 1: automatic backup of unsaved work with recovery after a crash, start argument `--window <name>` | Merged (PR #41) |
 | 50b | Editor comfort, part 2: themes, accent color, text size, window layouts, graphics settings per topic in the editor and in games | Merged (PR #42) |
 | 50c | Editor comfort, part 3: own keys in the editor and in games, gamepad buttons for actions | PR #44 |
-| 50d | Health, death, respawn and the attack of the player's figure; health nodes for Blueprints and a behavior box | In review (one PR) |
-| 50e | Own title bar with the three window buttons of the owner's other programs (confirmed 2027-01-01) | In review (one PR) |
-| 51 | Learning book: 28 chapters in German and English in the editor (points at the place, does the step) and as web pages | In review (one PR) |
+| 50d | Health, death, respawn and the attack of the player's figure; health nodes for Blueprints and a behavior box | Done |
+| 50e | Own title bar with the three window buttons of the owner's other programs (confirmed 2027-01-01) | Done |
+| 51 | Learning book: 28 chapters in German and English in the editor (points at the place, does the step) and as web pages | Done |
+| 51b | Timesaver build-24: crash memory of the editor, zones for long steps | In review (one PR) |
+| 51c | From the owner's laptop: rings that are easy to take, jumps that reach an edge, steady frame rate on integrated GPUs | In review (one PR) |
 
 ## Planned (owner decisions 2026-12-27)
 

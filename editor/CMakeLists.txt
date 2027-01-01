@@ -36,6 +36,7 @@ add_library(Editor STATIC
     src/UiTheme.cpp
     src/UpdateWindow.cpp
     src/ViewportNavigation.cpp
+    src/RotateGizmo.cpp
     src/WindowBar.cpp
     src/ProjectLauncher.cpp
     src/ScriptGraphEditor.cpp)

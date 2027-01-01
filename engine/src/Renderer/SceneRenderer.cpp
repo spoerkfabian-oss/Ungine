@@ -373,6 +373,7 @@ SceneRenderer::SceneRenderer(Renderer& renderer, const VulkanContext& ctx, Asset
     : m_Renderer(renderer), m_Assets(assets), m_Environment(renderer),
       m_DecalTextures([&assets](TextureHandle h) { assets.Release(h); }, 300) // decals culled for a moment keep theirs
 {
+    TS_ZONE("Start scene renderer");
     CreatePipelines();
     m_ShaderGeneration = renderer.ShaderGeneration();
 

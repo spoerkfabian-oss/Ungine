@@ -14,6 +14,7 @@
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Physics/PhysicsMaterial.h"
@@ -110,6 +111,7 @@ void Editor::CaptureBackupScene()
 
 bool Editor::BackUpNow()
 {
+    TS_ZONE("Back up");
     if (!m_Backup || m_BackupMinutes == 0)
         return false;
     m_BackupTime  = 0.0f;
