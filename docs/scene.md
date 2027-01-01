@@ -9,7 +9,8 @@
   child order with UUID, parent, name, transform and all serialized components; file paths relative
   to the scene; primitives by recipe). Optional renderer settings (light, post, shadows, AO, lights,
   local shadows, culling, TAA, SSR, decals, fog — no debug flags), physics settings and the editor
-  camera. Writes go through `WriteFileAtomic` (`.tmp`, closed and checked, then renamed). A failed
+  camera. Editor and player put renderer and physics settings back to their start values before a scene, so what a file
+  lacks never comes from the scene before. Writes go through `WriteFileAtomic` (`.tmp`, closed and checked, then renamed). A failed
   load is rolled back completely; every model is acquired once and the handles belong to the caller.
   Missing JSON fields, and fields of the wrong JSON type, keep their defaults (a model reference
   without a file still fails the file).

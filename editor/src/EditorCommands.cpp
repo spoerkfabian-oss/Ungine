@@ -655,7 +655,9 @@ void Editor::NewScene()
     m_InspectorEdit.reset();
     m_ScenePath.clear();
     m_SavedText.clear();
-    m_Ctx.sceneRenderer.lighting.plainBackground = false; // the one of a 2D scene does not stay
+    ApplyRendererSettingsText(m_Ctx.sceneRenderer, m_FreshRenderer); // sun, fog and gravity of the scene before do not stay
+    if (m_Ctx.physics)
+        ApplyPhysicsSettingsText(m_Ctx.physics->settings, m_FreshPhysics);
     LoadNavigation({});
     ResetSettingsBaselines();
     m_Status = "New scene";

@@ -153,6 +153,8 @@ Editor::Editor(const EditorContext& context)
       m_BehaviorEditor(std::make_unique<BehaviorEditor>(BehaviorEditor::Context{&context.scene, context.ai})),
       m_MaterialEditor(std::make_unique<MaterialEditor>(MaterialEditor::Context{context.renderer, context.assets, *m_ImGui}))
 {
+    m_FreshRenderer = RendererSettingsText(m_Ctx.sceneRenderer);
+    m_FreshPhysics  = m_Ctx.physics ? PhysicsSettingsText(m_Ctx.physics->settings) : std::string();
     m_Ctx.sceneRenderer.overlay.picking = true;
     // Graphics built into the processor are often just fast enough: one late frame halves the rate (vsync).
     m_Ctx.sceneRenderer.dynamicResolution.enabled =

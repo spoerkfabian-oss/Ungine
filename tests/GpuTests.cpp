@@ -1309,6 +1309,22 @@ TEST_CASE(Editor_UndoRedoDuplicateAndSceneFiles)
     CHECK(!editor.OpenScene(broken) && r.AliveCount() == initial);
     fs::remove(broken);
 
+    // An older file without renderer settings, and a new scene: the sun they start with, not the one of the scene before.
+    const glm::vec3 sun = sceneRenderer.lighting.sky.sunDirection;
+    const fs::path  old = fs::path(ENGINE_ASSET_DIR) / "test_editor_old.scene.json";
+    { std::ofstream(old) << R"({"version": 1, "entities": []})"; }
+    for (const bool open : {true, false}) {
+        sceneRenderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(0.9f, 0.1f, 0.2f));
+        sceneRenderer.fog.enabled               = true;
+        if (open)
+            CHECK(editor.OpenScene(old));
+        else
+            editor.NewScene();
+        CHECK(glm::distance(sceneRenderer.lighting.sky.sunDirection, sun) < 1e-4f && !sceneRenderer.fog.enabled);
+        CHECK(sceneRenderer.shadows.resolution == 512 && !editor.HasUnsavedChanges());
+    }
+    fs::remove(old);
+
     for (ModelHandle ref : modelRefs)
         F().assets->Release(ref);
     F().assets->Release(h);

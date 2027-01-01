@@ -612,6 +612,7 @@ private:
     void                       PushCameraJump(std::string label, const CameraPose& before);
     void                       TrackCameraFieldEdit(const CameraFields& before); // after each camera field widget
     std::string                      m_RendererBaseline, m_PhysicsBaseline;
+    std::string                      m_FreshRenderer, m_FreshPhysics; // a scene without own settings has these, not those of the one before
     std::shared_ptr<ProjectSettings> m_ProjectBaseline;
     std::optional<ViewState>         m_ViewBaseline;
     std::optional<CameraFields>      m_CameraEditBefore;
