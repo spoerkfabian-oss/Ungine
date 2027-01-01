@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–51c, the debug pass and the one-click release are merged
-  (last: phases 51b/51c, PR #46; phases 51d and 51e are in review; see [docs/history.md](docs/history.md)).
+- Phases 1–51e, the debug pass and the one-click release are merged
+  (last: phases 51d/51e, PR #47; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -135,6 +135,9 @@ project state materially changes.
 
 ## 4. Pitfalls and lessons
 
+- The CI runs the GPU suite and the program smokes on **one** display: another program may have the focus, then
+  `glfwSetCursorPos` does nothing and the real pointer rests on any window. The test window does not lie in the corner of the
+  screen (as on Windows), so a mix-up of places on the screen and in the window shows on Linux, too.
 - Dear ImGui: choose the visible tab of a new dock layout with the node's `SelectedTabId` (`BuildLayout`), not with
   `SetWindowFocus`: focus reaches one window per frame, and closes popups and takes keys from whoever has them (found by the full
   GPU suite, not by the new test alone).

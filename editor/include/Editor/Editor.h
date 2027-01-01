@@ -230,7 +230,7 @@ public:
     void                    Play(PlayStart start = PlayStart::Scene);
     void                    Pause();
     void                    Stop();     // back to the snapshot
-    // UI automation (tests): input for the next frame, in window pixels. Keys: "Enter", "Escape",
+    // UI automation (tests): input for the next frame, in places on the screen (as all of ImGui). Keys: "Enter", "Escape",
     // "Delete", "Tab", "Up", "Down", "Ctrl" (the modifier), "0".."9" and the letters "A".."Z". Double clicks may be slow
     // (several frames apart).
     void SimulateMouse(glm::vec2 position, int button = -1, bool down = false);
@@ -240,8 +240,8 @@ public:
     void FocusViewport() { m_FocusViewport = 1; } // brings the viewport tab to front next frame
     void ExpandAudioMixer() { m_ExpandAudioMixer = true; } // opens the Renderer panel's Audio sections once (UI tests)
     void ExpandRenderingSections() { m_ExpandRendering = true; } // TAA / SSR / decals / fog sections once (UI tests)
-    // The scene image of the viewport in window pixels (x, y, width, height); zero while hidden.
-    [[nodiscard]] glm::vec4 ViewportRect() const { return m_ViewportRect; }
+    // The scene image of the viewport on the screen (x, y, width, height); without a size while hidden.
+    [[nodiscard]] glm::vec4 ViewportRect() const;
 
     // Project: (re)loads the blueprint types / interfaces / libraries of the content directory
     // (ScriptRegistry); done at start and before play. Returns the problems found.

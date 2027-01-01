@@ -111,6 +111,7 @@ struct Fixture {
     Fixture()
     {
         window   = std::make_unique<Window>(WindowDesc{.title = "EngineGpuTests", .width = 320, .height = 240}, events);
+        glfwSetWindowPos(window->Native(), 60, 40); // as on a desktop: places on the screen are not places in the window
         context  = std::make_unique<VulkanContext>(*window, VulkanContextDesc{.appName = "EngineGpuTests",
                                                                               .enableValidation = true});
         renderer = std::make_unique<Renderer>(*context, *window, events, RendererDesc{.vsync = false});
