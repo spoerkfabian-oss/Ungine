@@ -358,7 +358,7 @@ void SelfUpdater::Start(State state, std::function<Result()> work)
     m_State = state;
     m_Message.clear();
     m_Worker = std::thread([this, work = std::move(work)] {
-        timesaver::register_thread("Updates");
+        NameProfiledThread("Updates");
         Result result;
         try {
             result = work();
@@ -407,7 +407,7 @@ void SelfUpdater::Check(bool manual)
 
 SelfUpdater::Result SelfUpdater::CheckNow(bool manual)
 {
-    TS_ZONE("Check for updates");
+    PROFILE_ZONE("Check for updates");
     const auto failed = [&](std::string message) {
         if (!manual)
             ENGINE_INFO("Update check: {}", message);
@@ -446,7 +446,7 @@ void SelfUpdater::Download()
 
 SelfUpdater::Result SelfUpdater::DownloadNow(const UpdateRelease& release)
 {
-    TS_ZONE("Download update");
+    PROFILE_ZONE("Download update");
     const auto failed = [](std::string message) { return Result{.state = State::Failed, .message = "The update failed.\n" + std::move(message)}; };
     const UpdateAsset& asset     = *release.FindBySuffix(PackageSuffix(m_Kind));
     const fs::path     directory = m_Desc.workDirectory / ("build-" + std::to_string(release.build));

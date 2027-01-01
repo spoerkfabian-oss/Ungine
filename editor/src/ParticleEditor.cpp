@@ -516,7 +516,7 @@ void ParticleEditor::Draw(float dt)
     m_Focused        = false;
     if (!m_Open)
         return;
-    ImGui::SetNextWindowSize(Ui::WindowSize(980.0f, 640.0f), ImGuiCond_FirstUseEver);
+    Ui::PlaceWindow(Ui::WindowSize(980.0f, 640.0f));
     const std::string title = "Particle Effect - " + PathToUtf8(m_File.filename()) + (Dirty() ? " *" : "") + "###particleeditor";
     bool open = true;
     if (!ImGui::Begin(title.c_str(), &open)) {

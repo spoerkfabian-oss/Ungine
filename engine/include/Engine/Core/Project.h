@@ -33,6 +33,7 @@ struct ProjectSettings {
     std::uint32_t windowHeight = 900;
     bool          fullscreen   = false;
     bool          vsync        = true;
+    bool          loadDisplay  = true; // F3 in the game shows frame rate, processor and graphics card
     AudioSettings audio;        // mixer (bus volumes / mutes), occlusion
     InputMap      input;        // input actions / axes for blueprints
     NavSettings   navigation;   // navmesh voxels / tiles, agent profiles, area types

@@ -107,6 +107,7 @@ protected:
                                                                  .animation     = &m_Systems->Animation(),
                                                                  .ai            = &m_Systems->Ai(),
                                                                  .updater       = &m_Updater,
+                                                                 .load          = &GetLoad(),
                                                                  .layoutFile    = m_Project.SavedDirectory() / "EditorLayout.ini",
                                                                  // Not in smoke tests.
                                                                  .remoteControl = m_ExitAfterFrames == 0 ? UserConfigDirectory() : fs::path(),

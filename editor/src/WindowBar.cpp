@@ -118,7 +118,8 @@ WindowBar::Action WindowBar::TakeMouse(const State& state)
     const Action before  = std::exchange(m_Hovered, Action::None);
     m_Edge               = Action::None;
     const ImGuiIO& io    = ImGui::GetIO();
-    if (!state.shown || (io.ConfigFlags & ImGuiConfigFlags_NoMouse) || !ImGui::IsMousePosValid()) {
+    if (!state.shown || (io.ConfigFlags & ImGuiConfigFlags_NoMouse) || !ImGui::IsMousePosValid() ||
+        (GImGui->MouseViewport && GImGui->MouseViewport != ImGui::GetMainViewport() && m_Pressed == Action::None)) { // over another window of ours
         m_Pressed  = Action::None;
         m_Dragging = false;
         return Action::None;

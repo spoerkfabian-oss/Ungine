@@ -18,6 +18,7 @@ add_library(Engine STATIC
     src/Core/FileSystem.cpp
     src/Core/GameOptions.cpp
     src/Core/Input.cpp
+    src/Core/LoadMonitor.cpp
     src/Core/Profiling.cpp
     src/Core/Platform.cpp
     src/Core/Project.cpp
@@ -42,6 +43,7 @@ add_library(Engine STATIC
     src/Renderer/FrameCapture.cpp
     src/Renderer/RenderQuality.cpp
     src/Renderer/SceneRenderer.cpp
+    src/Renderer/LoadDisplay.cpp
     src/Renderer/TextOverlay.cpp
     src/Renderer/ShaderCompiler.cpp
     src/Renderer/ShaderReload.cpp

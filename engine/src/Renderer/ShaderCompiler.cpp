@@ -114,7 +114,7 @@ std::mutex                 g_SourceHashMutex;
 
 ShaderCompileResult CompileGlsl(ShaderStage stage, const ShaderSource& source, const ShaderCompileOptions& options)
 {
-    TS_ZONE("Compile shader");
+    PROFILE_ZONE("Compile shader");
     InitGlslang();
     ShaderCompileResult result;
     const EShLanguage   language = Language(stage);

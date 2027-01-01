@@ -16,6 +16,8 @@ You can change every key or take over those of Unreal or Unity. This book then s
 ## Arranging the windows
 
 Drag a window by its tab. Blue areas show where it can dock. In the menu `View`, `Window layout` saves your arrangement or gives you a ready-made one.
+
+You can also drag every window out of Ungine, for example onto a second monitor. Drag it back in by its title when you want it back.
 @show menu > View > Window layout
 
 ## Backups

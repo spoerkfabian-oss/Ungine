@@ -144,7 +144,7 @@ void UiSystem::Update(Scene& scene, const Input& input, glm::vec2 windowSize, gl
 
 void UiSystem::Update(Scene& scene, const UiInput& input, glm::vec2 framebufferSize)
 {
-    TS_ZONE("UI update");
+    PROFILE_ZONE("UI update");
     m_Events.clear();
     PrepareLayout(scene, framebufferSize);
     const Registry& registry = scene.GetRegistry();

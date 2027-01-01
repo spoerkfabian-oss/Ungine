@@ -762,7 +762,7 @@ void ReleaseFile(const cgltf_memory_options*, const cgltf_file_options*, void* d
 
 ModelData LoadGltf(const std::filesystem::path& path)
 {
-    TS_ZONE("Import model");
+    PROFILE_ZONE("Import model");
     const std::vector<std::byte> file = ReadFile(path);
     if (file.empty())
         throw std::runtime_error(std::format("glTF: cannot read '{}'", Utf8(path)));

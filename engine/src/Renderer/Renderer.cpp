@@ -27,7 +27,7 @@ constexpr std::uint32_t kSwapchainAttempts = 200; // ... after this many tries: 
 Renderer::Renderer(VulkanContext& ctx, Window& window, EventBus& events, const RendererDesc& desc)
     : m_Ctx(ctx), m_Window(window), m_PresentFences(ctx.SupportsSwapchainMaintenance())
 {
-    TS_ZONE("Start renderer");
+    PROFILE_ZONE("Start renderer");
     // Started minimized: a swapchain needs a non-empty surface, so wait until the window shows.
     while (window.IsMinimized())
         window.WaitEvents();
@@ -263,7 +263,8 @@ void Renderer::EndFrame(const FrameContext& frame)
     submit.pCommandBufferInfos      = &cmdInfo;
     submit.signalSemaphoreInfoCount = 1;
     submit.pSignalSemaphoreInfos    = &signal;
-    VK_CHECK(vkQueueSubmit2(m_Ctx.GraphicsQueue().handle, 1, &submit, f.inFlight));
+    const std::function<void()> further = std::exchange(m_SubmitWithFrame, nullptr);
+    VK_CHECK(vkQueueSubmit2(m_Ctx.GraphicsQueue().handle, 1, &submit, further ? VK_NULL_HANDLE : f.inFlight));
 
     const VkSwapchainKHR swapchain = m_Swapchain->Handle();
     VkPresentInfoKHR present{};
@@ -281,7 +282,15 @@ void Renderer::EndFrame(const FrameContext& frame)
         present.pNext            = &fenceInfo;
     }
 
-    const VkResult result = vkQueuePresentKHR(m_Ctx.PresentQueue().handle, &present);
+    const VkResult result = [&] {
+        PROFILE_WAIT("Present"); // the screen's rhythm may hold it up
+        return vkQueuePresentKHR(m_Ctx.PresentQueue().handle, &present);
+    }();
+    if (further) { // (before an error of the present is thrown: the fence must come)
+        further();
+        // Signaled once everything submitted so far is done.
+        VK_CHECK(vkQueueSubmit2(m_Ctx.GraphicsQueue().handle, 0, nullptr, f.inFlight));
+    }
     if (m_PresentFences) // signaled even for OUT_OF_DATE / SUBOPTIMAL (the semaphore wait still runs)
         m_PendingPresents.push_back({.fence = presentFence, .semaphore = renderFinished, .swapchain = m_SwapchainId});
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)

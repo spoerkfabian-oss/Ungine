@@ -142,7 +142,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   name (`SaveLayout` / `LoadLayout` / `DeleteLayout`), kept per user in `layouts.json` for all projects. Only which windows are
   shown and the `[Window]` / `[Docking]` sections are stored: other choices of the project's layout file are not touched.
 - **Windows by name:** `UngineEditor <project> --window terrain` opens with that window in front (`Editor::ShowWindow`: terrain, content,
-  blueprint, navigation, levels, renderer, hierarchy, inspector, stats, assets, project-settings, appearance, keys; others are ignored with a warning).
+  blueprint, navigation, levels, renderer, hierarchy, inspector, stats, load, assets, project-settings, appearance, keys; others are ignored with a warning).
 - **Hierarchy:** tree, selection, drag & drop reparenting (world pose kept), context menu (create
   child, focus, delete, lights, prefab operations), "Add" menu (entities, lights, audio, particles,
   volumes, decals, fog, navigation, terrain). Changes are applied after drawing. Colors: prefab
@@ -153,7 +153,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   variant), instance variables, tags.
 - **Renderer panel:** lighting/sun, post, shadows, local shadows, AO, lights, culling, TAA, SSR, decals,
   fog, physics, audio, camera. **Stats:** CPU frame graph, GPU timings, draw/cull stats, VMA budgets,
-  validation errors, physics/audio/particles/navigation/animation sections. **Assets:** hot-reload
+  validation errors, physics/audio/particles/navigation/animation sections. **Load:** see [below](#load). **Assets:** hot-reload
   switches, shader status, upload queue, tabs Models/Textures/Sounds with previews, memory, reload/
   retry/release.
 - **Content browser** (with a project): folders and typed files (Scene, BP, Model, Tex, SND, CUE, PFB,
@@ -247,13 +247,39 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
   true)`). Project Settings → **Pak signing** creates the project's signing key and shows where the
   private key lives (warns when it is missing on this machine).
 
+## Windows outside the editor
+
+Every window can be dragged out by its tab and back in again (Dear ImGui viewports, `ImGuiLayer`); *View > Windows can leave
+Ungine* switches it off. Places are kept in the layout file.
+
+- **Drawing:** the other windows are drawn by ImGui's Vulkan backend with swapchains of its own. They show pictures of the frame
+  (viewport, previews), so they are submitted in `Renderer::SubmitWithFrame`: after the frame's commands and before its
+  fence, which therefore covers them, too (`DeferRelease`, `RemoveTexture` stay valid).
+- **Input:** `Window::AttachWindow` chains the callbacks: keys, buttons and mouse of such a window are published as the main
+  window's, in its coordinates, so camera, figure and `ViewportRect` work unchanged. The cursor is captured by the window
+  the user last clicked. Minimizing the main window minimizes all.
+- **Window manager:** it may place a window elsewhere than asked; `FollowSystemWindows` tells ImGui where it really is.
+- First places of new windows: `Ui::PlaceWindow` keeps them inside the main window (what sticks out becomes a window of its own).
+
+## Load
+
+*View > Load* (`LoadWindow`) shows what Ungine itself spends its time on, measured by `LoadMonitor` (`Engine/Core/LoadMonitor.h`) in
+every build: a curve of processor (main thread without waiting), graphics card and whole frame, every step of every thread, every pass on
+the graphics card, CPU share, memory. A click on the curve shows that frame with its course in time.
+
+- **Stutters:** a frame that takes 1.5 times and 4 ms longer than the median of the 60 before it is kept (50 at most) with the step or pass
+  that grew most.
+- **Pause**, last 2 to 20 s, **Save as table** (CSV in the project's `Saved/Load`, one line per frame), **Own window** (on another monitor if
+  there is one).
+- It measures while the window is open, also behind another tab. Costs: [profiling.md](profiling.md#the-load-window).
+
 ## UnginePlayer (`apps/player`)
 
 - Argument = project file, or the `*.ungineproj` next to the executable (packaged game; mounts
   `Content.upak` next to it). Loads the start scene with renderer and physics settings; runs physics
   (fixed step + interpolation), scripts, audio, particles, AI, navigation, animation, decals, runtime UI
   and level streaming; renders through the primary camera. Esc opens the pause menu, F11 toggles
-  fullscreen. Caches in `Saved/` (development) or `UserConfigDirectory()/Games/<Name>`; log file
+  fullscreen, F3 shows the load (`AddLoadDisplay`; project setting `loadDisplay`). Caches in `Saved/` (development) or `UserConfigDirectory()/Games/<Name>`; log file
   `player.log`; prints audio/particle/navigation/animation stats on exit.
 - Open Level loads asynchronously behind a loading screen (see [scene.md](scene.md#level-streaming)).
 - The editor's own performance settings (Renderer > *Performance*: quality, single topics, dynamic resolution) apply to

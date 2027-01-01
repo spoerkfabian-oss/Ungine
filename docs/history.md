@@ -70,6 +70,7 @@ Each phase was delivered as one or more commits and, from Phase 24 on, as one pu
 | 51 | Learning book: 28 chapters in German and English in the editor (points at buttons and menus, does steps that can be taken back) and as web pages; `asset_open` |
 | 51b | Timesaver build-24: the editor keeps its last seconds for the case of a crash, long steps are measured |
 | 51c | Own rotation rings with a wide grip, jumps that end just below an edge get onto it, dynamic resolution on from the start for integrated GPUs |
+| 51d | Load window (every step of every thread, every GPU pass, stutters with their cause, table), windows that can leave the editor, F3 display in games |
 
 Details of each phase's verification are in [verification.md](verification.md); decisions and lessons
 are in [MEMORY.md](../MEMORY.md).

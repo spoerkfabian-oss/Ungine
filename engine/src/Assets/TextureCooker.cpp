@@ -362,7 +362,7 @@ std::string TextureCookKey(std::span<const std::byte> source, TextureKind kind, 
 
 CookResult CookTexture(std::span<const std::byte> source, TextureKind kind, const TextureCookSettings& settings)
 {
-    TS_ZONE("Prepare texture");
+    PROFILE_ZONE("Prepare texture");
     if (source.empty())
         throw std::runtime_error("empty texture source");
     if (IsKtx2(source))

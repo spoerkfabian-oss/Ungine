@@ -251,6 +251,12 @@ shows the progress).
 *Edit → Keys...* lists every shortcut and the camera keys of the editor. Start from the keys of Ungine, Unreal or Unity, click a key
 and press the new one. Orange: another command has the same key. The keys apply to all your projects.
 
+### What costs time
+
+*View > Load* shows what Ungine spends its time on: every step of the processor, every pass of the graphics card, memory, and the frames
+that stuttered with the reason. Every window can be dragged out of the editor, for example onto a second monitor. In games F3 shows a small
+display (*Project Settings* can switch it off).
+
 ### Options and save games
 
 The player's pause menu has *Options*: graphics (fullscreen, VSync, shadow quality, AO, bloom), audio

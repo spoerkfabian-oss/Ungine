@@ -541,7 +541,7 @@ fs::path Editor::ContentRoot() const
 
 bool Editor::SaveAll()
 {
-    TS_ZONE("Save all");
+    PROFILE_ZONE("Save all");
     bool ok = true;
     if (!m_ScenePath.empty() && m_PlayState == PlayState::Edit)
         ok = SaveScene(m_ScenePath) && ok;
@@ -617,7 +617,7 @@ bool Editor::ConfirmQuit()
 
 bool Editor::BuildAndRun()
 {
-    TS_ZONE("Build & Run");
+    PROFILE_ZONE("Build & Run");
     if (!m_Ctx.project)
         return false;
     if (m_PlayState != PlayState::Edit)
@@ -678,7 +678,7 @@ bool Editor::StartPackaging(const fs::path& outputDirectory, bool patch, const s
     m_Status = "Packaging " + m_Ctx.project->settings.name + "...";
     m_PackageWorker = std::jthread([this, project = *m_Ctx.project, player = SiblingExecutable("UnginePlayer"),
                                     outputDirectory, patch, dlc, report = m_PackagingReport.get()] {
-        timesaver::register_thread("Package");
+        NameProfiledThread("Package");
         PackageOptions callbacks;
         callbacks.progress = [this](float value, const std::string& step) {
             m_PackageProgress.store(value, std::memory_order_relaxed);
@@ -758,7 +758,7 @@ void Editor::DrawPackageReport()
         m_ShowPackageReport = false;
         return;
     }
-    ImGui::SetNextWindowSize(Ui::WindowSize(560.0f, 420.0f), ImGuiCond_FirstUseEver);
+    Ui::PlaceWindow(Ui::WindowSize(560.0f, 420.0f));
     if (!ImGui::Begin("Package report", &m_ShowPackageReport)) {
         ImGui::End();
         return;
@@ -1220,8 +1220,8 @@ void Editor::ImportContentFile(const fs::path& source)
     m_ImportFile = target;
     m_Status = "Importing " + PathToUtf8(source.filename());
     m_ImportWorker = std::jthread([this, copies = std::move(copies), bundleRoot, gltfBundle, target, total](std::stop_token stop) {
-        timesaver::register_thread("Import");
-        TS_ZONE("Import files");
+        NameProfiledThread("Import");
+        PROFILE_ZONE("Import files");
         std::string result;
         bool success = false;
         std::vector<fs::path> temporaries;
@@ -2388,7 +2388,7 @@ void Editor::DrawProjectSettings()
         m_ShowProjectSettings = false;
         return;
     }
-    ImGui::SetNextWindowSize(Ui::WindowSize(460.0f, 300.0f), ImGuiCond_FirstUseEver);
+    Ui::PlaceWindow(Ui::WindowSize(460.0f, 300.0f));
     if (!ImGui::Begin("Project Settings", &m_ShowProjectSettings)) {
         ImGui::End();
         return;
@@ -2445,6 +2445,9 @@ void Editor::DrawProjectSettings()
     ImGui::Checkbox("Fullscreen", &s.fullscreen);
     ImGui::SameLine();
     ImGui::Checkbox("VSync", &s.vsync);
+    ImGui::Checkbox("F3 in the game shows the load", &s.loadDisplay);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A small display with frame rate, processor and graphics card. Off: the key does nothing.");
     ImGui::TextDisabled("Audio mixer: Renderer panel > Audio (stored here too).");
     // Input actions / axes for blueprints (BindableKeyNames).
     if (Ui::Header("Input")) {
@@ -2793,8 +2796,7 @@ bool Editor::SaveSoundCueWindow()
 bool Editor::DrawBlueprintTypes()
 {
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
-    ImGui::SetNextWindowPos(ImVec2(center.x - 700.0f, center.y - 60.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(Ui::WindowSize(620.0f, 360.0f), ImGuiCond_FirstUseEver);
+    Ui::PlaceWindow(ImVec2(center.x - 700.0f, center.y - 60.0f), Ui::WindowSize(620.0f, 360.0f));
     if (!ImGui::Begin("Blueprint Types", &m_ShowTypes)) {
         ImGui::End();
         return false;
@@ -2961,7 +2963,7 @@ bool Editor::DrawBlueprintTypes()
 
 bool Editor::DrawPhysicsMaterial()
 {
-    ImGui::SetNextWindowSize(Ui::WindowSize(360.0f, 200.0f), ImGuiCond_FirstUseEver);
+    Ui::PlaceWindow(Ui::WindowSize(360.0f, 200.0f));
     const std::string title = "Physics Material" + std::string(m_PhysicsMaterial.Dirty() ? " *" : "") + "###physicsmaterial";
     if (!ImGui::Begin(title.c_str(), &m_ShowPhysicsMaterial)) {
         ImGui::End();
@@ -2992,7 +2994,7 @@ bool Editor::DrawPhysicsMaterial()
 
 bool Editor::DrawSoundCue()
 {
-    ImGui::SetNextWindowSize(Ui::WindowSize(560.0f, 380.0f), ImGuiCond_FirstUseEver);
+    Ui::PlaceWindow(Ui::WindowSize(560.0f, 380.0f));
     const std::string title = "Sound Cue" + std::string(m_SoundCue.Dirty() ? " *" : "") + "###soundcue";
     if (!ImGui::Begin(title.c_str(), &m_ShowSoundCue)) {
         ImGui::End();

@@ -49,6 +49,7 @@
 #include <limits>
 #include <numeric>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -2540,12 +2541,12 @@ TEST_CASE(Profiling_KeepsTheLastSecondsAfterAnError)
     {
         ProfilingSession session(options);
         CHECK(session.Active() == kProfilingBuilt && timesaver::keeps_crash_memory() == kProfilingBuilt);
-        TS_ZONE("Ended well");
+        PROFILE_ZONE("Ended well");
     }
     CHECK(recorded().empty());
     try {
         ProfilingSession session(options);
-        TS_ZONE("Before the error");
+        PROFILE_ZONE("Before the error");
         throw std::runtime_error("test");
     } catch (const std::exception&) {
     }
@@ -2562,6 +2563,185 @@ TEST_CASE(Profiling_KeepsTheLastSecondsAfterAnError)
     fs::remove_all(folder, ec);
 }
 
+namespace {
+void LoadWork(double ms)
+{
+    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double, std::milli>(ms);
+    while (std::chrono::steady_clock::now() < end) {
+    }
+}
+} // namespace
+
+TEST_CASE(Load_StepsOfAFrame)
+{
+    LoadRecording::RegisterThread("Load test");
+    LoadMonitor load;
+    const auto  frame = [&] {
+        {
+            PROFILE_ZONE("Outer");
+            LoadWork(1.0);
+            for (int i = 0; i < 2; ++i) {
+                PROFILE_ZONE("Inner");
+                LoadWork(0.5);
+            }
+        }
+        {
+            PROFILE_WAIT("Wait");
+            LoadWork(1.0);
+            PROFILE_ZONE("In the wait");
+        }
+    };
+    frame(); // nobody records
+    load.EndFrame(nullptr);
+    CHECK(load.Frames().empty());
+    load.SetRecording(true);
+    frame();
+    load.EndFrame(nullptr, 77); // only begins: when the first frame started is not known
+    CHECK(load.Frames().empty());
+    frame();
+    load.EndFrame(nullptr, 77);
+    frame();
+    load.EndFrame(nullptr, 77);
+    CHECK(load.Frames().size() == 2);
+    for (const LoadFrame& f : load.Frames()) {
+        CHECK(!f.threads.empty() && f.threads.front().name == "Load test"); // the one that ends the frames comes first
+        const auto& steps = f.threads.front().steps;
+        CHECK(steps.size() == 5);
+        if (steps.size() != 5)
+            return;
+        CHECK(std::string_view(steps[0].name) == "Outer" && steps[0].depth == 0 && !steps[0].wait && steps[0].ms >= 2.0f);
+        CHECK(std::string_view(steps[2].name) == "Inner" && steps[2].depth == 1 && steps[2].ms >= 0.5f && steps[2].start >= steps[1].start + 0.5f);
+        CHECK(std::string_view(steps[3].name) == "Wait" && steps[3].wait && steps[3].ms >= 1.0f && steps[4].depth == 1);
+        CHECK(std::abs(f.cpuMs - steps[0].ms) < 0.01f); // waiting is no work, nor is what happens inside it
+        CHECK(f.frameMs >= steps[0].ms + steps[3].ms && f.gpuMs < 0.0f && f.videoMemory == 77 && f.memory > 1000000);
+    }
+    const auto rows = load.SummarizeThread("Load test", 100);
+    CHECK(rows.size() == 4);
+    if (rows.size() == 4) {
+        CHECK(std::string_view(rows[1].name) == "Inner" && rows[1].parent == 0 && rows[1].calls == 2.0f && rows[1].average >= 1.0f);
+        CHECK(rows[1].highest >= rows[1].average && rows[2].wait && rows[3].parent == 2);
+    }
+    CHECK(load.SummarizeThread("nobody", 100).empty() && load.SummarizePasses(100).empty());
+
+    const std::string csv = load.Csv();
+    CHECK(std::ranges::count(csv, '\n') == 3); // names and two frames
+    CHECK(csv.find("\"Load test > Outer > Inner\"") != std::string::npos);
+    const auto commas = [](std::string_view line) { return std::ranges::count(line, ','); };
+    std::istringstream lines(csv);
+    std::string        head, line;
+    std::getline(lines, head);
+    while (std::getline(lines, line))
+        CHECK(commas(line) == commas(head));
+
+    // Time that was no frame (minimized) is not counted.
+    load.SkipTime();
+    LoadWork(5.0);
+    load.EndFrame(nullptr);
+    load.EndFrame(nullptr);
+    CHECK(load.Frames().size() == 3 && load.Frames().back().frameMs < 5.0f);
+
+    load.SetRecording(false);
+    frame();
+    load.EndFrame(nullptr);
+    CHECK(load.Frames().size() == 3);
+}
+
+TEST_CASE(Load_ThreadsAndFullRings)
+{
+    LoadRecording::RegisterThread("Load test");
+    LoadMonitor load;
+    load.SetRecording(true);
+    load.EndFrame(nullptr);
+    std::atomic<bool> inside = false, leave = false;
+    std::thread       worker([&] {
+        LoadRecording::RegisterThread("Load worker");
+        PROFILE_ZONE("Long");
+        inside = true;
+        while (!leave)
+            std::this_thread::yield();
+    });
+    while (!inside)
+        std::this_thread::yield();
+    LoadWork(1.0);
+    load.EndFrame(nullptr); // the step goes on into the next frame: both have their part
+    LoadWork(1.0);
+    leave = true;
+    worker.join();
+    load.EndFrame(nullptr);
+    load.EndFrame(nullptr);
+    float parts[3]{};
+    for (std::size_t i = 0; i < 3; ++i)
+        for (const LoadThread& t : load.Frames()[i].threads)
+            if (t.name == "Load worker")
+                parts[i] = t.busyMs;
+    CHECK(parts[0] > 0.9f && parts[1] > 0.9f && parts[2] == 0.0f);
+    CHECK(parts[1] <= load.Frames()[1].frameMs + 0.01f);
+    CHECK(std::ranges::none_of(load.Frames().back().threads, [](const LoadThread& t) { return t.name == "Load worker"; })); // it is gone
+
+    // Far more steps than a ring holds, nested and in a row: the rest is left out, nothing gets mixed up.
+    const auto nest = [](const auto& self, int depth) -> void {
+        PROFILE_ZONE("Nested");
+        if (depth > 0)
+            self(self, depth - 1);
+    };
+    nest(nest, 6000);
+    for (int i = 0; i < 20000; ++i) {
+        PROFILE_ZONE("Many");
+    }
+    load.EndFrame(nullptr);
+    {
+        PROFILE_ZONE("After");
+    }
+    load.EndFrame(nullptr);
+    const auto& after = load.Frames().back().threads.front().steps;
+    CHECK(after.size() == 1 && std::string_view(after.front().name) == "After" && after.front().depth == 0);
+
+    // A step that began before the recording did, and one that ends after it.
+    load.SetRecording(false);
+    {
+        PROFILE_ZONE("Before");
+        load.SetRecording(true);
+        load.EndFrame(nullptr);
+    }
+    {
+        PROFILE_ZONE("Until after");
+        load.EndFrame(nullptr);
+        load.SetRecording(false);
+    }
+    load.SetRecording(true);
+    load.EndFrame(nullptr);
+    load.EndFrame(nullptr);
+    CHECK(load.Frames().back().threads.front().steps.empty());
+}
+
+TEST_CASE(Load_RemembersStutters)
+{
+    LoadRecording::RegisterThread("Load test");
+    LoadMonitor load;
+    load.SetRecording(true);
+    const auto frame = [&](double slow) {
+        {
+            PROFILE_ZONE("Update");
+            LoadWork(0.3);
+            PROFILE_ZONE("Scripts");
+            LoadWork(0.1 + slow);
+        }
+        load.EndFrame(nullptr);
+    };
+    for (int i = 0; i < 70; ++i)
+        frame(0.0);
+    load.ClearHitches(); // (a busy computer)
+    frame(40.0);
+    bool found = false;
+    for (const LoadHitch& h : load.Hitches())
+        found |= h.cause.starts_with("Processor: Scripts +") && h.frame.frameMs > 40.0f && h.usualMs < 20.0f && h.frame.threads.front().steps.size() == 2;
+    CHECK(found);
+    load.ClearHitches();
+    std::this_thread::sleep_for(std::chrono::milliseconds(60)); // not by any step
+    frame(0.0);
+    CHECK(!load.Hitches().empty() && load.Hitches().front().cause.starts_with("Not by Ungine"));
+}
+
 TEST_CASE(Profiling_RecordsWorkersAndPhysicsIntoAFile)
 {
     const fs::path file = fs::temp_directory_path() / std::format("ungine-profile-{}.trace", std::random_device{}());
@@ -2571,7 +2751,7 @@ TEST_CASE(Profiling_RecordsWorkersAndPhysicsIntoAFile)
     {
         ProfilingSession session(options);
         CHECK(session.Active() == kProfilingBuilt); // a normal build only warns
-        timesaver::register_thread("Test");
+        NameProfiledThread("Test");
         ThreadPool pool(1);
         pool.Submit([] {}).get();
         Scene        scene;

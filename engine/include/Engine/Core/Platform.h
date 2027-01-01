@@ -38,6 +38,12 @@ bool LaunchProcess(const std::filesystem::path& executable, const std::vector<st
                                             const std::filesystem::path& workingDirectory = {},
                                             const std::function<bool()>& cancelled = {});
 
+struct ProcessUsage {
+    double        cpuSeconds = 0.0; // of all threads since the start
+    std::uint64_t memory     = 0;   // bytes of RAM in use
+};
+[[nodiscard]] ProcessUsage QueryProcessUsage(); // of this program
+
 [[nodiscard]] std::uint64_t CurrentProcessId();
 [[nodiscard]] bool          ProcessRunning(std::uint64_t id);
 

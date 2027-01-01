@@ -39,13 +39,13 @@ The installed program: `ungine --profile` (Linux `.deb`), `"C:\Program Files\Ung
 (Windows).
 
 Without `ENGINE_TIMESAVER` (the default when building yourself) the macros compile to nothing and `--profile`
-only logs a warning.
+only logs a warning; the Load window works all the same.
 
 ## What is measured
 
 | Thread | Zones |
 |---|---|
-| Main | Fixed update, Asset updates, Update, Wait for GPU, Render, Submit + present; inside them Physics, Physics step (Jolt), Blueprint VM, Audio update, UI update, Render scene, Shadow pass, Main pass, Post pass, UI pass |
+| Main | Window events, Fixed update, Asset updates, Update, Wait for GPU, Render, Submit + present (Present, Other windows); inside them Physics, Physics step (Jolt), Blueprint VM, Audio update, UI update, Render scene, Shadow pass, Main pass, Post pass, UI pass |
 | Worker *n* | Job |
 | Audio device | Audio block |
 | Package, Cook *n* | Package game / patch / DLC, Cook content, Prepare texture |
@@ -60,16 +60,24 @@ Frame marks: one per main loop, and the series "Audio block". Counters: "Frame t
 frames", "Audio load %" (100 % = mixing a block takes as long as playing it).
 
 The pass zones show the **CPU** time for recording the commands. GPU times are in the editor's
-statistics (`GpuScope`).
+Load and Stats windows (`GpuScope`).
+
+## The Load window
+
+The same zones feed the editor's Load window and the F3 display in games ([editor.md](editor.md#load)) without Timesaver and in every build
+(`LoadMonitor`, `LoadRecording`). Each thread writes begin and end into a ring of 8192 events; the main thread reads all rings at
+the end of a frame. Full ring: steps are left out, never mixed up. While nobody looks a zone costs one check, while recording
+about 60 ns in a release build. GPU times arrive some frames later and are put to their frame by `GpuProfiler::FrameSerial`.
 
 ## Rules for new zones
 
-- `TS_ZONE("Name")` measures to the end of the block; names are string literals. `TS_*` never allocate,
-  lock, wait or do I/O, so they are fine on the render, physics and audio threads. About 90 ns per zone:
-  measure passes and systems, not single entities.
+- `PROFILE_ZONE("Name")` measures to the end of the block, `PROFILE_WAIT("Name")` marks waiting (GPU, screen), which does not count as
+  work; names are string literals. They never allocate,
+  lock, wait or do I/O, so they are fine on the render, physics and audio threads. About 90 ns per zone with Timesaver:
+  measure passes and systems, not single entities. `TS_FRAME` and `TS_COUNTER` reach only Timesaver.
 - New steps that can take longer than a frame (or can crash) get a zone, too. Fixed names only, never file names, paths or
   other texts of the user: recordings can be passed on.
-- A thread records only after `timesaver::register_thread` (setup; allocates). Threads that a library
-  starts use `prepare_thread` in setup and a `ThreadScope` in the callback, as in `AudioEngine.cpp`.
+- A thread records only after `NameProfiledThread` (setup; allocates). Threads that a library
+  starts use `prepare_thread` / `PrepareThread` in setup and both `ThreadScope`s in the callback, as in `AudioEngine.cpp`.
 - `Application` owns the `ProfilingSession` and starts it before any other thread; the session registers the thread that
   makes it as "Main".

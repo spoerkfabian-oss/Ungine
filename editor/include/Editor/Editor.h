@@ -64,6 +64,8 @@ class NavigationWorld;
 class GameOptions;
 struct CookReport;
 class ImGuiLayer;
+class LoadMonitor;
+class LoadWindow;
 class PhysicsWorld;
 class Project;
 class BookWindow;
@@ -119,6 +121,8 @@ struct EditorContext {
     AiSystem* ai = nullptr;
     // Optional: self-update (Help > Check for updates). Owned by main(), which installs after the exit.
     SelfUpdater* updater = nullptr;
+    // Optional: what the program spends its time on (Application::GetLoad), for the Load window.
+    LoadMonitor* load = nullptr;
     // ImGui layout file (empty: not saved).
     std::filesystem::path layoutFile = "editor.ini";
     // Optional: remote control for the command line and AI assistants (Edit > Remote control). The
@@ -306,6 +310,8 @@ public:
     [[nodiscard]] BookWindow& LearningBook() { return *m_Book; }
     // As ShowWindow; the window's title.
     std::optional<std::string> OpenWindow(std::string_view name);
+    bool CloseWindow(std::string_view name); // false: unknown
+    [[nodiscard]] LoadWindow& LoadPanel() { return *m_Load; }
 
     // Edit > Keys: waits for the new key of a command (its window opens).
     void ChooseKey(Keys::Command command, std::size_t slot);
@@ -625,7 +631,9 @@ private:
     void ReleaseModelRefs();
 
     EditorContext               m_Ctx;
+    bool                        m_ShowLoad = false; // saved in the layout file, which m_ImGui still writes when it goes
     std::unique_ptr<ImGuiLayer> m_ImGui;
+    std::unique_ptr<LoadWindow> m_Load;
     std::unique_ptr<TextOverlay> m_UiOverlay;
     UiSystem                     m_UiSystem;
     std::vector<UiEvent>         m_UiEvents; // runtime UI while playing: handed to the scripts in Update
@@ -843,6 +851,8 @@ private:
     [[nodiscard]] std::vector<std::filesystem::path> UnsavedFiles() const; // an unsaved scene without a file: an empty path
     void DrawBackupDialog();
     void RegisterBackupSettings();
+    void RegisterWindowSettings();
+    struct NamedWindow;
     // The unsaved scene as its file would be; kept, because while playing the scene is another one.
     struct BackupScene {
         std::string           text;

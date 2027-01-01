@@ -423,7 +423,7 @@ void AnimGraphEditor::Draw(float dt)
     m_Focused        = false;
     if (!m_Open)
         return;
-    ImGui::SetNextWindowSize(Ui::WindowSize(1200.0f, 700.0f), ImGuiCond_FirstUseEver);
+    Ui::PlaceWindow(Ui::WindowSize(1200.0f, 700.0f));
     const std::string title = "Animation Graph - " + PathToUtf8(m_File.filename()) + (Dirty() ? " *" : "") + "###animgrapheditor";
     bool open = true;
     if (!ImGui::Begin(title.c_str(), &open)) {

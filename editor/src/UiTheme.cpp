@@ -322,6 +322,21 @@ ImVec2 WindowSize(float width, float height)
     return {std::min(size.x, std::max(work.x * 0.9f, width)), std::min(size.y, std::max(work.y * 0.9f, height))};
 }
 
+void PlaceWindow(ImVec2 corner, ImVec2 size)
+{
+    const ImGuiViewport* main = ImGui::GetMainViewport();
+    const ImVec2         min = main->WorkPos, max(min.x + main->WorkSize.x, min.y + main->WorkSize.y);
+    size                     = {std::min(size.x, main->WorkSize.x), std::min(size.y, main->WorkSize.y)};
+    ImGui::SetNextWindowPos({std::clamp(corner.x, min.x, max.x - size.x), std::clamp(corner.y, min.y, max.y - size.y)}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(size, ImGuiCond_FirstUseEver);
+}
+
+void PlaceWindow(ImVec2 size)
+{
+    const ImGuiViewport* main = ImGui::GetMainViewport();
+    PlaceWindow({main->WorkPos.x + Px(60.0f), main->WorkPos.y + Px(30.0f)}, size);
+}
+
 ImFont* BoldFont()
 {
     const ImFontAtlas* atlas = ImGui::GetIO().Fonts;

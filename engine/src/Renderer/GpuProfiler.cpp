@@ -57,13 +57,15 @@ void GpuProfiler::BeginFrame(std::uint32_t frameIndex)
                 const std::uint64_t end   = ticks[2 * i + 1] & m_ValidMask;
                 slot.scopes[i].milliseconds = end >= begin ? static_cast<double>(end - begin) * m_Period * 1e-6 : 0.0;
             }
-            m_Results = slot.scopes;
+            m_Results       = slot.scopes;
+            m_ResultsSerial = slot.serial;
         }
         vkResetQueryPool(m_Device, slot.pool, 0, count);
     }
     slot.scopes.clear();
     slot.open.clear();
-    m_Current = &slot;
+    slot.serial = ++m_Serial;
+    m_Current   = &slot;
 }
 
 std::uint32_t GpuProfiler::Begin(VkCommandBuffer cmd, const char* name)

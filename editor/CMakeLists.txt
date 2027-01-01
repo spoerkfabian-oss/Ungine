@@ -22,6 +22,7 @@ add_library(Editor STATIC
     src/Levels.cpp
     src/ImGuiLayer.cpp
     src/Panels.cpp
+    src/LoadWindow.cpp
     src/ParticleEditor.cpp
     src/RemoteControl.cpp
     src/MaterialEditor.cpp

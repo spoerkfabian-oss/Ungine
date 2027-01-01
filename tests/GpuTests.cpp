@@ -6,6 +6,7 @@
 #include "Editor/BookWindow.h"
 #include "Editor/Editor.h"
 #include "Editor/Keys.h"
+#include "Editor/LoadWindow.h"
 #include "Editor/ProjectLauncher.h"
 #include "Editor/ScriptGraphEditor.h"
 #include "Editor/ParticleEditor.h"
@@ -36,6 +37,8 @@
 #include "Engine/Core/Window.h"
 #include "Engine/Events/EventBus.h"
 #include "Engine/Events/Events.h"
+#include "Engine/Core/Profiling.h"
+#include "Engine/Renderer/LoadDisplay.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Physics/PhysicsMaterial.h"
@@ -4015,6 +4018,7 @@ static void WalkThroughBook(const char* name, std::size_t first, std::size_t las
         LevelStreamer streamer(*F().jobs, F().assets.get(), &F().events);
         FlyCamera                camera;
         std::vector<ModelHandle> modelRefs;
+        LoadMonitor              load;
         Editor editor({.window        = *F().window,
                        .renderer      = *F().renderer,
                        .scene         = scene,
@@ -4026,6 +4030,7 @@ static void WalkThroughBook(const char* name, std::size_t first, std::size_t las
                        .project       = &*project,
                        .streaming     = &streamer,
                        .navigation    = &navigation,
+                       .load          = &load,
                        .layoutFile    = {},
                        .remoteControl = root / "config",
                        .backup        = true});
@@ -4586,6 +4591,147 @@ TEST_CASE(Editor_Appearance)
 }
 
 // The editor's own title bar: three buttons, moving, double-click, edges; nobody else gets these clicks.
+// The Load window in a window of the system of its own: both show, its mouse and keys count as the main window's, and
+// closing and docking leaves nothing behind. (Under Wayland windows cannot leave: then only the first part.)
+TEST_CASE(Editor_LoadWindowLeaves)
+{
+    const fs::path  root = fs::temp_directory_path() / std::format("ungine-load-{}", std::random_device{}());
+    std::error_code ec;
+    fs::create_directories(root / "config", ec);
+    LoadRecording::RegisterThread("Main");
+    LoadMonitor load;
+    Input       input(F().events);
+    {
+        Scene         scene;
+        SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+        sceneRenderer.shadows.resolution = 512;
+        FlyCamera                camera;
+        std::vector<ModelHandle> modelRefs;
+        std::string              error;
+        const auto templates = ProjectTemplates();
+        const auto blank     = std::ranges::find(templates, "Blank", &ProjectTemplate::id);
+        auto       project   = blank != templates.end() ? Project::Create(root / "game", "LoadGame", *blank) : std::nullopt;
+        CHECK(project.has_value());
+        if (!project)
+            return;
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .project       = &*project,
+                       .load          = &load,
+                       .layoutFile    = {},
+                       .remoteControl = root / "config"});
+        const auto frames = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                input.NewFrame();
+                F().window->PollEvents();
+                F().events.Flush();
+                F().assets->Update();
+                {
+                    PROFILE_ZONE("Update");
+                    editor.Update(1.0f / 60.0f);
+                }
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame);
+                    F().renderer->EndFrame(*frame);
+                }
+                load.EndFrame(&F().renderer->Profiler(), F().context->MemoryInUse());
+            }
+        };
+        frames(5);
+        CHECK(!load.Recording() && load.Frames().empty()); // measures only for the window
+        CHECK(editor.OpenWindow("load").has_value());
+        frames(12);
+        CHECK(load.Recording() && load.Frames().size() >= 10);
+        const auto steps = load.SummarizeThread("Main", 5);
+        CHECK(std::ranges::any_of(steps, [](const LoadSummaryRow& r) { return std::string_view(r.name) == "UI pass"; }));
+        if (F().renderer->Profiler().Supported()) { // the passes arrive later, at the frame they belong to
+            const auto passes = load.SummarizePasses(10);
+            CHECK(!passes.empty() && std::string_view(passes.front().name) == "Frame");
+            CHECK(load.Frames()[5].gpuMs >= 0.0f && load.Frames().back().gpuMs < 0.0f);
+        }
+
+        ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
+        const int        main     = 1;
+        CHECK(platform.Viewports.Size == main);
+        if (glfwGetPlatform() != GLFW_PLATFORM_WAYLAND) {
+            editor.LoadPanel().LeaveMainWindow();
+            frames(6);
+            const ImGuiWindow* window = ImGui::FindWindowByName("Load");
+            CHECK(window && window->ViewportOwned && !window->DockIsActive && platform.Viewports.Size == main + 1);
+            CHECK(!F().window->IsMinimized());
+            if (window && window->ViewportOwned) {
+                auto* native = static_cast<GLFWwindow*>(window->Viewport->PlatformHandle);
+                CHECK(native && native != F().window->Native() && !glfwGetWindowAttrib(native, GLFW_MAXIMIZED));
+                // Keys and mouse there: the engine's input gets them, in coordinates of the main window.
+                int left = 0, top = 0, mainLeft = 0, mainTop = 0;
+                glfwGetWindowPos(native, &left, &top);
+                glfwGetWindowPos(F().window->Native(), &mainLeft, &mainTop);
+                input.NewFrame();
+                const auto key = glfwSetKeyCallback(native, nullptr); // as GLFW would call them
+                glfwSetKeyCallback(native, key);
+                const auto move = glfwSetCursorPosCallback(native, nullptr);
+                glfwSetCursorPosCallback(native, move);
+                key(native, GLFW_KEY_K, 0, GLFW_PRESS, 0);
+                move(native, 30.0, 40.0);
+                CHECK(input.IsKeyDown(GLFW_KEY_K));
+                CHECK(input.MousePosition() == glm::vec2(static_cast<float>(30 + left - mainLeft), static_cast<float>(40 + top - mainTop)));
+                key(native, GLFW_KEY_K, 0, GLFW_RELEASE, 0);
+                CHECK(!input.IsKeyDown(GLFW_KEY_K));
+                // A frame that is never drawn (the main window's image is out of date).
+                editor.Update(1.0f / 60.0f);
+                frames(2);
+                // Another size: its images are made again while the editor's pictures are in use.
+                ImGui::SetWindowSize("Load", ImVec2(500.0f, 420.0f));
+                frames(4);
+                // One frame, and a table of all.
+                editor.LoadPanel().Pause(true);
+                editor.LoadPanel().Select(load.Frames().back());
+                const std::size_t kept = load.Frames().size();
+                frames(3);
+                CHECK(editor.LoadPanel().Selected() && load.Frames().size() == kept);
+                editor.LoadPanel().Pause(false);
+                frames(2);
+                editor.LoadPanel().Select(load.Frames().back()); // its times of the graphics card are still to come
+                CHECK(editor.LoadPanel().Selected()->gpuMs < 0.0f);
+                frames(6);
+                CHECK(!F().renderer->Profiler().Supported() || editor.LoadPanel().Selected()->gpuMs >= 0.0f);
+                editor.LoadPanel().SelectNone();
+                frames(2);
+                CHECK(load.Frames().size() > kept);
+            }
+            // The window goes, its native one with it.
+            CHECK(editor.CloseWindow("load"));
+            frames(6);
+            CHECK(platform.Viewports.Size == main && !load.Recording());
+            CHECK(editor.OpenWindow("load").has_value());
+            editor.LoadPanel().LeaveMainWindow();
+            frames(5);
+        }
+        CHECK(load.SaveCsv(root / "load.csv", &error) && fs::file_size(root / "load.csv", ec) > 500);
+    } // the editor ends with the window outside
+    CHECK(!load.Recording());
+
+    // The display in games.
+    load.SetRecording(true);
+    TextOverlay overlay(*F().renderer);
+    for (int i = 0; i < 4; ++i) {
+        AddLoadDisplay(load, overlay, F().context->DeviceName(), F().renderer->GetSwapchain().Extent(), 1.0f);
+        CHECK(!overlay.Empty());
+        if (auto frame = F().renderer->BeginFrame()) {
+            overlay.Render(*frame);
+            F().renderer->EndFrame(*frame);
+        }
+        load.EndFrame(&F().renderer->Profiler());
+    }
+    load.SetRecording(false);
+    fs::remove_all(root, ec);
+}
+
 TEST_CASE(Editor_WindowBar)
 {
     using Action = WindowBar::Action;
@@ -9298,7 +9444,11 @@ TEST_CASE(Editor_MaterialEditorAndAssignment)
         runFrames(1);
     CHECK(materialOf(file) != nullptr);
 
-    // The window + preview.
+    // The window + preview. (Its first size fits into the main window: that must not be tiny.)
+    int width = 0, height = 0;
+    glfwGetWindowSize(F().window->Native(), &width, &height);
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+    runFrames(6);
     editor.OpenAsset(file);
     MaterialEditor& me = editor.MaterialWindow();
     CHECK(me.IsOpen() && !me.IsInstance() && !me.Dirty());
@@ -9329,11 +9479,7 @@ TEST_CASE(Editor_MaterialEditorAndAssignment)
     runFrames(2);
     CHECK(std::none_of(me.Problems().begin(), me.Problems().end(), [](const MaterialProblem& p) { return p.error; }));
 
-    // Palette by mouse: right click on the canvas, type, Enter (the window must fit the screen).
-    int width = 0, height = 0;
-    glfwGetWindowSize(F().window->Native(), &width, &height);
-    glfwSetWindowSize(F().window->Native(), 1280, 800);
-    runFrames(6);
+    // Palette by mouse: right click on the canvas, type, Enter.
     const glm::vec4 canvas = me.CanvasRect();
     CHECK(canvas.z > 100.0f && canvas.w > 100.0f);
     const auto fresnels = [&] {

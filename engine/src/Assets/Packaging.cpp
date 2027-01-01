@@ -153,7 +153,7 @@ bool CookPak(const Project& project, const fs::path& outputDirectory, std::strin
 bool PackageProject(const Project& project, const fs::path& playerExecutable, const fs::path& outputDirectory,
                     std::string* error, CookReport* reportOut, const PackageOptions* packaging)
 {
-    TS_ZONE("Package game");
+    PROFILE_ZONE("Package game");
     const auto step = [&](float value, const std::string& what) {
         if (packaging && packaging->progress)
             packaging->progress(value, what);
@@ -286,7 +286,7 @@ std::vector<fs::path> PakPatches(const fs::path& directory)
 bool PackagePatch(const Project& project, const fs::path& outputDirectory, std::string* error, CookReport* reportOut,
                   const PackageOptions* packaging, fs::path* patchFile)
 {
-    TS_ZONE("Package patch");
+    PROFILE_ZONE("Package patch");
     if (patchFile)
         patchFile->clear();
     const auto step = [&](float value, const std::string& what) {
@@ -489,7 +489,7 @@ std::vector<fs::path> DlcPaks(const fs::path& directory)
 bool PackageDlc(const Project& project, const std::string& name, const fs::path& outputDirectory, std::string* error,
                 CookReport* reportOut, const PackageOptions* packaging, fs::path* dlcFile)
 {
-    TS_ZONE("Package DLC");
+    PROFILE_ZONE("Package DLC");
     if (dlcFile)
         dlcFile->clear();
     if (const std::vector<std::string> dlcs = ProjectDlcs(project); std::ranges::find(dlcs, name) == dlcs.end()) {

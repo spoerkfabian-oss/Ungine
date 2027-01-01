@@ -9,8 +9,14 @@ In `Renderer`, `Performance (this editor)` sets the quality. It only changes how
 
 ## What costs the most?
 
-The window `Stats` shows what your computer is busy with.
-@show stats
+The window `Load` shows what your computer is busy with: blue is the processor, orange the graphics card. The higher the line, the longer a picture takes. While it stays below the dashed line, you get 60 pictures per second.
+@show menu > View > Load
+- When it stutters, that picture is listed under `Stutters` afterwards. Click it to see what took so long.
+- `Pause` stops the display. `Save as table` saves all values for a spreadsheet program.
+- `Own window` puts the window beside Ungine, for example onto a second monitor.
+- In the finished game the key F3 shows a small display. The project settings can switch it off.
+
+This helps most of the time:
 - Many lamps with shadows cost a lot. Switch off the shadow of small lamps.
 - Very detailed models cost a lot when they are everywhere.
 - Blueprints that search for something in every frame slow things down. An event that only comes sometimes is better.

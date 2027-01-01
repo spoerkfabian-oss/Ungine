@@ -16,6 +16,9 @@ void                SetScale(float scale);
 [[nodiscard]] float Px(float size); // a length designed at 100 %
 [[nodiscard]] ImVec2 Px(ImVec2 size);
 [[nodiscard]] ImVec2 WindowSize(float width, float height); // first size of a window: scaled, fits the main window
+// The next window's first place and size: wholly inside the main window (what sticks out becomes a window of its own).
+void PlaceWindow(ImVec2 corner, ImVec2 size);
+void PlaceWindow(ImVec2 size); // near the upper left corner
 [[nodiscard]] ImFont* BoldFont(); // the default font before ApplyTheme
 
 // Colors as designed (sRGB) for a draw list: the target encodes on write, IM_COL32 comes out brighter.

@@ -19,6 +19,7 @@
 #include "Editor/FileDialog.h"
 #include "Editor/History.h"
 #include "Editor/ImGuiLayer.h"
+#include "Editor/LoadWindow.h"
 #include "Editor/UiPointer.h"
 #include "Editor/UiTheme.h"
 #include "Editor/WindowBar.h"
@@ -137,6 +138,7 @@ void RegisterPerformanceSettings(SceneRenderer& renderer)
 Editor::Editor(const EditorContext& context)
     : m_Ctx(context),
       m_ImGui(std::make_unique<ImGuiLayer>(context.window, context.renderer, PathToUtf8(context.layoutFile))),
+      m_Load(std::make_unique<LoadWindow>()),
       m_UiOverlay(std::make_unique<TextOverlay>(context.renderer)),
       m_History(std::make_unique<History>()),
       m_FileDialog(std::make_unique<FileDialog>()),
@@ -168,11 +170,33 @@ Editor::Editor(const EditorContext& context)
     m_WindowBar = std::make_unique<WindowBar>();
     m_Book = std::make_unique<BookWindow>(*this, m_Ctx.remoteControl);
     RegisterBackupSettings();
+    RegisterWindowSettings();
     if (m_Ctx.project && m_Ctx.backup) {
         m_Backup      = std::make_unique<WorkBackup>(m_Ctx.project->Root(), m_Ctx.project->SavedDirectory());
         m_FoundBackup = m_Backup->Find();
     }
     m_AlwaysProfile = kProfilingBuilt && !m_Ctx.remoteControl.empty() && AlwaysProfile(m_Ctx.remoteControl);
+}
+
+void Editor::RegisterWindowSettings()
+{
+    ImGuiSettingsHandler handler;
+    handler.TypeName   = "Windows";
+    handler.TypeHash   = ImHashStr("Windows");
+    handler.UserData   = this;
+    handler.ReadOpenFn = [](ImGuiContext*, ImGuiSettingsHandler* h, const char*) { return h->UserData; };
+    handler.ReadLineFn = [](ImGuiContext*, ImGuiSettingsHandler*, void* entry, const char* line) {
+        Editor& self = *static_cast<Editor*>(entry);
+        if (std::string_view(line).starts_with("Leave="))
+            ImGuiLayer::SetWindowsLeave(line[6] != '0');
+        else if (std::string_view(line).starts_with("Load="))
+            self.m_ShowLoad = line[5] != '0';
+    };
+    handler.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
+        const Editor& self = *static_cast<const Editor*>(h->UserData);
+        out->appendf("[%s][Editor]\nLeave=%d\nLoad=%d\n\n", h->TypeName, ImGuiLayer::WindowsLeave() ? 1 : 0, self.m_ShowLoad ? 1 : 0);
+    };
+    ImGui::AddSettingsHandler(&handler);
 }
 
 void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
@@ -183,7 +207,8 @@ void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
         io.MouseSingleClickDelay = std::max(io.MouseSingleClickDelay, 2.5f); // must stay longer (ImGui check)
     }
     glfwSetCursorPos(m_Ctx.window.Native(), position.x, position.y);   // the backend may poll the cursor
-    io.AddMousePosEvent(position.x, position.y);
+    const ImVec2 window = ImGui::GetMainViewport()->Pos;
+    io.AddMousePosEvent(window.x + position.x, window.y + position.y);
     if (button >= 0)
         io.AddMouseButtonEvent(button, down);
 }
@@ -247,6 +272,8 @@ Editor::~Editor()
         CancelPackaging();
         m_PackageWorker.join();
     }
+    if (m_Ctx.load)
+        m_Ctx.load->SetRecording(false);
     Stop(); // leaving the editor while playing returns to the edit scene
     if (m_Ctx.streaming) // previews belong to the editor
         m_Ctx.streaming->UnloadAll(m_Ctx.scene);
@@ -351,6 +378,16 @@ void Editor::Update(float dt)
         DrawTerrainTools();
     if (m_ShowStats)
         DrawStats();
+    if (m_Ctx.load) {
+        if (m_ShowLoad) {
+            const LoadWindow::Options options{.canLeave = ImGuiLayer::WindowsLeave() && ImGuiLayer::CanWindowsLeave(),
+                                              .folder   = m_Ctx.project ? m_Ctx.project->SavedDirectory() / "Load" : std::filesystem::path()};
+            if (std::string said = m_Load->Draw(*m_Ctx.load, &m_ShowLoad, options); !said.empty())
+                m_Status = std::move(said);
+        } else {
+            m_Ctx.load->SetRecording(false); // measures only for the window
+        }
+    }
     if (m_ShowContent) // last of the bottom dock node: its visible tab on first run
         DrawContentBrowser();
     if (m_ShowDemo)
@@ -669,6 +706,8 @@ void Editor::DrawMenuBar()
         ImGui::MenuItem("Inspector", nullptr, &m_ShowInspector);
         ImGui::MenuItem("Renderer", nullptr, &m_ShowRenderer);
         ImGui::MenuItem("Stats", nullptr, &m_ShowStats);
+        if (m_Ctx.load)
+            ImGui::MenuItem("Load", nullptr, &m_ShowLoad);
         ImGui::MenuItem("Assets", nullptr, &m_ShowAssets);
         ImGui::MenuItem("Content browser", nullptr, &m_ShowContent);
         if (ImGui::MenuItem("Blueprint", nullptr, &m_ShowBlueprint) && m_ShowBlueprint)
@@ -685,6 +724,14 @@ void Editor::DrawMenuBar()
         }
         ImGui::Separator();
         DrawLayoutMenu();
+        if (ImGuiLayer::CanWindowsLeave()) {
+            if (bool leave = ImGuiLayer::WindowsLeave(); ImGui::MenuItem("Windows can leave Ungine", nullptr, &leave)) {
+                ImGuiLayer::SetWindowsLeave(leave);
+                ImGui::MarkIniSettingsDirty();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Drag the tab of a window out of Ungine, for example onto a second monitor,\nand back in again");
+        }
         ImGui::MenuItem("ImGui demo", nullptr, &m_ShowDemo);
         ImGui::EndMenu();
     }

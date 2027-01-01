@@ -152,6 +152,14 @@ public:
     {
         GarbageSlot().garbage.push_back(std::make_shared<T>(std::move(resource)));
     }
+    // Inside a frame, main thread: `submit` runs once in EndFrame, after the frame's commands went to the graphics queue.
+    // What it submits there may use all resources of the frame (the editor's further windows): they are kept until that is
+    // done, too.
+    void SubmitWithFrame(std::function<void()> submit)
+    {
+        assert(m_FrameActive);
+        m_SubmitWithFrame = std::move(submit);
+    }
     // Per-frame linear allocator (host-visible, BDA). Valid only between BeginFrame/EndFrame;
     // memory is recycled when this frame slot comes around again.
     [[nodiscard]] TransientAllocation AllocateTransient(VkDeviceSize size, VkDeviceSize alignment = 256);
@@ -279,6 +287,7 @@ private:
     std::uint64_t                 m_FrameCounter = 0;
     bool                          m_PresentFences = false;
 
+    std::function<void()>              m_SubmitWithFrame;
     std::function<void(CapturedFrame)> m_Capture; // of the frame being recorded
 
     std::uint32_t m_FrameIndex    = 0;

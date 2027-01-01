@@ -165,7 +165,8 @@ These are known, accepted limitations — not regressions. Unverified platforms 
 ## Editor, projects and packaging
 
 - The project browser and the editor are two applications in sequence (the Vulkan device is recreated).
-  Renaming a project changes only its name (not folder/file). No ImGui multi-viewports.
+  Renaming a project changes only its name (not folder/file). Windows cannot leave the editor under native Wayland
+  (the protocol does not let a program place its windows; XWayland works). They all use the display scaling of the main window.
 - Automatic backup: not of files outside the project folder and not of undo steps; very large scenes pause the editor for a
   moment while they are written.
 - Appearance: the drawing areas of the Blueprint, material, animation and behavior windows and the bars over the scene stay dark in

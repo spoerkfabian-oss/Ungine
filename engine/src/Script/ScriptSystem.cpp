@@ -1838,7 +1838,7 @@ void ScriptSystem::Begin(Scene& scene)
 
 void ScriptSystem::Update(Scene& scene, float dt, bool acceptInput)
 {
-    TS_ZONE_COLOR("Blueprint VM", 230, 120, 60);
+    PROFILE_ZONE_COLOR("Blueprint VM", 230, 120, 60);
     Impl& w = *m_Impl;
     if (!w.running || w.paused) // the debugger holds everything
         return;

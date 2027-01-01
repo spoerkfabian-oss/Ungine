@@ -3985,8 +3985,7 @@ void ScriptGraphEditor::DrawTimeline(Document& doc)
     }
     bool          open   = true;
     const ImVec2  center = ImGui::GetMainViewport()->GetCenter();
-    ImGui::SetNextWindowPos(ImVec2(center.x - 40.0f, center.y - 60.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(Ui::WindowSize(640.0f, 460.0f), ImGuiCond_FirstUseEver);
+    Ui::PlaceWindow(ImVec2(center.x - 40.0f, center.y - 60.0f), Ui::WindowSize(640.0f, 460.0f));
     if (!ImGui::Begin(("Timeline: " + t->name + "###TimelineEditor").c_str(), &open)) {
         ImGui::End();
         if (!open)
@@ -4340,8 +4339,7 @@ void ScriptGraphEditor::DrawSearch()
     if (!m_SearchOpen)
         return;
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
-    ImGui::SetNextWindowPos(ImVec2(center.x + 140.0f, center.y - 320.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(Ui::WindowSize(520.0f, 300.0f), ImGuiCond_FirstUseEver);
+    Ui::PlaceWindow(ImVec2(center.x + 140.0f, center.y - 320.0f), Ui::WindowSize(520.0f, 300.0f));
     if (!ImGui::Begin("Find in Blueprints", &m_SearchOpen)) {
         ImGui::End();
         return;
