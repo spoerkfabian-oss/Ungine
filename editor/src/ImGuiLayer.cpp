@@ -42,7 +42,8 @@ ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, std::string iniFile)
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable; // no keyboard nav: arrows and letters stay engine hotkeys
-    io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable; // windows may leave the main window
+    if (!m_IniFile.empty()) // windows may leave the main window. Not without a layout file, which keeps their places (tests)
+        io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
     io.UserData    = this;
     io.IniFilename = m_IniFile.empty() ? nullptr : m_IniFile.c_str(); // layout
     io.ConfigWindowsMoveFromTitleBarOnly = true; // dragging in the viewport must not move the window

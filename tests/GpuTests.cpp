@@ -3,6 +3,7 @@
 #include "BlueprintTestUtil.h"
 #include "MorphTestUtil.h"
 
+#include "Editor/ImGuiLayer.h"
 #include "Editor/BookWindow.h"
 #include "Editor/Editor.h"
 #include "Editor/Keys.h"
@@ -4625,6 +4626,7 @@ TEST_CASE(Editor_LoadWindowLeaves)
                        .load          = &load,
                        .layoutFile    = {},
                        .remoteControl = root / "config"});
+        ImGuiLayer::SetWindowsLeave(true); // (off without a layout file)
         const auto frames = [&](int count) {
             for (int i = 0; i < count; ++i) {
                 input.NewFrame();

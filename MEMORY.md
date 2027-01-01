@@ -106,6 +106,8 @@ project state materially changes.
   SysMon's job); stutters, pause and history, CSV, F3 in games. Measuring points are now `PROFILE_ZONE` / `PROFILE_WAIT` (Timesaver and
   the Load window). Lesson: ImGui's Vulkan backend keeps the pointer to the color formats for other windows (a local one gives
   dark colors), and it is never told when the window manager moves a window.
+  It also used swapchain images before acquiring them: only the newer validation layer of the Windows CI reports that, so the backend
+  is patched in `Dependencies.cmake`. On the small screen of that CI menus became windows of their own: off in tests.
 - **Wishes relayed by the Creative Hub session 2027-01-01** (to be settled with the owner): README in the suite's layout (+ `docs/GUIDE.md`, `README.de.md`, pictures); play from here; what changed since
   the last save; quick low-quality preview button; lit / unlit view; looks: Inspector sections that fold with the important values on top,
   clearer selection, stronger picture with the default light (look first; existing scenes must not change unasked); repository
