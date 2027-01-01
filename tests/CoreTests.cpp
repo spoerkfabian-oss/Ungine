@@ -2459,6 +2459,49 @@ TEST_CASE(Profiling_SwitchIsOnByDefault)
     fs::remove_all(folder, ec);
 }
 
+// The last seconds stay on disk when the program crashes or ends with an exception, and go when it ends well.
+TEST_CASE(Profiling_KeepsTheLastSecondsAfterAnError)
+{
+    const fs::path folder = fs::temp_directory_path() / std::format("ungine-crash-{}", std::random_device{}());
+    fs::create_directories(folder);
+    ProfileOptions options;
+    options.live        = true;
+    options.port        = 47; // nobody listens; not the usual one, which would start an installed Timesaver
+    options.program     = "Ungine test program";
+    options.crashMemory = true;
+    options.crashFolder = folder;
+    const auto recorded = [&] {
+        std::string text;
+        for (const auto& entry : fs::directory_iterator(folder))
+            if (std::ifstream in(entry.path(), std::ios::binary); in && entry.path().extension() == ".trace")
+                text.append(std::istreambuf_iterator<char>(in), {});
+        return text;
+    };
+    {
+        ProfilingSession session(options);
+        CHECK(session.Active() == kProfilingBuilt && timesaver::keeps_crash_memory() == kProfilingBuilt);
+        TS_ZONE("Ended well");
+    }
+    CHECK(recorded().empty());
+    try {
+        ProfilingSession session(options);
+        TS_ZONE("Before the error");
+        throw std::runtime_error("test");
+    } catch (const std::exception&) {
+    }
+    const std::string text = recorded();
+    CHECK((text.find("Before the error") != std::string::npos) == kProfilingBuilt && text.find("Ended well") == std::string::npos);
+    CHECK((text.find("Main") != std::string::npos) == kProfilingBuilt);
+
+    options.crashMemory = false; // the next session without it again
+    {
+        ProfilingSession session(options);
+        CHECK(!timesaver::keeps_crash_memory());
+    }
+    std::error_code ec;
+    fs::remove_all(folder, ec);
+}
+
 TEST_CASE(Profiling_RecordsWorkersAndPhysicsIntoAFile)
 {
     const fs::path file = fs::temp_directory_path() / std::format("ungine-profile-{}.trace", std::random_device{}());

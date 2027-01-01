@@ -7,6 +7,7 @@
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Profiling.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Scene/Components.h"
@@ -1777,6 +1778,7 @@ void NavigationWorld::Update(Scene& scene, float dt, bool simulate)
 
 void NavigationWorld::Build(Scene& scene)
 {
+    TS_ZONE("Build navigation");
     Impl& I = *m_Impl;
     scene.UpdateTransforms();
     I.Collect(scene);

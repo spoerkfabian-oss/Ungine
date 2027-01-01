@@ -32,6 +32,9 @@
 // once a second; threads record only while a viewer is connected. A viewer that goes away costs
 // the program nothing; a new one gets a complete trace from then on.
 //
+// Crash memory: enable_crash_memory() before start_live() keeps the last 30 to 60 seconds on disk,
+// also without a viewer. They stay if the program crashes, and the viewer lists them.
+//
 // The format is described in docs/FORMAT.md of the Timesaver repository.
 
 #ifndef TIMESAVER_TRACE_CLIENT_HPP
@@ -86,7 +89,8 @@ void set_program(const char* name, const char* build = "");
 /// created or a session is already running.
 /// `path` is UTF-8 on every system.
 bool start_file(const char* path, const Config& config = Config{});
-/// Streams to a viewer at 127.0.0.1:`port`. False only if a session is already running or the
+/// Streams to a viewer at 127.0.0.1:`port`. If nobody listens at the usual port and Timesaver is
+/// installed, this starts its measuring in the background, unless the user has switched that off. False only if a session is already running or the
 /// network cannot be used at all.
 bool start_live(std::uint16_t port = kDefaultPort, const Config& config = Config{});
 /// Stops recording on all threads and writes the rest. Waits for the background thread, never
@@ -94,8 +98,27 @@ bool start_live(std::uint16_t port = kDefaultPort, const Config& config = Config
 /// False if a file could not be written completely. A program that ends without calling it
 /// keeps what was written so far (the trace ends cut off but can be read).
 bool finish();
-/// Whether a live session has a viewer now (a file session: whether it is running).
+/// Whether events are recorded now: a live session has a viewer or crash memory, or a file session
+/// runs.
 bool is_connected() noexcept;
+
+/// Keeps the last 30 to 60 seconds of every live session on disk, also while no viewer is open. If
+/// the program crashes, the viewer lists them under "Recordings".
+/// Setup only: call it once, before start_live. From then on threads record all the time, not only
+/// while a viewer is connected. Very busy programs keep less: 3 million events are the limit.
+/// finish() deletes the files, so call it before the program ends. The last 0.1 seconds before a
+/// crash may be missing.
+/// `folder` is UTF-8 and for tests: the viewer looks only in the usual one, which null means.
+void enable_crash_memory(const char* folder = nullptr);
+/// Sessions that start from now on have no crash memory. For a switch in the settings of a program:
+/// finish the session, call this, and start a new one.
+void disable_crash_memory();
+/// Whether the crash memory of the running session works: it is enabled and its files can be written.
+bool keeps_crash_memory() noexcept;
+/// Hot path. Keeps a copy of the crash memory as a recording of its own, for example after an error.
+/// It only asks the background thread, which does it within about 0.1 seconds or when the session
+/// finishes. Calls within 10 seconds are done together. Does nothing without crash memory.
+void save_recent() noexcept;
 
 /// Makes the current thread record under `name`, replacing an earlier registration.
 /// Setup only: allocates the thread's buffer. Does nothing without a running session.
@@ -178,6 +201,10 @@ inline bool        start_file(const char*, const Config& = Config{}) { return fa
 inline bool        start_live(std::uint16_t = kDefaultPort, const Config& = Config{}) { return false; }
 inline bool        finish() { return true; }
 inline bool        is_connected() noexcept { return false; }
+inline void        enable_crash_memory(const char* = nullptr) {}
+inline void        disable_crash_memory() {}
+inline bool        keeps_crash_memory() noexcept { return false; }
+inline void        save_recent() noexcept {}
 inline void        register_thread(const char*) {}
 class ThreadToken;
 inline ThreadToken* prepare_thread(const char*) { return nullptr; }
@@ -226,10 +253,14 @@ public:
 #    include <cstdlib>
 #    include <cstring>
 #    include <deque>
+#    include <filesystem>
+#    include <functional>
 #    include <map>
 #    include <memory>
 #    include <mutex>
+#    include <optional>
 #    include <string>
+#    include <system_error>
 #    include <thread>
 #    include <unordered_map>
 #    include <utility>
@@ -244,6 +275,7 @@ public:
 #        endif
 #        include <winsock2.h>
 #        include <ws2tcpip.h>
+#        include <share.h>
 #        if defined(_MSC_VER)
 #            pragma comment(lib, "ws2_32.lib")
 #        endif
@@ -254,7 +286,10 @@ public:
 #        include <netinet/in.h>
 #        include <netinet/tcp.h>
 #        include <poll.h>
+#        include <spawn.h>
+#        include <sys/file.h>
 #        include <sys/socket.h>
+#        include <sys/wait.h>
 #        include <unistd.h>
 #    endif
 
@@ -771,20 +806,623 @@ inline std::unique_ptr<Output> ConnectViewer(std::uint16_t port)
     return std::make_unique<SocketOutput>(s);
 }
 
+/// The folder where the viewer looks, or nothing if the system does not name one.
+inline std::filesystem::path RecordingsFolder();
+
+/// Starts the measuring in the background if Timesaver is installed and the user has not switched it
+/// off. If it runs already, the second one ends at once. Without it, the program is just not measured.
+inline void StartMeasuring()
+{
+    namespace fs = std::filesystem;
+    const fs::path  recordings = RecordingsFolder();
+    std::error_code error;
+    if (recordings.empty() || fs::exists(recordings / "collect.off", error))
+        return;
+#    if defined(_WIN32)
+    const fs::path folder  = recordings.parent_path() / "Timesaver";
+    const fs::path program = folder / "timesaver.exe";
+    if (!fs::is_regular_file(program, error))
+        return;
+    std::wstring        command = L"\"" + program.wstring() + L"\" --collect";
+    STARTUPINFOW        start{};
+    PROCESS_INFORMATION process{};
+    start.cb = sizeof(start);
+    if (CreateProcessW(program.c_str(), &command[0], nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr,
+                       folder.c_str(), &start, &process)) {
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+#    else
+    if (!fs::is_regular_file("/opt/timesaver/timesaver", error))
+        return;
+    // The shell ends at once, so the measured program does not have to look after a child.
+    char  shell[]     = "/bin/sh";
+    char  option[]    = "-c";
+    char  script[]    = "cd / && /opt/timesaver/timesaver --collect </dev/null >/dev/null 2>&1 &";
+    char* arguments[] = {shell, option, script, nullptr};
+    // Ctrl+C in the terminal of the measured program does not end it.
+    posix_spawnattr_t attributes;
+    if (posix_spawnattr_init(&attributes) != 0)
+        return;
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions) != 0) {
+        posix_spawnattr_destroy(&attributes);
+        return;
+    }
+    // Files and sockets of the measured program must not stay open after its end.
+    for (fs::directory_iterator entry("/proc/self/fd", error), end; !error && entry != end; entry.increment(error)) {
+        const int file = std::atoi(entry->path().filename().c_str());
+        if (file > 2)
+            posix_spawn_file_actions_addclose(&actions, file);
+    }
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attributes, 0);
+    pid_t process = 0;
+    if (posix_spawn(&process, shell, &actions, &attributes, arguments, ::environ) == 0) {
+        while (waitpid(process, nullptr, 0) < 0 && errno == EINTR) {
+        }
+    }
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
+#    endif
+}
+
+/// A connection attempt on a thread of its own: on Windows it takes 0.2 s if nobody listens, and the
+/// buffers would overflow meanwhile.
+class Attempt {
+public:
+    /// `wake` is called as soon as there is an answer. Throws if there can be no thread.
+    /// `measure`: starts the measuring in the background if nobody listens.
+    Attempt(std::uint16_t port, bool measure, std::function<void()> wake)
+        : m_thread([this, port, measure, wake = std::move(wake)] {
+              try {
+                  m_result = ConnectViewer(port);
+                  if (m_result == nullptr && measure)
+                      StartMeasuring();
+              } catch (...) {
+                  m_result = nullptr;
+              }
+              m_done.store(true, std::memory_order_release);
+              wake();
+          })
+    {
+    }
+    ~Attempt() { m_thread.join(); }
+    Attempt(const Attempt&)            = delete;
+    Attempt& operator=(const Attempt&) = delete;
+
+    bool Done() const noexcept { return m_done.load(std::memory_order_acquire); }
+    /// Only once it is done. Null if there is no viewer.
+    std::unique_ptr<Output> Take() { return std::move(m_result); }
+
+private:
+    std::unique_ptr<Output> m_result;
+    std::atomic<bool>       m_done{false};
+    std::thread             m_thread; // last: it uses the others
+};
+
+/// What the crash memory knows about a thread.
+struct Saved {
+    /// So many of the waiting events are in the files.
+    std::size_t                events = 0;
+    /// The names of the zones that are open after these events, outermost first.
+    std::vector<std::uint32_t> open;
+    std::uint64_t              lastTime      = 0;
+    std::uint64_t              reportedDrops = 0;
+};
+
 struct Source {
     Ring*              ring;
     std::vector<Event> waiting;
     std::uint64_t      reportedDrops = 0;
+    /// Whether the current output knows the thread.
+    bool               announced = false;
+    /// Whether the thread had ended before its events were drained the last time.
+    bool               closed = false;
+    Saved              saved;
+};
+
+// ---- Crash memory ------------------------------------------------------------------------------
+// The same files as the Rust client writes. docs/FORMAT.md describes them.
+
+/// The path that this UTF-8 text names, empty if it is damaged. `u8path` is deprecated in C++20.
+inline std::filesystem::path Utf8Path(const char* text)
+{
+#    if defined(_WIN32)
+    const int size = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
+    if (size <= 0)
+        return {};
+    std::wstring wide(static_cast<std::size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, &wide[0], size);
+    wide.pop_back(); // the terminator
+    return wide;
+#    else
+    return text;
+#    endif
+}
+
+/// Keeps a file for this process alone. The system gives it back however the process ends.
+class FileLock {
+public:
+    /// Null if somebody else has it. With `fresh` the file must not exist yet.
+    static std::unique_ptr<FileLock> Take(const std::filesystem::path& path, bool fresh)
+    {
+#    if defined(_WIN32)
+        const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                        fresh ? CREATE_NEW : OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            return nullptr;
+        std::unique_ptr<FileLock> lock(new FileLock(file));
+        OVERLAPPED start{};
+        if (LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD, &start) == 0)
+            return nullptr;
+#    else
+        const int file = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | (fresh ? O_EXCL : 0), 0644);
+        if (file < 0)
+            return nullptr;
+        std::unique_ptr<FileLock> lock(new FileLock(file));
+        if (::flock(file, LOCK_EX | LOCK_NB) != 0)
+            return nullptr;
+#    endif
+        return lock;
+    }
+    FileLock(const FileLock&)            = delete;
+    FileLock& operator=(const FileLock&) = delete;
+
+#    if defined(_WIN32)
+    ~FileLock() { CloseHandle(m_file); }
+
+private:
+    explicit FileLock(HANDLE file) : m_file(file) {}
+    HANDLE m_file;
+#    else
+    ~FileLock() { ::close(m_file); }
+
+private:
+    explicit FileLock(int file) : m_file(file) {}
+    int m_file;
+#    endif
+};
+
+/// Tells recordings apart: seconds since 1970, process and a running number.
+struct RecordingId {
+    std::uint64_t parts[3];
+
+    static RecordingId Next()
+    {
+        static std::atomic<std::uint32_t> number{0};
+        const auto now = std::chrono::system_clock::now().time_since_epoch();
+#    if defined(_WIN32)
+        const std::uint64_t process = GetCurrentProcessId();
+#    else
+        const auto process = static_cast<std::uint64_t>(::getpid());
+#    endif
+        return {{static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(now).count()), process,
+                 number.fetch_add(1, std::memory_order_relaxed)}};
+    }
+    std::string Text() const
+    {
+        return std::to_string(parts[0]) + "-" + std::to_string(parts[1]) + "-" + std::to_string(parts[2]);
+    }
+    std::filesystem::path Lock(const std::filesystem::path& folder) const { return folder / (Text() + ".lock"); }
+    std::filesystem::path Part(const std::filesystem::path& folder, std::uint32_t number) const
+    {
+        return folder / (Text() + "." + std::to_string(number) + ".trace");
+    }
+};
+
+/// Splits the name of a part, `SECONDS-PROCESS-NUMBER.PART.trace`. Only the exact spelling counts, so
+/// that no other file is ever taken for a recording.
+inline std::optional<std::pair<RecordingId, std::uint32_t>> ParsePart(const std::filesystem::path& path)
+{
+    if (path.extension() != ".trace")
+        return std::nullopt;
+    std::string name;
+    const auto  stem = path.stem(); // must live as long as the loop
+    for (const auto letter : stem.native()) {
+        if ((letter < '0' || letter > '9') && letter != '-' && letter != '.')
+            return std::nullopt;
+        name.push_back(static_cast<char>(letter));
+    }
+    std::uint64_t values[4] = {};
+    std::size_t   at        = 0;
+    const char    ends[4]   = {'-', '-', '.', '\0'};
+    for (int i = 0; i < 4; ++i) {
+        const std::size_t start = at;
+        for (; at < name.size() && name[at] >= '0' && name[at] <= '9'; ++at)
+            values[i] = values[i] * 10 + static_cast<std::uint64_t>(name[at] - '0');
+        // More digits would not fit into the number.
+        if (at == start || at - start > 19 || (at < name.size() ? name[at] : '\0') != ends[i])
+            return std::nullopt;
+        ++at;
+    }
+    const RecordingId id{{values[0], values[1], values[2]}};
+    if (values[1] > 0xFFFFFFFFu || values[2] > 0xFFFFFFFFu || values[3] > 0xFFFFFFFFu ||
+        id.Text() + "." + std::to_string(values[3]) != name)
+        return std::nullopt;
+    return std::make_pair(id, static_cast<std::uint32_t>(values[3]));
+}
+
+/// Whether the trace was finished properly: whether its last chunk is a valid End chunk.
+inline bool IsFinished(const std::filesystem::path& path)
+{
+#    if defined(_WIN32)
+    std::FILE* const file = _wfsopen(path.c_str(), L"rbN", _SH_DENYNO);
+#    else
+    std::FILE* const file = std::fopen(path.c_str(), "rb");
+#    endif
+    if (file == nullptr)
+        return false;
+    constexpr std::size_t header = 16;
+    constexpr std::size_t most   = header + 10; // the end is one number
+    std::uint8_t          tail[most];
+    std::size_t           size = 0;
+    if (std::fseek(file, -static_cast<long>(most), SEEK_END) == 0 || std::fseek(file, 0, SEEK_SET) == 0)
+        size = std::fread(tail, 1, most, file);
+    std::fclose(file);
+    for (std::size_t length = 1; header + length <= size; ++length) {
+        const std::uint8_t* const    chunk = tail + size - header - length;
+        std::vector<std::uint8_t> expected;
+        PutLe(expected, kTagEnd);
+        PutLe(expected, std::uint16_t{0}); // codec and flags
+        PutLe(expected, static_cast<std::uint32_t>(length));
+        PutLe(expected, static_cast<std::uint32_t>(length));
+        PutLe(expected, Crc32(Crc32(0, expected.data(), expected.size()), chunk + header, length));
+        if (std::memcmp(expected.data(), chunk, header) == 0)
+            return true;
+    }
+    return false;
+}
+
+/// Deletes the recordings that were written longest ago until at most 20 with 1 GiB together are
+/// left. Those with and without an end count apart, so that a program that keeps many of its own
+/// accord does not push out those of crashes. Those that are still being written are never touched.
+inline void PruneRecordings(const std::filesystem::path& folder)
+{
+    namespace fs                     = std::filesystem;
+    constexpr std::size_t   count    = 20;
+    constexpr std::uint64_t mostSize = std::uint64_t{1} << 30;
+    struct Recording {
+        RecordingId                       id{};
+        std::map<std::uint32_t, fs::path> files;
+        std::uint64_t                     bytes = 0;
+        fs::file_time_type                written = (fs::file_time_type::min)();
+    };
+    std::map<std::string, Recording> found;
+    std::error_code                  error;
+    for (fs::directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error)) {
+        const auto part = ParsePart(entry->path());
+        if (!part)
+            continue;
+        Recording& recording = found[part->first.Text()];
+        recording.id         = part->first;
+        recording.files.emplace(part->second, entry->path());
+        std::error_code gone; // files may disappear while we look
+        const auto      size = fs::file_size(entry->path(), gone);
+        if (!gone)
+            recording.bytes += size;
+        const auto written = fs::last_write_time(entry->path(), gone);
+        if (!gone)
+            recording.written = (std::max)(recording.written, written);
+    }
+    std::vector<const Recording*> newest;
+    for (const auto& [text, recording] : found)
+        newest.push_back(&recording);
+    std::sort(newest.begin(), newest.end(),
+              [](const Recording* a, const Recording* b) { return a->written > b->written; });
+    std::size_t   kept[2]  = {};
+    std::uint64_t bytes[2] = {};
+    for (const Recording* recording : newest) {
+        auto lock = FileLock::Take(recording->id.Lock(folder), false);
+        if (lock == nullptr)
+            continue;
+        const int kind = IsFinished(recording->files.rbegin()->second) ? 1 : 0;
+        bytes[kind] += recording->bytes;
+        if (kept[kind] < count && bytes[kind] <= mostSize) {
+            ++kept[kind];
+            continue;
+        }
+        bytes[kind] = mostSize + 1; // from here on everything is older
+        for (const auto& [number, path] : recording->files)
+            fs::remove(path, error);
+        lock.reset();
+        fs::remove(recording->id.Lock(folder), error);
+    }
+}
+
+inline std::filesystem::path RecordingsFolder()
+{
+    namespace fs = std::filesystem;
+#    if defined(_WIN32)
+    std::wstring value(32768, L'\0');
+    value.resize(GetEnvironmentVariableW(L"LOCALAPPDATA", &value[0], static_cast<DWORD>(value.size())));
+    const fs::path base(value);
+    return base.is_absolute() ? base / "TimesaverRecordings" : fs::path();
+#    else
+    const auto variable = [](const char* name) {
+        const char* const value = std::getenv(name);
+        const fs::path    path(value != nullptr ? value : "");
+        return path.is_absolute() ? path : fs::path();
+    };
+    fs::path state = variable("XDG_STATE_HOME");
+    if (state.empty()) {
+        state = variable("HOME");
+        if (state.empty())
+            return state;
+        state = state / ".local" / "state";
+    }
+    return state / "timesaver" / "recordings";
+#    endif
+}
+
+/// Counts the calls of save_recent().
+inline std::atomic<std::uint64_t> g_saveRequests{0};
+inline std::atomic<bool>          g_keepsMemory{false};
+
+/// How much the crash memory keeps.
+struct MemoryLimits {
+    /// At least this much time in nanoseconds, unless there are too many events.
+    std::uint64_t span = 30'000'000'000u;
+    /// A new part begins after this many events. They are not compressed: about 5 bytes each.
+    std::uint64_t events = 3'000'000;
+};
+/// Tests make them small. Read when a session starts.
+inline MemoryLimits g_memoryLimits;
+
+/// The files of a running session. The background thread writes one part after the other and deletes
+/// the oldest, so no crash handler is needed. Destroying it leaves them behind, as a crash does.
+class CrashMemory {
+public:
+    /// Null if the folder cannot be used.
+    static std::unique_ptr<CrashMemory> Create(const std::filesystem::path& folder, const Program& program)
+    {
+        std::error_code error;
+        std::filesystem::create_directories(folder, error);
+        std::unique_ptr<CrashMemory> memory(new CrashMemory(folder, program));
+        if (!TakeId(folder, memory->m_id, memory->m_lock))
+            return nullptr;
+        PruneRecordings(folder);
+        if (!memory->BeginPart(1)) {
+            memory->Discard();
+            return nullptr;
+        }
+        return memory;
+    }
+
+    bool AddThread(const Ring& ring)
+    {
+        const ThreadDef def{ring.thread, ring.name};
+        return m_encoder->WriteThreads(&def, 1);
+    }
+
+    /// Writes the events that are new, and how many were dropped until now.
+    bool Write(Source& source, const std::vector<StringDef>& names)
+    {
+        Saved&              saved   = source.saved;
+        const std::uint64_t dropped = source.ring->dropped.load(std::memory_order_relaxed);
+        const Event* const  events  = source.waiting.data() + saved.events;
+        const std::size_t   count   = source.waiting.size() - saved.events;
+        if (count > 0)
+            m_current.first = m_current.events == 0 ? events[0].time : (std::min)(m_current.first, events[0].time);
+        if (!WriteNames(names) || !m_encoder->WriteEvents(source.ring->thread, dropped - saved.reportedDrops, events, count))
+            return false;
+        m_current.events += count;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (events[i].kind == kKindZoneBegin)
+                saved.open.push_back(events[i].name);
+            else if (events[i].kind == kKindZoneEnd && !saved.open.empty())
+                saved.open.pop_back();
+            saved.lastTime = events[i].time;
+            m_newest       = (std::max)(m_newest, events[i].time);
+        }
+        saved.events        = source.waiting.size();
+        saved.reportedDrops = dropped;
+        return true;
+    }
+
+    /// Begins a new part if this one is full, and saves the recording if somebody has asked.
+    /// Call it after all threads have written.
+    bool TurnPage(const std::vector<StringDef>& names, const std::vector<Source>& sources)
+    {
+        constexpr std::uint64_t savePause = 10'000'000'000u;
+        const std::uint64_t     requests  = g_saveRequests.load(std::memory_order_relaxed);
+        const bool              wanted    = requests != m_served && (m_hurry || !m_hasSaved || Since(m_savedAt) >= savePause);
+        const bool full = m_current.events >= m_limits.events || Since(m_current.first) >= m_limits.span;
+        if (m_current.events > 0 && (full || wanted) && !BeginNext(names, sources))
+            return false;
+        if (wanted && !m_finished.empty()) {
+            m_served   = requests;
+            m_hasSaved = true;
+            m_savedAt  = m_newest;
+            Save();
+        }
+        // The program must find everything here if it crashes.
+        return m_file->Flush();
+    }
+
+    /// The session is about to end: does at once what else would wait.
+    void Hurry() noexcept { m_hurry = true; }
+
+    /// Deletes everything: the program has ended as it should, or the files cannot be written.
+    void Discard()
+    {
+        // Windows deletes no open files.
+        m_encoder.reset();
+        m_file.reset();
+        std::error_code error;
+        for (const Extent& part : m_finished)
+            std::filesystem::remove(m_id.Part(m_folder, part.number), error);
+        // After an error there may be the beginning of the next part.
+        for (const std::uint32_t number : {m_current.number, m_current.number + 1})
+            std::filesystem::remove(m_id.Part(m_folder, number), error);
+        m_lock.reset();
+        std::filesystem::remove(m_id.Lock(m_folder), error);
+    }
+
+private:
+    /// What a part covers.
+    struct Extent {
+        std::uint32_t number = 1;
+        std::uint64_t first  = 0;
+        std::uint64_t events = 0;
+    };
+
+    CrashMemory(std::filesystem::path folder, Program program)
+        : m_folder(std::move(folder)), m_program(std::move(program)), m_limits(g_memoryLimits),
+          m_served(g_saveRequests.load(std::memory_order_relaxed))
+    {
+    }
+
+    static bool TakeId(const std::filesystem::path& folder, RecordingId& id, std::unique_ptr<FileLock>& lock)
+    {
+        // Another program may be looking at the new file at this moment.
+        for (int attempt = 0; attempt < 3 && lock == nullptr; ++attempt) {
+            id   = RecordingId::Next();
+            lock = FileLock::Take(id.Lock(folder), true);
+        }
+        return lock != nullptr;
+    }
+
+    std::uint64_t Since(std::uint64_t time) const noexcept { return m_newest > time ? m_newest - time : 0; }
+
+    /// Opens this part and then finishes the one before it.
+    bool BeginPart(std::uint32_t number)
+    {
+        const std::filesystem::path path = m_id.Part(m_folder, number);
+        // Fails if the file exists. Others may read it meanwhile, and child processes do not inherit
+        // it (N): they would keep it open after the end of the program.
+#    if defined(_WIN32)
+        std::FILE* const file = _wfsopen(path.c_str(), L"wbxN", _SH_DENYWR);
+#    else
+        std::FILE* const file = std::fopen(path.c_str(), "wbx");
+#    endif
+        if (file == nullptr)
+            return false;
+        auto output  = std::make_unique<FileOutput>(file);
+        auto encoder = std::make_unique<Encoder>(*output);
+        if (!encoder->WriteProgram(m_program))
+            return false;
+        // The old part gets its end only now: a crash before this line must not look like a proper end.
+        if (m_encoder != nullptr && !m_encoder->Finish(m_newest))
+            return false;
+        // First the encoder, because it uses the file.
+        m_encoder = std::move(encoder);
+        m_file    = std::move(output);
+        m_names   = 0;
+        return true;
+    }
+
+    bool WriteNames(const std::vector<StringDef>& names)
+    {
+        if (m_names < names.size() && !m_encoder->WriteStrings(names.data() + m_names, names.size() - m_names))
+            return false;
+        m_names = names.size();
+        return true;
+    }
+
+    bool BeginNext(const std::vector<StringDef>& names, const std::vector<Source>& sources)
+    {
+        const std::uint32_t number = m_current.number + 1;
+        if (!BeginPart(number))
+            return false;
+        m_finished.push_back(m_current);
+        m_current = Extent{number, m_newest, 0};
+        if (!WriteNames(names))
+            return false;
+        // A program that hangs in a zone for a long time must still show this zone.
+        const std::uint64_t reach = m_newest > 1'000'000'000u ? m_newest - 1'000'000'000u : 0;
+        std::vector<Event>  begins;
+        for (const Source& source : sources) {
+            begins.clear();
+            for (const std::uint32_t name : source.saved.open)
+                begins.push_back(Event{(std::max)(source.saved.lastTime, reach), kKindZoneBegin, name, 0.0});
+            if (!AddThread(*source.ring) || !m_encoder->WriteEvents(source.ring->thread, 0, begins.data(), begins.size()))
+                return false;
+        }
+        ForgetOldest();
+        return true;
+    }
+
+    /// Deletes parts as long as the finished ones after them are enough.
+    void ForgetOldest()
+    {
+        while (m_finished.size() > 1) {
+            std::uint64_t events = 0;
+            for (std::size_t i = 1; i < m_finished.size(); ++i)
+                events += m_finished[i].events;
+            if (events < m_limits.events && Since(m_finished[1].first) < m_limits.span)
+                return;
+            // If that fails (a virus scanner may have it open), it goes with the recording.
+            std::error_code error;
+            std::filesystem::remove(m_id.Part(m_folder, m_finished.front().number), error);
+            m_finished.pop_front();
+        }
+    }
+
+    /// Keeps the finished parts under another name. If that fails, the memory itself still works.
+    void Save()
+    {
+        namespace fs = std::filesystem;
+        RecordingId               id{};
+        std::unique_ptr<FileLock> lock;
+        if (!TakeId(m_folder, id, lock))
+            return;
+        std::error_code error;
+        for (const Extent& part : m_finished) {
+            const fs::path from = m_id.Part(m_folder, part.number);
+            const fs::path to   = id.Part(m_folder, part.number);
+            // A link takes no space and no time, but not every drive has them.
+            fs::create_hard_link(from, to, error);
+            if (error)
+                fs::copy_file(from, to, error);
+            if (error)
+                break;
+        }
+        const bool copied = !error;
+        if (!copied) {
+            for (const Extent& part : m_finished)
+                fs::remove(id.Part(m_folder, part.number), error);
+        }
+        lock.reset();
+        if (copied)
+            PruneRecordings(m_folder);
+        else
+            fs::remove(id.Lock(m_folder), error);
+    }
+
+    const std::filesystem::path m_folder;
+    const Program               m_program;
+    const MemoryLimits          m_limits;
+    RecordingId                 m_id{};
+    std::unique_ptr<FileLock>   m_lock;
+    std::unique_ptr<FileOutput> m_file;
+    std::unique_ptr<Encoder>    m_encoder;
+    Extent                      m_current;
+    std::deque<Extent>          m_finished;
+    /// How many names the current part has.
+    std::size_t                 m_names  = 0;
+    std::uint64_t               m_newest = 0;
+    /// How many calls of save_recent() are done, and when the latest was.
+    std::uint64_t               m_served;
+    std::uint64_t               m_savedAt  = 0;
+    bool                        m_hasSaved = false;
+    bool                        m_hurry    = false;
 };
 
 /// Empties the rings and writes the trace; runs on the background thread.
 class Drainer {
 public:
     static constexpr std::size_t kEventsPerBlock = 8192;
+    /// How often the buffers are emptied.
+    static constexpr std::chrono::milliseconds kPoll{10};
+    /// How often the crash memory gets the events, and how much of them a crash may cost.
+    static constexpr std::chrono::milliseconds kSaveInterval{100};
 
     /// A file session: `file` is open. A live session: `file` is null.
-    Drainer(std::unique_ptr<Output> file, std::uint16_t port, Program program)
-        : m_program(std::move(program)), m_port(port), m_live(file == nullptr)
+    /// `wake` ends the pause of the background thread; it is called from another one.
+    Drainer(std::unique_ptr<Output> file, std::uint16_t port, Program program, std::function<void()> wake)
+        : m_program(std::move(program)), m_port(port), m_live(file == nullptr), m_wake(std::move(wake))
     {
         if (!m_live) {
             m_output  = std::move(file);
@@ -803,10 +1441,39 @@ public:
     Drainer& operator=(const Drainer&) = delete;
 
     bool Failed() const noexcept { return m_failed; }
+    /// Deletes the crash memory.
+    void GiveUpMemory() noexcept
+    {
+        g_keepsMemory.store(false, std::memory_order_relaxed);
+        for (std::unique_ptr<CrashMemory>* memory : {&m_memory, &m_brokenMemory}) {
+            try {
+                if (*memory != nullptr)
+                    (*memory)->Discard();
+            } catch (...) {
+                // Out of memory: some files stay.
+            }
+            memory->reset();
+        }
+    }
+    /// Writes all events into the crash memory too. False if the folder cannot be used.
+    bool KeepIn(const std::filesystem::path& folder, std::size_t eventsPerThread)
+    {
+        m_memory = CrashMemory::Create(folder, m_program);
+        // At the default size this is enough for 650,000 events per second and thread, unless a
+        // viewer stops taking data.
+        const std::size_t share = (std::min)(eventsPerThread, std::size_t{65536});
+        m_slowPoll = (std::max)(kPoll, std::chrono::milliseconds(kSaveInterval.count() * static_cast<long>(share) / 65536));
+        g_keepsMemory.store(m_memory != nullptr, std::memory_order_relaxed);
+        return m_memory != nullptr;
+    }
     /// After an exception (out of memory): nothing is written any more, buffers are let go.
     void MarkFailed() noexcept
     {
         m_failed = true;
+        // The program will probably crash soon, so what is on disk stays until a proper end.
+        g_keepsMemory.store(false, std::memory_order_relaxed);
+        if (m_memory != nullptr)
+            m_brokenMemory = std::move(m_memory);
         m_encoder.reset();
         m_output.reset();
         for (Source& source : m_sources)
@@ -819,10 +1486,12 @@ public:
     /// it does not wake the computer before the next connection attempt.
     std::chrono::milliseconds Pause(std::chrono::steady_clock::time_point now) const
     {
-        const std::chrono::milliseconds poll{10};
         if (!m_live || m_failed || Connected() || !m_hasAttempted)
-            return poll;
-        return std::max(poll, std::chrono::duration_cast<std::chrono::milliseconds>(m_nextAttempt - now));
+            return kPoll;
+        auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(m_nextAttempt - now);
+        if (m_memory != nullptr)
+            wait = (std::min)(wait, m_slowPoll);
+        return (std::max)(kPoll, wait);
     }
 
     void Add(Ring* ring)
@@ -838,6 +1507,14 @@ public:
             Discard();
             return;
         }
+        TakeThreads();
+        if (m_memory != nullptr) {
+            Drain();
+            if (writeAll || now >= m_nextSave) {
+                m_nextSave = now + kSaveInterval;
+                Save();
+            }
+        }
         if (connect && m_live && m_encoder == nullptr)
             TryConnect(now);
         if (!PumpOnce(writeAll))
@@ -847,8 +1524,11 @@ public:
     /// Writes the rest and the end. False if a file could not be written completely.
     bool Finish(std::uint64_t end)
     {
+        if (m_memory != nullptr)
+            m_memory->Hurry();
         // No new connection now: a viewer that comes at the end would get an empty trace.
         Pump(true, std::chrono::steady_clock::now(), false);
+        GiveUpMemory();
         if (m_failed)
             return false;
         if (m_encoder == nullptr)
@@ -887,13 +1567,28 @@ private:
 
     void TryConnect(std::chrono::steady_clock::time_point now)
     {
-        if (m_hasAttempted && now < m_nextAttempt)
+        const bool answered = m_attempt != nullptr && m_attempt->Done();
+        if (m_hasAttempted && now < m_nextAttempt && !answered)
             return;
         m_hasAttempted = true;
         m_nextAttempt  = now + std::chrono::seconds(1);
         // Whatever was recorded before belongs to no connection.
+        Save();
         DiscardWaiting();
-        std::unique_ptr<Output> output = ConnectViewer(m_port);
+        if (!answered) {
+            if (m_attempt == nullptr) {
+                try {
+                    m_attempt = std::make_unique<Attempt>(m_port, m_startsMeasuring, m_wake);
+                } catch (const std::system_error&) {
+                    // No thread now; the next time may be better.
+                }
+            }
+            return;
+        }
+        std::unique_ptr<Output> output = m_attempt->Take();
+        m_attempt.reset();
+        // Only at the first attempt: whoever ends it later wants that, such as an update.
+        m_startsMeasuring = false;
         if (output == nullptr)
             return;
         auto encoder = std::make_unique<Encoder>(*output);
@@ -905,8 +1600,10 @@ private:
         if (!encoder->WriteProgram(m_program) || !encoder->WriteThreads(threads.data(), threads.size()))
             return;
         m_written = 0;
-        for (Source& source : m_sources)
+        for (Source& source : m_sources) {
             source.reportedDrops = source.ring->dropped.load(std::memory_order_relaxed);
+            source.announced     = true;
+        }
         m_output  = std::move(output);
         m_encoder = std::move(encoder);
         // Fails only if the session has finished meanwhile; then it stays finished.
@@ -922,12 +1619,9 @@ private:
         m_encoder.reset();
         m_output.reset();
         if (m_live) {
-            std::uint32_t state = g_state.load(std::memory_order_relaxed);
-            while (Phase(state) == kRecording &&
-                   !g_state.compare_exchange_weak(state, (state & ~kPhaseBits) | kWaiting,
-                                                  std::memory_order_relaxed)) {
-            }
+            StopRecordingForNobody();
             m_nextAttempt = now + std::chrono::seconds(1);
+            Save();
             DiscardWaiting();
         } else {
             m_failed = true;
@@ -935,34 +1629,31 @@ private:
         }
     }
 
-    /// False if writing failed.
-    bool PumpOnce(bool writeAll)
+    void TakeThreads()
     {
-        // Every ring is kept before anything is written: a failed write must lose none of them
-        // (a new connection announces them all again).
         std::vector<Ring*> added;
         {
             std::lock_guard<std::mutex> lock(m_newMutex);
             m_sources.reserve(m_sources.size() + m_new.size()); // may throw: nothing is taken yet
             added.swap(m_new);
         }
-        for (Ring* ring : added)
-            m_sources.push_back(Source{ring, {}, 0});
-        if (m_encoder != nullptr && !added.empty()) {
-            std::vector<ThreadDef> defs;
-            for (Ring* ring : added)
-                defs.push_back(ThreadDef{ring->thread, ring->name});
-            if (!m_encoder->WriteThreads(defs.data(), defs.size()))
-                return false;
+        for (Ring* ring : added) {
+            m_sources.emplace_back();
+            m_sources.back().ring = ring;
         }
-        if (m_encoder == nullptr) {
-            DiscardWaiting();
-            return true;
+        for (Ring* ring : added) {
+            if (m_memory != nullptr && !m_memory->AddThread(*ring))
+                GiveUpMemory();
         }
-        bool ok = true;
+        StopRecordingForNobody();
+    }
+
+    /// Moves all events out of the ring buffers.
+    void Drain()
+    {
         for (Source& source : m_sources) {
             // Ask before draining: whatever a closed thread recorded is then drained below.
-            const bool closed = source.ring->closed.load(std::memory_order_acquire);
+            source.closed = source.ring->closed.load(std::memory_order_acquire);
             source.ring->Drain([&](const Record& record) {
                 m_lastTime = std::max(m_lastTime, record.time);
                 Event event{record.time, record.kind, 0, record.value};
@@ -970,7 +1661,62 @@ private:
                     event.name = NameId(record.name);
                 source.waiting.push_back(event);
             });
-            if (ok && (writeAll || closed || source.waiting.size() >= kEventsPerBlock))
+        }
+    }
+
+    /// Gives the crash memory everything that it does not have yet. After an error there is no crash
+    /// memory any more; that is no reason to disturb the program.
+    void Save()
+    {
+        if (m_memory == nullptr)
+            return;
+        bool ok = true;
+        for (Source& source : m_sources)
+            ok = ok && m_memory->Write(source, m_defs);
+        if (!ok || !m_memory->TurnPage(m_defs, m_sources)) {
+            // What stayed behind would look like a crash.
+            GiveUpMemory();
+            StopRecordingForNobody();
+        }
+    }
+
+    /// Without a viewer and without crash memory a live session does not record.
+    void StopRecordingForNobody()
+    {
+        if (!m_live || m_encoder != nullptr || m_memory != nullptr)
+            return;
+        std::uint32_t state = g_state.load(std::memory_order_relaxed);
+        while (Phase(state) == kRecording &&
+               !g_state.compare_exchange_weak(state, (state & ~kPhaseBits) | kWaiting, std::memory_order_relaxed)) {
+        }
+    }
+
+    /// False if writing failed.
+    bool PumpOnce(bool writeAll)
+    {
+        if (m_encoder == nullptr) {
+            // Without a viewer events only wait for the crash memory.
+            const auto saved = [](const Source& source) { return source.saved.events == source.waiting.size(); };
+            if (m_memory == nullptr || std::all_of(m_sources.begin(), m_sources.end(), saved))
+                DiscardWaiting();
+            return true;
+        }
+        Drain();
+        const auto due = [&](const Source& source) {
+            return writeAll || source.closed || source.waiting.size() >= kEventsPerBlock;
+        };
+        // Written events are forgotten, so the crash memory has to have them.
+        if (std::any_of(m_sources.begin(), m_sources.end(), due))
+            Save();
+        std::vector<ThreadDef> defs;
+        for (Source& source : m_sources) {
+            // The thread is kept even if this fails: a new connection announces it again.
+            if (!std::exchange(source.announced, true))
+                defs.push_back(ThreadDef{source.ring->thread, source.ring->name});
+        }
+        bool ok = defs.empty() || m_encoder->WriteThreads(defs.data(), defs.size());
+        for (Source& source : m_sources) {
+            if (ok && due(source))
                 ok = WriteSource(source);
         }
         RemoveClosed();
@@ -988,6 +1734,7 @@ private:
             return false;
         source.reportedDrops = dropped;
         source.waiting.clear();
+        source.saved.events = 0;
         return true;
     }
 
@@ -1008,8 +1755,11 @@ private:
     void DiscardWaiting()
     {
         for (Source& source : m_sources) {
-            source.ring->Drain([](const Record&) {});
+            // With crash memory everything that has been saved is thrown away, the rest is not.
+            if (m_memory == nullptr)
+                source.ring->Drain([](const Record&) {});
             source.waiting.clear();
+            source.saved.events = 0;
         }
         RemoveClosed();
     }
@@ -1027,7 +1777,10 @@ private:
 
     const Program                           m_program;
     const std::uint16_t                     m_port;
+    /// Whether to start the measuring in the background if nobody listens.
+    bool                                    m_startsMeasuring = m_port == kDefaultPort;
     const bool                              m_live;
+    const std::function<void()>             m_wake;
     std::unique_ptr<Output>                 m_output;
     std::unique_ptr<Encoder>                m_encoder;
     bool                                    m_failed       = false;
@@ -1041,6 +1794,14 @@ private:
     std::map<std::pair<std::string, std::uint32_t>, std::uint32_t> m_byContent;
     std::vector<StringDef>                  m_defs;
     std::size_t                             m_written = 0;
+    std::unique_ptr<CrashMemory>            m_memory;
+    /// Takes no events any more, see MarkFailed.
+    std::unique_ptr<CrashMemory>            m_brokenMemory;
+    /// The crash memory gets the events again from then on.
+    std::chrono::steady_clock::time_point   m_nextSave{};
+    /// How long the background thread may sleep while only the crash memory takes events.
+    std::chrono::milliseconds               m_slowPoll = kPoll;
+    std::unique_ptr<Attempt>                m_attempt;
 };
 
 struct Session {
@@ -1049,6 +1810,8 @@ struct Session {
     std::mutex               mutex;
     std::condition_variable  wake;
     bool                     stop   = false;
+    /// The connection attempt has an answer.
+    bool                     answered = false;
     bool                     result = true;
     std::size_t              capacity = 0;
     std::atomic<std::uint32_t> nextThread{0};
@@ -1073,13 +1836,8 @@ inline std::size_t RingCapacity(std::size_t wanted)
 inline std::FILE* OpenForWriting(const char* path)
 {
 #    if defined(_WIN32)
-    const int size = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
-    if (size <= 0)
-        return nullptr;
-    std::wstring wide(static_cast<std::size_t>(size), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, path, -1, &wide[0], size);
     std::FILE* file = nullptr;
-    return _wfopen_s(&file, wide.c_str(), L"wb") == 0 ? file : nullptr;
+    return _wfopen_s(&file, Utf8Path(path).c_str(), L"wb") == 0 ? file : nullptr;
 #    else
     return std::fopen(path, "wb");
 #    endif
@@ -1125,6 +1883,9 @@ inline std::string ExecutableName()
 /// What set_program was told. Guarded by g_control; never destroyed, like g_running.
 inline Program* g_program = nullptr;
 
+/// Where the crash memory goes, if the program has asked for it. Guarded by g_control; never destroyed.
+inline std::filesystem::path* g_memoryFolder = nullptr;
+
 /// Records into the file at `path`, or live to `port` if `path` is null.
 inline bool Start(const char* path, std::uint16_t port, const Config& config)
 {
@@ -1139,7 +1900,14 @@ inline bool Start(const char* path, std::uint16_t port, const Config& config)
     auto session      = std::make_unique<Session>();
     session->capacity = RingCapacity(config.events_per_thread);
     session->drainer  = std::make_unique<Drainer>(
-        std::move(file), port, g_program != nullptr ? *g_program : Program{ExecutableName(), ""});
+        std::move(file), port, g_program != nullptr ? *g_program : Program{ExecutableName(), ""},
+        [s = session.get()] {
+            {
+                std::lock_guard<std::mutex> answer(s->mutex);
+                s->answered = true;
+            }
+            s->wake.notify_one();
+        });
     if (session->drainer->Failed())
         return false;
     g_start.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1147,7 +1915,9 @@ inline bool Start(const char* path, std::uint16_t port, const Config& config)
                       .count(),
                   std::memory_order_relaxed);
     g_session.fetch_add(1, std::memory_order_relaxed);
-    g_state.store(live ? kWaiting : kRecording, std::memory_order_relaxed);
+    // A file session is on disk anyway.
+    const bool keeps = live && g_memoryFolder != nullptr && session->drainer->KeepIn(*g_memoryFolder, session->capacity);
+    g_state.store(live && !keeps ? kWaiting : kRecording, std::memory_order_relaxed);
     Session* s = session.get();
     try {
         s->worker = std::thread([s] {
@@ -1169,7 +1939,8 @@ inline bool Start(const char* path, std::uint16_t port, const Config& config)
                     }
                     const auto pause = s->drainer->Pause(std::chrono::steady_clock::now());
                     wait.lock();
-                    s->wake.wait_for(wait, pause, [s] { return s->stop; });
+                    s->wake.wait_for(wait, pause, [s] { return s->stop || s->answered; });
+                    s->answered = false;
                 }
                 wait.unlock();
                 s->result = s->drainer->Finish(Now());
@@ -1180,6 +1951,7 @@ inline bool Start(const char* path, std::uint16_t port, const Config& config)
         });
     } catch (...) {
         g_state.store(kFinished, std::memory_order_relaxed);
+        s->drainer->GiveUpMemory();
         return false;
     }
     g_running = session.release();
@@ -1196,6 +1968,25 @@ void set_program(const char* name, const char* build)
     detail::g_program = nullptr;
     detail::g_program = new detail::Program{text(name), text(build)};
 }
+
+void enable_crash_memory(const char* folder)
+{
+    std::lock_guard<std::mutex> lock(detail::g_control);
+    const auto path = folder != nullptr ? detail::Utf8Path(folder) : detail::RecordingsFolder();
+    delete std::exchange(detail::g_memoryFolder, nullptr);
+    if (!path.empty())
+        detail::g_memoryFolder = new std::filesystem::path(path);
+}
+
+void disable_crash_memory()
+{
+    std::lock_guard<std::mutex> lock(detail::g_control);
+    delete std::exchange(detail::g_memoryFolder, nullptr);
+}
+
+bool keeps_crash_memory() noexcept { return detail::g_keepsMemory.load(std::memory_order_relaxed); }
+
+void save_recent() noexcept { detail::g_saveRequests.fetch_add(1, std::memory_order_relaxed); }
 
 bool start_file(const char* path, const Config& config)
 {

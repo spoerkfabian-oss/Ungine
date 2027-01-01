@@ -95,7 +95,9 @@ project state materially changes.
   (license); its public MIT repositories may.
 - Agents only when necessary, then Sonnet (owner rule 2026-12-24); one reviewer per phase before its PR is enough.
 - **Phase 47b Timesaver always on** (owner decision 2026-12-24, for all of the owner's apps): the editor offers itself to
-  Timesaver at every start, switch in the Edit menu; not in games made with Ungine. Client copy: Timesaver build-13.
+  Timesaver at every start, switch in the Edit menu; not in games made with Ungine. Client copy: Timesaver build-24.
+- **Phase 51b crash memory** (owner "Ja" 2027-01-01): with the same switch the editor keeps its last seconds on disk for the case of a
+  crash; long steps have zones with fixed names, see [docs/profiling.md](docs/profiling.md). Not in games.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
   with only the build number next to the program in every package: `bin/build.txt` since phase 45b.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The

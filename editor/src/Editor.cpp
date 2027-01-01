@@ -653,7 +653,8 @@ void Editor::DrawMenuBar()
                 }
             }
             static constexpr const char* kHint = kProfilingBuilt ? "Shows in Timesaver what this editor does, for example to find a stutter.\n"
-                                                                   "Records only while Timesaver is open on this computer; nothing leaves it."
+                                                                   "Keeps the last minute on this computer, so that Timesaver can show what\n"
+                                                                   "happened before a crash. Ungine sends nothing anywhere."
                                                                  : "This build has no Timesaver support (the downloads have it)";
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("%s", kHint);
@@ -758,7 +759,7 @@ void Editor::DrawStatusBar()
                                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
         const char* state = m_PlayState == PlayState::Playing ? "Playing" : m_PlayState == PlayState::Paused ? "Paused" : "Ready";
         ImGui::TextDisabled("%s", m_Status.empty() ? state : m_Status.c_str());
-        const std::string fps = std::format("{}{:.0f} FPS   {:.1f} ms", (timesaver::is_connected() ? "Timesaver connected     " : "") + std::string(m_Remote && m_Remote->Enabled() ? "Remote control on     " : ""), ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 0.01f));
+        const std::string fps = std::format("{}{:.0f} FPS   {:.1f} ms", (timesaver::is_connected() ? "Timesaver records     " : "") + std::string(m_Remote && m_Remote->Enabled() ? "Remote control on     " : ""), ImGui::GetIO().Framerate, 1000.0f / std::max(ImGui::GetIO().Framerate, 0.01f));
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(fps.c_str()).x - 12.0f);
         ImGui::TextDisabled("%s", fps.c_str());
     }

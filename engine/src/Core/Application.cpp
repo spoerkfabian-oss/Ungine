@@ -17,7 +17,6 @@ Application::Application(const ApplicationDesc& desc)
     , m_Assets(std::make_unique<AssetManager>(*m_Renderer, *m_Jobs, m_Events, m_Desc.assets))
     , m_Audio(std::make_unique<AudioEngine>(m_Desc.audio))
 {
-    timesaver::register_thread("Main"); // the render thread too: frames are recorded here
     ENGINE_INFO("Worker threads: {}", m_Jobs->ThreadCount());
 }
 
@@ -27,7 +26,10 @@ void Application::Run()
 {
     using Clock = std::chrono::steady_clock;
 
-    OnInit();
+    {
+        TS_ZONE("Initialize");
+        OnInit();
+    }
 
     auto   previous    = Clock::now();
     double accumulator = 0.0;

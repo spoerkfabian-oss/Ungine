@@ -2,6 +2,7 @@
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Profiling.h"
 
 #include <bc7decomp.h>
 #include <bc7enc.h>
@@ -361,6 +362,7 @@ std::string TextureCookKey(std::span<const std::byte> source, TextureKind kind, 
 
 CookResult CookTexture(std::span<const std::byte> source, TextureKind kind, const TextureCookSettings& settings)
 {
+    TS_ZONE("Prepare texture");
     if (source.empty())
         throw std::runtime_error("empty texture source");
     if (IsKtx2(source))

@@ -63,6 +63,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 50d | Health, death, respawn and the attack of the player's figure; health nodes for Blueprints and a behavior box | In review (one PR) |
 | 50e | Own title bar with the three window buttons of the owner's other programs (confirmed 2027-01-01) | In review (one PR) |
 | 51 | Learning book: 28 chapters in German and English in the editor (points at the place, does the step) and as web pages | In review (one PR) |
+| 51b | Timesaver build-24: crash memory of the editor, zones for long steps | In progress |
 
 ## Planned (owner decisions 2026-12-27)
 

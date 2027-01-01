@@ -2,8 +2,8 @@
 // Live profiling with Timesaver (https://github.com/spoerkfabian-oss/Timesaver).
 //
 // Built with -DENGINE_TIMESAVER=ON (the releases) the editor connects to Timesaver whenever that
-// runs on this computer, unless the user switched it off; the player and the sandbox only with
-// --profile. Without ENGINE_TIMESAVER the TS_* macros compile to nothing and --profile only
+// runs on this computer and keeps its last seconds for the case of a crash, unless the user switched
+// it off; the player and the sandbox only with --profile, without crash memory. Without ENGINE_TIMESAVER the TS_* macros compile to nothing and --profile only
 // prints a warning.
 //
 // The measuring macros come from the vendored trace_client.hpp: TS_ZONE("Name") measures to the
@@ -30,6 +30,8 @@ struct ProfileOptions {
     std::filesystem::path file;         // or record into this .trace file
     std::uint16_t         port = timesaver::kDefaultPort;
     std::string           program;      // name in the viewer (empty: the executable's), with the build number
+    bool                  crashMemory = false; // live: keep the last seconds on disk for the case of a crash
+    std::filesystem::path crashFolder;         // of the crash memory, for tests (empty: where Timesaver looks)
 
     [[nodiscard]] bool Enabled() const { return live || !file.empty(); }
 };
@@ -44,7 +46,8 @@ struct ProfileOptions {
 bool               SetAlwaysProfile(bool enabled, const std::filesystem::path& folder);
 
 /// Starts recording for its lifetime; Application holds one, so that every thread it starts is
-/// measured. Does nothing if the options are off or the build has no profiling.
+/// measured. The thread that makes it is "Main" (also the render thread: frames are recorded there).
+/// When an exception ends it, the crash memory is kept as after a crash. Does nothing if the options are off or the build has no profiling.
 class ProfilingSession {
 public:
     explicit ProfilingSession(const ProfileOptions& options);
@@ -55,7 +58,8 @@ public:
     [[nodiscard]] bool Active() const { return m_Active; }
 
 private:
-    bool m_Active = false;
+    bool m_Active     = false;
+    int  m_Exceptions = 0; // in flight when it was made
 };
 
 } // namespace Engine

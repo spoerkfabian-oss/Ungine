@@ -28,7 +28,7 @@ Das Fenster `Stats` zeigt, womit dein Computer beschäftigt ist.
 
 ## Ganz genau nachsehen
 
-**Timesaver** ist ein Programm, das zeigt, was dein Spiel in jeder Tausendstelsekunde tut. Ist es offen, verbindet sich Ungine von selbst damit.
+**Timesaver** ist ein Programm, das zeigt, was dein Spiel in jeder Tausendstelsekunde tut. Ist es offen, verbindet sich Ungine von selbst damit. Stürzt der Editor einmal ab, siehst du dort unter „Recordings“, was er zuletzt getan hat.
 @show menu > Edit > Timesaver monitoring
 
 @see finish
