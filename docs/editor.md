@@ -274,6 +274,8 @@ Ungine* switches it off. Places are kept in the layout file.
   window's, in its coordinates, so camera, figure and `ViewportRect` work unchanged. The cursor is captured by the window
   the user last clicked. Minimizing the main window minimizes all.
 - **Window manager:** it may place a window elsewhere than asked; `FollowSystemWindows` tells ImGui where it really is.
+- Off without a layout file, which would keep their places (tests: simulated mouse input only reaches the main window).
+- `cmake/Dependencies.cmake` patches ImGui's Vulkan backend: it changed the layout of swapchain images before acquiring them.
 - First places of new windows: `Ui::PlaceWindow` keeps them inside the main window (what sticks out becomes a window of its own).
 
 ## Load
