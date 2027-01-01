@@ -209,11 +209,18 @@ void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
         io.MouseDoubleClickTime  = 2.0f;
         io.MouseSingleClickDelay = std::max(io.MouseSingleClickDelay, 2.5f); // must stay longer (ImGui check)
     }
-    glfwSetCursorPos(m_Ctx.window.Native(), position.x, position.y);   // the backend may poll the cursor
     const ImVec2 window = ImGui::GetMainViewport()->Pos;
-    io.AddMousePosEvent(window.x + position.x, window.y + position.y);
+    glfwSetCursorPos(m_Ctx.window.Native(), position.x - window.x, position.y - window.y); // the backend may poll the cursor
+    io.AddMousePosEvent(position.x, position.y);
+    m_ImGui->SetSimulatedMouse({position.x, position.y});
     if (button >= 0)
         io.AddMouseButtonEvent(button, down);
+}
+
+glm::vec4 Editor::ViewportRect() const
+{
+    const ImVec2 window = ImGui::GetMainViewport()->Pos;
+    return {window.x + m_ViewportRect.x, window.y + m_ViewportRect.y, m_ViewportRect.z, m_ViewportRect.w};
 }
 
 void Editor::SimulateKey(std::string_view key, bool down)

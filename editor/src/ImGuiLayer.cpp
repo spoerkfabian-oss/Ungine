@@ -3,6 +3,7 @@
 #include "Engine/Core/Window.h"
 #include "Engine/Core/Profiling.h"
 
+#include <imgui_internal.h>
 #include <ImGuizmo.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
@@ -168,6 +169,9 @@ void ImGuiLayer::NewFrame()
     Ui::SetScale(UiScale(m_Window.Native())); // the window may have moved to another monitor
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
+    if (m_SimulatedMouse) // the real pointer may rest on another window, it only follows while this program has the focus
+        if (const ImGuiViewport* under = ImGui::FindHoveredViewportFromPlatformWindowStack(*m_SimulatedMouse))
+            ImGui::GetIO().AddMouseViewportEvent(under->ID);
     FollowSystemWindows();
     ImGui::NewFrame();
     ImGuizmo::BeginFrame();
