@@ -5,6 +5,7 @@
 
 namespace Engine {
 
+class AiSystem;
 class Input;
 struct InputMap;
 class PhysicsWorld;
@@ -19,7 +20,10 @@ struct PlayerInput {
     bool      jump   = false; // held: jumps as soon as the figure stands
     bool      sprint = false;
     bool      crouch = false;
+    bool      attack = false; // held: hits again and again
 };
+
+inline constexpr float kFigureAttack = 25.0f; // PlayerController::attackDamage of ready-made figures
 
 // Drives the PlayerController figure of a scene (game player, editor Play mode): input to the
 // physics, and a "Player Camera" entity that shows its view. That camera becomes the scene's primary
@@ -53,9 +57,10 @@ public:
     // unless a script has chosen one meanwhile.
     void Leave(Scene& scene, PhysicsWorld& physics);
 
-    // The figure walks and looks as `input` says; false without a figure. A new figure starts
-    // looking where its entity faces (-Z).
-    bool Update(Scene& scene, PhysicsWorld& physics, const PlayerInput& input, float dt);
+    // The figure walks, looks and hits (only with `ai`) as `input` says; false without a figure. A new
+    // figure starts looking where its entity faces (-Z). Dead (Health) it only looks around. Shows its
+    // Health on the screen ("Player Screen", a canvas made at run time).
+    bool Update(Scene& scene, PhysicsWorld& physics, const PlayerInput& input, float dt, AiSystem* ai = nullptr);
     // Stands still (pause, focus lost) but keeps the view.
     void Halt(PhysicsWorld& physics);
     void Reset() { *this = {}; } // another scene
@@ -69,6 +74,9 @@ public:
     void SetView(float yaw, float pitch); // radians, as FlyCamera; after the first Update
 
 private:
+    void ShowHealth(Scene& scene, float dt);
+    void HideHealth(Scene& scene);
+
     Entity m_Figure = NullEntity;
     Entity m_Camera = NullEntity;
     Entity m_Replaced = NullEntity; // the primary camera before
@@ -80,6 +88,10 @@ private:
     float     m_LensHeight = 0.0f; // <= 0: not set yet
     bool      m_LensParallel = false;
     float  m_Crouch = 0.0f; // 0 standing .. 1 crouching (the eyes follow smoothly)
+    glm::vec3 m_Ahead{0.0f, 0.0f, -1.0f}; // where it hits: where it looks, in fixed views where it walked last
+    float     m_NextAttack = 0.0f;        // s
+    Entity    m_Screen = NullEntity, m_HealthBar = NullEntity, m_Pain = NullEntity;
+    float     m_LastHealth = 0.0f, m_PainLeft = 0.0f; // the image is red for a moment after a hit (1 .. 0)
 };
 
 // Where the game happens for whoever looks through `camera`: the camera itself, but for figures seen from a fixed

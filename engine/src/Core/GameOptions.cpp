@@ -43,7 +43,8 @@ const std::vector<InputActionBinding>& FigureActions()
                                                          {"Figure Right", {"D"}},
                                                          {"Figure Jump", {"Space", "GamepadA"}},
                                                          {"Figure Run", {"LeftShift", "RightShift", "GamepadLB"}},
-                                                         {"Figure Crouch", {"C", "GamepadB"}}};
+                                                         {"Figure Crouch", {"C", "GamepadB"}},
+                                                         {"Figure Attack", {"MouseLeft", "F", "GamepadRB"}}};
     return actions;
 }
 

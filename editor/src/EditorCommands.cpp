@@ -342,7 +342,8 @@ Entity Editor::CreatePlayerEntity()
     const Entity player = m_Ctx.scene.CreateEntity("Player");
     m_Ctx.scene.EditTransform(player).position = PlacementPoint(std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f);
     registry.Emplace<CharacterController>(player, CharacterController{.rotation = CharacterRotation::Movement});
-    registry.Emplace<PlayerController>(player, PlayerController{.cameraDistance = 4.0f});
+    registry.Emplace<PlayerController>(player, PlayerController{.cameraDistance = 4.0f, .attackDamage = kFigureAttack});
+    registry.Emplace<Health>(player, Health{.respawnAfter = 3.0f});
     AddFigureBody(player, {0.85f, 0.87f, 0.9f, 1.0f}, {0.05f, 0.35f, 0.9f, 1.0f});
     const Entity roots[] = {player};
     PushCreated("Create player character", roots);
@@ -396,6 +397,7 @@ Entity Editor::CreateGuardEntity()
     registry.Emplace<NavAgent>(guard);
     registry.Emplace<AiController>(guard, AiController{.behavior    = PathToUtf8(fs::absolute(file, ec).lexically_normal()),
                                                        .patrolRoute = UuidOf(route)});
+    registry.Emplace<Health>(guard, Health{.removeAfter = 4.0f, .fallOver = true});
     AddFigureBody(guard, {0.75f, 0.3f, 0.26f, 1.0f}, {0.95f, 0.75f, 0.1f, 1.0f});
     created.insert(created.end(), {route, guard});
     PushCreated("Create guard", created); // one undo step

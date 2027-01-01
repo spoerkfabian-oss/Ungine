@@ -85,6 +85,7 @@ add_library(Engine STATIC
     src/Renderer/SpriteBatch.cpp
     src/Ai/BehaviorTree.cpp
     src/Ai/AiSystem.cpp
+    src/Ai/Lives.cpp
     src/Animation/AnimGraph.cpp
     src/Animation/AnimGraphPlayer.cpp
     src/Animation/AnimIk.cpp

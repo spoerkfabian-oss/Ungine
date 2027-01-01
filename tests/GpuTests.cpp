@@ -7112,7 +7112,7 @@ TEST_CASE(Editor_BehaviorWindowGuardAndPlay)
     const std::size_t before = r.AliveCount();
     const Entity      guard  = editor.CreateGuardEntity();
     const fs::path    file   = project->ContentDirectory() / "AI" / "Guard.ubt";
-    CHECK(guard != NullEntity && fs::exists(file) && r.Has<AiController>(guard) && r.Has<NavAgent>(guard));
+    CHECK(guard != NullEntity && fs::exists(file) && r.Has<AiController>(guard) && r.Has<NavAgent>(guard) && r.Has<Health>(guard));
     if (guard == NullEntity)
         return;
     const std::uint64_t uuid  = r.Get<Uuid>(guard).value;

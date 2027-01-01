@@ -2015,6 +2015,13 @@ void ScriptSystem::Update(Scene& scene, float dt, bool acceptInput)
                     });
                     break;
                 case AiEvent::Kind::RunEvent: w.CallCustomEvent(scene, *it->second, e.name); break;
+                case AiEvent::Kind::Died:
+                    w.Fire(scene, *it->second, "Event.Died", nullptr, [&](const CompiledNode&, std::vector<ScriptValue>& out) {
+                        out[1] = other;
+                        out[2] = e.place;
+                    });
+                    break;
+                case AiEvent::Kind::Respawned: w.Fire(scene, *it->second, "Event.Respawned", nullptr, {}); break;
                 }
             }
             if (e.kind != AiEvent::Kind::Damage)

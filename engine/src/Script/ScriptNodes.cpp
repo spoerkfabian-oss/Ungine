@@ -593,7 +593,9 @@ std::vector<NodeDesc> BuildRegistry()
     add(Event("Event.AiHeard", "On AI Heard Noise", {Out("Location", P::Vec3), Out("From", P::Entity)},
               "The AI on this entity heard a noise (at most once a second)"));
     add(Event("Event.Damage", "On Damage", {Out("Amount", P::Float), Out("From", P::Entity), Out("Location", P::Vec3)},
-              "An AI hit this entity (or a part of it), or Apply Damage was called on it: subtract the amount from your own health value"));
+              "An AI or the player hit this entity (or a part of it), or Apply Damage was called on it. Health has lost the amount already; without Health subtract it from a value of your own"));
+    add(Event("Event.Died", "On Death", {Out("By", P::Entity), Out("Location", P::Vec3)}, "The Health of this entity has reached 0 (By: who hit it last)"));
+    add(Event("Event.Respawned", "On Respawn", {}, "This entity lives again: Respawn after has passed, or its Health was set"));
     add(Event("Event.LevelLoaded", "On Level Loaded", {Out("Level", P::String)},
               "A streamed level was added to the scene (Level: its file, relative to the project)"));
     add(Event("Event.LevelUnloaded", "On Level Unloaded", {Out("Level", P::String)},
@@ -1876,8 +1878,35 @@ std::vector<NodeDesc> BuildRegistry()
                             [aiTarget](ScriptContext& c) {
                                 if (const auto e = aiTarget(c, 2))
                                     c.Ai()->ApplyDamage(c.GetScene(), *e, c.InFloat(3), c.InEntity(4));
-                            }, "Runs On Damage of the target; its AI feels it and knows From (unconnected: this entity)"),
+                            }, "Takes Health of the target and runs its On Damage; its AI feels it and knows From (unconnected: this entity)"),
                      {{"Amount", 10.0f}}));
+    add(WithDefaults(Action("AI.Heal", "Heal", "AI", {In("Target", P::Entity), In("Amount", P::Float)},
+                            [](ScriptContext& c) {
+                                if (const auto e = Target(c, 2))
+                                    (void)AiSystem::Heal(c.GetScene().GetRegistry(), *e, c.InFloat(3));
+                            }, "Gives Health back, at most up to its maximum (not to the dead: Set Health)"),
+                     {{"Amount", 25.0f}}));
+    add(WithDefaults(Action("AI.SetHealth", "Set Health", "AI", {In("Target", P::Entity), In("Current", P::Float)},
+                            [](ScriptContext& c) {
+                                const auto e      = Target(c, 2);
+                                Health*    health = e ? c.GetScene().GetRegistry().TryGet<Health>(*e) : nullptr;
+                                if (health)
+                                    health->current = std::clamp(Finite(c.InFloat(3), health->current), 0.0f, std::max(health->max, 0.0f));
+                                else if (e)
+                                    c.Error("Target has no Health");
+                            }, "0 kills it; more brings a dead one back where it is"),
+                     {{"Current", 100.0f}}));
+    add(Pure("AI.GetHealth", "Get Health", "AI",
+             {In("Target", P::Entity), Out("Current", P::Float), Out("Max", P::Float), Out("Percent", P::Float), Out("Alive", P::Bool)},
+             [](ScriptContext& c) {
+                 const Registry& registry = c.GetScene().GetRegistry();
+                 const Entity    e        = c.InEntity(0);
+                 const Health*   health   = registry.Valid(e) ? registry.TryGet<Health>(e) : nullptr;
+                 c.Out(1, health ? health->current : 0.0f);
+                 c.Out(2, health ? health->max : 0.0f);
+                 c.Out(3, health && health->max > 0.0f ? 100.0f * health->current / health->max : 0.0f);
+                 c.Out(4, health && health->current > 0.0f);
+             }, "The Health of an entity (unconnected: this one); all 0 without Health"));
     add(Action("AI.CallTeam", "AI Alarm Team", "AI", {In("Target", P::Entity), In("Radius", P::Float)},
                [aiTarget](ScriptContext& c) {
                    if (const auto e = aiTarget(c, 2))

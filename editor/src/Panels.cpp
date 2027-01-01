@@ -988,6 +988,11 @@ void Editor::DrawInspector()
             ImGui::SliderAngle("##v", &player->fovY, 20.0f, 120.0f);
             ImGui::PopID();
         }
+        DragFloatRow("Attack takes", &player->attackDamage, 0.5f, 0.0f, 1e6f, player->attackDamage > 0.0f ? "%.0f health" : "no attack");
+        if (player->attackDamage > 0.0f)
+            DragFloatRow("Attack reach", &player->attackReach, 0.01f, 0.0f, 100.0f, "%.2f m");
+        if (registry.Has<Health>(e))
+            CheckboxRow("Show health", &player->showHealth);
         ImGui::EndTable();
         if (!registry.Has<CharacterController>(e))
             ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.75f, 0.35f, 1.0f)), "Needs a Character Controller on the same entity.");
@@ -1681,6 +1686,8 @@ void Editor::DrawInspector()
             registry.Emplace<AiController>(e);
         if (ImGui::MenuItem("AI Target", nullptr, false, !registry.Has<AiTarget>(e)))
             registry.Emplace<AiTarget>(e);
+        if (ImGui::MenuItem("Health", nullptr, false, !registry.Has<Health>(e)))
+            registry.Emplace<Health>(e);
         if (ImGui::MenuItem("Nav Agent", nullptr, false, !registry.Has<NavAgent>(e)))
             registry.Emplace<NavAgent>(e);
         if (ImGui::MenuItem("Nav Mesh Bounds", nullptr, false, !registry.Has<NavMeshBounds>(e)))
@@ -3298,6 +3305,22 @@ void Editor::DrawAiInspector(Entity e)
         ImGui::TextDisabled("What enemies notice. The player character is a target without it.");
         if (ImGui::Button("Remove AI target"))
             registry.Remove<AiTarget>(e);
+    }
+    if (Health* health = registry.TryGet<Health>(e); health && Ui::Header("Health", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (BeginProperties("health")) {
+            if (DragFloatRow("Maximum", &health->max, 1.0f, 1.0f, 1e6f, "%.0f"))
+                health->current = std::min(health->current, health->max);
+            DragFloatRow("Now", &health->current, 1.0f, 0.0f, health->max, health->current > 0.0f ? "%.0f" : "dead");
+            DragFloatRow("Lives again after", &health->respawnAfter, 0.1f, 0.0f, 3600.0f, health->respawnAfter > 0.0f ? "%.1f s" : "never");
+            if (!(health->respawnAfter > 0.0f))
+                DragFloatRow("Disappears after", &health->removeAfter, 0.1f, 0.0f, 3600.0f, health->removeAfter > 0.0f ? "%.1f s" : "never");
+            if (!registry.Has<PlayerController>(e) && registry.Has<CharacterController>(e))
+                CheckboxRow("Falls over", &health->fallOver);
+            ImGui::EndTable();
+        }
+        ImGui::TextDisabled("Attacks and Apply Damage take from it. At 0: On Death in its Blueprint.");
+        if (ImGui::Button("Remove health"))
+            registry.Remove<Health>(e);
     }
 }
 

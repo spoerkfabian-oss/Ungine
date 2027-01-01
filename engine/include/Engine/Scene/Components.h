@@ -265,6 +265,10 @@ struct PlayerController {
     float viewHeight = 10.0f; // meters of the world from the lower to the upper edge (at the figure)
     bool  parallel   = true;  // no perspective (2D); false: with perspective (2.5D)
     float followTime = 0.12f; // seconds the camera takes to follow (0: at once)
+    // The attack ("Figure Attack"): hits the nearest one in front of the figure.
+    float attackDamage = 0.0f; // Health it takes (0: no attack)
+    float attackReach  = 2.0f; // m
+    bool  showHealth   = true; // a bar on the screen while the figure has Health
 
     bool operator==(const PlayerController&) const = default;
 };
@@ -582,6 +586,19 @@ struct AiTarget {
     float       stepNoise  = 1.5f;     // m of hearing distance per m/s of walking (characters; a quarter crouching)
 
     bool operator==(const AiTarget&) const = default;
+};
+
+// Hit points of whatever can be hurt: figures, enemies, a crate. Damage comes from the Attack box of
+// behavior trees, the Blueprint node Apply Damage and the attack of the player's figure; hits on a part
+// count for the nearest entity above with Health. At 0 it is dead (AiSystem: On Death, no AI, no target).
+struct Health {
+    float max          = 100.0f;
+    float current      = 100.0f;
+    float respawnAfter = 0.0f;  // s until it lives again where it was at first (0: does not)
+    float removeAfter  = 0.0f;  // s until it is removed from the scene (0: stays; only without respawnAfter)
+    bool  fallOver     = false; // a Character Controller becomes a falling body (not the player's figure)
+
+    bool operator==(const Health&) const = default;
 };
 
 // --- Sprites (2D pictures in the world, see Sprites/Sprite.h) ---

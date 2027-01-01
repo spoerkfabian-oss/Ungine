@@ -94,6 +94,8 @@ std::vector<BehaviorNodeDesc> BuildTypes()
     add(Type::Alarmed, "alarmed", "Was it alarmed?", Question, "Its team told it about the target");
     add(Type::TargetWithin, "targetWithin", "Is the target near?", Question, "The target it remembers is at most this far away",
         {Number("distance", "Distance", 5.0f, 0.1f, 1000.0f, "m", "At most this far")});
+    add(Type::HealthBelow, "healthBelow", "Is its health low?", Question, "Its Health is below this part of the maximum (never without Health)",
+        {Number("percent", "Below", 30.0f, 1.0f, 100.0f, "%", "Of its maximum")});
     add(Type::Value, "value", "Compare a value", Question, "Compares a value of the memory",
         {ValueName("The value to look at"),
          {"compare", "Is", "How to compare", Kind::Choice, std::string("equal"), 0.0f, 0.0f, {},
@@ -123,8 +125,8 @@ std::vector<BehaviorNodeDesc> BuildTypes()
     add(Type::Face, "face", "Turn to a place", Action, "Turns on the spot until it looks there",
         {Place("target"), ValueName("The saved place or entity (Place: a saved value)")});
     add(Type::Attack, "attack", "Attack the target", Action,
-        "Hits the target when it is close enough: On Damage in its Blueprint. Does not work when it is too far away",
-        {Number("damage", "Damage", 10.0f, 0.0f, 100000.0f, "", "Amount for On Damage"),
+        "Hits the target when it is close enough: takes its Health, On Damage in its Blueprint. Does not work when it is too far away",
+        {Number("damage", "Damage", 10.0f, 0.0f, 100000.0f, "", "Health it takes (also the Amount of On Damage)"),
          Number("reach", "Reach", 2.0f, 0.1f, 500.0f, "m", "How far it hits"),
          Number("windUp", "Wind up", 0.3f, 0.0f, 60.0f, "s", "Time before the hit (to dodge)"),
          Number("pause", "Pause", 0.7f, 0.0f, 60.0f, "s", "Time after the hit"),

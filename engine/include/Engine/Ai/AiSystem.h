@@ -24,9 +24,9 @@ enum class AiSense : std::uint8_t { None, Sight, Hearing, Touch, Damage, Team };
 [[nodiscard]] const char* ToString(AiSense sense);
 
 // Published on the EventBus (main thread); blueprints get them as On AI Target Spotted, On AI
-// Target Lost, On AI Heard Noise, On Damage and (RunEvent) as a custom event.
+// Target Lost, On AI Heard Noise, On Damage, On Death, On Respawn and (RunEvent) as a custom event.
 struct AiEvent {
-    enum class Kind : std::uint8_t { Spotted, Lost, Heard, Damage, RunEvent };
+    enum class Kind : std::uint8_t { Spotted, Lost, Heard, Damage, RunEvent, Died, Respawned };
     Kind        kind   = Kind::Spotted;
     Entity      entity = NullEntity; // who it happens to
     Entity      other  = NullEntity; // the target / source / attacker (may be none)
@@ -96,9 +96,16 @@ public:
     // Everybody within `radius` hears it (times their hearing, half through walls); the team of
     // `source` ignores it.
     void MakeNoise(const glm::vec3& place, float radius, Entity source = NullEntity);
-    // On Damage for the target's blueprint, the target's AI feels it (and knows `from`). The engine
-    // keeps no health: the game subtracts the amount itself.
+    // Takes Health (of the target or the nearest entity above that has some), then On Damage for the
+    // target's blueprint; the target's AI feels it (and knows `from`). The dead feel nothing.
     void ApplyDamage(Scene& scene, Entity target, float amount, Entity from = NullEntity);
+    // Gives Health back, at most up to its maximum. False: no Health, or dead.
+    static bool Heal(Registry& registry, Entity target, float amount);
+    // False: it has Health and that is used up.
+    [[nodiscard]] static bool Alive(const Registry& registry, Entity entity);
+    // `attacker` hits the nearest one within `reach` meters in `direction` (flat) that is not of its team
+    // and that no wall covers: whoever has Health, an AI Controller or an AI Target. Returns whom.
+    Entity Strike(Scene& scene, Entity attacker, const glm::vec3& direction, float reach, float damage);
     // Tells the team of `entity` about its target. False: it has none.
     bool CallTeam(Scene& scene, Entity entity, float radius);
     void Forget(Entity entity);

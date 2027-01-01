@@ -342,7 +342,7 @@ protected:
             return;
         }
         const float sensitivity = m_Scene.GetRegistry().Get<PlayerController>(figure).mouseSensitivity;
-        (void)m_Figure.Update(m_Scene, Physics(), PlayerControl::Read(GetInput(), sensitivity, {.mouse = look, .buttons = !menu, .menu = menu}, dt, &m_Input), dt);
+        (void)m_Figure.Update(m_Scene, Physics(), PlayerControl::Read(GetInput(), sensitivity, {.mouse = look, .buttons = !menu, .menu = menu}, dt, &m_Input), dt, &m_Systems->Ai());
     }
 
     void OnRender(const FrameContext& frame, double alpha) override

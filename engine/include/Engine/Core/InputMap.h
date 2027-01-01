@@ -45,7 +45,8 @@ struct InputMap {
 };
 
 // The keys of the ready-made figure (Player Controller): ordinary actions with fixed names ("Figure Forward", "Figure
-// Back", "Figure Left", "Figure Right", "Figure Jump", "Figure Run", "Figure Crouch"). A project that lists one of
+// Back", "Figure Left", "Figure Right", "Figure Jump", "Figure Run", "Figure Crouch",
+// "Figure Attack"). A project that lists one of
 // them itself chooses other keys. The sticks always walk and look.
 [[nodiscard]] const std::vector<InputActionBinding>& FigureActions();
 [[nodiscard]] bool                                   IsFigureAction(std::string_view name);

@@ -4,6 +4,7 @@
 
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Project.h"
+#include "Engine/Game/PlayerControl.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
@@ -198,10 +199,13 @@ Preset PresetOf(const std::string& kind)
         const double radius = c.radius, height = c.height;
         Json components = Json::object();
         components["character"] = {{"rotation", "movement"}};
-        if (guard)
+        if (guard) {
             components["navAgent"] = components["aiController"] = Json::object();
-        else
-            components["player"] = {{"cameraDistance", 4.0}};
+            components["health"]   = {{"removeAfter", 4.0}, {"fallOver", true}};
+        } else {
+            components["player"] = {{"cameraDistance", 4.0}, {"attackDamage", kFigureAttack}};
+            components["health"] = {{"respawnAfter", 3.0}};
+        }
         const Json body = guard ? Json{0.75, 0.3, 0.26, 1.0} : Json{0.85, 0.87, 0.9, 1.0}, visor = guard ? Json{0.95, 0.75, 0.1, 1.0} : Json{0.05, 0.35, 0.9, 1.0};
         return {guard ? "Guard" : "Player", std::move(components),
                 {part("Body", {{"shape", "capsule"}, {"size", 2.0 * radius}, {"baseColor", body}}, {0.0, 0.5 * height, 0.0},

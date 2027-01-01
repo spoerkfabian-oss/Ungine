@@ -1,4 +1,5 @@
 #include "Engine/Ai/AiSystem.h"
+#include "Lives.h"
 
 #include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Core/FileReloadCache.h"
@@ -35,6 +36,8 @@ constexpr double kProblemTime   = 2.0;  // s a problem stays readable
 constexpr float  kNear          = 2.0f; // m: this close neither darkness nor crouching hides
 constexpr float  kTouch         = 0.25f; // m between two figures that touch
 constexpr float  kTurnSpeed     = 6.3f; // rad/s without a character
+constexpr float  kStrikeCone    = 0.6f; // cosine: what counts as in front of the figure
+constexpr float  kStrikeHeight  = 2.5f; // m a hit reaches up and down
 
 float WrapAngle(float a) { return std::remainder(a, glm::two_pi<float>()); }
 float YawTowards(const glm::vec3& from, const glm::vec3& to) { return std::atan2(-(to.x - from.x), -(to.z - from.z)); }
@@ -194,6 +197,7 @@ struct AiSystem::Impl {
     std::vector<Target>                                        targets;
     std::vector<Noise>                                         noises;
     std::vector<AiEvent>                                       damages, outgoing;
+    Lives                                                      lives;
 
     Impl(EventBus* e, PhysicsWorld* p, NavigationWorld* n, AnimationSystem* a) : events(e), physics(p), navigation(n), animation(a)
     {
@@ -320,7 +324,7 @@ struct AiSystem::Impl {
             if (std::ranges::any_of(targets, [&](const Target& t) { return t.entity == e; }))
                 return;
             const std::optional<std::string> team = AiSystem::TeamOf(registry, e);
-            if (!team || team->empty() || !registry.Has<WorldTransform>(e))
+            if (!team || team->empty() || !registry.Has<WorldTransform>(e) || Lives::Dead(registry, e))
                 return;
             const AiTarget* settings = registry.TryGet<AiTarget>(e);
             const AiTarget  look     = settings ? *settings : AiTarget{};
@@ -563,13 +567,13 @@ struct AiSystem::Impl {
         if (best) {
             ai.lastSeen = clock;
             Notice(scene, ai, best->entity, best->place, AiSense::Sight);
-        } else if (ai.knows && Alive(registry, ai.target) && clock - ai.lastSeen <= kSightGrace &&
+        } else if (ai.knows && Alive(registry, ai.target) && !Lives::Dead(registry, ai.target) && clock - ai.lastSeen <= kSightGrace &&
                    glm::distance(PositionOf(registry, ai.target), ai.lastKnown) < kNear) { // (not after a teleport)
             ai.lastKnown  = PositionOf(registry, ai.target); // where it went around the corner
             ai.lastSensed = clock;
         }
         ai.sees = ai.knows && clock - ai.lastSeen <= kSightGrace && Alive(registry, ai.target);
-        if (ai.knows && (!Alive(registry, ai.target) || clock - ai.lastSensed > settings.memory)) {
+        if (ai.knows && (!Alive(registry, ai.target) || Lives::Dead(registry, ai.target) || clock - ai.lastSensed > settings.memory)) {
             const bool      heard = ai.heard;
             const glm::vec3 noise = ai.noise;
             Forget(ai);
@@ -773,6 +777,10 @@ struct AiSystem::Impl {
             case BehaviorNodeType::WasTouched: return w.clock - ai.touchTime <= static_cast<double>(n.Number("seconds"));
             case BehaviorNodeType::Alarmed: return ai.knows && ai.alarmed;
             case BehaviorNodeType::TargetWithin: return ai.knows && glm::distance(Position(), ai.lastKnown) <= n.Number("distance");
+            case BehaviorNodeType::HealthBelow: {
+                const Health* health = scene.GetRegistry().TryGet<Health>(ai.entity);
+                return health && health->current < health->max * n.Number("percent") * 0.01f;
+            }
             case BehaviorNodeType::Chance: return w.Random() * 100.0f < n.Number("percent");
             case BehaviorNodeType::Value: return Compare(n);
             default: return false;
@@ -1148,7 +1156,7 @@ struct AiSystem::Impl {
         S Attack(const BehaviorNode& n, NodeState& s)
         {
             const Registry& registry = scene.GetRegistry();
-            if (!ai.knows || !Alive(registry, ai.target))
+            if (!ai.knows || !Alive(registry, ai.target) || Lives::Dead(registry, ai.target))
                 return S::Failure;
             const auto near = [&] {
                 const glm::vec3 a = Position(), b = PositionOf(registry, ai.target);
@@ -1164,7 +1172,7 @@ struct AiSystem::Impl {
             FaceTo(PositionOf(registry, ai.target));
             if (s.index == 1 && Passed(s, n.Number("windUp"))) {
                 s.index = 2;
-                if (near()) // else it dodged
+                if (near() && w.lives.Hurt(scene.GetRegistry(), ai.target, n.Number("damage"), ai.entity)) // else it dodged
                     w.Publish({.kind = AiEvent::Kind::Damage, .entity = ai.target, .other = ai.entity,
                                .place = PositionOf(registry, ai.target), .amount = n.Number("damage")});
             }
@@ -1273,10 +1281,14 @@ struct AiSystem::Impl {
                 Load(key, it->second);
 
         scene.UpdateTransforms();
+        lives.Update(scene, clock, physics, [&](Entity e) {
+            if (const auto it = instances.find(e); it != instances.end()) // gives its agent back as it was
+                AbortAll(scene, it->second);
+        }, outgoing);
         Registry&             registry = scene.GetRegistry();
         std::vector<Instance*> due;
         registry.ViewOf<AiController, WorldTransform>().Each([&](Entity e, const AiController& settings, const WorldTransform&) {
-            if (!settings.enabled || !IsFinite(PositionOf(registry, e)))
+            if (!settings.enabled || !IsFinite(PositionOf(registry, e)) || Lives::Dead(registry, e))
                 return;
             const auto [it, inserted] = instances.try_emplace(e);
             Instance& ai              = it->second;
@@ -1355,6 +1367,7 @@ void AiSystem::Reset()
     w.noises.clear();
     w.damages.clear();
     w.outgoing.clear();
+    w.lives.Clear();
     w.stats = {};
     for (auto& [key, tree] : w.trees) // changed since: the next game starts with it
         if (w.treeFiles.Changed(key))
@@ -1369,10 +1382,63 @@ void AiSystem::MakeNoise(const glm::vec3& place, float radius, Entity source)
 
 void AiSystem::ApplyDamage(Scene& scene, Entity target, float amount, Entity from)
 {
-    if (!m_Impl->events || !Impl::Alive(scene.GetRegistry(), target) || !std::isfinite(amount))
+    if (!Impl::Alive(scene.GetRegistry(), target) || !std::isfinite(amount) ||
+        !m_Impl->lives.Hurt(scene.GetRegistry(), target, amount, from) || !m_Impl->events)
         return;
     m_Impl->events->Publish(AiEvent{.kind = AiEvent::Kind::Damage, .entity = target, .other = from,
                                     .place = Impl::PositionOf(scene.GetRegistry(), target), .amount = amount});
+}
+
+bool AiSystem::Heal(Registry& registry, Entity target, float amount)
+{
+    const Entity owner = Lives::Owner(registry, target);
+    if (owner == NullEntity || !std::isfinite(amount) || !(amount > 0.0f) || Lives::Dead(registry, owner))
+        return false;
+    Health& health = registry.Get<Health>(owner);
+    health.current = std::max(health.current, std::min(health.current + amount, Finite(health.max, 100.0f)));
+    return true;
+}
+
+bool AiSystem::Alive(const Registry& registry, Entity entity) { return !Lives::Dead(registry, entity); }
+
+Entity AiSystem::Strike(Scene& scene, Entity attacker, const glm::vec3& direction, float reach, float damage)
+{
+    const Registry& registry = scene.GetRegistry();
+    const float     length   = glm::length(glm::vec2(direction.x, direction.z));
+    if (!Impl::Alive(registry, attacker) || Lives::Dead(registry, attacker) || !std::isfinite(length) || !(length > 1e-4f) ||
+        !std::isfinite(reach) || !std::isfinite(damage) || !(damage > 0.0f))
+        return NullEntity;
+    const auto middle = [&](Entity e) { // of its body
+        const auto* character = registry.TryGet<CharacterController>(e);
+        const auto* target    = registry.TryGet<AiTarget>(e);
+        const float height    = character ? character->height : target ? target->height : 0.0f;
+        return Impl::PositionOf(registry, e) + glm::vec3(0.0f, 0.5f * std::clamp(Finite(height, 0.0f), 0.0f, 100.0f), 0.0f);
+    };
+    const glm::vec2                  ahead   = glm::vec2(direction.x, direction.z) / length;
+    const glm::vec3                  from    = middle(attacker);
+    const std::optional<std::string> team    = TeamOf(registry, attacker);
+    Entity                           hit     = NullEntity;
+    float                            nearest = reach;
+    const auto                       consider = [&](Entity e) {
+        if (e == attacker || !registry.Has<WorldTransform>(e) || Lives::Dead(registry, e) || scene.IsAncestor(attacker, e))
+            return;
+        if (const auto other = TeamOf(registry, e); team && !team->empty() && other == team)
+            return;
+        const glm::vec3 to       = middle(e) - from;
+        const glm::vec2 flat     = {to.x, to.z};
+        const float     distance = glm::length(flat);
+        if (!IsFinite(to) || distance > nearest || std::abs(to.y) > kStrikeHeight ||
+            (distance > 0.5f && glm::dot(flat, ahead) < kStrikeCone * distance) || m_Impl->Blocked(scene, from, from + to, attacker, e))
+            return;
+        hit     = e;
+        nearest = distance;
+    };
+    scene.GetRegistry().ViewOf<Health>().Each([&](Entity e, const Health&) { consider(e); });
+    scene.GetRegistry().ViewOf<AiController>().Each([&](Entity e, const AiController&) { consider(e); });
+    scene.GetRegistry().ViewOf<AiTarget>().Each([&](Entity e, const AiTarget&) { consider(e); });
+    if (hit != NullEntity)
+        ApplyDamage(scene, hit, damage, attacker);
+    return hit;
 }
 
 bool AiSystem::CallTeam(Scene& scene, Entity entity, float radius)

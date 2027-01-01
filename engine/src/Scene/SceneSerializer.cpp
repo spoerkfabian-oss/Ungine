@@ -381,7 +381,10 @@ json PlayerToJson(const PlayerController& p)
             {"view", EnumToJson(p.view, kPlayerViews)},
             {"viewHeight", p.viewHeight},
             {"parallel", p.parallel},
-            {"followTime", p.followTime}};
+            {"followTime", p.followTime},
+            {"attackDamage", p.attackDamage},
+            {"attackReach", p.attackReach},
+            {"showHealth", p.showHealth}};
 }
 
 PlayerController PlayerFromJson(const json& j)
@@ -403,6 +406,9 @@ PlayerController PlayerFromJson(const json& j)
     read("viewHeight", p.viewHeight, 0.1f, 10000.0f);
     Read(j, "parallel", p.parallel);
     read("followTime", p.followTime, 0.0f, 10.0f);
+    read("attackDamage", p.attackDamage, 0.0f, 1e6f);
+    read("attackReach", p.attackReach, 0.0f, 100.0f);
+    Read(j, "showHealth", p.showHealth);
     return p;
 }
 
@@ -630,6 +636,28 @@ AiTarget AiTargetFromJson(const json& j)
     t.height     = std::isfinite(t.height) ? std::clamp(t.height, 0.1f, 100.0f) : 1.8f;
     t.stepNoise  = std::isfinite(t.stepNoise) ? std::clamp(t.stepNoise, 0.0f, 100.0f) : 1.5f;
     return t;
+}
+
+json HealthToJson(const Health& h)
+{
+    return {{"max", h.max}, {"current", h.current}, {"respawnAfter", h.respawnAfter}, {"removeAfter", h.removeAfter}, {"fallOver", h.fallOver}};
+}
+
+Health HealthFromJson(const json& j)
+{
+    Health     h;
+    const auto number = [&](const char* key, float& value, float max) {
+        const float fallback = value;
+        Read(j, key, value);
+        value = std::isfinite(value) ? std::clamp(value, 0.0f, max) : fallback;
+    };
+    number("max", h.max, 1e6f);
+    h.current = h.max; // a file may give the maximum only
+    number("current", h.current, h.max);
+    number("respawnAfter", h.respawnAfter, 3600.0f);
+    number("removeAfter", h.removeAfter, 3600.0f);
+    Read(j, "fallOver", h.fallOver);
+    return h;
 }
 
 json ParticleSystemToJson(const ParticleSystem& p, const std::string& effect)
@@ -1318,6 +1346,8 @@ json EntityToJson(const Registry& r, Entity e, ModelRefs& models)
         j["tileMap"] = TileMapToJson(*map);
     if (const auto* aiTarget = r.TryGet<AiTarget>(e))
         j["aiTarget"] = AiTargetToJson(*aiTarget);
+    if (const auto* health = r.TryGet<Health>(e))
+        j["health"] = HealthToJson(*health);
     if (const auto* volume = r.TryGet<LevelStreamingVolume>(e))
         j["levelStreamingVolume"] = {{"level", volume->level},
                                      {"halfExtents", ToJson(volume->halfExtents)},
@@ -1546,6 +1576,7 @@ void ApplyComponents(Scene& scene, Entity e, const json& stored, ModelRefs& mode
     ApplyOptional<SpriteAnimator>(r, e, j, "spriteAnimator", SpriteAnimatorFromJson);
     ApplyOptional<TileMap>(r, e, j, "tileMap", TileMapFromJson);
     ApplyOptional<AiTarget>(r, e, j, "aiTarget", AiTargetFromJson);
+    ApplyOptional<Health>(r, e, j, "health", HealthFromJson);
     ApplyOptional<LevelStreamingVolume>(r, e, j, "levelStreamingVolume", [&](const json& v) {
         LevelStreamingVolume volume;
         Read(v, "level", volume.level);
@@ -2455,7 +2486,7 @@ std::string ComponentReferenceText()
     for (const char* key : {"light", "animator", "uiCanvas", "uiWidget", "rigidBody", "collider", "character", "player", "joint", "ragdoll",
                             "cameraComponent", "script", "audioSource", "audioListener", "decal", "fogVolume", "materialOverrides",
                             "terrain", "particleSystem", "animationController", "reverbZone", "navMeshBounds", "navArea", "navLink",
-                            "navObstacle", "navAgent", "aiController", "aiTarget", "sprite", "spriteAnimator", "tileMap", "levelStreamingVolume", "streamingSource"})
+                            "navObstacle", "navAgent", "aiController", "aiTarget", "health", "sprite", "spriteAnimator", "tileMap", "levelStreamingVolume", "streamingSource"})
         all[key] = json::object();
     Scene        scene;
     const Entity e = scene.CreateEntity("Entity");

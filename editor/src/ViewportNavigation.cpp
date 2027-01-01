@@ -211,7 +211,7 @@ bool Editor::UpdateFigure(Input& input, float dt)
     const bool     buttons  = look || (!blocked && m_ViewportHovered && !PlayerControl::UsesMouse(m_Ctx.scene, figure));
     const float    sensitivity = m_Ctx.scene.GetRegistry().Get<PlayerController>(figure).mouseSensitivity;
     const PlayerInput wish     = PlayerControl::Read(input, sensitivity, {.mouse = look, .buttons = buttons, .keyboard = keyboard, .menu = blocked}, dt, &m_PlayInput);
-    (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, wish, dt);
+    (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, wish, dt, m_Ctx.ai);
 
     if (figure == m_PlayFigure) {
         const glm::vec3 position = m_Ctx.scene.GetTransform(figure).position;
@@ -277,6 +277,8 @@ void Editor::SpawnPlayFigure()
     t.rotation         = glm::angleAxis(-m_FigureFrom.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
     CharacterController& character = registry.Emplace<CharacterController>(m_PlayFigure);
     PlayerController&    player    = registry.Emplace<PlayerController>(m_PlayFigure);
+    player.attackDamage            = kFigureAttack;
+    registry.Emplace<Health>(m_PlayFigure, Health{.respawnAfter = 3.0f}); // enemies can be tried out at once
     if (const auto view = ViewOf(m_FigureFrom); m_FigureFrom.viewHeight > 0.0f && view) { // a 2D view: seen like that
         player.view           = *view == EditorView::Side ? PlayerView::Side : *view == EditorView::Above ? PlayerView::Above : PlayerView::Isometric;
         player.viewHeight     = m_FigureFrom.viewHeight;
@@ -349,12 +351,13 @@ void Editor::DrawControlsHint(float x, float y, float width, float height)
         const std::string sides = figure("Figure Left") + " " + figure("Figure Right"), run = "     " + figure("Figure Run") + "  run     ";
         const std::string walk  = figure("Figure Forward") + " " + figure("Figure Left") + " " + figure("Figure Back") + " " + figure("Figure Right") + "  walk     " +
                                  figure("Figure Jump") + "  jump" + run + figure("Figure Crouch") + "  crouch";
-        text = walk + "     " + (m_Ctx.camera.IsCaptured() ? "Mouse  look     Esc  free the mouse" : "Click  look with the mouse     Arrow keys  look") + stop;
         const auto* player = m_Ctx.scene.GetRegistry().Valid(m_Player.Figure()) ? m_Ctx.scene.GetRegistry().TryGet<PlayerController>(m_Player.Figure()) : nullptr;
+        const std::string attack = player && player->attackDamage > 0.0f ? "     " + figure("Figure Attack") + "  attack" : "";
+        text = walk + attack + "     " + (m_Ctx.camera.IsCaptured() ? "Mouse  look     Esc  free the mouse" : "Click  look with the mouse     Arrow keys  look") + stop;
         if (player && player->view == PlayerView::Side)
-            text = sides + "  walk     " + figure("Figure Jump") + " or " + figure("Figure Forward") + "  jump" + run + figure("Figure Back") + "  crouch" + stop;
+            text = sides + "  walk     " + figure("Figure Jump") + " or " + figure("Figure Forward") + "  jump" + run + figure("Figure Back") + "  crouch" + attack + stop;
         else if (player && player->view != PlayerView::ThreeD)
-            text = walk + stop;
+            text = walk + attack + stop;
     } else if (playing) {
         text = "Right mouse button + " + move + "  fly" + stop;
         if (!m_FigureProblem.empty())
