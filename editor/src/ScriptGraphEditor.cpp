@@ -326,6 +326,8 @@ std::string NodeTitle(const NodeDesc* desc, const ScriptNode& node)
 {
     if (!desc)
         return "Unknown: " + node.type;
+    if (node.param.empty())
+        return desc->title; // an empty choice means the usual one
     switch (desc->paramKind) {
     case ParamKind::Variable: return desc->title + " " + node.param;
     case ParamKind::Key:

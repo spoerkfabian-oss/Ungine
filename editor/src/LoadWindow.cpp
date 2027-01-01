@@ -291,7 +291,7 @@ void LoadWindow::Hitches(LoadMonitor& monitor)
 {
     const auto& hitches = monitor.Hitches();
     if (hitches.empty()) {
-        ImGui::TextDisabled("None yet. A frame that takes clearly longer than the ones before it is kept here.");
+        Ui::Hint("None yet. A frame that takes clearly longer than the ones before it is kept here.");
         return;
     }
     if (ImGui::SmallButton("Clear the list")) {

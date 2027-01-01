@@ -112,6 +112,9 @@ project state materially changes.
   everything. Since then simulated input ignores the desktop focus (`Editor::SimulateMouse` / `SimulateKey`).
 - **Phase 51e small editor wishes** (owner "Ja" 2027-01-01): play from here, changes since saving, fast preview, without light / only light,
   Inspector with *More* and remembered folds. `m_SavedText` is the scene's text after opening, not the file (older files lack fields).
+- **Narrow windows** (found while taking the README's pictures): at a normal width the brushes *Flatten, Paint, Holes, Foliage* and
+  *Export...* of the Terrain window lay beyond its edge, like the hints of 13 components. `Ui::SameLineIfFits` and `Ui::Hint` (grey,
+  wrapping) are the way to write such rows; `Editor_NarrowWindowsShowEverything` measures every component, `Renderer` with all sections open.
 - **Wishes relayed by the Creative Hub session 2027-01-01** (to be settled with the owner): README in the suite's layout: **done** (owner said yes; `README.md` + `README.de.md` change together, the manual is
   `docs/GUIDE.md`, pictures and how to take them: `docs/images/README.md`);
   clearer selection, stronger picture with the default light (look first; existing scenes must not change unasked); repository

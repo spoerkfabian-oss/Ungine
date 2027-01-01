@@ -45,6 +45,10 @@ private:
 // The chosen one is filled with the accent color (visible in every theme).
 bool RadioButton(const char* label, bool active);
 bool RadioButton(const char* label, int* value, int button);
+// Goes on in the same line when a button (or radio button / checkbox) with this label still fits into the window.
+void SameLineIfFits(const char* label, bool withMark = false);
+// Grey text that wraps at the edge of the window.
+void Hint(const char* text);
 // sRGB <-> linear, one channel 0..1.
 [[nodiscard]] float SrgbToLinear(float c);
 [[nodiscard]] float LinearToSrgb(float c);

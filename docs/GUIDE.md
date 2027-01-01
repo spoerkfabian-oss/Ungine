@@ -266,7 +266,7 @@ an instance (`.uminst`) that overrides parameters. In the *Material* window: rig
 for the node palette (type, Enter), drag pins to connect, Alt-click disconnects, Delete removes; on the
 left blend mode (Opaque/Masked/Translucent/Additive), Lit/Unlit, two-sided, parameters
 (Scalar/Vector/Texture) and the selected node's values; on the right the preview (sphere/box/plane).
-*World Position Offset* moves vertices (set *Max displacement* for culling). Assign a material by
+*World Position Offset* moves vertices (set *Max offset* for culling). Assign a material by
 dragging it onto a mesh in the viewport or into *Mesh Renderer → Materials* per submesh; parameters
 can be overridden per object. Blueprints: *Set Material*, *Set Material Scalar/Vector Parameter*,
 *Clear Material Parameters*. Shaders are compiled on first load (cached in `Saved/Cache/Shaders`); the

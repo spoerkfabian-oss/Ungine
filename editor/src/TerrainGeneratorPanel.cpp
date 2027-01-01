@@ -408,7 +408,7 @@ void Editor::DrawTerrainGenerator(TerrainData& t, const std::string& path)
         if (ImGui::Button("Cancel"))
             m_TerrainGeneration->Cancel();
     } else if (!recipe.Empty() && !recipe.fromCurrent && path != m_TerrainLivePath) {
-        ImGui::TextDisabled("Generate replaces the heights (undo brings them back).");
+        Ui::Hint("Generate replaces the heights (undo brings them back).");
     }
 
     // Steps, top to bottom.

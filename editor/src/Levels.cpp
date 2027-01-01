@@ -46,9 +46,9 @@ void Editor::DrawLevels()
     const bool     editing  = m_PlayState == PlayState::Edit;
 
     if (editing)
-        ImGui::TextDisabled("Previews: read-only, not saved. Edit a level by opening its file.");
+        Ui::Hint("Previews: read-only, not saved. Edit a level by opening its file.");
     else
-        ImGui::TextDisabled("Playing: volumes stream around the StreamingSource (else the camera).");
+        Ui::Hint("Playing: volumes stream around the StreamingSource (else the camera).");
     if (ImGui::Button("Load level...")) {
         m_DialogPurpose = DialogPurpose::PreviewLevel;
         m_FileDialog->Open("Load sub-level", FileDialog::Mode::Open,
@@ -114,7 +114,7 @@ void Editor::DrawLevels()
     std::ranges::sort(volumes, {}, [](Entity e) { return EntityIndex(e); });
     ImGui::SeparatorText("Streaming volumes");
     if (volumes.empty())
-        ImGui::TextDisabled("none (Hierarchy: + Add > Streaming Volume)");
+        Ui::Hint("none (Hierarchy: + Add > Streaming Volume)");
     for (Entity e : volumes) {
         const LevelStreamingVolume& volume = registry.Get<LevelStreamingVolume>(e);
         const std::string&          name   = registry.Get<Name>(e).value;
