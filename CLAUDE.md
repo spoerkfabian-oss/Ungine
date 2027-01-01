@@ -10,7 +10,8 @@ rules and the map of the documentation; read it first.
 |---|---|
 | [MEMORY.md](MEMORY.md) | **Leading handover file:** current state, open PRs, decisions, lessons learned, audit priorities |
 | [docs/](docs/README.md) | Technical reference per system (architecture, rendering, assets, scene, physics, audio, scripting, particles, navigation, animation, terrain, materials, editor, build and test, verification, limitations, history) |
-| [README.md](README.md) | User guide: installing, building, working with the editor |
+| [README.md](README.md), [README.de.md](README.de.md) | First page in the suite's layout, English and German: change both together. Pictures: [docs/images/](docs/images/README.md) |
+| [docs/GUIDE.md](docs/GUIDE.md) | User guide: installing, working with the editor |
 | [ROADMAP.md](ROADMAP.md) | Completed and planned phases |
 | [docs/folders/](docs/folders/) | One page per non-code folder: `assets/`, `resources/`, `templates/`, `tools/`, `cmake/`, `tests/` |
 
