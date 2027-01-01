@@ -338,7 +338,10 @@ protected:
             m_MouseLook = look;
         }
         if (figure == NullEntity) {
-            m_Figure.Halt(Physics());
+            if (m_Paused)
+                m_Figure.Halt(Physics());
+            else
+                (void)m_Figure.Update(m_Scene, Physics(), {}, dt); // gone for good: what it showed goes, too
             return;
         }
         const float sensitivity = m_Scene.GetRegistry().Get<PlayerController>(figure).mouseSensitivity;

@@ -4,6 +4,7 @@
 #include <glm/glm.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -90,6 +91,7 @@ private:
     int         m_WindowedX = 100, m_WindowedY = 100, m_WindowedW = 1600, m_WindowedH = 900;
     mutable bool m_GamepadConnected = false;
     bool         m_OwnFrame = false;
+    mutable std::optional<bool> m_CanDrawOwnFrame{};
 };
 
 } // namespace Engine

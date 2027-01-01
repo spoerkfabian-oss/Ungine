@@ -682,7 +682,7 @@ TEST_CASE(Ai_HealthDeathFallAndRemoval)
     w.ai.ApplyDamage(w.scene, w.guard, 1000.0f, w.figure);
     const std::size_t hits = w.Count(AiEvent::Kind::Damage);
     w.ai.ApplyDamage(w.scene, w.guard, 10.0f, w.figure);
-    CHECK(!AiSystem::Alive(r, w.guard) && w.Count(AiEvent::Kind::Damage) == hits);
+    CHECK(!AiSystem::Alive(r, w.guard) && !AiSystem::Alive(r, hand) && w.Count(AiEvent::Kind::Damage) == hits);
     w.Run(0.1f);
     CHECK(w.Count(AiEvent::Kind::Died) == 1 && !w.ai.Inspect(w.guard) && !AiSystem::Heal(r, w.guard, 10.0f));
     CHECK(!r.Has<CharacterController>(w.guard) && !r.Has<NavAgent>(w.guard) && r.Has<RigidBody>(w.guard));
@@ -896,6 +896,10 @@ TEST_CASE(Ai_HealthInBlueprintsTreesAndFiles)
     }
     copies = RestoreEntities(scene, damaged, RestoreMode::Duplicate);
     CHECK(copies.size() == 1 && scene.GetRegistry().Get<Health>(copies.at(0)).current == 40.0f && scene.GetRegistry().Get<Health>(copies.at(0)).respawnAfter == 0.0f);
+    damaged = text; // no maximum at all: would be dead at once
+    damaged.insert(damaged.find("\"max\":") + 6, "0,\"unused\":");
+    copies = RestoreEntities(scene, damaged, RestoreMode::Duplicate);
+    CHECK(copies.size() == 1 && scene.GetRegistry().Get<Health>(copies.at(0)).max == 1.0f && scene.GetRegistry().Get<Health>(copies.at(0)).current == 1.0f);
 }
 
 TEST_CASE(Ai_ComponentsInScenesPrefabsAndPaths)

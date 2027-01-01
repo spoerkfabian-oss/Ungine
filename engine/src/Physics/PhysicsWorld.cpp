@@ -2307,12 +2307,24 @@ void PhysicsWorld::Interpolate(Scene& scene, float alpha)
     // Without interpolation (or after it was switched off) bodies are snapped to their last step.
     alpha   = settings.interpolate ? std::clamp(alpha, 0.0f, 1.0f) : 1.0f;
     Impl& w = *m_Impl;
+    // Since the last step scripts may have removed an entity or its body, or put it somewhere else: theirs counts (the
+    // next sync takes it over).
+    scene.UpdateTransforms();
+    const Registry& registry  = scene.GetRegistry();
+    const auto      untouched = [&]<class T>(const T*, Entity e, const glm::vec3& position, const glm::quat* rotation) {
+        if (!registry.Valid(e) || !registry.Has<T>(e) || !registry.Has<WorldTransform>(e))
+            return false;
+        const Pose pose = Decompose(registry.Get<WorldTransform>(e).matrix);
+        return !Moved(pose.position, position) && !(rotation && Rotated(pose.rotation, *rotation));
+    };
     std::vector<Impl::PoseWrite> writes;
     for (auto& [key, r] : w.bodies) {
         if (r.type != BodyType::Dynamic)
             continue;
         const bool moving = r.simPrevious.position != r.simCurrent.position || r.simPrevious.rotation != r.simCurrent.rotation;
         if (!moving && !r.between) // at rest and already shown at its last step
+            continue;
+        if (!untouched(static_cast<const RigidBody*>(nullptr), r.entity, r.last.position, &r.last.rotation))
             continue;
         writes.push_back({.entity   = r.entity,
                           .position = glm::mix(r.simPrevious.position, r.simCurrent.position, alpha),
@@ -2323,6 +2335,8 @@ void PhysicsWorld::Interpolate(Scene& scene, float alpha)
         const bool turns  = r.settings.rotation != CharacterRotation::None;
         const bool moving = r.simPrevious != r.simCurrent || (turns && r.simPreviousYaw != r.simCurrentYaw);
         if (!moving && !r.between)
+            continue;
+        if (!untouched(static_cast<const CharacterController*>(nullptr), r.entity, r.lastPosition, nullptr))
             continue;
         const float yaw = r.simPreviousYaw + WrapAngle(r.simCurrentYaw - r.simPreviousYaw) * alpha;
         writes.push_back({.entity   = r.entity,

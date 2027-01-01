@@ -652,6 +652,7 @@ Health HealthFromJson(const json& j)
         value = std::isfinite(value) ? std::clamp(value, 0.0f, max) : fallback;
     };
     number("max", h.max, 1e6f);
+    h.max     = std::max(h.max, 1.0f); // 0: dead at once
     h.current = h.max; // a file may give the maximum only
     number("current", h.current, h.max);
     number("respawnAfter", h.respawnAfter, 3600.0f);

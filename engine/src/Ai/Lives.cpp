@@ -28,8 +28,8 @@ Entity Lives::Owner(const Registry& registry, Entity hit)
 
 bool Lives::Dead(const Registry& registry, Entity entity)
 {
-    const Health* health = registry.Valid(entity) ? registry.TryGet<Health>(entity) : nullptr;
-    return health && Empty(*health);
+    const Entity owner = Owner(registry, entity);
+    return owner != NullEntity && Empty(registry.Get<Health>(owner));
 }
 
 bool Lives::Hurt(Registry& registry, Entity hit, float amount, Entity from)

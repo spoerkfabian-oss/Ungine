@@ -8,6 +8,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+
+#include <shellapi.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
 #elif defined(ENGINE_X11)
 #include <X11/Xatom.h>
@@ -27,6 +29,32 @@ namespace {
 constexpr const wchar_t* kProcedure = L"UngineWindowProcedure"; // of GLFW
 constexpr const wchar_t* kOwnFrame  = L"UngineOwnFrame";
 
+// A taskbar that hides itself comes up when the mouse reaches the screen's edge: a window over all of the screen would cover it.
+void LeaveRoomForTaskbar(HWND window, RECT& r)
+{
+    constexpr LONG kRoom = 2;
+    APPBARDATA     bar{};
+    bar.cbSize = sizeof(bar);
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!(SHAppBarMessage(ABM_GETSTATE, &bar) & ABS_AUTOHIDE) || !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor))
+        return;
+    for (const UINT edge : {ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM}) {
+        bar.uEdge = edge;
+        bar.rc    = monitor.rcMonitor;
+        if (!SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar))
+            continue;
+        if (edge == ABE_LEFT)
+            r.left += kRoom;
+        else if (edge == ABE_TOP)
+            r.top += kRoom;
+        else if (edge == ABE_RIGHT)
+            r.right -= kRoom;
+        else
+            r.bottom -= kRoom;
+    }
+}
+
 // The window keeps the style of an ordinary one (shadow, snapping, animations), but all of it is content.
 LRESULT CALLBACK FrameProcedure(HWND window, UINT message, WPARAM wide, LPARAM data)
 {
@@ -42,6 +70,7 @@ LRESULT CALLBACK FrameProcedure(HWND window, UINT message, WPARAM wide, LPARAM d
             const int  pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
             RECT&      r   = reinterpret_cast<NCCALCSIZE_PARAMS*>(data)->rgrc[0];
             InflateRect(&r, -(GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + pad), -(GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + pad));
+            LeaveRoomForTaskbar(window, r);
         }
         return 0;
     }
@@ -72,7 +101,8 @@ bool Window::StartDrag(WindowDrag what) const
     POINT                           mouse{};
     if (!GetCursorPos(&mouse))
         return false;
-    ReleaseCapture();
+    // The system keeps the release of the button for itself: GLFW gets one now (it lets go of the mouse, too).
+    SendMessageW(glfwGetWin32Window(m_Handle), WM_LBUTTONUP, 0, 0);
     return PostMessageW(glfwGetWin32Window(m_Handle), WM_NCLBUTTONDOWN, kPlaces[static_cast<std::size_t>(what)], MAKELPARAM(mouse.x, mouse.y)) != 0;
 }
 
@@ -103,10 +133,9 @@ const X11& Library()
     static const X11 library; // stays loaded, like GLFW's
     return library;
 }
-} // namespace
 
 // The window manager has to move and resize the window: one that says it can (all usual desktops).
-bool Window::CanDrawOwnFrame() const
+bool WindowManagerMoves()
 {
     const X11& x = Library();
     if (glfwGetPlatform() != GLFW_PLATFORM_X11 || !x)
@@ -125,6 +154,14 @@ bool Window::CanDrawOwnFrame() const
         x.free(data);
     }
     return found;
+}
+} // namespace
+
+bool Window::CanDrawOwnFrame() const
+{
+    if (!m_CanDrawOwnFrame) // asked every frame, answered by the X server once
+        m_CanDrawOwnFrame = WindowManagerMoves();
+    return *m_CanDrawOwnFrame;
 }
 
 bool Window::StartDrag(WindowDrag what) const
@@ -153,6 +190,11 @@ bool Window::StartDrag(WindowDrag what) const
     event.xclient.data.l[4]    = 1; // from an ordinary program
     const bool sent = x.sendEvent(display, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &event) != 0;
     x.flush(display);
+    // The window manager keeps the release of the button for itself: everybody who listens to GLFW gets one.
+    const GLFWmousebuttonfun listener = glfwSetMouseButtonCallback(m_Handle, nullptr);
+    glfwSetMouseButtonCallback(m_Handle, listener);
+    if (sent && listener)
+        listener(m_Handle, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
     return sent;
 }
 
@@ -176,13 +218,8 @@ void Window::SetOwnFrame(bool own)
 
 void Window::BeginDrag(WindowDrag what) const
 {
-    if (!m_OwnFrame || !StartDrag(what))
-        return;
-    // The system keeps the release of the button for itself: everybody who listens to GLFW gets one.
-    const GLFWmousebuttonfun listener = glfwSetMouseButtonCallback(m_Handle, nullptr);
-    glfwSetMouseButtonCallback(m_Handle, listener);
-    if (listener)
-        listener(m_Handle, GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+    if (m_OwnFrame)
+        (void)StartDrag(what);
 }
 
 void Window::Minimize() const { glfwIconifyWindow(m_Handle); }

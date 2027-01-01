@@ -181,7 +181,10 @@ bool Editor::UpdateFigure(Input& input, float dt)
     const Entity figure = running ? PlayerControl::Find(m_Ctx.scene, m_Player.Figure()) : NullEntity;
     if (figure == NullEntity) {
         if (m_FigureActive) { // paused, stopped at a breakpoint or destroyed: the editor camera is free from here
-            m_Player.Halt(*m_Ctx.physics);
+            if (running)
+                (void)m_Player.Update(m_Ctx.scene, *m_Ctx.physics, {}, dt); // gone for good: what it showed goes, too
+            else
+                m_Player.Halt(*m_Ctx.physics);
             m_FigureActive = false;
         }
         return false;

@@ -48,6 +48,7 @@ allocator is registered and released before it is.
   for hierarchies → `UpdateTransforms` → contact events.
 - **Interpolation:** `Interpolate(scene, alpha)` blends between the last two steps (flag for bodies
   that fell asleep in between). The editor renders with the fixed-step alpha; pause uses 1.
+  What a script moved, tilted or removed since the last step is left alone (the next sync takes it over).
 - Physics settings (gravity, collision steps, air control, layer matrix, persist events,
   interpolation) are saved in scene files.
 

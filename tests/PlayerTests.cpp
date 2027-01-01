@@ -346,6 +346,23 @@ TEST_CASE(Player_OwnKeysAndGamepadButtons)
     CHECK(WithFigureActions(map).actions.size() == FigureActions().size() && WithFigureActions(map).FindAction("Figure Run")->keys.empty());
 }
 
+TEST_CASE(Player_HealthOnTheScreenGoesWithTheFigure)
+{
+    PlayerFixture f;
+    Registry&     r = f.scene.GetRegistry();
+    r.Emplace<Health>(f.Player());
+    const auto screens = [&] {
+        int n = 0;
+        r.ViewOf<UiCanvas>().Each([&](Entity, const UiCanvas&) { ++n; });
+        return n;
+    };
+    f.Run({}, 0.1f);
+    CHECK(screens() == 1);
+    f.scene.DestroyEntity(f.player); // dead and removed (removeAfter), no other figure
+    f.Run({}, 0.1f);
+    CHECK(screens() == 0 && f.control.Figure() == NullEntity);
+}
+
 TEST_CASE(Player_ControllerInSceneFiles)
 {
     Scene                  scene;

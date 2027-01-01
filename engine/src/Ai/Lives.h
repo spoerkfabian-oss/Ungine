@@ -17,7 +17,7 @@ class Lives {
 public:
     // The entity whose Health a hit on `hit` costs: itself or the nearest one above. NullEntity: none.
     [[nodiscard]] static Entity Owner(const Registry& registry, Entity hit);
-    [[nodiscard]] static bool   Dead(const Registry& registry, Entity entity); // false without Health
+    [[nodiscard]] static bool   Dead(const Registry& registry, Entity entity); // or what it is a part of; false without Health
 
     // Takes `amount` away. False: it is dead already (the hit does not count).
     bool Hurt(Registry& registry, Entity hit, float amount, Entity from);
