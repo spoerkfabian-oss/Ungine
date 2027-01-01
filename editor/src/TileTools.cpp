@@ -409,7 +409,7 @@ void Editor::DrawTileMapInspector(Entity e)
 {
     Registry& registry = m_Ctx.scene.GetRegistry();
     TileMap*  map      = registry.TryGet<TileMap>(e);
-    if (!map || !Ui::Header("Tile Map", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!map || !Ui::Section("Tile Map"))
         return;
     ImGui::PushID("tilemap");
     Label("Image");

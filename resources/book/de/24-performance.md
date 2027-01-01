@@ -7,6 +7,9 @@ Ein Spiel soll gut aussehen und flüssig laufen. **FPS** sagt, wie viele Bilder 
 In `Renderer` unter `Performance (this editor)` stellst du die Qualität ein. Das ändert nur, wie der Editor zeichnet. Deine Szene bleibt, wie sie ist.
 @show renderer > Performance (this editor)
 
+Noch schneller geht es mit dem Blitz oben im `Viewport`. Er schaltet ein einfaches, gröberes Bild ein und wieder aus.
+@show viewport > fast
+
 ## Was kostet am meisten?
 
 Das Fenster `Load` zeigt, womit dein Computer beschäftigt ist: blau der Prozessor, orange die Grafikkarte. Je höher die Linie, desto länger dauert ein Bild. Bleibt sie unter der gestrichelten Linie, schaffst du 60 Bilder in der Sekunde.

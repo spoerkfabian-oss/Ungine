@@ -47,7 +47,10 @@ enum class Tonemapper : std::uint32_t { PbrNeutral, Aces, None, Count }; // mirr
 // only the late (occlusion) pass found visible are tinted orange. Velocity: motion vectors.
 // Reflections: the screen-space reflection buffer (rgb, confidence as brightness overlay).
 enum class DebugView : std::uint32_t { None, AmbientOcclusion, Normals, LightClusters, ShadowAtlas, HiZ, Culling, Lod,
-                                       Velocity, Reflections, Count };
+                                       Velocity, Reflections,
+                                       Unlit,     // colors without light, shadow, fog and exposure
+                                       LightOnly, // every surface gray: only what the light does
+                                       Count };
 
 [[nodiscard]] const char* ToString(Tonemapper tonemapper);
 [[nodiscard]] const char* ToString(DebugView view);
@@ -385,6 +388,7 @@ public:
     GraphicsQuality                       quality = GraphicsQuality::High;
     GraphicsDetails                       details; // single topics, instead of the quality level
     DynamicResolutionSettings             dynamicResolution;
+    bool                                  fastPreview = false; // quality Low without exceptions, at half the resolution (needs TAA)
     // Particle effects to draw (ParticleWorld::RenderData, after its Update); null: none.
     const ParticleWorld*                  particles = nullptr;
 

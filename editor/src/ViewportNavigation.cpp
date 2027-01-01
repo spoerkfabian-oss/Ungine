@@ -254,15 +254,49 @@ void Editor::BeginFigure(const FlyCamera& from)
     m_FigureRetry = kGroundRetry;
     if (!m_Ctx.physics)
         return;
+    if (m_PlayStart == PlayStart::Camera)
+        PlaceFigureBelow(from);
     m_Player.Begin(m_Ctx.scene, *m_Ctx.physics);
-    if (m_Player.Figure() == NullEntity)
+    if (m_Player.Figure() == NullEntity) {
         SpawnPlayFigure();
+    } else if (m_PlayStart == PlayStart::Camera && m_FigureProblem.empty()) {
+        m_Player.SetView(from.yaw, from.pitch);
+        m_Player.UpdateView(m_Ctx.scene, *m_Ctx.physics);
+    }
+}
+
+void Editor::PlaceFigureBelow(const FlyCamera& from)
+{
+    const Entity figure = PlayerControl::Find(m_Ctx.scene);
+    if (figure == NullEntity)
+        return;
+    Registry&       registry = m_Ctx.scene.GetRegistry();
+    const glm::mat4 world    = registry.Get<WorldTransform>(figure).matrix;
+    glm::vec3       at       = from.position;
+    if (from.viewHeight > 0.0f && from.Forward().y > -0.9f) // these stand far away: the middle of the image
+        at = ViewFocus(m_Ctx.scene, from.GetData(1.0f));
+    if (registry.Get<PlayerController>(figure).view == PlayerView::Side)
+        at.z = world[3].z; // its plane
+    const auto ground = m_Ctx.physics->Raycast(at, glm::vec3(0.0f, -1.0f, 0.0f), kGroundSearch, figure);
+    if (!ground) {
+        m_FigureProblem = "no solid ground below the camera: the figure starts at its usual place";
+        m_FigureRetry   = 0.0f;
+        return;
+    }
+    const Entity    parent = registry.Get<Hierarchy>(figure).parent;
+    const glm::vec3 place  = ground->point + glm::vec3(0.0f, 0.02f, 0.0f);
+    Transform&      t      = m_Ctx.scene.EditTransform(figure);
+    t.position = parent != NullEntity ? glm::vec3(glm::inverse(registry.Get<WorldTransform>(parent).matrix) * glm::vec4(place, 1.0f)) : place;
+    if (parent == NullEntity)
+        t.rotation = glm::angleAxis(-from.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+    m_Ctx.scene.UpdateTransforms();
+    m_Ctx.physics->Sync(m_Ctx.scene);
 }
 
 void Editor::SpawnPlayFigure()
 {
     m_FigureProblem.clear();
-    if (!m_ViewportOptions.figure || PlayerControl::Find(m_Ctx.scene) != NullEntity || SceneMovesItself())
+    if (!(m_ViewportOptions.figure || m_PlayStart == PlayStart::Camera) || PlayerControl::Find(m_Ctx.scene) != NullEntity || SceneMovesItself())
         return;
     glm::vec3 from = m_FigureFrom.position;
     if (m_FigureFrom.viewHeight > 0.0f && m_FigureFrom.Forward().y > -0.9f) // these stand far away: from the upper edge of the image

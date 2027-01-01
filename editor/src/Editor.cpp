@@ -117,6 +117,8 @@ void RegisterPerformanceSettings(SceneRenderer& renderer)
             sr.quality = static_cast<GraphicsQuality>(static_cast<std::uint32_t>(value));
         else if (key == "KeepFps" || (key == "DynamicResolution" && value != 0.0f)) // 0 there was the old default, no choice
             sr.dynamicResolution.enabled = value != 0.0f;
+        else if (key == "FastPreview")
+            sr.fastPreview = value != 0.0f;
         else if (key == "TargetFps")
             sr.dynamicResolution.targetFps = std::clamp(value, 20.0f, 240.0f);
         else if (key == "MinScale")
@@ -124,8 +126,8 @@ void RegisterPerformanceSettings(SceneRenderer& renderer)
     };
     handler.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
         const SceneRenderer& sr = *static_cast<const SceneRenderer*>(h->UserData);
-        out->appendf("[%s][Viewport]\nQuality=%u\nKeepFps=%d\nTargetFps=%.0f\nMinScale=%.2f\n", h->TypeName,
-                     static_cast<unsigned>(sr.quality), sr.dynamicResolution.enabled ? 1 : 0,
+        out->appendf("[%s][Viewport]\nQuality=%u\nFastPreview=%d\nKeepFps=%d\nTargetFps=%.0f\nMinScale=%.2f\n", h->TypeName,
+                     static_cast<unsigned>(sr.quality), sr.fastPreview ? 1 : 0, sr.dynamicResolution.enabled ? 1 : 0,
                      static_cast<double>(sr.dynamicResolution.targetFps), static_cast<double>(sr.dynamicResolution.minScale));
         for (std::size_t i = 0; i < kGraphicsTopicCount; ++i)
             out->appendf("%s=%s\n", ToString(static_cast<GraphicsTopic>(i)), ToString(sr.details.levels[i]));
@@ -158,6 +160,7 @@ Editor::Editor(const EditorContext& context)
     RegisterPerformanceSettings(m_Ctx.sceneRenderer); // before the first frame reads the layout file
     m_Graphs->RegisterSettings();
     RegisterViewportSettings(m_ViewportOptions);
+    Ui::RegisterSectionSettings();
     ReloadScriptRegistry();
     if (m_Ctx.project) {
         m_Graphs->SetSearchRoot(m_Ctx.project->ContentDirectory()); // Find in Blueprints
@@ -369,6 +372,8 @@ void Editor::Update(float dt)
     m_AnimGraphEditor->Draw(dt);
     m_BehaviorEditor->Draw(Selected());
     m_MaterialEditor->Draw(dt);
+    if (m_ShowChanges)
+        DrawChanges();
     if (m_ShowLevels && m_Ctx.streaming)
         DrawLevels();
     if (m_ShowNavigation && m_Ctx.navigation)
@@ -718,6 +723,7 @@ void Editor::DrawMenuBar()
         if (m_Ctx.navigation)
             ImGui::MenuItem("Navigation", nullptr, &m_ShowNavigation);
         ImGui::MenuItem("Terrain", nullptr, &m_ShowTerrain);
+        ImGui::MenuItem("Changes since saving", nullptr, &m_ShowChanges);
         if (ImGui::MenuItem("Find in Blueprints", Keys::Label(Keys::Command::Find))) {
             m_ShowBlueprint = true;
             m_Graphs->OpenSearch({});
@@ -769,11 +775,16 @@ void Editor::DrawToolbar()
         if (m_Ctx.physics || m_Ctx.scripts) { // centered, like the player's controls
             const bool  edit    = m_PlayState == PlayState::Edit;
             const bool  playing = m_PlayState == PlayState::Playing;
-            const float width   = 4.0f * (ImGui::GetFontSize() + 12.0f) + 3.0f * ImGui::GetStyle().ItemSpacing.x;
+            const float width   = 5.0f * (ImGui::GetFontSize() + 12.0f) + 4.0f * ImGui::GetStyle().ItemSpacing.x;
             ImGui::SameLine((ImGui::GetWindowWidth() - width) * 0.5f);
             ImGui::BeginDisabled(playing);
             if (Ui::IconButton(Ui::Icon::Play, "play", (edit ? Keys::WithKey("Play", Keys::Command::Play) : std::string("Resume")).c_str(), false, Ui::Rgb(90, 210, 100)))
                 Play();
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!edit || !m_Ctx.physics);
+            if (Ui::IconButton(Ui::Icon::Local, "play-here", Keys::WithKey("Play from here: the figure starts below the camera", Keys::Command::PlayHere).c_str()))
+                Play(PlayStart::Camera);
             ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::BeginDisabled(!playing);
@@ -796,6 +807,10 @@ void Editor::DrawToolbar()
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(scene.c_str()).x - ImGui::GetFrameHeight() - Ui::Px(32.0f));
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%s", scene.c_str());
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", HasUnsavedChanges() ? "* not saved yet. Click: what was changed" : "Saved");
+        if (ImGui::IsItemClicked())
+            m_ShowChanges = !m_ShowChanges;
     }
     ImGui::End();
     ImGui::PopStyleVar();
@@ -1130,8 +1145,9 @@ void Editor::DrawViewport()
     const auto        view      = CurrentView();
     const char*       viewName  = view ? kViews[static_cast<int>(*view)] : "2D turned";
     const float       showWidth = ImGui::CalcTextSize(showLabel.c_str()).x + ImGui::CalcTextSize(camLabel.c_str()).x +
-                            ImGui::CalcTextSize(viewName).x + 6.0f * style.FramePadding.x + 12.0f;
+                            ImGui::CalcTextSize(viewName).x + 6.0f * style.FramePadding.x + 12.0f + 2.0f * (ImGui::GetFontSize() + Ui::Px(14.0f));
     beginBar("##showbar", origin.x + std::max(static_cast<float>(width) - showWidth - 8.0f, 0.0f));
+    DrawLookMenu();
     if (toolButton(viewName, view != EditorView::Perspective))
         ImGui::OpenPopup("view");
     if (ImGui::IsItemHovered())
@@ -1190,6 +1206,31 @@ void Editor::DrawViewport()
     if (!m_GameCamera && !m_FigureActive && !IsStreamed(Selected())) // the gizmo works in the editor camera; streamed levels are read-only
         DrawGizmo(origin.x, origin.y, static_cast<float>(width), static_cast<float>(height));
     ImGui::End();
+}
+
+// What of the picture is drawn, and how fast: for looking at shapes and colors, and for slow computers.
+void Editor::DrawLookMenu()
+{
+    SceneRenderer& sr   = m_Ctx.sceneRenderer;
+    DebugView&     view = sr.post.debugView;
+    if (Ui::IconButton(Ui::Icon::Light, "look", (std::string("Show: ") + (view == DebugView::None ? "the finished picture" : ToString(view))).c_str(), view != DebugView::None))
+        ImGui::OpenPopup("looks");
+    ImGui::SameLine();
+    if (Ui::IconButton(Ui::Icon::Event, "fast", "Fast preview: a coarser picture without shadows of lamps, reflections and dark corners.\nOnly this editor; the scene keeps its settings.", sr.fastPreview)) {
+        sr.fastPreview = !sr.fastPreview;
+        ImGui::MarkIniSettingsDirty();
+    }
+    ImGui::SameLine();
+    if (ImGui::BeginPopup("looks")) {
+        static constexpr std::array<std::pair<DebugView, const char*>, 4> kLooks{{{DebugView::None, "Finished picture"},
+                                                                                  {DebugView::Unlit, "Without light (only colors)"},
+                                                                                  {DebugView::LightOnly, "Only light (everything gray)"},
+                                                                                  {DebugView::Normals, "Directions of the surfaces"}}};
+        for (const auto& [look, label] : kLooks)
+            if (ImGui::MenuItem(label, nullptr, view == look))
+                view = look;
+        ImGui::EndPopup();
+    }
 }
 
 void Editor::SetGizmoTarget(GizmoTarget target, std::string_view ikGoal)
@@ -2052,6 +2093,10 @@ void Editor::HandleHotkeys()
         return;
     if (Keys::Pressed(Key::Play)) {
         playStop();
+        return;
+    }
+    if (Keys::Pressed(Key::PlayHere) && m_PlayState == PlayState::Edit && m_Ctx.physics) {
+        Play(PlayStart::Camera);
         return;
     }
     // Document windows have their own undo / save (and copy / delete) keys: only Play stays global.

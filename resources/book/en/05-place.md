@@ -23,6 +23,8 @@ Everything in your world has a place, a rotation and a size. You change them wit
 In the `Inspector`, `Transform` shows the exact place in meters. Drag the mouse over a number, or double-click it and type a new one.
 @show inspector > Transform
 
+`More` holds values you rarely need. What you fold in the `Inspector` stays folded, also after a restart. A right click on a heading folds or unfolds everything at once.
+
 ## Copying and deleting
 
 - {key:duplicate|Ctrl+D} makes a copy. This builds a wall or stairs quickly.

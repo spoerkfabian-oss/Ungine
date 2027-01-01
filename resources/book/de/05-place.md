@@ -23,6 +23,8 @@ Alles in deiner Welt hat einen Ort, eine Drehung und eine Größe. Die änderst 
 Im `Inspector` steht unter `Transform` der genaue Ort in Metern. Zieh mit der Maus über eine Zahl oder klick sie doppelt an und tipp eine neue ein.
 @show inspector > Transform
 
+Unter `More` stehen Werte, die man selten braucht. Was du im `Inspector` zuklappst, bleibt zu, auch beim nächsten Start. Mit der rechten Maustaste auf einer Überschrift klappst du alles auf einmal zu oder auf.
+
 ## Kopieren und löschen
 
 - {key:duplicate|Ctrl+D} macht eine Kopie. So baust du schnell eine Mauer oder eine Treppe.

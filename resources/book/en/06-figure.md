@@ -17,6 +17,11 @@ Now you walk into your world yourself. There is a ready-made figure that can wal
 
 > What changes while you play is not kept. So **stop** first, then go on building.
 
+## Starting right here
+
+Do you want to try a place far away? Fly there with the camera and press {key:play-here|Ctrl+Shift+P}, or click the crosshair beside the green arrow. The figure then starts below the camera and looks the same way. After you stop, it is back in its old place.
+@show toolbar > play-here
+
 ## Where do you see the figure from?
 
 Select the figure. In the `Inspector`, `Player Controller` decides whether the player looks through its eyes or the camera is behind it. The views for 2D games are there too, and how fast it walks.

@@ -13,6 +13,7 @@ add_library(Editor STATIC
     src/Appearance.cpp
     src/Backup.cpp
     src/BookWindow.cpp
+    src/Changes.cpp
     src/ContentBrowser.cpp
     src/Editor.cpp
     src/EditorCommands.cpp

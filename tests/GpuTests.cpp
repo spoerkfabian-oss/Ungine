@@ -1061,11 +1061,105 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     editor.Stop();
     runFrames(1);
     CHECK(scene.GetTransform(scene.FindByUuid(playerUuid)).position == glm::vec3(0.0f, 0.0f, 4.0f));
+
+    // Play from here: it starts below the camera and looks the same way; Stop puts it back.
+    const auto figureAt = [&] { return scene.GetTransform(scene.FindByUuid(playerUuid)).position; };
+    camera.position = {6.0f, 5.0f, -3.0f};
+    camera.LookAt({9.0f, 5.0f, -3.0f});
+    runFrames(1);
+    editor.Play(PlayStart::Camera);
+    runFrames(5);
+    CHECK(editor.FigureActive() && glm::length(figureAt() - glm::vec3(6.0f, 0.0f, -3.0f)) < 0.1f);
+    CHECK(camera.Forward().x > 0.99f);
+    editor.Stop();
+    runFrames(1);
+    CHECK(figureAt() == glm::vec3(0.0f, 0.0f, 4.0f));
+    // Nothing below the camera: its usual place.
+    camera.position = {900.0f, 5.0f, 0.0f};
+    runFrames(1);
+    editor.Play(PlayStart::Camera);
+    runFrames(5);
+    CHECK(editor.FigureActive() && glm::length(figureAt() - glm::vec3(0.0f, 0.0f, 4.0f)) < 0.1f);
+    editor.Stop();
+    editor.Play(); // and not from there the next time
+    runFrames(2);
+    CHECK(glm::length(figureAt() - glm::vec3(0.0f, 0.0f, 4.0f)) < 0.1f);
+    editor.Stop();
+    runFrames(1);
     CHECK(editor.Undo());
     CHECK(scene.FindByUuid(playerUuid) == NullEntity);
 
     glfwSetWindowSize(F().window->Native(), 320, 240);
     runFrames(3);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_ChangesSinceSaving)
+{
+    const std::uint32_t         errorsBefore = VulkanContext::ValidationErrorCount();
+    const std::filesystem::path dir          = std::filesystem::temp_directory_path() / "ungine_changes_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path file = dir / "Changes.scene.json";
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+    {
+        Scene         scene;
+        SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+        sceneRenderer.shadows.resolution = 512;
+        FlyCamera                camera;
+        std::vector<ModelHandle> modelRefs;
+        const auto               make = [&] {
+            return Editor({.window        = *F().window,
+                           .renderer      = *F().renderer,
+                           .scene         = scene,
+                           .assets        = *F().assets,
+                           .sceneRenderer = sceneRenderer,
+                           .camera        = camera,
+                           .modelRefs     = modelRefs,
+                           .layoutFile    = {}});
+        };
+        Editor     editor = make();
+        const auto frames = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                F().window->PollEvents();
+                F().events.Flush();
+                F().assets->Update();
+                editor.Update(1.0f / 60.0f);
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame);
+                    F().renderer->EndFrame(*frame);
+                }
+            }
+        };
+        CHECK(editor.ChangesSinceSaving().empty());
+        const Entity box = editor.CreatePrimitiveEntity(PrimitiveShape::Box);
+        CHECK(editor.ChangesSinceSaving().size() == 1 && editor.ChangesSinceSaving()[0].kind == SceneChange::Kind::Added); // never saved
+        CHECK(editor.SaveScene(file) && editor.ChangesSinceSaving().empty());
+        const std::uint64_t boxId = scene.GetRegistry().Get<Uuid>(box).value;
+
+        CHECK(editor.OpenScene(file));
+        frames(5); // (its model is there now)
+        CHECK(!editor.HasUnsavedChanges() && editor.ChangesSinceSaving().empty());
+        editor.Select(scene.FindByUuid(boxId));
+        editor.DuplicateSelection();
+        const auto& added = editor.ChangesSinceSaving();
+        CHECK(added.size() == 1 && added[0].kind == SceneChange::Kind::Added);
+        editor.Select(scene.FindByUuid(boxId));
+        editor.DeleteSelection();
+        const auto& changed = editor.ChangesSinceSaving();
+        CHECK(changed.size() == 2 && changed[1].kind == SceneChange::Kind::Removed && changed[1].uuid == boxId);
+        CHECK(editor.OpenWindow("changes") == "Changes");
+        frames(5);
+        if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT"))
+            CaptureScreen(shot);
+        CHECK(editor.Undo() && editor.ChangesSinceSaving().size() == 1);
+        CHECK(editor.Undo() && editor.ChangesSinceSaving().empty());
+        CHECK(editor.Redo() && editor.SaveScene(file) && editor.ChangesSinceSaving().empty());
+        editor.NewScene();
+        CHECK(editor.ChangesSinceSaving().empty());
+    }
+    glfwSetWindowSize(F().window->Native(), 320, 240);
+    std::filesystem::remove_all(dir);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
 
@@ -1387,6 +1481,60 @@ std::vector<std::uint8_t> RenderImage(SceneRenderer& renderer, Scene& scene, con
     return {bytes, bytes + readback.Size()};
 }
 } // namespace
+
+TEST_CASE(Render_WithoutLightOnlyLightAndFastPreview)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const ModelHandle   red = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f, .baseColor = {1.0f, 0.0f, 0.0f, 1.0f}});
+    CHECK(F().Pump([&] { return Settled(red); }));
+    Scene        scene;
+    const Entity box = scene.CreateEntity("Box");
+    scene.GetRegistry().Emplace<MeshRenderer>(box, MeshRenderer{.model = red, .meshIndex = 0});
+    scene.EditTransform(box).scale = glm::vec3(4.0f);
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled        = false;
+    renderer.shadows.resolution = 512;
+    renderer.fog.enabled        = true;
+    renderer.fog.density        = 0.2f;
+    renderer.post.autoExposure  = false;
+    const glm::vec3  eye{3.0f, 1.0f, 6.0f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    const auto pixel = [](const std::vector<std::uint8_t>& image, std::size_t x, std::size_t y) {
+        const std::size_t i = (y * 160 + x) * 4;
+        return glm::ivec3(image[i], image[i + 1], image[i + 2]);
+    };
+    const auto lit = pixel(RenderImage(renderer, scene, camera, 3), 80, 60);
+    CHECK(lit.r < 250); // light, fog and tone mapping
+
+    renderer.post.exposure  = 0.25f; // no matter here
+    renderer.post.debugView = DebugView::Unlit;
+    const auto unlit = RenderImage(renderer, scene, camera, 3);
+    for (const std::size_t x : {std::size_t{60}, std::size_t{80}, std::size_t{100}}) // two sides of the box: the same color
+        CHECK(pixel(unlit, x, 60).r > 250 && pixel(unlit, x, 60).g < 5 && pixel(unlit, x, 60).b < 5);
+    CHECK(pixel(unlit, 2, 2) == pixel(unlit, 157, 2) && pixel(unlit, 2, 2).b < 100); // a plain background
+    renderer.post.exposure = 1.0f;
+
+    renderer.fog.enabled    = false;
+    renderer.post.debugView = DebugView::LightOnly;
+    const auto light = pixel(RenderImage(renderer, scene, camera, 3), 80, 60);
+    CHECK(light.g > 20 && light.b > 20); // the box is not red
+    renderer.post.debugView = DebugView::None;
+
+    // Fast preview: half the resolution and quality Low, whatever was chosen; the settings stay.
+    renderer.taa.enabled = true;
+    renderer.details[GraphicsTopic::AmbientOcclusion] = DetailLevel::High;
+    (void)RenderImage(renderer, scene, camera, 2);
+    const std::uint32_t full = renderer.Stats().renderWidth;
+    renderer.fastPreview = true;
+    (void)RenderImage(renderer, scene, camera, 2);
+    CHECK(full == 160 && renderer.Stats().renderWidth == 80);
+    CHECK(renderer.taa.renderScale == 1.0f && renderer.quality == GraphicsQuality::High);
+    F().assets->Release(red);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
 
 TEST_CASE(Render_GpuDrivenMatchesCpu)
 {

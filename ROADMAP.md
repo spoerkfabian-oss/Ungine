@@ -66,6 +66,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 51b | Timesaver build-24: crash memory of the editor, zones for long steps | Done |
 | 51c | From the owner's laptop: rings that are easy to take, jumps that reach an edge, steady frame rate on integrated GPUs | Done |
 | 51d | Load window (processor, graphics card, stutters, table) and windows outside the editor for a second monitor, F3 display in games (owner decision 2027-01-01) | In review |
+| 51e | Small editor wishes: play from the camera, what changed since saving, fast preview, views without light / only light, clearer Inspector | In review |
 
 ## Planned (owner decisions 2026-12-27)
 

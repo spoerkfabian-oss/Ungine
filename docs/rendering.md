@@ -295,5 +295,7 @@ the tonemap pass from a bitset of selected slots (edge where selection differs i
 ## Debug views and stats
 
 Debug views (tonemap): AO, normals, light clusters, shadow atlas, Hi-Z, culling, LOD, velocity,
-reflections. `SceneRenderer::Stats()` reports draws, culling counters, lights, shadow tiles, GPU
+reflections. Two change the shading itself (`frame.aoInfo.z`, `ShadeSurface`): **Unlit** returns base color + emissive, with a plain
+background and without fog, reflections, bloom, exposure and tone mapping (the adapted exposure is kept for afterwards); **LightOnly**
+shades every surface as gray non-metal. Effects with own unlit materials look the same in both. `SceneRenderer::Stats()` reports draws, culling counters, lights, shadow tiles, GPU
 culling counters (two frames old), particles, terrain/foliage and fog statistics.

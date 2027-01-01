@@ -7,6 +7,9 @@ A game should look good and run smoothly. **FPS** says how many pictures your co
 In `Renderer`, `Performance (this editor)` sets the quality. It only changes how the editor draws. Your scene stays as it is.
 @show renderer > Performance (this editor)
 
+The lightning bolt at the top of the `Viewport` is even quicker. It switches a simple, coarser picture on and off.
+@show viewport > fast
+
 ## What costs the most?
 
 The window `Load` shows what your computer is busy with: blue is the processor, orange the graphics card. The higher the line, the longer a picture takes. While it stays below the dashed line, you get 60 pictures per second.

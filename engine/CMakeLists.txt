@@ -62,6 +62,7 @@ add_library(Engine STATIC
     src/Scene/Frustum.cpp
     src/Scene/AabbTree.cpp
     src/Scene/Scene.cpp
+    src/Scene/SceneChanges.cpp
     src/Scene/SceneSerializer.cpp
     src/Scene/Decals.cpp
     src/Terrain/TerrainData.cpp

@@ -53,6 +53,12 @@ bool RadioButton(const char* label, int* value, int button);
 [[nodiscard]] bool Header(const char* label, ImGuiTreeNodeFlags flags = 0);
 
 // Icon with a tooltip; `active` highlights it. `color` 0: the text color.
+// Inspector: a foldable part of an object. What the user folds stays folded, for every object and after a restart;
+// a right click folds or unfolds all of them.
+bool Section(const char* label);
+// A row of a property table that unfolds the rarely used values (closed until the user opens it once).
+bool MoreRow(const char* section);
+void RegisterSectionSettings();
 bool IconButton(const char* icon, const char* id, const char* tooltip, bool active = false, ImU32 color = 0);
 
 // "<icon> text", for labels.

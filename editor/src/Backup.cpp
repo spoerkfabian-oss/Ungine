@@ -96,17 +96,12 @@ void Editor::CaptureBackupScene()
     const fs::path file = m_ScenePath.empty() ? m_Ctx.project->ContentDirectory() / "Scenes" / "Restored.scene.json" : m_ScenePath;
     if (m_BackupScene && m_BackupScene->revision == m_History->Revision() && m_BackupScene->file == file)
         return;
-    if (m_Ctx.scripts) // as SaveScene: without what construction scripts did
-        m_Ctx.scripts->ResetConstructed(m_Ctx.scene);
     try {
-        const SceneFileOptions options{.renderer = &m_Ctx.sceneRenderer,
-                                       .camera   = &m_Ctx.camera,
-                                       .physics  = m_Ctx.physics ? &m_Ctx.physics->settings : nullptr};
-        m_BackupScene = BackupScene{SceneFileText(file, m_Ctx.scene, &m_Ctx.assets, options), file, m_History->Revision()};
+        std::string text = SceneText(file); // (may run construction scripts: the revision stays)
+        m_BackupScene    = BackupScene{std::move(text), file, m_History->Revision()};
     } catch (const std::exception& e) {
         ENGINE_WARN("Backup of the scene failed: {}", e.what());
     }
-    RunConstructionScripts();
 }
 
 bool Editor::BackUpNow()
@@ -305,6 +300,7 @@ const Editor::NamedWindow* Editor::NamedWindow::Find(std::string_view name)
         NamedWindow{"blueprint", "Blueprint", &Editor::m_ShowBlueprint},    NamedWindow{"navigation", "Navigation", &Editor::m_ShowNavigation},
         NamedWindow{"levels", "Levels", &Editor::m_ShowLevels},             NamedWindow{"renderer", "Renderer", &Editor::m_ShowRenderer},
         NamedWindow{"hierarchy", "Hierarchy", &Editor::m_ShowHierarchy},    NamedWindow{"inspector", "Inspector", &Editor::m_ShowInspector},
+        NamedWindow{"changes", "Changes", &Editor::m_ShowChanges},
         NamedWindow{"load", "Load", &Editor::m_ShowLoad},
         NamedWindow{"stats", "Stats", &Editor::m_ShowStats},                NamedWindow{"assets", "Assets", &Editor::m_ShowAssets},
         NamedWindow{"project-settings", "Project Settings", &Editor::m_ShowProjectSettings},

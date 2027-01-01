@@ -17,7 +17,7 @@ namespace Engine::Keys {
 
 enum class Command : std::uint8_t {
     // Everywhere: the meaning depends on the window that has the focus.
-    Save, Undo, Redo, Duplicate, Delete, Focus, Play,
+    Save, Undo, Redo, Duplicate, Delete, Focus, Play, PlayHere,
     // Scene: any window but those of single files.
     NewScene, OpenScene, SaveAs, BuildAndRun,
     // Tools of the viewport.

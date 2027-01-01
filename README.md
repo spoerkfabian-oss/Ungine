@@ -79,7 +79,7 @@ and can do each step for you.
    mark the scene as changed.
    **Move around:** click into the viewport, then W A S D (Q / E down / up, Shift faster), look with the
    right mouse button or the arrow keys, wheel = forward / back, Alt + left button = orbit, middle button =
-   pan; 1 2 3 = move / rotate / scale tool. **Play** (Ctrl+P) lets you walk through the scene (W A S D, mouse,
+   pan; 1 2 3 = move / rotate / scale tool. **Play** (Ctrl+P; Ctrl+Shift+P: from where the camera is) lets you walk through the scene (W A S D, mouse,
    Space, Shift, C; Esc frees the mouse). For the finished game add a figure: *Add → Player Character*.
 5. **Build → Build & Run** (Ctrl+B) saves everything and starts the game in **UnginePlayer**.
    **Build → Package project…** creates a standalone game folder (`<Name>.exe`, shaders, project,

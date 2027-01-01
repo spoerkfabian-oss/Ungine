@@ -30,6 +30,7 @@
 namespace Engine {
 
 namespace {
+constexpr glm::vec3     kUnlitBackground{0.05f}; // DebugView::Unlit, instead of the sky (linear)
 constexpr VkFormat      kHdrFormat     = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat      kShadowFormat  = VK_FORMAT_D32_SFLOAT;
 constexpr std::uint32_t kMaxBloomMips  = 6;
@@ -355,6 +356,8 @@ const char* ToString(DebugView v)
     case DebugView::Lod:              return "LOD (1 green, 2 yellow, 3 red)";
     case DebugView::Velocity:         return "Motion vectors";
     case DebugView::Reflections:      return "Reflections (SSR)";
+    case DebugView::Unlit:            return "Without light";
+    case DebugView::LightOnly:        return "Only light";
     default:                          return "?";
     }
 }
@@ -1373,7 +1376,9 @@ void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const Camera
         ~Restore() { renderer.SetFeatures(settings); }
     } restore{*this, Features()};
     SceneFeatures limited = restore.settings;
-    LimitQuality(limited, quality, details);
+    LimitQuality(limited, fastPreview ? GraphicsQuality::Low : quality, fastPreview ? GraphicsDetails{} : details);
+    if (fastPreview)
+        limited.taa.renderScale = std::min(limited.taa.renderScale, 0.5f);
     double gpuMilliseconds = 0.0; // whole frame, kFramesInFlight frames old
     for (const GpuTiming& t : m_Renderer.Profiler().Results())
         gpuMilliseconds += t.depth == 0 ? t.milliseconds : 0.0;
@@ -1478,7 +1483,8 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
         GatherDraws(frustum, glm::vec4(0.0f), m_TransparentDraws, Gather::Transparent);
     CollectLights(scene, frustum);
     CollectDecals(scene, frustum);
-    m_FogThisFrame = fog.enabled && fog.volumetric && !camera.Parallel(); // (the froxel grid is a view pyramid)
+    const bool unlit = post.debugView == DebugView::Unlit;
+    m_FogThisFrame = fog.enabled && fog.volumetric && !unlit && !camera.Parallel(); // (the froxel grid is a view pyramid)
     if (m_FogThisFrame) {
         if (fog != m_FogHistorySettings) { // no lag after changes (editor sliders, scripts)
             m_FogHistorySettings = fog;
@@ -1533,7 +1539,7 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
     const float sliceScale   = static_cast<float>(kClusterGridZ) / std::log(clusterFar / clusterNear);
     const float sliceBias    = -std::log(clusterNear) * sliceScale;
     // Reflections need last frame's image: the TAA history, else the HDR target (still unchanged).
-    m_SsrThisFrame = !camera.Parallel() && ssr.enabled && ssr.intensity > 0.0f && (taa.enabled ? m_HistoryValid : m_PrevHdrValid);
+    m_SsrThisFrame = !camera.Parallel() && !unlit && ssr.enabled && ssr.intensity > 0.0f && (taa.enabled ? m_HistoryValid : m_PrevHdrValid);
 
     const double previousMaterialTime = m_MaterialTime;
     m_MaterialTime += static_cast<double>(deltaTime);
@@ -1561,7 +1567,7 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
                                        PcssMaxRadius(shadows.maxSoftness, shadows.filterRadius),
                                        PcssMaxRadius(localShadows.maxSoftness, localShadows.filterRadius), 0.0f),
           .cascadeDepth    = glm::vec4(0.0f),
-          .aoInfo          = glm::uvec4(m_AoSampled, ao.enabled ? 1u : 0u, 0u, 0u),
+          .aoInfo          = glm::uvec4(m_AoSampled, ao.enabled ? 1u : 0u, unlit ? 1u : post.debugView == DebugView::LightOnly ? 2u : 0u, 0u),
           .clusterParams   = glm::vec4(sliceScale, sliceBias, static_cast<float>(kClusterGridX) / static_cast<float>(extent.width),
                                        static_cast<float>(kClusterGridY) / static_cast<float>(extent.height)),
           .clusterDepth    = glm::vec4(clusterNear, clusterFar, camera.farPlane, 0.0f),
@@ -1579,13 +1585,14 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
                                        std::clamp(fog.maxOpacity, 0.0f, 1.0f)),
           .fogLight        = glm::vec4(std::clamp(fog.anisotropy, -0.95f, 0.95f), std::max(fog.sunScale, 0.0f),
                                        std::max(fog.ambientScale, 0.0f), std::max(fog.lightScale, 0.0f)),
-          .fogInfo         = glm::uvec4(fog.enabled ? 1u : 0u, m_FogIntegratedSampled,
+          .fogInfo         = glm::uvec4(fog.enabled && !unlit ? 1u : 0u, m_FogIntegratedSampled,
                                         static_cast<std::uint32_t>(m_FogVolumes.size()), m_FogThisFrame ? 1u : 0u),
           .fogGrid         = glm::vec4(fogDistance, static_cast<float>(fogGrid.depth),
                                        static_cast<float>(extent.width) / static_cast<float>(fogGrid.width * kFogTileSize),
                                        static_cast<float>(extent.height) / static_cast<float>(fogGrid.height * kFogTileSize)),
           .materialTime    = glm::vec4(static_cast<float>(m_MaterialTime), static_cast<float>(previousMaterialTime), 0.0f, 0.0f),
-          .background      = glm::vec4(lighting.background, lighting.plainBackground ? 1.0f : 0.0f),
+          .background      = unlit && !lighting.plainBackground ? glm::vec4(kUnlitBackground, 1.0f)
+                                                                       : glm::vec4(lighting.background, lighting.plainBackground ? 1.0f : 0.0f),
           .lights          = lightAddress,
           .clusters        = m_Clusters.Address(),
           .shadowViews     = shadowViewAddress,
@@ -1688,13 +1695,14 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
         PROFILE_ZONE_COLOR("Post pass", 220, 160, 60);
         RenderTaa(cmd, extent, outputExtent, frameAddress);
     }
-    const bool bloom = post.bloom && post.bloomStrength > 0.0f;
+    const bool bloom = post.bloom && post.bloomStrength > 0.0f && !unlit;
     if (bloom) {
         GpuScope scope(profiler, cmd, "Bloom");
         PROFILE_ZONE_COLOR("Post pass", 220, 160, 60);
         RenderBloom(cmd);
     }
-    if (post.autoExposure) {
+    const bool autoExposure = post.autoExposure && !unlit; // the exposure of the lit picture is kept
+    if (autoExposure) {
         GpuScope scope(profiler, cmd, "Auto exposure");
         PROFILE_ZONE_COLOR("Post pass", 220, 160, 60);
         RenderExposure(cmd, frame.frameIndex, deltaTime);
@@ -1743,11 +1751,11 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
     const auto [outlineAddress, outlineWords] = PushOutlineBits();
     const TonemapPush tonemap{.state         = m_ExposureState.Address(),
                               .hdrTexture    = m_ResolvedSlot,
-                              .tonemapper    = static_cast<std::uint32_t>(post.tonemapper),
-                              .exposure      = post.exposure,
+                              .tonemapper    = static_cast<std::uint32_t>(unlit ? Tonemapper::None : post.tonemapper),
+                              .exposure      = unlit ? 1.0f : post.exposure,
                               .bloomTexture  = m_BloomSampled.front(),
                               .bloomStrength = bloom ? post.bloomStrength : 0.0f,
-                              .autoExposure  = post.autoExposure ? 1u : 0u,
+                              .autoExposure  = autoExposure ? 1u : 0u,
                               .debugView     = static_cast<std::uint32_t>(post.debugView),
                               .debugTexture  = DebugTexture(),
                               .frame         = frameAddress,

@@ -39,6 +39,7 @@ constexpr std::array<Info, kCommandCount> kCommands{{
     {Command::Delete, "delete", "Delete", Area::Everywhere, "Delete"},
     {Command::Focus, "focus", "Focus selection / show all nodes", Area::Everywhere, "F"},
     {Command::Play, "play", "Play / Stop", Area::Everywhere, "Ctrl+P", "Alt+P"},
+    {Command::PlayHere, "play-here", "Play from here (the camera)", Area::Everywhere, "Ctrl+Shift+P", "Alt+Shift+P"},
     {Command::NewScene, "new-scene", "New scene", Area::Scene, "Ctrl+N"},
     {Command::OpenScene, "open-scene", "Open scene", Area::Scene, "Ctrl+O"},
     {Command::SaveAs, "save-as", "Save scene as", Area::Scene, "Ctrl+Shift+S", "Ctrl+Alt+S"},

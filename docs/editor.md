@@ -63,7 +63,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   checked every frame; `UNGINE_UI_SCALE=1.5` overrides it. ImGui scales text and style; every other fixed
   length must go through `Ui::Px`, first window sizes through `Ui::WindowSize`. `PushFont` takes unscaled
   sizes. The zoom of the Blueprint and material canvases is in screen pixels, so it includes the scale.
-- **Toolbar** under the menu bar: save, undo, play controls in the middle, scene name (`*` = unsaved changes).
+- **Toolbar** under the menu bar: save, undo, play controls in the middle, scene name (`*` = unsaved changes; a click opens *Changes*).
   **Status bar** at the bottom: last message, frame rate.
 - `ImGuiLayer` (private): ImGui 1.92.9 docking, GLFW backend chained with the engine callbacks, Vulkan
   backend with dynamic rendering and its own descriptor pool,
@@ -78,6 +78,9 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   interface scale) is taken and shown in yellow, also one seen from its edge; a drag follows the pointer around the center, or along a
   ring seen from its edge. Moving and scaling: ImGuizmo. Right bar with Game (view through the primary camera, gizmo off) and the
   Show menu (Lights, Audio, Effects, Volumes, Colliders, Bones, Navigation, AI, BVH).
+  **Looks** (light bulb): finished picture, without light, only light, surface directions ([rendering.md](rendering.md#debug-views-and-stats);
+  the same `post.debugView` as in the Renderer panel, undoable, not saved). **Fast preview** (lightning): `SceneRenderer::fastPreview`, quality Low
+  without exceptions at half the resolution; kept in the layout file like the other performance choices of this editor.
   **Bones** draws the skin joints of the selected model instances (or of the instance a selected node
   belongs to); a click on a joint selects its node entity. While playing, the Animation Controller
   inspector lists the graph's IK goals: **Drag** puts the gizmo on the goal's end bone and moves its
@@ -108,6 +111,9 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   Keys with Ctrl are shortcuts, never movement (also when Ctrl is released first); text fields keep their
   keys. A hint at the bottom of the viewport lists the keys; it hides itself after 20 s of moving
   (Show → Controls brings it back; saved in the layout file, section `[Viewport][Controls]`).
+- **Inspector:** every component is a `Ui::Section`. Rarely used and technical values (entity, UUID, damping, solver and state rows)
+  are below its `Ui::MoreRow`, closed at first. What the user folds is remembered per kind of component, not per entity (layout file,
+  `[Inspector][Sections]`); a right click on a heading folds or unfolds all.
 - **Playing as a figure:** Play gives keys and mouse to the scene's *Player Controller*
   ([scene.md](scene.md#player-controller)). Without one, a temporary first-person figure starts on the
   ground below the camera, after Open Level below the level's saved camera (`Editor::SetPlayFigure`; Show →
@@ -115,6 +121,10 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   a camera carried by a scripted entity; it also leaves when a script switches the camera. Nothing solid
   below: the hint says so, and the search goes on for 10 s (streamed levels bring their ground later). Esc frees the mouse, a click into the viewport
   takes it again, Ctrl+P stops. Pause and breakpoints free the editor camera; Stop puts it back where it was.
+  **Play from here** (crosshair beside Play, Ctrl+Shift+P, `Editor::Play(PlayStart::Camera)`, `play` with `fromCamera`): the scene's own
+  figure is put on the ground below the camera after the snapshot and looks the same way, so Stop puts it back. Without solid ground
+  there it starts at its usual place; a side view keeps its plane. A scene without a figure gets the temporary one, also with
+  *Play as a figure* off.
   Add → **Player Character** creates a third-person one. New primitives (Add → Plane, Cube, …) get a
   static body with a fitting collider, so figures and bodies stand on them.
 - **Automatic backup** (`Backup.cpp`, `Core/WorkBackup.h`): while something is unsaved (scene, Blueprints, terrain, open asset
@@ -213,6 +223,11 @@ The engine core does not depend on ImGui; everything editor-related lives in the
 File menu New/Open/Save/Save As (Ctrl+N/O/S/Shift+S), unsaved-changes prompt, Open checks the file in
 a scratch scene first, messages in the status bar. Save all saves scene, project, open asset windows
 and terrains. `EditorContext::modelRefs` owns all models the editor acquired (released on New/Open).
+
+**Changes** (View → Changes since saving, or a click on the scene name; `Changes.cpp`): `CompareScenes` (`Scene/SceneChanges.h`)
+compares the scene with its text when it was opened or last saved and lists new, removed and changed entities and scene settings in
+words; a click selects. The text is taken after loading, not from the file, so fields that an older file lacks are no change. Worked
+out again after every undo step while the window is open. Terrain files and the editor camera are not compared.
 
 ## Play mode
 

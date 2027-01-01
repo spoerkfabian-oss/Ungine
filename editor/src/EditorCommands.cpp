@@ -12,6 +12,7 @@
 
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Audio/AudioSystem.h"
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/Project.h"
@@ -653,6 +654,7 @@ void Editor::NewScene()
     m_GizmoEdit.reset();
     m_InspectorEdit.reset();
     m_ScenePath.clear();
+    m_SavedText.clear();
     m_Ctx.sceneRenderer.lighting.plainBackground = false; // the one of a 2D scene does not stay
     LoadNavigation({});
     ResetSettingsBaselines();
@@ -695,6 +697,11 @@ bool Editor::OpenScene(const std::filesystem::path& file)
     ResetSettingsBaselines(); // the scene's renderer / physics settings and camera: no undo step
     m_Status    = "Opened " + PathToUtf8(file.filename());
     m_Ctx.scene.UpdateTransforms();
+    try { // (not the file: an older one lacks settings that were added since)
+        m_SavedText = SceneText(file);
+    } catch (const std::exception& e) {
+        ENGINE_WARN("Changes of the scene will not show: {}", e.what());
+    }
     ENGINE_INFO("Opened scene '{}'", PathToUtf8(file));
     return true;
 }
@@ -705,22 +712,18 @@ bool Editor::SaveScene(const std::filesystem::path& file)
         m_Status = "Stop playing to save";
         return false;
     }
-    // Saved without what construction scripts did (they run again when the scene loads).
-    if (m_Ctx.scripts)
-        m_Ctx.scripts->ResetConstructed(m_Ctx.scene);
     try {
-        SaveSceneFile(file, m_Ctx.scene, m_Ctx.assets,
-                      {.renderer = &m_Ctx.sceneRenderer,
-                       .camera   = &m_Ctx.camera,
-                       .physics  = m_Ctx.physics ? &m_Ctx.physics->settings : nullptr});
+        std::string text = SceneText(file);
+        if (std::string error; !WriteFileAtomic(file, text, &error))
+            throw std::runtime_error(error);
+        m_SavedText = std::move(text);
     } catch (const std::exception& e) {
         ENGINE_ERROR("Save scene failed: {}", e.what());
         m_Status = "Save failed (see log)";
-        RunConstructionScripts();
         return false;
     }
-    RunConstructionScripts();
-    m_ScenePath = file;
+    m_ScenePath       = file;
+    m_ChangesRevision = ~std::uint64_t{0};
     if (!SaveTerrains())
         m_Status = "Terrain save failed (see log)";
     SaveNavigation(file); // baked next to the scene (with what the construction scripts built)
@@ -902,6 +905,12 @@ void Editor::DrawDialogs()
             m_PendingSceneChange = nullptr;
             ImGui::CloseCurrentPopup();
         }
+        ImGui::SameLine();
+        if (ImGui::Button("Show changes", Ui::Px(ImVec2(120.0f, 0.0f)))) { // and keep the scene
+            m_PendingSceneChange = nullptr;
+            m_ShowChanges        = true;
+            ImGui::CloseCurrentPopup();
+        }
         ImGui::EndPopup();
     }
 }
@@ -1050,7 +1059,7 @@ Entity Editor::CreateParticleEntity(const std::filesystem::path& effect, const g
     return e;
 }
 
-void Editor::Play()
+void Editor::Play(PlayStart start)
 {
     PROFILE_ZONE("Start playing");
     if (!m_Ctx.physics && !m_Ctx.scripts && !m_Ctx.audio)
@@ -1087,6 +1096,7 @@ void Editor::Play()
         m_Ctx.physics->Reset(); // fresh bodies: no velocities or sleep state from editing
         m_Ctx.physics->Sync(m_Ctx.scene); // bodies exist for BeginPlay (impulses, raycasts)
     }
+    m_PlayStart = start;
     BeginFigure(m_Ctx.camera);
     if (m_Ctx.audio) {
         m_Ctx.audio->StopPreview();
@@ -1123,6 +1133,8 @@ void Editor::Play()
     m_PlayState    = PlayState::Playing;
     m_StepRequested = false;
     m_Status        = m_FigureProblem.empty() ? "Playing" : "Playing - " + m_FigureProblem;
+    if (start == PlayStart::Camera && m_FigureProblem.empty() && m_Player.Figure() == NullEntity)
+        m_Status = "Playing - this scene has its own way to start, it began there";
 }
 
 bool Editor::PlayLevel(const std::filesystem::path& scene)
@@ -1175,8 +1187,10 @@ bool Editor::PlayLevel(const std::filesystem::path& scene)
     m_Ctx.scene.UpdateTransforms();
     if (m_Ctx.physics)
         m_Ctx.physics->Sync(m_Ctx.scene);
-    if (m_Ctx.physics)
+    if (m_Ctx.physics) {
+        m_PlayStart = PlayStart::Scene;
         BeginFigure(levelCamera);
+    }
     if (m_Ctx.navigation) { // the level's navmesh until Stop
         LoadNavigation(file);
         m_NavOtherLevel = true;

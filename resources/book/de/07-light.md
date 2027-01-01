@@ -36,4 +36,9 @@ Nebel für die ganze Welt ist in `Renderer` unter `Fog`. Für Nebel an nur einer
 Unter `Post processing` änderst du das fertige Bild: `Exposure` macht es heller oder dunkler, `Bloom` lässt helle Stellen leuchten.
 @show renderer > Post processing
 
+## Nur die Farben oder nur das Licht
+
+Der Knopf mit der Glühbirne oben im `Viewport` zeigt deine Welt anders. `Without light` zeigt nur die Farben, auch wo es dunkel ist. Bei `Only light` ist alles grau, und du siehst genau, was deine Lampen tun. Im Spiel ändert das nichts.
+@show viewport > look
+
 @see physics

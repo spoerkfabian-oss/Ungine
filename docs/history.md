@@ -71,6 +71,7 @@ Each phase was delivered as one or more commits and, from Phase 24 on, as one pu
 | 51b | Timesaver build-24: the editor keeps its last seconds for the case of a crash, long steps are measured |
 | 51c | Own rotation rings with a wide grip, jumps that end just below an edge get onto it, dynamic resolution on from the start for integrated GPUs |
 | 51d | Load window (every step of every thread, every GPU pass, stutters with their cause, table), windows that can leave the editor, F3 display in games |
+| 51e | Small editor wishes: play from here, changes since saving, fast preview, views without light / only light, Inspector with the important values on top |
 
 Details of each phase's verification are in [verification.md](verification.md); decisions and lessons
 are in [MEMORY.md](../MEMORY.md).

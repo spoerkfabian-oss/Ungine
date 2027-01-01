@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2027-01-01
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.56.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.57.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -22,7 +22,7 @@ project state materially changes.
 ## 2. Current state
 
 - Phases 1–51c, the debug pass and the one-click release are merged
-  (last: phases 51b/51c, PR #46; phase 51d is in review; see [docs/history.md](docs/history.md)).
+  (last: phases 51b/51c, PR #46; phases 51d and 51e are in review; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -106,8 +106,9 @@ project state materially changes.
   SysMon's job); stutters, pause and history, CSV, F3 in games. Measuring points are now `PROFILE_ZONE` / `PROFILE_WAIT` (Timesaver and
   the Load window). Lesson: ImGui's Vulkan backend keeps the pointer to the color formats for other windows (a local one gives
   dark colors), and it is never told when the window manager moves a window.
-- **Wishes relayed by the Creative Hub session 2027-01-01** (to be settled with the owner): README in the suite's layout (+ `docs/GUIDE.md`, `README.de.md`, pictures); play from here; what changed since
-  the last save; quick low-quality preview button; lit / unlit view; looks: Inspector sections that fold with the important values on top,
+- **Phase 51e small editor wishes** (owner "Ja" 2027-01-01): play from here, changes since saving, fast preview, without light / only light,
+  Inspector with *More* and remembered folds. `m_SavedText` is the scene's text after opening, not the file (older files lack fields).
+- **Wishes relayed by the Creative Hub session 2027-01-01** (to be settled with the owner): README in the suite's layout (+ `docs/GUIDE.md`, `README.de.md`, pictures);
   clearer selection, stronger picture with the default light (look first; existing scenes must not change unasked); repository
   description and topics (show them to the owner, enter only after a yes). An audit by another AI (unchecked) names allocations per frame in
   `GpuScene::Update`, `AnimGraphPlayer::Update`, `GatherDraws`, `TextOverlay::Render`: change only what shows in a measurement.
