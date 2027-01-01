@@ -23,6 +23,16 @@ Here is everything together: floor, wall, figure and guard.
 
 ![A guard, a wall and a figure](enemies.png)
 
+## Fighting
+
+You and the guard both have 100 health. Its hit takes 10 from you, yours takes 25 from it: walk close and press the left mouse button or F. After four hits it falls over and disappears. When you lose, you start again after three seconds.
+
+In the `Inspector` under `Health` you set how much something can take, whether it lives again and whether it falls over. Other things can have health too, for example a crate that breaks:
+@show inspector > Add component >> Health
+@do entity_create {"kind":"cube","name":"Weak crate","position":[2,0.5,6],"components":{"health":{"max":50,"removeAfter":0.1}}}
+
+In a Blueprint `On Damage` and `On Death` tell you when it happens, for example to give points. `Heal` gives health back.
+
 ## How does it know where it can walk?
 
 Ungine draws an invisible map of all paths. It covers the box `Nav Mesh Bounds`. For the guard the editor makes it by itself. The window `Navigation` shows the map.

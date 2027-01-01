@@ -257,7 +257,7 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
   AO/bloom settings of the level (quality 0 = no sun and local shadows), bus volumes, input map. The
   pause menu has Graphics/Audio/Controls tabs (key and gamepad capture, conflict hint, paging, resets). Actions and axes take the
   names of `BindableKeyNames()`: keyboard, `MouseLeft`…, `GamepadA`…, triggers and stick directions (axes: as far as pushed).
-  `Input()` also has the seven actions of the ready-made figure (`FigureActions()`: *Figure Forward*, … *Figure Crouch*); the menu
+  `Input()` also has the eight actions of the ready-made figure (`FigureActions()`: *Figure Forward*, … *Figure Crouch*, *Figure Attack*); the menu
   shows them when the level has a Player Controller, a project that lists them (Project Settings → Input → *+ Figure keys*) sets
   its own defaults. Editor
   Play applies only the input part. Blueprint nodes in categories Options and Input.

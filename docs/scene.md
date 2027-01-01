@@ -33,7 +33,8 @@ camera.
 
 ### Player Controller
 
-`PlayerController{walkSpeed, sprintSpeed, eyeHeight, cameraDistance, mouseSensitivity, fovY}` (fixed views from the
+`PlayerController{walkSpeed, sprintSpeed, eyeHeight, cameraDistance, mouseSensitivity, fovY, attackDamage, attackReach,
+showHealth}` (attack and health: [ai.md](ai.md#health-health-enginesrcailivescpp); fixed views from the
 side, above and isometric: [2d.md](2d.md)) on an entity
 with a `CharacterController`: the figure the user controls, without any Blueprint. `cameraDistance` 0 is
 first person; otherwise the camera stays that far behind the eyes and moves in front of walls (sphere cast).

@@ -282,6 +282,18 @@ TEST_CASE(Player_ReadsKeyboardMouseAndGamepad)
     read = PlayerControl::Read(input, 0.1f, {.mouse = false, .keyboard = false}, 0.5f);
     CHECK(read.move == glm::vec2(0.0f, 1.0f) && read.look.x > 1.0f && read.look.y == 0.0f && read.jump);
     CHECK(!PlayerControl::Read(input, 0.1f, {.mouse = false, .keyboard = false, .menu = true}, 0.5f).jump);
+
+    // The attack: mouse button, key and gamepad; not while a menu is clicked.
+    CHECK(!read.attack);
+    events.Publish(MouseButtonEvent{MouseButton::Left, InputAction::Press, 0});
+    CHECK(PlayerControl::Read(input, 0.1f, {}, 0.016f).attack && !PlayerControl::Read(input, 0.1f, {.buttons = false}, 0.016f).attack &&
+          !PlayerControl::Read(input, 0.1f, {.menu = true}, 0.016f).attack);
+    events.Publish(MouseButtonEvent{MouseButton::Left, InputAction::Release, 0});
+    input.NewFrame();
+    CHECK(!PlayerControl::Read(input, 0.1f, {}, 0.016f).attack);
+    pad.buttons[GamepadButton::RightBumper] = 1;
+    events.Publish(pad);
+    CHECK(PlayerControl::Read(input, 0.1f, {}, 0.016f).attack);
 }
 
 TEST_CASE(Player_OwnKeysAndGamepadButtons)
@@ -339,7 +351,7 @@ TEST_CASE(Player_ControllerInSceneFiles)
     Scene                  scene;
     const Entity           e = scene.CreateEntity("Player");
     const PlayerController settings{.walkSpeed = 2.0f, .sprintSpeed = 8.0f, .eyeHeight = 1.4f, .cameraDistance = 3.0f,
-                                    .mouseSensitivity = 0.2f, .fovY = 1.0f};
+                                    .mouseSensitivity = 0.2f, .fovY = 1.0f, .attackDamage = 30.0f, .attackReach = 3.0f, .showHealth = false};
     scene.GetRegistry().Emplace<PlayerController>(e, settings);
     const std::string snapshot = SnapshotEntities(scene, std::span(&e, 1));
     auto              copies   = RestoreEntities(scene, snapshot, RestoreMode::Duplicate);

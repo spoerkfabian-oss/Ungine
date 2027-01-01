@@ -23,6 +23,16 @@ Hier ist alles zusammen: Boden, Mauer, Figur und Wächter.
 
 ![Ein Wächter, eine Mauer und eine Figur](enemies.png)
 
+## Kämpfen
+
+Du und der Wächter habt beide 100 Leben. Sein Schlag nimmt dir 10, deiner nimmt ihm 25: Geh nah heran und drück die linke Maustaste oder F. Nach vier Treffern fällt er um und verschwindet. Verlierst du, fängst du nach drei Sekunden wieder an.
+
+Im `Inspector` unter `Health` stellst du ein, wie viel etwas aushält, ob es wieder aufsteht und ob es umfällt. Auch andere Dinge können Leben haben, zum Beispiel eine Kiste, die kaputtgeht:
+@show inspector > Add component >> Health
+@do entity_create {"kind":"cube","name":"Weak crate","position":[2,0.5,6],"components":{"health":{"max":50,"removeAfter":0.1}}}
+
+In einem Blueprint sagen dir `On Damage` und `On Death`, wann es passiert, zum Beispiel um Punkte zu geben. `Heal` gibt Leben zurück.
+
 ## Woher weiß er, wo er laufen kann?
 
 Ungine zeichnet eine unsichtbare Karte aller Wege. Sie gilt in dem Kasten `Nav Mesh Bounds`. Für den Wächter legt der Editor ihn von selbst an. Im Fenster `Navigation` machst du die Karte sichtbar.

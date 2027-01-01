@@ -21,6 +21,12 @@ Jetzt gehst du selbst in deine Welt. Dafür gibt es eine fertige Figur, die lauf
 
 Wähl die Figur aus. Im `Inspector` unter `Player Controller` entscheidest du, ob der Spieler durch ihre Augen schaut oder ob die Kamera hinter ihr ist. Auch die Ansichten für 2D-Spiele sind dort, und wie schnell sie läuft.
 
+## Leben und Zuschlagen
+
+Die Figur hat 100 Leben; der Balken unten links zeigt sie an. Mit der linken Maustaste oder F schlägt sie nach dem, was direkt vor ihr ist. Sind die Leben aufgebraucht, fängt sie nach drei Sekunden dort wieder an, wo sie am Anfang stand. Das alles stellst du im `Inspector` unter `Health` und `Player Controller` ein. Bei `Attack takes` 0 schlägt die Figur nicht.
+
+@see enemies
+
 ## Andere Tasten für dein Spiel
 
 Welche Tasten die Figur steuern, stellst du in den Projekteinstellungen ein. Klapp dort `Input` auf und klick auf `+ Figure keys`. Dort gibst du auch Knöpfe vom Gamepad an.

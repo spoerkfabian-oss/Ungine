@@ -60,6 +60,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 50a | Editor comfort, part 1: automatic backup of unsaved work with recovery after a crash, start argument `--window <name>` | Merged (PR #41) |
 | 50b | Editor comfort, part 2: themes, accent color, text size, window layouts, graphics settings per topic in the editor and in games | Merged (PR #42) |
 | 50c | Editor comfort, part 3: own keys in the editor and in games, gamepad buttons for actions | PR #44 |
+| 50d | Health, death, respawn and the attack of the player's figure; health nodes for Blueprints and a behavior box | In progress |
 | 51 | Learning book: 26 chapters in German and English in the editor (points at the place, does the step) and as web pages | In progress |
 
 ## Planned (owner decisions 2026-12-27)
@@ -79,7 +80,7 @@ proposal along the dependencies; the owner may change it before every phase.
 | 58 Water and sand | Lakes, sea, rivers, swimming and buoyancy; water, sand and lava that really flow, as an effect in games and as a playground | |
 | 59 Figures | Animations fit other bodies; body, clothes and hair kit; climbing and rolling; motion matching; lips move with speech; cloth and hair | Figures from the net, from the kit and from Blender; no motion capture for now |
 | 60 Cutscenes | Timeline with camera, figures, sound and events | Only in the game, no video export |
-| 61 Game kits | Health, weapons, abilities; inventory; quests and dialogs; saving anywhere - adaptable to different games; also a simple script language and Blueprints from a described wish | All three ways to write rules |
+| 61 Game kits | Weapons, abilities (health is there since 50d); inventory; quests and dialogs; saving anywhere - adaptable to different games; also a simple script language and Blueprints from a described wish | All three ways to write rules |
 | 62 Vehicles, breaking things | Cars, boats, aircraft; objects break into prepared pieces | |
 | 63 Multiplayer | On one PC (split screen), then 2-8 friends, servers for many players later | Servers later |
 | 64 Platforms | Steam Deck, Android, browser | Android and browser need a second, simpler renderer |

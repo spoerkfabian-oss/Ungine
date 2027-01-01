@@ -21,6 +21,12 @@ Now you walk into your world yourself. There is a ready-made figure that can wal
 
 Select the figure. In the `Inspector`, `Player Controller` decides whether the player looks through its eyes or the camera is behind it. The views for 2D games are there too, and how fast it walks.
 
+## Health and hitting
+
+The figure has 100 health; the bar at the bottom left shows it. With the left mouse button or F it hits whatever is right in front of it. When its health is used up, it starts again after three seconds where it stood at the beginning. You change all of that in the `Inspector` under `Health` and `Player Controller`. An `Attack takes` of 0 means: this figure does not hit.
+
+@see enemies
+
 ## Other keys for your game
 
 The keys of the figure are in the project settings. Open `Input` there and click `+ Figure keys`. You also set the buttons of a gamepad there.

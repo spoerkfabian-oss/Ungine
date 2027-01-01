@@ -4,9 +4,9 @@ Leading handover file: current state, decisions, lessons and priorities. Technic
 [docs/](docs/README.md); working rules in [CLAUDE.md](CLAUDE.md). Update this file whenever the
 project state materially changes.
 
-- Last updated: 2026-12-31
+- Last updated: 2027-01-01
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.53.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.54.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -77,6 +77,11 @@ project state materially changes.
   of #42; owner 2026-12-30: all shortcuts and the camera in one list, sets Ungine / Unreal / Unity, in games the figure's keys and gamepad
   buttons; a new shortcut is a `Keys::Command`, never a fixed key); German / English last (starts in the computer's language). After the merge of 50a write
   the first build number with `--window` into the Knowledge note (the Creative Hub waits for it).
+- **Phase 50d health and the figure's attack** (owner 2026-12-26 "Ja, mit Leben"; 2026-12-31 "build on what the other session
+  made, add yours where it fits"): `Health`, death, respawn, *Figure Attack*; see [docs/ai.md](docs/ai.md). It is the part that was
+  left over from a second AI logic of phase 48, written at the same time by another session and not used. Lessons: before a
+  phase look at the remote branches, the open PRs and the Knowledge note; push every commit at once (this phase was lost with a
+  cloud container and written twice).
 - **Phase 51 learning book** (owner choices 2026-12-31: German *and* English from the start; all features, as a tutorial; both buttons,
   one shows the place, one does the step; editor and web page): 26 chapters, see [docs/learning-book.md](docs/learning-book.md).
   The web pages are not published anywhere: ask the owner first. The translation of the program itself comes at the very end

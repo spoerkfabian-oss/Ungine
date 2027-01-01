@@ -65,6 +65,7 @@ Each phase was delivered as one or more commits and, from Phase 24 on, as one pu
 | 50a | Editor comfort, part 1: automatic backup of unsaved work, recovery after a crash, `--window <name>` |
 | 50b | Editor comfort, part 2: themes, accent color and text size, window layouts, graphics settings per topic in the editor and in games |
 | 50c | Editor comfort, part 3: own keys in the editor (search, conflicts, Ungine / Unreal / Unity sets) and in games (figure, mouse, gamepad) |
+| 50d | `Health` with death, falling over, respawn and removal; the figure hits what is in front of it and shows a health bar; Blueprint events and nodes, behavior box |
 | 51 | Learning book: 26 chapters in German and English in the editor (points at buttons and menus, does steps that can be taken back) and as web pages; `asset_open` |
 
 Details of each phase's verification are in [verification.md](verification.md); decisions and lessons

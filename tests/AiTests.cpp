@@ -3,6 +3,7 @@
 #include "Engine/Assets/AssetPaths.h"
 #include "Engine/Core/Platform.h"
 #include "Engine/Core/ThreadPool.h"
+#include "Engine/Game/PlayerControl.h"
 #include "Engine/Navigation/NavigationWorld.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Scene/SceneSerializer.h"
@@ -654,6 +655,246 @@ TEST_CASE(Ai_DamageThatDestroysTheVictim)
         CHECK(!r.scene.GetRegistry().Valid(body) && r.scene.GetRegistry().Valid(top) == !parent);
         r.scripts.End(r.scene);
     }
+}
+
+TEST_CASE(Ai_HealthDeathFallAndRemoval)
+{
+    World w;
+    w.Figure({0.0f, 0.0f, 5.0f});
+    w.Guard(MakeBehaviorTree(BehaviorPreset::Guard));
+    Registry& r = w.scene.GetRegistry();
+    r.Emplace<Health>(w.guard, Health{.removeAfter = 1.0f, .fallOver = true});
+    const Entity hand = w.scene.CreateEntity("Hand", w.guard);
+    w.Start();
+    w.Run(0.3f);
+
+    // A hit on a part costs its owner; nonsense costs nothing.
+    w.ai.ApplyDamage(w.scene, hand, 40.0f, w.figure);
+    CHECK(r.Get<Health>(w.guard).current == 60.0f && w.Count(AiEvent::Kind::Damage) == 1);
+    w.ai.ApplyDamage(w.scene, w.guard, std::nanf(""), w.figure);
+    w.ai.ApplyDamage(w.scene, w.guard, -5.0f, w.figure);
+    CHECK(r.Get<Health>(w.guard).current == 60.0f);
+    CHECK(AiSystem::Heal(r, hand, 30.0f) && r.Get<Health>(w.guard).current == 90.0f);
+    CHECK(AiSystem::Heal(r, w.guard, 1e9f) && r.Get<Health>(w.guard).current == 100.0f);
+    CHECK(!AiSystem::Heal(r, w.guard, std::nanf("")) && !AiSystem::Heal(r, w.figure, 5.0f) && AiSystem::Alive(r, w.figure));
+
+    // Dead: told once, no AI, a body that falls away from who hit it; more hits do not count.
+    w.ai.ApplyDamage(w.scene, w.guard, 1000.0f, w.figure);
+    const std::size_t hits = w.Count(AiEvent::Kind::Damage);
+    w.ai.ApplyDamage(w.scene, w.guard, 10.0f, w.figure);
+    CHECK(!AiSystem::Alive(r, w.guard) && w.Count(AiEvent::Kind::Damage) == hits);
+    w.Run(0.1f);
+    CHECK(w.Count(AiEvent::Kind::Died) == 1 && !w.ai.Inspect(w.guard) && !AiSystem::Heal(r, w.guard, 10.0f));
+    CHECK(!r.Has<CharacterController>(w.guard) && !r.Has<NavAgent>(w.guard) && r.Has<RigidBody>(w.guard));
+    const auto died = std::ranges::find(w.events, AiEvent::Kind::Died, &AiEvent::kind);
+    CHECK(died != w.events.end() && died->entity == w.guard && died->other == w.figure);
+    w.Run(0.7f);
+    const glm::vec3 up(r.Get<WorldTransform>(w.guard).matrix[1]);
+    CHECK(up.y < 0.9f && up.z < -0.2f); // the figure stands at +Z
+    w.Run(0.5f);
+    CHECK(!r.Valid(w.guard) && !r.Valid(hand) && w.Count(AiEvent::Kind::Died) == 1);
+}
+
+TEST_CASE(Ai_ComesBackAfterItsDeath)
+{
+    World w;
+    w.Figure({0.0f, 0.0f, -6.0f});
+    w.Guard(MakeBehaviorTree(BehaviorPreset::Guard), {3.0f, 0.0f, 0.0f});
+    Registry& r = w.scene.GetRegistry();
+    r.Emplace<Health>(w.guard, Health{.respawnAfter = 1.0f, .removeAfter = 0.1f, .fallOver = true}); // (coming back goes first)
+    w.Start();
+    const float speed = r.Get<NavAgent>(w.guard).maxSpeed;
+    w.ai.ApplyDamage(w.scene, w.guard, 1.0f, w.figure); // turns to the figure and runs there
+    CHECK(w.Until(5.0f, [&] { return glm::distance(w.At(w.guard), glm::vec3(3.0f, 0.0f, 0.0f)) > 2.0f; }));
+    CHECK(r.Get<NavAgent>(w.guard).maxSpeed != speed); // the Chase box walks at its own
+
+    w.ai.ApplyDamage(w.scene, w.guard, 1000.0f, w.figure);
+    w.Place(w.figure, {-15.0f, 0.0f, 18.0f});
+    w.Run(0.9f);
+    CHECK(r.Has<RigidBody>(w.guard) && w.Count(AiEvent::Kind::Respawned) == 0);
+    w.Run(0.3f);
+    CHECK(w.Count(AiEvent::Kind::Respawned) == 1 && r.Get<Health>(w.guard).current == 100.0f);
+    CHECK(r.Has<CharacterController>(w.guard) && r.Has<NavAgent>(w.guard) && !r.Has<RigidBody>(w.guard) && !r.Has<Collider>(w.guard));
+    CHECK(glm::distance(w.At(w.guard), glm::vec3(3.0f, 0.0f, 0.0f)) < 0.7f && r.Get<WorldTransform>(w.guard).matrix[1].y > 0.99f);
+    CHECK(r.Get<NavAgent>(w.guard).maxSpeed == speed || w.Info().action == "Patrol");
+    w.Run(0.5f);
+    CHECK(w.ai.Inspect(w.guard).has_value() && w.Count(AiEvent::Kind::Died) == 1);
+
+    // By a script, where it lies; and a new game knows nothing of the old one.
+    w.Place(w.guard, {-4.0f, 0.0f, 4.0f});
+    w.Run(0.1f);
+    w.ai.ApplyDamage(w.scene, w.guard, 1000.0f);
+    w.Run(0.2f);
+    CHECK(w.Count(AiEvent::Kind::Died) == 2);
+    r.Get<Health>(w.guard).current = 50.0f;
+    w.Run(0.1f);
+    CHECK(w.Count(AiEvent::Kind::Respawned) == 2 && r.Get<Health>(w.guard).current == 50.0f && r.Has<CharacterController>(w.guard));
+    CHECK(glm::distance(w.At(w.guard), glm::vec3(-4.0f, 0.0f, 4.0f)) < 1.0f);
+}
+
+// The ready-made guard against the ready-made figure: it wins when the figure stands still, and loses to its attack.
+TEST_CASE(Ai_GuardAndFigureFight)
+{
+    for (const bool fights : {false, true}) {
+        World     w;
+        Registry& r = w.scene.GetRegistry();
+        w.figure    = w.Character("Player", {0.0f, 0.0f, -6.0f});
+        w.scene.EditTransform(w.figure).rotation = glm::angleAxis(glm::pi<float>(), glm::vec3(0.0f, 1.0f, 0.0f)); // faces the guard
+        r.Emplace<PlayerController>(w.figure, PlayerController{.attackDamage = kFigureAttack});
+        r.Emplace<Health>(w.figure, Health{.max = 50.0f, .current = 50.0f, .respawnAfter = 2.0f});
+        w.Guard(MakeBehaviorTree(BehaviorPreset::Guard));
+        r.Emplace<Health>(w.guard, Health{.removeAfter = 1.0f, .fallOver = true});
+        w.Start();
+        PlayerControl control;
+        control.Begin(w.scene, w.physics);
+        const auto run = [&](float seconds, const auto& done) {
+            for (float t = 0.0f; t < seconds; t += World::kFrame) {
+                (void)control.Update(w.scene, w.physics, {.move = {0.0f, 1.0f}, .attack = fights}, World::kFrame, &w.ai);
+                w.Run(World::kFrame);
+                if (done())
+                    return true;
+            }
+            return false;
+        };
+        if (fights) {
+            CHECK(run(20.0f, [&] { return !r.Valid(w.guard); }));
+            CHECK(r.Get<Health>(w.figure).current > 0.0f && w.Count(AiEvent::Kind::Died) == 1);
+            continue;
+        }
+        CHECK(run(20.0f, [&] { return !AiSystem::Alive(r, w.figure); }));
+        CHECK(run(0.5f, [&] { return w.Count(AiEvent::Kind::Died) == 1; }));
+        // Dead it does not walk, nobody is after it, and the guard does not hit it again.
+        const glm::vec3   at   = w.At(w.figure);
+        const std::size_t hits = w.Count(AiEvent::Kind::Damage);
+        CHECK(!run(1.0f, [&] { return w.Info().knows || w.Count(AiEvent::Kind::Damage) != hits; }));
+        CHECK(glm::distance(at, w.At(w.figure)) < 0.5f && r.Has<CharacterController>(w.figure));
+        CHECK(run(2.0f, [&] { return w.Count(AiEvent::Kind::Respawned) == 1; }));
+        CHECK(r.Get<Health>(w.figure).current == 50.0f && glm::distance(w.At(w.figure), glm::vec3(0.0f, 0.0f, -6.0f)) < 0.3f);
+
+        // The bar goes with the figure's Health and with the figure.
+        const auto screens = [&] {
+            int count = 0;
+            r.ViewOf<UiCanvas>().Each([&](Entity, const UiCanvas&) { ++count; });
+            return count;
+        };
+        CHECK(screens() == 1);
+        r.Get<PlayerController>(w.figure).showHealth = false;
+        (void)run(0.05f, [] { return false; });
+        CHECK(screens() == 0);
+        r.Get<PlayerController>(w.figure).showHealth = true;
+        (void)run(0.05f, [] { return false; });
+        CHECK(screens() == 1);
+        control.Leave(w.scene, w.physics);
+        CHECK(screens() == 0);
+    }
+}
+
+TEST_CASE(Ai_StrikesHitWhatIsInFront)
+{
+    World w;
+    w.Figure({0.0f, 0.0f, 0.0f});
+    Registry&    r     = w.scene.GetRegistry();
+    const auto   thing = [&](const char* name, const glm::vec3& position) {
+        const Entity e = w.scene.CreateEntity(name);
+        w.scene.EditTransform(e).position = position;
+        r.Emplace<Health>(e);
+        return e;
+    };
+    const Entity close = thing("Near", {0.0f, 0.5f, -1.5f}), behind = thing("Behind", {0.0f, 0.5f, 1.0f});
+    const Entity farther = thing("Farther", {0.3f, 0.5f, -1.9f});
+    const Entity mate = w.Character("Mate", {0.0f, 0.0f, -1.0f});
+    r.Emplace<AiTarget>(mate); // team "Player", as the figure
+    w.Start();
+    const glm::vec3 ahead{0.0f, 0.0f, -1.0f};
+    const auto      strike = [&](const glm::vec3& direction, float reach = 2.0f, float damage = 25.0f) {
+        return w.ai.Strike(w.scene, w.figure, direction, reach, damage);
+    };
+    CHECK(strike(ahead) == close && r.Get<Health>(close).current == 75.0f && r.Get<Health>(farther).current == 100.0f);
+    CHECK(strike(-ahead) == behind && strike({1.0f, 0.0f, 0.0f}) == NullEntity);
+    CHECK(strike(ahead, 1.2f) == NullEntity); // too far; the one in front is of its team
+    CHECK(strike({0.0f, 1.0f, 0.0f}) == NullEntity && strike(ahead, std::nanf("")) == NullEntity && strike(ahead, 2.0f, 0.0f) == NullEntity &&
+          strike({std::nanf(""), 0.0f, 1.0f}) == NullEntity);
+    r.Get<Health>(close).current = 0.0f; // the dead are out of the way
+    CHECK(strike(ahead) == farther);
+    const Entity wall = w.Solid("Wall", {0.0f, 1.0f, -1.3f}, {2.0f, 1.0f, 0.05f});
+    w.Run(0.1f);
+    CHECK(strike(ahead) == NullEntity);
+    w.Place(wall, {0.0f, -30.0f, 0.0f});
+    w.Run(0.1f);
+    w.Place(farther, {0.0f, 8.0f, -1.0f}); // high above
+    w.Run(0.1f);
+    CHECK(strike(ahead) == NullEntity);
+    r.Emplace<Health>(w.figure, Health{.current = 0.0f});
+    CHECK(strike(-ahead) == NullEntity);
+}
+
+TEST_CASE(Ai_HealthInBlueprintsTreesAndFiles)
+{
+    {
+        using namespace BlueprintTest;
+        Runner   r;
+        AiSystem ai(&r.bus);
+        r.scripts.SetAiSystem(&ai);
+        Graph      g;
+        const auto say = [&](const char* event, const char* text) {
+            const auto e = g.Node(event), p = g.Node("Debug.Print");
+            g.Set(p, "Text", std::string(text));
+            g.Link(e, "Out", p, "In");
+            return p;
+        };
+        const auto died = say("Event.Died", "died"), back = g.Node("AI.SetHealth");
+        g.Set(back, "Current", 30.0f);
+        g.Link(died, "Then", back, "In");
+        const auto again = say("Event.Respawned", "again"), heal = g.Node("AI.Heal"), get = g.Node("AI.GetHealth"), show = g.Node("Debug.Print");
+        g.Set(heal, "Amount", 15.0f);
+        g.Link(again, "Then", heal, "In");
+        g.Link(heal, "Then", show, "In");
+        g.Link(get, "Percent", show, "Text");
+        CHECK(g.Valid());
+        const Entity e = r.Add("Crate", "health.ugraph", g.g);
+        r.scene.GetRegistry().Emplace<Health>(e, Health{.max = 50.0f, .current = 50.0f});
+        r.scripts.Begin(r.scene);
+        ai.Update(r.scene, 0.1f);
+        ai.ApplyDamage(r.scene, e, 60.0f);
+        for (int i = 0; i < 4; ++i) {
+            r.scripts.Update(r.scene, 0.1f);
+            ai.Update(r.scene, 0.1f);
+        }
+        CHECK(r.Printed("died") && r.Printed("again") && r.scripts.Stats().errors == 0);
+        CHECK(std::ranges::any_of(r.scripts.Messages(), [](const ScriptMessage& m) { return m.text.starts_with("90"); }));
+        CHECK(r.scene.GetRegistry().Get<Health>(e).current == 45.0f);
+        r.scripts.End(r.scene);
+    }
+    { // The box "Is its health low?"
+        World w;
+        w.Guard(Tree({Box(Type::Sequence, {}, {Box(Type::HealthBelow, {{"percent", 50.0f}}), Box(Type::LookAround, {{"seconds", 100.0f}})}),
+                      Box(Type::Wait, {{"seconds", 1000.0f}})}));
+        w.Start();
+        w.Run(0.3f);
+        CHECK(w.Info().action == "Wait"); // without Health never
+        w.scene.GetRegistry().Emplace<Health>(w.guard, Health{.max = 20.0f, .current = 10.0f});
+        w.Run(0.3f);
+        CHECK(w.Info().action == "Wait");
+        w.scene.GetRegistry().Get<Health>(w.guard).current = 9.0f;
+        w.Run(0.3f);
+        CHECK(w.Info().action == "Look around");
+    }
+    Scene        scene;
+    const Entity e = scene.CreateEntity("Crate");
+    const Health health{.max = 40.0f, .current = 12.0f, .respawnAfter = 2.5f, .removeAfter = 1.5f, .fallOver = true};
+    scene.GetRegistry().Emplace<Health>(e, health);
+    const std::string text   = SnapshotEntities(scene, std::span(&e, 1));
+    auto              copies = RestoreEntities(scene, text, RestoreMode::Duplicate);
+    CHECK(copies.size() == 1 && scene.GetRegistry().Get<Health>(copies.at(0)) == health);
+    std::string damaged = text; // more than the maximum, a negative time
+    for (const auto& [field, value] : {std::pair{"\"current\":", "1e30"}, std::pair{"\"respawnAfter\":", "-3"}}) {
+        const auto at = damaged.find(field);
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos)
+            damaged.insert(at + std::string_view(field).size(), std::string(value) + ",\"unused\":");
+    }
+    copies = RestoreEntities(scene, damaged, RestoreMode::Duplicate);
+    CHECK(copies.size() == 1 && scene.GetRegistry().Get<Health>(copies.at(0)).current == 40.0f && scene.GetRegistry().Get<Health>(copies.at(0)).respawnAfter == 0.0f);
 }
 
 TEST_CASE(Ai_ComponentsInScenesPrefabsAndPaths)
