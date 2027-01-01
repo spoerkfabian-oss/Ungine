@@ -210,7 +210,8 @@ public:
                                                        float maxDistance, Entity ignore = NullEntity,
                                                        std::uint16_t layerMask = 0xFFFF) const;
 
-    // Dynamic bodies only (wakes them up); no effect on others.
+    // Dynamic bodies only (wakes them up); no effect on others. The body of an entity made since the last step gets
+    // the push as soon as it exists.
     void AddImpulse(Entity entity, const glm::vec3& impulse);
     void AddImpulseAt(Entity entity, const glm::vec3& impulse, const glm::vec3& worldPoint);
     void SetLinearVelocity(Entity entity, const glm::vec3& velocity);

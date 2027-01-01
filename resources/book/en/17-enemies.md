@@ -46,4 +46,4 @@ In the `Inspector`, `AI Controller` sets how far it sees and how well it hears. 
 
 Double-click the file of the guard in `Content/AI`. It shows its behavior as a list or as boxes. While you play you see which box is active.
 
-@see animation
+@see paths

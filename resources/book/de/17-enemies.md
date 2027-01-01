@@ -46,4 +46,4 @@ Im `Inspector` unter `AI Controller` stellst du ein, wie weit er sieht und wie g
 
 Klick die Datei des Wächters in `Content/AI` doppelt an. Dort steht sein Verhalten als Liste oder als Kästen. Beim Spielen siehst du, welcher Kasten gerade dran ist.
 
-@see animation
+@see paths

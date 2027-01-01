@@ -689,6 +689,7 @@ struct PhysicsWorld::Impl {
         for (auto& [key, record] : bodies)
             DestroyBody(record.id);
         bodies.clear();
+        pushes.clear();
         for (auto& [key, record] : terrains)
             if (!record.id.IsInvalid())
                 DestroyBody(record.id);
@@ -1670,6 +1671,37 @@ struct PhysicsWorld::Impl {
     std::unique_ptr<EngineJobSystem>             jobSystem;
     std::unique_ptr<JPH::PhysicsSystem>          system;
     std::unordered_map<std::uint64_t, BodyRecord>      bodies;     // by entity
+    // Impulses and velocities of entities whose body the next sync makes (spawned and pushed by the same script).
+    struct Push {
+        Entity                   entity;
+        glm::vec3                value{0.0f};
+        std::optional<glm::vec3> point{};
+        bool                     velocity = false;
+    };
+    static constexpr std::size_t kMaxPushes = 4096;
+    std::vector<Push>            pushes;
+
+    // False: no body yet.
+    bool Apply(const Push& push)
+    {
+        const auto it = bodies.find(Key(push.entity));
+        if (it == bodies.end())
+            return false;
+        if (it->second.type != BodyType::Dynamic)
+            return true;
+        if (push.velocity)
+            Bodies().SetLinearVelocity(it->second.id, ToJolt(push.value));
+        else if (push.point)
+            Bodies().AddImpulse(it->second.id, ToJolt(push.value), JPH::RVec3(ToJolt(*push.point)));
+        else
+            Bodies().AddImpulse(it->second.id, ToJolt(push.value));
+        return true;
+    }
+    void ApplyOrKeep(const Push& push)
+    {
+        if (!Apply(push) && pushes.size() < kMaxPushes)
+            pushes.push_back(push);
+    }
     std::unordered_map<std::uint64_t, CharacterRecord> characters; // by entity
     std::unordered_map<std::uint64_t, TerrainRecord>   terrains;   // by entity
     std::unordered_map<std::uint64_t, TileRecord>      tileMaps;   // by entity
@@ -2173,6 +2205,8 @@ void PhysicsWorld::Impl::SyncAll(Scene& scene, bool stepping)
     }
     w.EndRemovedPairs();
     w.SyncJoints(scene, stepping);
+    for (const Impl::Push& push : std::exchange(w.pushes, {})) // still no body: there is none to push
+        (void)w.Apply(push);
     if (w.stats.removed || w.stats.created) // drop mesh shapes no body uses any more
         std::erase_if(w.meshShapes, [](const auto& entry) { return entry.second->GetRefCount() == 1; });
     if (w.stats.created > 256)
@@ -2373,26 +2407,20 @@ std::optional<PhysicsHit> PhysicsWorld::SphereCast(const glm::vec3& origin, floa
 // reach Jolt: non-finite vectors are ignored.
 void PhysicsWorld::AddImpulse(Entity entity, const glm::vec3& impulse)
 {
-    if (!IsFinite(impulse))
-        return;
-    if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
-        m_Impl->Bodies().AddImpulse(it->second.id, ToJolt(impulse));
+    if (IsFinite(impulse))
+        m_Impl->ApplyOrKeep({.entity = entity, .value = impulse});
 }
 
 void PhysicsWorld::AddImpulseAt(Entity entity, const glm::vec3& impulse, const glm::vec3& worldPoint)
 {
-    if (!IsFinite(impulse) || !IsFinite(worldPoint))
-        return;
-    if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
-        m_Impl->Bodies().AddImpulse(it->second.id, ToJolt(impulse), JPH::RVec3(ToJolt(worldPoint)));
+    if (IsFinite(impulse) && IsFinite(worldPoint))
+        m_Impl->ApplyOrKeep({.entity = entity, .value = impulse, .point = worldPoint});
 }
 
 void PhysicsWorld::SetLinearVelocity(Entity entity, const glm::vec3& velocity)
 {
-    if (!IsFinite(velocity))
-        return;
-    if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
-        m_Impl->Bodies().SetLinearVelocity(it->second.id, ToJolt(velocity));
+    if (IsFinite(velocity))
+        m_Impl->ApplyOrKeep({.entity = entity, .value = velocity, .velocity = true});
 }
 
 glm::vec3 PhysicsWorld::LinearVelocity(Entity entity) const

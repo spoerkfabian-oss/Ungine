@@ -764,3 +764,37 @@ TEST_CASE(Blueprint_NonFiniteTransformAndPhysicsInputs)
     CHECK(IsFinite(physics.LinearVelocity(ball)) && scripts.Stats().errors >= 6);
     scripts.End(scene);
 }
+
+// A script spawns a ball and pushes it at once: the body does not exist before the next step.
+TEST_CASE(Physics_PushesBeforeTheBodyExists)
+{
+    World w;
+    w.physics.settings.gravity = glm::vec3(0.0f);
+    w.physics.Step(w.scene, 1.0f / 60.0f);
+    const auto ball = [&](float x, BodyType type) {
+        const Entity e = w.scene.CreateEntity("Ball");
+        w.scene.EditTransform(e).position = {x, 5.0f, 0.0f};
+        w.scene.GetRegistry().Emplace<RigidBody>(e, RigidBody{.type = type, .mass = 2.0f, .linearDamping = 0.0f});
+        w.scene.GetRegistry().Emplace<Collider>(e, World::Sphere(0.5f));
+        return e;
+    };
+    const Entity pushed = ball(0.0f, BodyType::Dynamic), fast = ball(5.0f, BodyType::Dynamic), spun = ball(10.0f, BodyType::Dynamic),
+                 fixed = ball(15.0f, BodyType::Static), gone = ball(20.0f, BodyType::Dynamic), empty = w.scene.CreateEntity("Empty");
+    w.physics.AddImpulse(pushed, {0.0f, 0.0f, 4.0f});
+    w.physics.AddImpulse(pushed, {0.0f, 0.0f, 2.0f});
+    w.physics.SetLinearVelocity(fast, {0.0f, 0.0f, 7.0f});
+    w.physics.AddImpulse(fast, {0.0f, 0.0f, 2.0f}); // in the order of the calls
+    w.physics.AddImpulseAt(spun, {0.0f, 0.0f, 4.0f}, {10.4f, 5.0f, 0.0f});
+    for (const Entity e : {fixed, gone, empty})
+        w.physics.AddImpulse(e, {0.0f, 0.0f, 4.0f});
+    w.scene.DestroyEntity(gone);
+    w.physics.Step(w.scene, 1.0f / 60.0f);
+    CHECK(Near(w.physics.LinearVelocity(pushed).z, 3.0f, 1e-3f) && Near(w.physics.LinearVelocity(fast).z, 8.0f, 1e-3f));
+    CHECK(w.physics.LinearVelocity(spun).z > 1.0f && w.scene.GetTransform(spun).rotation != glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+    CHECK(w.physics.LinearVelocity(fixed) == glm::vec3(0.0f));
+    // Once, and not later either, when a body is added after all.
+    w.scene.GetRegistry().Emplace<RigidBody>(empty);
+    w.scene.GetRegistry().Emplace<Collider>(empty, World::Sphere(0.1f));
+    w.physics.Step(w.scene, 1.0f / 60.0f);
+    CHECK(Near(w.physics.LinearVelocity(pushed).z, 3.0f, 1e-3f) && w.physics.LinearVelocity(empty) == glm::vec3(0.0f));
+}

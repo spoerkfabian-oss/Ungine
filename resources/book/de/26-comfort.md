@@ -23,4 +23,8 @@ Zieh ein Fenster an seinem Reiter. Blaue Flächen zeigen, wo es andocken kann. I
 Der Editor sichert deine Arbeit von selbst. Wie oft, bestimmst du hier. Deine Dateien ändert er dabei nicht, speichern musst du weiterhin selbst.
 @show menu > File > Automatic backup > Every 5 min
 
+## Ungine aktuell halten
+
+Gibt es eine neue Version, sagt dir der Editor das beim Start. Selbst nachsehen kannst du im Menü `Help` mit `Check for updates...`.
+
 @see assistant

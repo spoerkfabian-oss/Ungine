@@ -30,4 +30,9 @@ Bring a picture into your project with `Import`. In the window of the material a
 
 > Do you need the same material in other colors? Right-click it in `Content` and take `Create instance`. The copy only changes what you change.
 
+## Sound and grip
+
+A `Physics material` says how smooth and how bouncy something is and what it is called, for example "ice". You choose it in the `Inspector` at the `Collider`.
+@show content > Add >> Physics material
+
 @see content

@@ -36,4 +36,6 @@ Hier entsteht eine Laterne als Vorlage und wird noch zweimal aufgestellt:
 
 ![Drei Laternen aus einer Vorlage](content.png)
 
+> Soll eine Laterne fast gleich sein, nur größer oder rot? Klick das Prefab in `Content` mit rechts an und nimm `Create variant`. Die **Variante** ändert nur, was du änderst, und macht alles andere mit.
+
 @see terrain

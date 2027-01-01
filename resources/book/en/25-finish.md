@@ -27,4 +27,13 @@ The project settings say which scene the game starts with. You can also right-cl
 `Package patch...` makes a small file with only the changes. People who already have your game just put it next to it.
 @show menu > Build > Package patch...
 
+## More to add later
+
+A **DLC** is a part of a game that is added later, for example new levels.
+
+1. Create the folder `DLC` in `Content` and in it a folder with the name of your extension.
+2. Everything in there stays out of the normal game. `Package DLC` makes a file of its own out of it.
+@show menu > Build > Package DLC
+3. In a Blueprint `Is DLC Installed` tells you whether it is there.
+
 @see comfort

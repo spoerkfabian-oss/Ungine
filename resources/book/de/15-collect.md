@@ -29,4 +29,4 @@ Der Haken neben der Variablen macht sie im `Inspector` sichtbar. Dann kann jedes
 
 Der Node `Branch` fragt: ja oder nein? So öffnet sich eine Tür nur, wenn der Schlüssel da ist.
 
-@see enemies
+@see tidy

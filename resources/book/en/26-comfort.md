@@ -23,4 +23,8 @@ Drag a window by its tab. Blue areas show where it can dock. In the menu `View`,
 The editor backs up your work by itself. You decide how often. It does not change your files, so you still have to save.
 @show menu > File > Automatic backup > Every 5 min
 
+## Keeping Ungine up to date
+
+When there is a new version, the editor tells you at the start. You can also look for it yourself with `Check for updates...` in the menu `Help`.
+
 @see assistant

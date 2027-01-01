@@ -3964,11 +3964,11 @@ static void WalkThroughBook(const char* name, std::size_t first, std::size_t las
                     if (window.CanTakeBack())
                         window.TakeBack();
                     run(1);
-                    const std::string& name = b.commands.front().name;
+                    const std::string& command = b.commands.front().name;
                     const std::size_t  after = scene.GetRegistry().AliveCount();
-                    if (name != "play" && name != "stop" && after != before) // playing streams levels in
-                        std::fprintf(stderr, "  %s: %s leaves %zu entities, %zu before\n", chapter.id.c_str(), name.c_str(), after, before);
-                    CHECK(name == "play" || name == "stop" || after == before);
+                    if (command != "play" && command != "stop" && after != before) // playing streams levels in
+                        std::fprintf(stderr, "  %s: %s leaves %zu entities, %zu before\n", chapter.id.c_str(), command.c_str(), after, before);
+                    CHECK(command == "play" || command == "stop" || after == before);
                     selectCube();
                 }
             }

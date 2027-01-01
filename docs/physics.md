@@ -67,7 +67,7 @@ allocator is registered and released before it is.
 ## Queries and control
 
 `Raycast`, `SphereCast` (triggers ignored, one entity excluded, normal faces the query, layer mask;
-hits report `surface` and `absorption`), `AddImpulse(At)`, `SetLinearVelocity`, `LinearVelocity`,
+hits report `surface` and `absorption`), `AddImpulse(At)`, `SetLinearVelocity` (pushes of an entity made since the last step wait for its body), `LinearVelocity`,
 `SetCharacterInput(move, jump)` (jump is one-shot), `SetCharacterCrouch`, `SetCharacterYaw`,
 `GetCharacterState` (ground state, ground velocity/entity, crouching, yaw), `Activity`, `HasBody`,
 `Stats()`, `ForEachCollider` / `ForEachJoint` (debug drawing), `Reset()` (everything removed, no

@@ -26,4 +26,9 @@ Das Fenster `Stats` zeigt, womit dein Computer beschäftigt ist.
 - Ein `Decal` klebt ein Bild auf eine Wand, zum Beispiel Schmutz, Risse oder ein Plakat.
 @show hierarchy > Add >> Decal
 
+## Ganz genau nachsehen
+
+**Timesaver** ist ein Programm, das zeigt, was dein Spiel in jeder Tausendstelsekunde tut. Ist es offen, verbindet sich Ungine von selbst damit.
+@show menu > Edit > Timesaver monitoring
+
 @see finish

@@ -86,8 +86,9 @@ project state materially changes.
   (`window_bar.rs`), `WindowBar` + `WindowFrame.cpp`; *Edit > Appearance > Title bar* brings the system's back. Not tried on
   Windows and GNOME (Zorin OS) yet.
 - **Phase 51 learning book** (owner choices 2026-12-31: German *and* English from the start; all features, as a tutorial; both buttons,
-  one shows the place, one does the step; editor and web page): 26 chapters, see [docs/learning-book.md](docs/learning-book.md).
-  The web pages are not published anywhere: ask the owner first. The translation of the program itself comes at the very end
+  one shows the place, one does the step; editor and web page): 28 chapters, see [docs/learning-book.md](docs/learning-book.md).
+  The examples of the chapters are played in the real editor before they are written down (that found pushes of just spawned
+  entities being lost). The web pages are not published anywhere: ask the owner first. The translation of the program itself comes at the very end
   of the list. New features also need their paragraph in the book.
 - **After phase 49** (owner 2026-12-27, 36 questions about the features of Unity and Unreal): the table in
   [ROADMAP.md](ROADMAP.md). One topic after the other, all genres. The Vercidium Audio SDK must not be used or looked into

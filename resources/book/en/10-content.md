@@ -36,4 +36,6 @@ This makes a lantern as a prefab and places it two more times:
 
 ![Three lanterns from one prefab](content.png)
 
+> Should one lantern be almost the same, only bigger or red? Right-click the prefab in `Content` and choose `Create variant`. The **variant** changes only what you change and follows in everything else.
+
 @see terrain

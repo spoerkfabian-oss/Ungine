@@ -28,6 +28,25 @@ Hier ist ein ganzer Stapel mit einer Kugel, die ihn umwirft. Lass ihn aufbauen u
 Mit `Show` im `Viewport` machst du diese Formen sichtbar.
 @show viewport > Show >> Colliders
 
+## Türen und Pendel
+
+Ein **Joint** verbindet zwei Dinge: eine Tür mit ihrem Rahmen, ein Pendel mit der Decke, ein Rad mit dem Wagen.
+
+1. Gib der Tür einen `Dynamic body` und dann einen `Joint`.
+@show inspector > Add component >> Joint
+2. Unter `Type` nimmst du `Hinge`, das ist ein Scharnier. Ohne zweites Ding hängt es fest in der Luft.
+3. `Min angle` und `Max angle` sagen, wie weit die Tür aufgeht. Mit `Motor` auf `Position` fällt sie von selbst zu.
+
+Hier rollt eine Kugel gegen eine Tür:
+@do entity_create {"kind":"plane","name":"Door floor","position":[0,0.02,0],"scale":[12,1,12]}
+@do entity_create {"kind":"cube","name":"Swing door","position":[0,1.1,0],"scale":[1.4,2.1,0.12],"components":{"mesh":{"model":{"primitive":{"shape":"box","baseColor":[0.55,0.3,0.12,1]}}},"rigidBody":{"type":"dynamic","mass":8},"joint":{"type":"hinge","anchor":[-0.5,0,0],"anchorRotation":[0,0,0.7071068,0.7071068],"minLimit":-1.9,"maxLimit":1.9,"motor":{"mode":"position","target":0,"frequency":0.4,"damping":0.5}}}}
+@do entity_create {"kind":"cube","name":"Ramp","position":[0.2,0.75,3.6],"rotationDegrees":[-25,0,0],"scale":[1.4,0.1,3.2],"components":{"mesh":{"model":{"primitive":{"shape":"box","baseColor":[0.3,0.32,0.36,1]}}}}}
+@do entity_create {"kind":"sphere","name":"Door ball","position":[0.2,2.0,4.5],"scale":[0.8,0.8,0.8],"components":{"mesh":{"model":{"primitive":{"shape":"sphere","baseColor":[0.7,0.05,0.04,1]}}},"rigidBody":{"type":"dynamic","mass":15}}}
+@do camera {"lookAt":[0,0.9,0.8],"position":[5,3.2,5.5]}
+@show toolbar > play
+
+![Eine Kugel auf einer Rampe vor einer Tür](door.png)
+
 ## Schwerkraft wie auf dem Mond
 
 Die Schwerkraft gilt für die ganze Szene. Du findest sie in `Renderer` unter `Physics`. Auf dem Mond sind es 1,6 statt 9,8.

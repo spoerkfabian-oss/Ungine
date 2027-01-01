@@ -62,7 +62,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 50c | Editor comfort, part 3: own keys in the editor and in games, gamepad buttons for actions | PR #44 |
 | 50d | Health, death, respawn and the attack of the player's figure; health nodes for Blueprints and a behavior box | In progress |
 | 50e | Own title bar with the three window buttons of the owner's other programs (confirmed 2027-01-01) | In progress |
-| 51 | Learning book: 26 chapters in German and English in the editor (points at the place, does the step) and as web pages | In progress |
+| 51 | Learning book: 28 chapters in German and English in the editor (points at the place, does the step) and as web pages | In progress |
 
 ## Planned (owner decisions 2026-12-27)
 

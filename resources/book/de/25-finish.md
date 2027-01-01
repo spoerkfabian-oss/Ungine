@@ -27,4 +27,13 @@ In den Projekteinstellungen steht, mit welcher Szene das Spiel beginnt. Du kanns
 Mit `Package patch...` machst du eine kleine Datei, in der nur die Änderungen stecken. Leute, die dein Spiel schon haben, legen sie einfach dazu.
 @show menu > Build > Package patch...
 
+## Mehr zum Dazulegen
+
+Ein **DLC** ist ein Stück Spiel, das man später dazulegt, zum Beispiel neue Level.
+
+1. Leg in `Content` den Ordner `DLC` an und darin einen Ordner mit dem Namen deiner Erweiterung.
+2. Alles, was dort liegt, bleibt aus dem normalen Spiel heraus. `Package DLC` macht daraus eine eigene Datei.
+@show menu > Build > Package DLC
+3. In einem Blueprint fragst du mit `Is DLC Installed`, ob sie da ist.
+
 @see comfort

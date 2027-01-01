@@ -30,4 +30,9 @@ Hol ein Bild mit `Import` in dein Projekt. Im Fenster des Materials legst du es 
 
 > Brauchst du dasselbe Material in anderen Farben? Klick es in `Content` mit rechts an und nimm `Create instance`. Die Kopie ändert nur, was du änderst.
 
+## Klang und Halt
+
+Ein `Physics material` sagt, wie glatt und wie federnd etwas ist und wie es heißt, zum Beispiel „Eis“. Du wählst es im `Inspector` beim `Collider` aus.
+@show content > Add >> Physics material
+
 @see content

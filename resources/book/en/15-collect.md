@@ -29,4 +29,4 @@ The check mark next to the variable shows it in the `Inspector`. Then every thin
 
 The node `Branch` asks: yes or no? This way a door only opens when the key is there.
 
-@see enemies
+@see tidy
