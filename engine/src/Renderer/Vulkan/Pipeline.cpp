@@ -166,7 +166,7 @@ Pipeline CreateComputePipeline(VkDevice device, VkPipelineLayout layout, const s
     info.layout       = layout;
 
     VkPipeline pipeline = VK_NULL_HANDLE;
-    TS_ZONE("Create pipeline"); // slow without the driver's cache
+    PROFILE_ZONE("Create pipeline"); // slow without the driver's cache
     VK_CHECK(vkCreateComputePipelines(device, PipelineCacheFor(device), 1, &info, nullptr, &pipeline));
     if (debugName)
         Engine::SetDebugName(device, VK_OBJECT_TYPE_PIPELINE, pipeline, debugName);
@@ -282,7 +282,7 @@ Pipeline GraphicsPipelineBuilder::Build(VkDevice device, VkPipelineLayout layout
     info.layout              = layout;
 
     VkPipeline pipeline = VK_NULL_HANDLE;
-    TS_ZONE("Create pipeline"); // slow without the driver's cache
+    PROFILE_ZONE("Create pipeline"); // slow without the driver's cache
     VK_CHECK(vkCreateGraphicsPipelines(device, PipelineCacheFor(device), 1, &info, nullptr, &pipeline));
     if (!m_DebugName.empty())
         Engine::SetDebugName(device, VK_OBJECT_TYPE_PIPELINE, pipeline, m_DebugName.c_str());

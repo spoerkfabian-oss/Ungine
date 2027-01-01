@@ -32,6 +32,7 @@ public:
     VulkanContext(const VulkanContext&)            = delete;
     VulkanContext& operator=(const VulkanContext&) = delete;
 
+    [[nodiscard]] std::uint64_t MemoryInUse() const; // bytes this program got from the driver, all kinds
     void WaitIdle() const;
 
     // Validation-layer errors reported so far (process-wide). Smoke tests fail on > 0.

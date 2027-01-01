@@ -63,7 +63,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   checked every frame; `UNGINE_UI_SCALE=1.5` overrides it. ImGui scales text and style; every other fixed
   length must go through `Ui::Px`, first window sizes through `Ui::WindowSize`. `PushFont` takes unscaled
   sizes. The zoom of the Blueprint and material canvases is in screen pixels, so it includes the scale.
-- **Toolbar** under the menu bar: save, undo, play controls in the middle, scene name (`*` = unsaved changes).
+- **Toolbar** under the menu bar: save, undo, play controls in the middle, scene name (`*` = unsaved changes; a click opens *Changes*).
   **Status bar** at the bottom: last message, frame rate.
 - `ImGuiLayer` (private): ImGui 1.92.9 docking, GLFW backend chained with the engine callbacks, Vulkan
   backend with dynamic rendering and its own descriptor pool,
@@ -78,6 +78,9 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   interface scale) is taken and shown in yellow, also one seen from its edge; a drag follows the pointer around the center, or along a
   ring seen from its edge. Moving and scaling: ImGuizmo. Right bar with Game (view through the primary camera, gizmo off) and the
   Show menu (Lights, Audio, Effects, Volumes, Colliders, Bones, Navigation, AI, BVH).
+  **Looks** (light bulb): finished picture, without light, only light, surface directions ([rendering.md](rendering.md#debug-views-and-stats);
+  the same `post.debugView` as in the Renderer panel, undoable, not saved). **Fast preview** (lightning): `SceneRenderer::fastPreview`, quality Low
+  without exceptions at half the resolution; kept in the layout file like the other performance choices of this editor.
   **Bones** draws the skin joints of the selected model instances (or of the instance a selected node
   belongs to); a click on a joint selects its node entity. While playing, the Animation Controller
   inspector lists the graph's IK goals: **Drag** puts the gizmo on the goal's end bone and moves its
@@ -108,6 +111,9 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   Keys with Ctrl are shortcuts, never movement (also when Ctrl is released first); text fields keep their
   keys. A hint at the bottom of the viewport lists the keys; it hides itself after 20 s of moving
   (Show → Controls brings it back; saved in the layout file, section `[Viewport][Controls]`).
+- **Inspector:** every component is a `Ui::Section`. Rarely used and technical values (entity, UUID, damping, solver and state rows)
+  are below its `Ui::MoreRow`, closed at first. What the user folds is remembered per kind of component, not per entity (layout file,
+  `[Inspector][Sections]`); a right click on a heading folds or unfolds all.
 - **Playing as a figure:** Play gives keys and mouse to the scene's *Player Controller*
   ([scene.md](scene.md#player-controller)). Without one, a temporary first-person figure starts on the
   ground below the camera, after Open Level below the level's saved camera (`Editor::SetPlayFigure`; Show →
@@ -115,6 +121,10 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   a camera carried by a scripted entity; it also leaves when a script switches the camera. Nothing solid
   below: the hint says so, and the search goes on for 10 s (streamed levels bring their ground later). Esc frees the mouse, a click into the viewport
   takes it again, Ctrl+P stops. Pause and breakpoints free the editor camera; Stop puts it back where it was.
+  **Play from here** (crosshair beside Play, Ctrl+Shift+P, `Editor::Play(PlayStart::Camera)`, `play` with `fromCamera`): the scene's own
+  figure is put on the ground below the camera after the snapshot and looks the same way, so Stop puts it back. Without solid ground
+  there it starts at its usual place (in a scene with streaming volumes it first waits up to 10 s at the camera for the levels around it); a side view keeps its plane. A scene without a figure gets the temporary one, also with
+  *Play as a figure* off.
   Add → **Player Character** creates a third-person one. New primitives (Add → Plane, Cube, …) get a
   static body with a fitting collider, so figures and bodies stand on them.
 - **Automatic backup** (`Backup.cpp`, `Core/WorkBackup.h`): while something is unsaved (scene, Blueprints, terrain, open asset
@@ -142,7 +152,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   name (`SaveLayout` / `LoadLayout` / `DeleteLayout`), kept per user in `layouts.json` for all projects. Only which windows are
   shown and the `[Window]` / `[Docking]` sections are stored: other choices of the project's layout file are not touched.
 - **Windows by name:** `UngineEditor <project> --window terrain` opens with that window in front (`Editor::ShowWindow`: terrain, content,
-  blueprint, navigation, levels, renderer, hierarchy, inspector, stats, assets, project-settings, appearance, keys; others are ignored with a warning).
+  blueprint, navigation, levels, renderer, hierarchy, inspector, stats, load, assets, project-settings, appearance, keys; others are ignored with a warning).
 - **Hierarchy:** tree, selection, drag & drop reparenting (world pose kept), context menu (create
   child, focus, delete, lights, prefab operations), "Add" menu (entities, lights, audio, particles,
   volumes, decals, fog, navigation, terrain). Changes are applied after drawing. Colors: prefab
@@ -153,7 +163,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   variant), instance variables, tags.
 - **Renderer panel:** lighting/sun, post, shadows, local shadows, AO, lights, culling, TAA, SSR, decals,
   fog, physics, audio, camera. **Stats:** CPU frame graph, GPU timings, draw/cull stats, VMA budgets,
-  validation errors, physics/audio/particles/navigation/animation sections. **Assets:** hot-reload
+  validation errors, physics/audio/particles/navigation/animation sections. **Load:** see [below](#load). **Assets:** hot-reload
   switches, shader status, upload queue, tabs Models/Textures/Sounds with previews, memory, reload/
   retry/release.
 - **Content browser** (with a project): folders and typed files (Scene, BP, Model, Tex, SND, CUE, PFB,
@@ -214,6 +224,11 @@ File menu New/Open/Save/Save As (Ctrl+N/O/S/Shift+S), unsaved-changes prompt, Op
 a scratch scene first, messages in the status bar. Save all saves scene, project, open asset windows
 and terrains. `EditorContext::modelRefs` owns all models the editor acquired (released on New/Open).
 
+**Changes** (View → Changes since saving, or a click on the scene name; `Changes.cpp`): `CompareScenes` (`Scene/SceneChanges.h`)
+compares the scene with its text when it was opened or last saved and lists new, removed and changed entities and scene settings in
+words; a click selects. The text is taken after loading, not from the file, so fields that an older file lacks are no change. Worked
+out again after every undo step while the window is open. Terrain files and the editor camera are not compared.
+
 ## Play mode
 
 - Play/Pause/Step/Stop (Ctrl+P): Play commits pending edits, snapshots all roots and resets physics;
@@ -247,13 +262,41 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
   true)`). Project Settings → **Pak signing** creates the project's signing key and shows where the
   private key lives (warns when it is missing on this machine).
 
+## Windows outside the editor
+
+Every window can be dragged out by its tab and back in again (Dear ImGui viewports, `ImGuiLayer`); *View > Windows can leave
+Ungine* switches it off. Places are kept in the layout file.
+
+- **Drawing:** the other windows are drawn by ImGui's Vulkan backend with swapchains of its own. They show pictures of the frame
+  (viewport, previews), so they are submitted in `Renderer::SubmitWithFrame`: after the frame's commands and before its
+  fence, which therefore covers them, too (`DeferRelease`, `RemoveTexture` stay valid).
+- **Input:** `Window::AttachWindow` chains the callbacks: keys, buttons and mouse of such a window are published as the main
+  window's, in its coordinates, so camera, figure and `ViewportRect` work unchanged. The cursor is captured by the window
+  the user last clicked. Minimizing the main window minimizes all.
+- **Window manager:** it may place a window elsewhere than asked; `FollowSystemWindows` tells ImGui where it really is.
+- Off without a layout file, which would keep their places (tests: simulated mouse input only reaches the main window).
+- `cmake/Dependencies.cmake` patches ImGui's Vulkan backend: it changed the layout of swapchain images before acquiring them.
+- First places of new windows: `Ui::PlaceWindow` keeps them inside the main window (what sticks out becomes a window of its own).
+
+## Load
+
+*View > Load* (`LoadWindow`) shows what Ungine itself spends its time on, measured by `LoadMonitor` (`Engine/Core/LoadMonitor.h`) in
+every build: a curve of processor (main thread without waiting), graphics card and whole frame, every step of every thread, every pass on
+the graphics card, CPU share, memory. A click on the curve shows that frame with its course in time.
+
+- **Stutters:** a frame that takes 1.5 times and 4 ms longer than the median of the 60 before it is kept (50 at most) with the step or pass
+  that grew most.
+- **Pause**, last 2 to 20 s, **Save as table** (CSV in the project's `Saved/Load`, one line per frame), **Own window** (on another monitor if
+  there is one).
+- It measures while the window is open, also behind another tab. Costs: [profiling.md](profiling.md#the-load-window).
+
 ## UnginePlayer (`apps/player`)
 
 - Argument = project file, or the `*.ungineproj` next to the executable (packaged game; mounts
   `Content.upak` next to it). Loads the start scene with renderer and physics settings; runs physics
   (fixed step + interpolation), scripts, audio, particles, AI, navigation, animation, decals, runtime UI
   and level streaming; renders through the primary camera. Esc opens the pause menu, F11 toggles
-  fullscreen. Caches in `Saved/` (development) or `UserConfigDirectory()/Games/<Name>`; log file
+  fullscreen, F3 shows the load (`AddLoadDisplay`; project setting `loadDisplay`). Caches in `Saved/` (development) or `UserConfigDirectory()/Games/<Name>`; log file
   `player.log`; prints audio/particle/navigation/animation stats on exit.
 - Open Level loads asynchronously behind a loading screen (see [scene.md](scene.md#level-streaming)).
 - The editor's own performance settings (Renderer > *Performance*: quality, single topics, dynamic resolution) apply to

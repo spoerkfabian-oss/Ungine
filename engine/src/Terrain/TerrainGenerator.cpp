@@ -158,7 +158,7 @@ public:
 
     GeneratedTerrain Run()
     {
-        TS_ZONE("Generate terrain");
+        PROFILE_ZONE("Generate terrain");
         const TerrainRecipe& recipe = m_Input.recipe;
         if ((recipe.fromCurrent || recipe.steps.empty()) && m_Input.current.size() == m_H.size())
             std::ranges::transform(m_Input.current, m_H.begin(), [](std::uint16_t v) { return static_cast<float>(v) / 65535.0f; });

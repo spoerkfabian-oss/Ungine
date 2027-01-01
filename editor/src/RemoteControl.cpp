@@ -473,11 +473,11 @@ Reply RemoteControl::Package(const Automation::PackageRequest& request)
 
 // --- Only in the editor -------------------------------------------------------------------------
 
-Reply RemoteControl::Play(double seconds)
+Reply RemoteControl::Play(double seconds, bool here)
 {
     RequireVisible("the game");
     const int before = LastMessage();
-    m_Editor.Play();
+    m_Editor.Play(here ? PlayStart::Camera : PlayStart::Scene);
     if (m_Editor.m_PlayState != PlayState::Playing)
         throw Failure("the game could not be started: " + m_Editor.m_Status);
     const auto answer = [this, before] {
@@ -636,7 +636,7 @@ Json RemoteControl::UndoSteps(bool redo, int steps)
 Reply RemoteControl::EditorCommand(const std::string& name, const Json& arguments)
 {
     if (name == "play")
-        return Play(arguments.value("seconds", 0.0));
+        return Play(arguments.value("seconds", 0.0), arguments.value("fromCamera", false));
     if (name == "pause")
         return Pause(arguments.value("steps", 0));
     if (name == "stop") {

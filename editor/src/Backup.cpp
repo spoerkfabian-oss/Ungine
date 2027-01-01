@@ -96,22 +96,17 @@ void Editor::CaptureBackupScene()
     const fs::path file = m_ScenePath.empty() ? m_Ctx.project->ContentDirectory() / "Scenes" / "Restored.scene.json" : m_ScenePath;
     if (m_BackupScene && m_BackupScene->revision == m_History->Revision() && m_BackupScene->file == file)
         return;
-    if (m_Ctx.scripts) // as SaveScene: without what construction scripts did
-        m_Ctx.scripts->ResetConstructed(m_Ctx.scene);
     try {
-        const SceneFileOptions options{.renderer = &m_Ctx.sceneRenderer,
-                                       .camera   = &m_Ctx.camera,
-                                       .physics  = m_Ctx.physics ? &m_Ctx.physics->settings : nullptr};
-        m_BackupScene = BackupScene{SceneFileText(file, m_Ctx.scene, &m_Ctx.assets, options), file, m_History->Revision()};
+        std::string text = SceneText(file); // (may run construction scripts: the revision stays)
+        m_BackupScene    = BackupScene{std::move(text), file, m_History->Revision()};
     } catch (const std::exception& e) {
         ENGINE_WARN("Backup of the scene failed: {}", e.what());
     }
-    RunConstructionScripts();
 }
 
 bool Editor::BackUpNow()
 {
-    TS_ZONE("Back up");
+    PROFILE_ZONE("Back up");
     if (!m_Backup || m_BackupMinutes == 0)
         return false;
     m_BackupTime  = 0.0f;
@@ -289,26 +284,46 @@ bool Editor::ShowWindow(std::string_view name)
     return OpenWindow(name).has_value();
 }
 
+// The windows that programs know by name. A member: only members may name private ones.
+struct Editor::NamedWindow {
+    std::string_view name;
+    const char*      title;
+    bool Editor::*   shown;
+
+    static const NamedWindow* Find(std::string_view name);
+};
+
+const Editor::NamedWindow* Editor::NamedWindow::Find(std::string_view name)
+{
+    static constexpr std::array kWindows{
+        NamedWindow{"terrain", "Terrain", &Editor::m_ShowTerrain},          NamedWindow{"content", "Content", &Editor::m_ShowContent},
+        NamedWindow{"blueprint", "Blueprint", &Editor::m_ShowBlueprint},    NamedWindow{"navigation", "Navigation", &Editor::m_ShowNavigation},
+        NamedWindow{"levels", "Levels", &Editor::m_ShowLevels},             NamedWindow{"renderer", "Renderer", &Editor::m_ShowRenderer},
+        NamedWindow{"hierarchy", "Hierarchy", &Editor::m_ShowHierarchy},    NamedWindow{"inspector", "Inspector", &Editor::m_ShowInspector},
+        NamedWindow{"changes", "Changes", &Editor::m_ShowChanges},
+        NamedWindow{"load", "Load", &Editor::m_ShowLoad},
+        NamedWindow{"stats", "Stats", &Editor::m_ShowStats},                NamedWindow{"assets", "Assets", &Editor::m_ShowAssets},
+        NamedWindow{"project-settings", "Project Settings", &Editor::m_ShowProjectSettings},
+        NamedWindow{"blueprint-types", "Blueprint Types", &Editor::m_ShowTypes},
+        NamedWindow{"keys", "Keys", &Editor::m_ShowKeys},
+        NamedWindow{"appearance", "Appearance", &Editor::m_ShowAppearance},
+    };
+    const auto it = std::ranges::find(kWindows, name, &NamedWindow::name);
+    return it == kWindows.end() ? nullptr : &*it;
+}
+
+bool Editor::CloseWindow(std::string_view name)
+{
+    const NamedWindow* window = NamedWindow::Find(name);
+    if (window)
+        this->*(window->shown) = false;
+    return window != nullptr;
+}
+
 std::optional<std::string> Editor::OpenWindow(std::string_view name)
 {
-    struct Named {
-        std::string_view name;
-        const char*      title;
-        bool Editor::*   shown;
-    };
-    static constexpr std::array kWindows{
-        Named{"terrain", "Terrain", &Editor::m_ShowTerrain},          Named{"content", "Content", &Editor::m_ShowContent},
-        Named{"blueprint", "Blueprint", &Editor::m_ShowBlueprint},    Named{"navigation", "Navigation", &Editor::m_ShowNavigation},
-        Named{"levels", "Levels", &Editor::m_ShowLevels},             Named{"renderer", "Renderer", &Editor::m_ShowRenderer},
-        Named{"hierarchy", "Hierarchy", &Editor::m_ShowHierarchy},    Named{"inspector", "Inspector", &Editor::m_ShowInspector},
-        Named{"stats", "Stats", &Editor::m_ShowStats},                Named{"assets", "Assets", &Editor::m_ShowAssets},
-        Named{"project-settings", "Project Settings", &Editor::m_ShowProjectSettings},
-        Named{"blueprint-types", "Blueprint Types", &Editor::m_ShowTypes},
-        Named{"keys", "Keys", &Editor::m_ShowKeys},
-        Named{"appearance", "Appearance", &Editor::m_ShowAppearance},
-    };
-    const auto it = std::ranges::find(kWindows, name, &Named::name);
-    if (it == kWindows.end()) {
+    const NamedWindow* it = NamedWindow::Find(name);
+    if (!it) {
         if (name != "viewport")
             return std::nullopt;
         m_FocusWindow = "Viewport";

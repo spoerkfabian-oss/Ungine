@@ -449,8 +449,8 @@ void MaterialEditor::Draw(float dt)
     m_Focused        = false;
     if (!m_Open)
         return;
-    ImGui::SetNextWindowPos(Ui::Px(ImVec2(40.0f, 40.0f)), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(Ui::WindowSize(1180.0f, 680.0f), ImGuiCond_FirstUseEver);
+    const ImVec2 main = ImGui::GetMainViewport()->Pos, offset = Ui::Px(ImVec2(40.0f, 40.0f));
+    Ui::PlaceWindow(ImVec2(main.x + offset.x, main.y + offset.y), Ui::WindowSize(1180.0f, 680.0f));
     if (const double now = ImGui::GetTime(); now - m_FunctionDescTime > 1.0) { // functions may change on disk
         m_FunctionDescs.clear();
         m_FunctionDescTime = now;

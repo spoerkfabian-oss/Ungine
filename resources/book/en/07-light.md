@@ -36,4 +36,9 @@ Fog for the whole world is in `Renderer` under `Fog`. For fog in one place only,
 `Post processing` changes the finished picture: `Exposure` makes it brighter or darker, `Bloom` makes bright places glow.
 @show renderer > Post processing
 
+## Only the colors, or only the light
+
+The button with the light bulb at the top of the `Viewport` shows your world differently. `Without light` shows only the colors, also where it is dark. With `Only light` everything is gray, and you see exactly what your lamps do. This changes nothing in the game.
+@show viewport > look
+
 @see physics

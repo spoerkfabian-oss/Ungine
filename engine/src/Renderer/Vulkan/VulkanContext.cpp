@@ -5,6 +5,7 @@
 #include "Engine/Renderer/Vulkan/Pipeline.h"
 #include "Renderer/Vulkan/VkbUtil.h"
 
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <fstream>
@@ -36,7 +37,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL DebugCallback(VkDebugUtilsMessageSeverityFlagBits
 
 VulkanContext::VulkanContext(const Window& window, const VulkanContextDesc& desc)
 {
-    TS_ZONE("Start Vulkan");
+    PROFILE_ZONE("Start Vulkan");
     try {
         VK_CHECK(volkInitialize());
         CreateInstance(desc);
@@ -184,6 +185,16 @@ void VulkanContext::CreateAllocator()
 std::uint32_t VulkanContext::ValidationErrorCount()
 {
     return g_ValidationErrors.load(std::memory_order_relaxed);
+}
+
+std::uint64_t VulkanContext::MemoryInUse() const
+{
+    std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
+    vmaGetHeapBudgets(m_Allocator, budgets.data());
+    std::uint64_t bytes = 0;
+    for (const VmaBudget& b : budgets)
+        bytes += b.statistics.blockBytes;
+    return bytes;
 }
 
 void VulkanContext::WaitIdle() const

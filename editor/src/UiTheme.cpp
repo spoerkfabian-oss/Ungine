@@ -4,13 +4,18 @@
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
 
+#include <imgui_internal.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <format>
+#include <functional>
+#include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace Engine {
 namespace EditorFonts { // generated: cmake/EmbedFiles.cmake
@@ -322,6 +327,21 @@ ImVec2 WindowSize(float width, float height)
     return {std::min(size.x, std::max(work.x * 0.9f, width)), std::min(size.y, std::max(work.y * 0.9f, height))};
 }
 
+void PlaceWindow(ImVec2 corner, ImVec2 size)
+{
+    const ImGuiViewport* main = ImGui::GetMainViewport();
+    const ImVec2         min = main->WorkPos, max(min.x + main->WorkSize.x, min.y + main->WorkSize.y);
+    size                     = {std::min(size.x, main->WorkSize.x), std::min(size.y, main->WorkSize.y)};
+    ImGui::SetNextWindowPos({std::clamp(corner.x, min.x, max.x - size.x), std::clamp(corner.y, min.y, max.y - size.y)}, ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(size, ImGuiCond_FirstUseEver);
+}
+
+void PlaceWindow(ImVec2 size)
+{
+    const ImGuiViewport* main = ImGui::GetMainViewport();
+    PlaceWindow({main->WorkPos.x + Px(60.0f), main->WorkPos.y + Px(30.0f)}, size);
+}
+
 ImFont* BoldFont()
 {
     const ImFontAtlas* atlas = ImGui::GetIO().Fonts;
@@ -376,6 +396,94 @@ bool Header(const char* label, ImGuiTreeNodeFlags flags)
     ImGui::PopStyleVar();
     ImGui::PopStyleColor(3);
     return open;
+}
+
+namespace {
+// Sections and More rows that differ from how they start; [Inspector][Sections] in the layout file.
+struct Sections {
+    std::map<std::string, bool, std::less<>> open; // "Light", "Light/More"
+    std::optional<bool>                      all;  // a right click: for the sections from the next one on
+    int                                      allFrame = 0;
+};
+Sections& Folds()
+{
+    static Sections folds;
+    return folds;
+}
+bool Remembered(const std::string& key, bool first)
+{
+    const auto it = Folds().open.find(key);
+    return it != Folds().open.end() ? it->second : first;
+}
+void Remember(const std::string& key, bool open, bool before)
+{
+    if (open == before)
+        return;
+    Folds().open[key] = open;
+    ImGui::MarkIniSettingsDirty();
+}
+} // namespace
+
+bool Section(const char* label)
+{
+    Sections& folds = Folds();
+    bool      was   = Remembered(label, true);
+    if (folds.all && ImGui::GetFrameCount() == folds.allFrame) { // the whole next frame
+        Remember(label, *folds.all, was);
+        was = *folds.all;
+    }
+    ImGui::SetNextItemOpen(was, ImGuiCond_Always);
+    const bool open = Header(label, ImGuiTreeNodeFlags_DefaultOpen);
+    Remember(label, open, was);
+    if (ImGui::BeginPopupContextItem((std::string("fold##") + label).c_str())) {
+        const auto fold = [&](const char* text, bool value) {
+            if (ImGui::MenuItem(text)) {
+                folds.all      = value;
+                folds.allFrame = ImGui::GetFrameCount() + 1;
+            }
+        };
+        fold("Fold all", false);
+        fold("Unfold all", true);
+        ImGui::EndPopup();
+    }
+    return open;
+}
+
+bool MoreRow(const char* section)
+{
+    const std::string key = std::string(section) + "/More";
+    const bool        was = Remembered(key, false);
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::SetNextItemOpen(was, ImGuiCond_Always);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    const bool open = ImGui::TreeNodeEx(("More##" + key).c_str(), ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_NoTreePushOnOpen);
+    ImGui::PopStyleColor();
+    Remember(key, open, was);
+    return open;
+}
+
+void RegisterSectionSettings()
+{
+    Folds() = {};
+    ImGuiSettingsHandler handler;
+    handler.TypeName   = "Inspector";
+    handler.TypeHash   = ImHashStr("Inspector");
+    handler.ReadOpenFn = [](ImGuiContext*, ImGuiSettingsHandler*, const char*) -> void* { return &Folds(); };
+    handler.ReadLineFn = [](ImGuiContext*, ImGuiSettingsHandler*, void*, const char* line) {
+        const std::string_view text(line);
+        if (const auto equals = text.rfind('='); equals != std::string_view::npos && equals > 0 && Folds().open.size() < 200)
+            Folds().open[std::string(text.substr(0, equals))] = text.substr(equals + 1) == "1";
+    };
+    handler.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
+        if (Folds().open.empty())
+            return;
+        out->appendf("[%s][Sections]\n", h->TypeName);
+        for (const auto& [key, open] : Folds().open)
+            out->appendf("%s=%d\n", key.c_str(), open ? 1 : 0);
+        out->append("\n");
+    };
+    ImGui::AddSettingsHandler(&handler);
 }
 
 bool IconButton(const char* icon, const char* id, const char* tooltip, bool active, ImU32 color)

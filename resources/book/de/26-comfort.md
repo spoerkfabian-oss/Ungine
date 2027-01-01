@@ -16,6 +16,8 @@ Du kannst jede Taste ändern oder die von Unreal oder Unity übernehmen. Dieses 
 ## Fenster anordnen
 
 Zieh ein Fenster an seinem Reiter. Blaue Flächen zeigen, wo es andocken kann. Im Menü `View` unter `Window layout` speicherst du deine Anordnung oder nimmst eine fertige.
+
+Du kannst jedes Fenster auch ganz aus Ungine herausziehen, zum Beispiel auf einen zweiten Bildschirm. Zieh es an seiner Titelzeile wieder hinein, wenn du es zurückhaben willst.
 @show menu > View > Window layout
 
 ## Sicherungen

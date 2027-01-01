@@ -7,6 +7,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <limits>
 #include <system_error>
 #include <thread>
@@ -16,9 +17,11 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
+#include <psapi.h> // after windows.h
 #else
 #include <fcntl.h>
 #include <spawn.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern char** environ;
@@ -278,6 +281,33 @@ std::optional<int> RunProcess(const fs::path& executable, const std::vector<std:
     }
     return WIFEXITED(status) ? std::optional<int>(WEXITSTATUS(status)) : std::nullopt;
 #endif
+}
+
+ProcessUsage QueryProcessUsage()
+{
+    ProcessUsage usage;
+#ifdef _WIN32
+    FILETIME created{}, ended{}, kernel{}, user{};
+    if (GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user)) {
+        const auto seconds = [](const FILETIME& t) {
+            return static_cast<double>((static_cast<std::uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime) * 1e-7;
+        };
+        usage.cpuSeconds = seconds(kernel) + seconds(user);
+    }
+    PROCESS_MEMORY_COUNTERS memory{};
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory)))
+        usage.memory = memory.WorkingSetSize;
+#else
+    rusage times{};
+    if (getrusage(RUSAGE_SELF, &times) == 0) {
+        const auto seconds = [](const timeval& t) { return static_cast<double>(t.tv_sec) + static_cast<double>(t.tv_usec) * 1e-6; };
+        usage.cpuSeconds   = seconds(times.ru_utime) + seconds(times.ru_stime);
+    }
+    std::ifstream statm("/proc/self/statm");
+    if (std::uint64_t total = 0, resident = 0; statm >> total >> resident)
+        usage.memory = resident * static_cast<std::uint64_t>(std::max(sysconf(_SC_PAGESIZE), 0L));
+#endif
+    return usage;
 }
 
 std::uint64_t CurrentProcessId()

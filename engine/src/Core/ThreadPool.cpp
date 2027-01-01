@@ -33,8 +33,7 @@ ThreadPool::ThreadPool(std::uint32_t threadCount)
     for (std::uint32_t i = 0; i < count; ++i) {
         m_Workers.emplace_back([this, i](std::stop_token stop) {
             SetCurrentThreadName(i);
-            if constexpr (kProfilingBuilt) // setup: before the loop
-                timesaver::register_thread(std::format("Worker {}", i).c_str());
+            NameProfiledThread(std::format("Worker {}", i)); // setup: before the loop
             WorkerLoop(stop);
         });
     }
@@ -77,7 +76,7 @@ void ThreadPool::WorkerLoop(std::stop_token stop)
             m_Jobs.pop_front();
         }
         try {
-            TS_ZONE("Job");
+            PROFILE_ZONE("Job");
             job();
         } catch (const std::exception& e) {
             ENGINE_ERROR("ThreadPool: job threw: {}", e.what());

@@ -60,7 +60,7 @@ private:
     void               LeaveScene(bool discard);           // before another one is opened
     [[nodiscard]] bool OpenInWindow(const std::filesystem::path& file) const;
 
-    Automation::Reply Play(double seconds);
+    Automation::Reply Play(double seconds, bool here);
     Automation::Reply Pause(int steps);
     Automation::Reply Screenshot(const Automation::Json& arguments);
     Automation::Json  Camera(const Automation::Json& arguments);

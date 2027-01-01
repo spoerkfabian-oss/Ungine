@@ -544,12 +544,10 @@ void Editor::DrawInspector()
     ImGui::InputText("##name", &registry.Get<Name>(e).value);
     if (m_Selection.size() > 1)
         ImGui::TextDisabled("%zu selected - edits apply to all (values of the last one shown)", m_Selection.size());
-    ImGui::TextDisabled("Entity %u (gen %u), uuid %016llx", EntityIndex(e), EntityGeneration(e),
-                        static_cast<unsigned long long>(registry.Get<Uuid>(e).value));
     if (PrefabInstanceRoot(m_Ctx.scene, e) != NullEntity)
         DrawPrefabHeader(e);
 
-    if (Ui::Header("Transform", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("transform")) {
+    if (Ui::Section("Transform") && BeginProperties("transform")) {
         // Edited as a copy: writing back only on change keeps the entity (and its shadow caches) clean.
         const Transform original = m_Ctx.scene.GetTransform(e);
         Transform       t        = original;
@@ -569,34 +567,32 @@ void Editor::DrawInspector()
         if (t != original)
             m_Ctx.scene.SetTransform(e, t);
 
-        const glm::vec3 world = registry.Get<WorldTransform>(e).matrix[3];
-        PropertyRow("World pos");
-        ImGui::TextDisabled("%.3f  %.3f  %.3f", world.x, world.y, world.z);
-        ImGui::PopID();
+        if (Ui::MoreRow("Transform")) {
+            const glm::vec3 world = registry.Get<WorldTransform>(e).matrix[3];
+            PropertyRow("World pos");
+            ImGui::TextDisabled("%.3f  %.3f  %.3f", world.x, world.y, world.z);
+            ImGui::PopID();
+            PropertyRow("Entity");
+            ImGui::TextDisabled("%u (gen %u)", EntityIndex(e), EntityGeneration(e));
+            ImGui::PopID();
+            PropertyRow("UUID");
+            ImGui::TextDisabled("%016llx", static_cast<unsigned long long>(registry.Get<Uuid>(e).value));
+            ImGui::PopID();
+        }
         ImGui::EndTable();
     }
 
     if (MeshRenderer* mesh = registry.TryGet<MeshRenderer>(e);
-        mesh && Ui::Header("Mesh Renderer", ImGuiTreeNodeFlags_DefaultOpen) &&
+        mesh && Ui::Section("Mesh Renderer") &&
         BeginProperties("mesh")) {
-        const AssetState state = m_Ctx.assets.State(mesh->model);
-        PropertyRow("Model");
-        ImGui::TextColored(Ui::Readable(StateColor(state)), "#%u  %s", mesh->model.index, ToString(state));
-        ImGui::PopID();
         if (const Model* model = m_Ctx.assets.Get(mesh->model)) {
             PropertyRow("Asset");
             ImGui::TextUnformatted(model->name.c_str());
             ImGui::PopID();
             if (mesh->meshIndex < model->meshes.size()) {
-                const Mesh&   m         = model->meshes[mesh->meshIndex];
-                std::uint64_t triangles = 0;
-                for (const Submesh& s : m.submeshes)
-                    triangles += s.indexCount / 3;
+                const Mesh& m = model->meshes[mesh->meshIndex];
                 PropertyRow("Mesh");
                 ImGui::Text("%u: %s", mesh->meshIndex, m.name.empty() ? "(unnamed)" : m.name.c_str());
-                ImGui::PopID();
-                PropertyRow("Submeshes");
-                ImGui::Text("%zu  (%llu tris)", m.submeshes.size(), static_cast<unsigned long long>(triangles));
                 ImGui::PopID();
                 // Morph targets: a slider each (the component is added on the first change).
                 for (std::uint32_t t = 0; t < m.morph.TargetCount(); ++t) {
@@ -615,6 +611,20 @@ void Editor::DrawInspector()
                 }
             }
         }
+        if (const AssetState state = m_Ctx.assets.State(mesh->model); Ui::MoreRow("Mesh Renderer") || state != AssetState::Ready) {
+            PropertyRow("Model");
+            ImGui::TextColored(Ui::Readable(StateColor(state)), "#%u  %s", mesh->model.index, ToString(state));
+            ImGui::PopID();
+            if (const Model* model = m_Ctx.assets.Get(mesh->model); model && mesh->meshIndex < model->meshes.size()) {
+                const Mesh&   m         = model->meshes[mesh->meshIndex];
+                std::uint64_t triangles = 0;
+                for (const Submesh& s : m.submeshes)
+                    triangles += s.indexCount / 3;
+                PropertyRow("Submeshes");
+                ImGui::Text("%zu  (%llu tris)", m.submeshes.size(), static_cast<unsigned long long>(triangles));
+                ImGui::PopID();
+            }
+        }
         ImGui::EndTable();
         DrawMaterialSlots(e);
         if (ImGui::Button("Remove component"))
@@ -622,7 +632,7 @@ void Editor::DrawInspector()
     }
 
     if (ModelInstance* instance = registry.TryGet<ModelInstance>(e);
-        instance && registry.Has<Animator>(e) && Ui::Header("Animator", ImGuiTreeNodeFlags_DefaultOpen)) {
+        instance && registry.Has<Animator>(e) && Ui::Section("Animator")) {
         Animator& animator = registry.Get<Animator>(e);
         if (const Model* model = m_Ctx.assets.Get(instance->model); model && !model->animations.empty()) {
             const std::string& current = model->animations[std::min<std::size_t>(animator.clipIndex, model->animations.size() - 1)].name;
@@ -699,7 +709,7 @@ void Editor::DrawInspector()
     }
 
     if (UiCanvas* canvas = registry.TryGet<UiCanvas>(e);
-        canvas && Ui::Header("UI Canvas", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("ui-canvas")) {
+        canvas && Ui::Section("UI Canvas") && BeginProperties("ui-canvas")) {
         PropertyRow("Design size");
         ImGui::DragFloat2("##v", &canvas->designSize.x, 1.0f, 1.0f, 16384.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
         ImGui::PopID();
@@ -714,7 +724,7 @@ void Editor::DrawInspector()
     }
 
     if (UiWidget* widget = registry.TryGet<UiWidget>(e);
-        widget && Ui::Header("UI Widget", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("ui-widget")) {
+        widget && Ui::Section("UI Widget") && BeginProperties("ui-widget")) {
         static constexpr const char* kUiWidgetNames[] = {"Text", "Image", "Panel", "Button", "Checkbox", "Slider", "Progress bar"};
         ComboRow("Type", &widget->type, kUiWidgetNames);
         const auto vec2Row = [](const char* label, glm::vec2& value, float speed, float minimum, float maximum) {
@@ -764,7 +774,7 @@ void Editor::DrawInspector()
     }
 
     if (Light* light = registry.TryGet<Light>(e);
-        light && Ui::Header("Light", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("light")) {
+        light && Ui::Section("Light") && BeginProperties("light")) {
         PropertyRow("Type");
         int type = static_cast<int>(light->type);
         if (ImGui::Combo("##v", &type, "Point\0Spot\0"))
@@ -786,9 +796,6 @@ void Editor::DrawInspector()
             ImGui::SetTooltip("0 = derived from the intensity (illuminance cutoff %.3f)", kLightCutoffIlluminance);
         ImGui::PopID();
         CheckboxRow("Cast shadows", &light->castShadows);
-        DragFloatRow("Source radius", &light->sourceRadius, 0.005f, 0.0f, 10.0f, "%.3f");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Size of the emitter: > 0 gives contact-hardening soft shadows (PCSS)");
         if (light->type == LightType::Spot) {
             PropertyRow("Outer cone");
             ImGui::SliderAngle("##v", &light->outerConeAngle, 1.0f, 90.0f);
@@ -798,24 +805,32 @@ void Editor::DrawInspector()
             ImGui::PopID();
             light->innerConeAngle = std::min(light->innerConeAngle, light->outerConeAngle);
         }
+        if (Ui::MoreRow("Light")) {
+            DragFloatRow("Source radius", &light->sourceRadius, 0.005f, 0.0f, 10.0f, "%.3f");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Size of the emitter: > 0 gives contact-hardening soft shadows (PCSS)");
+        }
         ImGui::EndTable();
         if (ImGui::Button("Remove light"))
             registry.Remove<Light>(e);
     }
 
     if (RigidBody* body = registry.TryGet<RigidBody>(e);
-        body && Ui::Header("Rigid Body", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("body")) {
+        body && Ui::Section("Rigid Body") && BeginProperties("body")) {
         ComboRow("Type", &body->type, kBodyTypeNames);
         if (body->type == BodyType::Dynamic) {
             DragFloatRow("Mass", &body->mass, 0.05f, 0.001f, 1e6f, "%.3f kg");
             DragFloatRow("Gravity factor", &body->gravityFactor, 0.01f, -10.0f, 10.0f);
+        }
+        const bool more = Ui::MoreRow("Rigid Body");
+        if (more && body->type == BodyType::Dynamic) {
             DragFloatRow("Linear damping", &body->linearDamping, 0.005f, 0.0f, 10.0f);
             DragFloatRow("Angular damping", &body->angularDamping, 0.005f, 0.0f, 10.0f);
             CheckboxRow("Allow sleeping", &body->allowSleeping);
             CheckboxRow("Continuous (CCD)", &body->continuous);
             CheckboxRow("Stay in the plane (2D side)", &body->keepInPlane);
         }
-        if (m_Ctx.physics) {
+        if (more && m_Ctx.physics) {
             PropertyRow("State");
             const BodyActivity activity = m_Ctx.physics->Activity(e);
             ImGui::TextDisabled("%s", kActivityNames[static_cast<std::size_t>(activity)]);
@@ -835,7 +850,7 @@ void Editor::DrawInspector()
     }
 
     if (Collider* collider = registry.TryGet<Collider>(e);
-        collider && Ui::Header("Collider", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("collider")) {
+        collider && Ui::Section("Collider") && BeginProperties("collider")) {
         ComboRow("Shape", &collider->shape, kColliderShapeNames);
         switch (collider->shape) {
         case ColliderShape::Box: Vec3Row("Half extents", &collider->halfExtents, 0.005f, 0.5f); break;
@@ -906,7 +921,7 @@ void Editor::DrawInspector()
                 }
         CheckboxRow("Trigger", &collider->trigger);
         std::uint32_t layer = collider->layer;
-        if (SliderUintRow("Layer", &layer, 0, kPhysicsLayers - 1))
+        if (Ui::MoreRow("Collider") && SliderUintRow("Layer", &layer, 0, kPhysicsLayers - 1))
             collider->layer = static_cast<std::uint8_t>(layer);
         ImGui::EndTable();
         if (collider->shape == ColliderShape::Mesh && registry.Has<RigidBody>(e) &&
@@ -928,25 +943,28 @@ void Editor::DrawInspector()
     }
 
     if (CharacterController* character = registry.TryGet<CharacterController>(e);
-        character && Ui::Header("Character Controller", ImGuiTreeNodeFlags_DefaultOpen) &&
+        character && Ui::Section("Character Controller") &&
         BeginProperties("character")) {
         DragFloatRow("Radius", &character->radius, 0.005f, 0.01f, 10.0f);
         DragFloatRow("Height", &character->height, 0.005f, 0.05f, 20.0f);
         PropertyRow("Max slope");
         ImGui::SliderAngle("##v", &character->maxSlope, 0.0f, 89.0f);
         ImGui::PopID();
-        DragFloatRow("Step height", &character->stepHeight, 0.005f, 0.0f, 5.0f);
         DragFloatRow("Jump speed", &character->jumpSpeed, 0.05f, 0.0f, 100.0f, "%.2f m/s");
-        ComboRow("Rotation", &character->rotation, kCharacterRotationNames);
-        if (character->rotation != CharacterRotation::None)
-            DragFloatRow("Turn speed", &character->turnSpeed, 1.0f, 0.0f, 10000.0f, "%.0f deg/s");
-        DragFloatRow("Crouch height", &character->crouchHeight, 0.005f, 0.05f, character->height);
-        DragFloatRow("Mass", &character->mass, 0.5f, 0.001f, 1e5f, "%.1f kg");
-        DragFloatRow("Push strength", &character->pushStrength, 1.0f, 0.0f, 1e6f, "%.0f N");
-        CheckboxRow("Slide on steep slopes", &character->slideOnSteepSlopes);
-        CheckboxRow("Moving platforms", &character->movingPlatforms);
-        CheckboxRow("Stay in the plane (2D side)", &character->keepInPlane);
-        if (m_Ctx.physics) {
+        const bool more = Ui::MoreRow("Character Controller");
+        if (more) {
+            DragFloatRow("Step height", &character->stepHeight, 0.005f, 0.0f, 5.0f);
+            ComboRow("Rotation", &character->rotation, kCharacterRotationNames);
+            if (character->rotation != CharacterRotation::None)
+                DragFloatRow("Turn speed", &character->turnSpeed, 1.0f, 0.0f, 10000.0f, "%.0f deg/s");
+            DragFloatRow("Crouch height", &character->crouchHeight, 0.005f, 0.05f, character->height);
+            DragFloatRow("Mass", &character->mass, 0.5f, 0.001f, 1e5f, "%.1f kg");
+            DragFloatRow("Push strength", &character->pushStrength, 1.0f, 0.0f, 1e6f, "%.0f N");
+            CheckboxRow("Slide on steep slopes", &character->slideOnSteepSlopes);
+            CheckboxRow("Moving platforms", &character->movingPlatforms);
+            CheckboxRow("Stay in the plane (2D side)", &character->keepInPlane);
+        }
+        if (more && m_Ctx.physics) {
             if (const std::optional<CharacterState> state = m_Ctx.physics->GetCharacterState(e)) {
                 static constexpr const char* kGround[] = {"on ground", "on steep ground", "not supported", "in air"};
                 PropertyRow("State");
@@ -961,7 +979,7 @@ void Editor::DrawInspector()
     }
 
     if (PlayerController* player = registry.TryGet<PlayerController>(e);
-        player && Ui::Header("Player Controller", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("player")) {
+        player && Ui::Section("Player Controller") && BeginProperties("player")) {
         DragFloatRow("Walk speed", &player->walkSpeed, 0.05f, 0.0f, 100.0f, "%.2f m/s");
         DragFloatRow("Sprint speed", &player->sprintSpeed, 0.05f, 0.0f, 100.0f, "%.2f m/s");
         static constexpr const char* kViews[] = {"3D", "From the side", "From above", "Isometric"};
@@ -1005,7 +1023,7 @@ void Editor::DrawInspector()
     }
 
     if (Joint* joint = registry.TryGet<Joint>(e);
-        joint && Ui::Header("Joint", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("joint")) {
+        joint && Ui::Section("Joint") && BeginProperties("joint")) {
         // Bodies by UUID: B = connected body (none: the world), A = this entity unless set.
         const auto bodyRow = [&](const char* label, std::uint64_t& uuid, const char* none) {
             PropertyRow(label);
@@ -1146,7 +1164,7 @@ void Editor::DrawInspector()
     }
 
     if (Ragdoll* ragdoll = registry.TryGet<Ragdoll>(e);
-        ragdoll && Ui::Header("Ragdoll", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("ragdoll")) {
+        ragdoll && Ui::Section("Ragdoll") && BeginProperties("ragdoll")) {
         CheckboxRow("Simulate", &ragdoll->simulate);
         DragFloatRow("Mass", &ragdoll->mass, 0.5f, 0.01f, 1e5f, "%.1f kg");
         PropertyRow("Bones");
@@ -1163,7 +1181,7 @@ void Editor::DrawInspector()
     }
 
     if (CameraComponent* cam = registry.TryGet<CameraComponent>(e);
-        cam && Ui::Header("Camera", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("camera component")) {
+        cam && Ui::Section("Camera") && BeginProperties("camera component")) {
         CheckboxRow("Without perspective (2D)", &cam->parallel);
         if (cam->parallel) {
             DragFloatRow("Visible height", &cam->viewHeight, 0.05f, 0.01f, 100000.0f, "%.2f m");
@@ -1172,8 +1190,9 @@ void Editor::DrawInspector()
             ImGui::SliderAngle("##v", &cam->fovY, 10.0f, 150.0f);
             ImGui::PopID();
         }
-        DragFloatRow("Near plane", &cam->nearPlane, 0.001f, 0.001f, 10.0f);
         CheckboxRow("Primary", &cam->primary);
+        if (Ui::MoreRow("Camera"))
+            DragFloatRow("Near plane", &cam->nearPlane, 0.001f, 0.001f, 10.0f);
         ImGui::EndTable();
         ImGui::TextDisabled("The player renders through the first primary camera.");
         if (ImGui::Button("Remove camera"))
@@ -1181,7 +1200,7 @@ void Editor::DrawInspector()
     }
 
     if (ScriptComponent* script = registry.TryGet<ScriptComponent>(e);
-        script && Ui::Header("Script (Blueprint)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        script && Ui::Section("Script (Blueprint)")) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##graph", "path/to/script.ugraph", &script->graph);
         std::error_code             ec;
@@ -1221,7 +1240,7 @@ void Editor::DrawInspector()
             registry.Remove<ScriptComponent>(e);
     }
 
-    if (Tags* tags = registry.TryGet<Tags>(e); tags && Ui::Header("Tags", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (Tags* tags = registry.TryGet<Tags>(e); tags && Ui::Section("Tags")) {
         std::optional<std::size_t> remove;
         for (std::size_t i = 0; i < tags->values.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
@@ -1247,7 +1266,7 @@ void Editor::DrawInspector()
     }
 
     if (AudioSource* audio = registry.TryGet<AudioSource>(e);
-        audio && Ui::Header("Audio Source", ImGuiTreeNodeFlags_DefaultOpen)) {
+        audio && Ui::Section("Audio Source")) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##sound", "path/to/sound.wav", &audio->sound);
         const std::filesystem::path dir = !audio->sound.empty() ? PathFromUtf8(audio->sound).parent_path()
@@ -1272,35 +1291,39 @@ void Editor::DrawInspector()
             DragFloatRow("Pitch", &audio->pitch, 0.01f, 0.01f, 16.0f);
             CheckboxRow("Loop", &audio->loop);
             CheckboxRow("Play on start", &audio->playOnStart);
-            CheckboxRow("Stream", &audio->stream);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Always stream from the file (music); longer than %.0f s streams anyway",
-                                  kSoundStreamThresholdSeconds);
-            DragFloatRow("Fade in", &audio->fadeIn, 0.01f, 0.0f, 60.0f, "%.2f s");
             CheckboxRow("3D (spatial)", &audio->spatial);
             if (audio->spatial) {
                 ComboRow("Attenuation", &audio->attenuation, kAttenuationNames);
                 DragFloatRow("Min distance", &audio->minDistance, 0.01f, 0.01f, 1e4f);
                 DragFloatRow("Max distance", &audio->maxDistance, 0.1f, audio->minDistance, 1e5f);
-                DragFloatRow("Rolloff", &audio->rolloff, 0.01f, 0.0f, 10.0f);
-                DragFloatRow("Doppler", &audio->doppler, 0.01f, 0.0f, 10.0f);
                 CheckboxRow("Occlusion", &audio->occlusion);
             }
-            if (IsSoundCueFile(PathFromUtf8(audio->sound))) {
-                PropertyRow("Priority");
-                ImGui::TextDisabled("from the cue");
-                ImGui::PopID();
-            } else {
-                std::uint32_t priority = audio->priority;
-                if (SliderUintRow("Priority", &priority, 0, 255))
-                    audio->priority = static_cast<std::uint8_t>(priority);
+            if (Ui::MoreRow("Audio Source")) {
+                CheckboxRow("Stream", &audio->stream);
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("When voices run out, lower priorities make room first");
-            }
-            if (m_Ctx.audio && m_Ctx.audio->Running()) {
-                PropertyRow("State");
-                ImGui::Text("%s, occlusion %.2f", m_Ctx.audio->IsPlaying(e) ? "playing" : "stopped", m_Ctx.audio->Occlusion(e));
-                ImGui::PopID();
+                    ImGui::SetTooltip("Always stream from the file (music); longer than %.0f s streams anyway",
+                                      kSoundStreamThresholdSeconds);
+                DragFloatRow("Fade in", &audio->fadeIn, 0.01f, 0.0f, 60.0f, "%.2f s");
+                if (audio->spatial) {
+                    DragFloatRow("Rolloff", &audio->rolloff, 0.01f, 0.0f, 10.0f);
+                    DragFloatRow("Doppler", &audio->doppler, 0.01f, 0.0f, 10.0f);
+                }
+                if (IsSoundCueFile(PathFromUtf8(audio->sound))) {
+                    PropertyRow("Priority");
+                    ImGui::TextDisabled("from the cue");
+                    ImGui::PopID();
+                } else {
+                    std::uint32_t priority = audio->priority;
+                    if (SliderUintRow("Priority", &priority, 0, 255))
+                        audio->priority = static_cast<std::uint8_t>(priority);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("When voices run out, lower priorities make room first");
+                }
+                if (m_Ctx.audio && m_Ctx.audio->Running()) {
+                    PropertyRow("State");
+                    ImGui::Text("%s, occlusion %.2f", m_Ctx.audio->IsPlaying(e) ? "playing" : "stopped", m_Ctx.audio->Occlusion(e));
+                    ImGui::PopID();
+                }
             }
             ImGui::EndTable();
         }
@@ -1317,7 +1340,7 @@ void Editor::DrawInspector()
     }
 
     if (ParticleSystem* particles = registry.TryGet<ParticleSystem>(e);
-        particles && Ui::Header("Particle System", ImGuiTreeNodeFlags_DefaultOpen)) {
+        particles && Ui::Section("Particle System")) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##effect", "path/to/effect.uparticle", &particles->effect);
         if (ImGui::Button("Browse...##effect")) {
@@ -1335,17 +1358,20 @@ void Editor::DrawInspector()
         if (BeginProperties("particles")) {
             CheckboxRow("Auto play", &particles->autoPlay);
             DragFloatRow("Speed", &particles->speed, 0.01f, 0.0f, 10.0f, "%.2fx");
-            std::uint32_t seed = particles->seed;
-            if (SliderUintRow("Seed (0 = random)", &seed, 0, 100000))
-                particles->seed = seed;
             DragFloatRow("Spawn scale", &particles->spawnScale, 0.01f, 0.0f, 100.0f);
             DragFloatRow("Size scale", &particles->sizeScale, 0.01f, 0.0f, 100.0f);
-            DragFloatRow("Velocity scale", &particles->velocityScale, 0.01f, 0.0f, 100.0f);
-            DragFloatRow("Lifetime scale", &particles->lifetimeScale, 0.01f, 0.0f, 100.0f);
             PropertyRow("Tint");
             ImGui::ColorEdit4("##tint", &particles->tint.x, ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_Float);
             ImGui::PopID();
-            if (m_Ctx.particles) {
+            const bool more = Ui::MoreRow("Particle System");
+            if (more) {
+                DragFloatRow("Velocity scale", &particles->velocityScale, 0.01f, 0.0f, 100.0f);
+                DragFloatRow("Lifetime scale", &particles->lifetimeScale, 0.01f, 0.0f, 100.0f);
+                std::uint32_t seed = particles->seed;
+                if (SliderUintRow("Seed (0 = random)", &seed, 0, 100000))
+                    particles->seed = seed;
+            }
+            if (more && m_Ctx.particles) {
                 PropertyRow("State");
                 ImGui::Text("%s, %u particles", m_Ctx.particles->IsActive(e) ? "active" : "stopped", m_Ctx.particles->ParticleCount(e));
                 ImGui::PopID();
@@ -1364,7 +1390,7 @@ void Editor::DrawInspector()
             registry.Remove<ParticleSystem>(e);
     }
 
-    if (Decal* decal = registry.TryGet<Decal>(e); decal && Ui::Header("Decal", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (Decal* decal = registry.TryGet<Decal>(e); decal && Ui::Section("Decal")) {
         // Texture paths: typed, or dropped from the content browser (absolute in memory).
         const auto isImage = [](const std::filesystem::path& file) {
             std::string ext = PathToUtf8(file.extension());
@@ -1398,15 +1424,17 @@ void Editor::DrawInspector()
             ImGui::PopID();
             SliderFloatRow("Roughness", &decal->roughness, 0.0f, 1.0f, "%.2f");
             SliderFloatRow("Metallic", &decal->metallic, 0.0f, 1.0f, "%.2f");
-            SliderFloatRow("Material opacity", &decal->materialOpacity, 0.0f, 1.0f, "%.2f");
-            SliderFloatRow("Normal strength", &decal->normalStrength, 0.0f, 4.0f, "%.2f");
-            SliderFloatRow("Angle fade", &decal->angleFade, 0.0f, 89.0f, "%.0f\xC2\xB0");
-            SliderFloatRow("Edge fade", &decal->edgeFade, 0.0f, 1.0f, "%.2f");
-            PropertyRow("Sort order");
-            ImGui::InputInt("##v", &decal->sortOrder);
-            ImGui::PopID();
-            DragFloatRow("Lifetime (0 = forever)", &decal->lifetime, 0.1f, 0.0f, 100000.0f, "%.1f s");
-            DragFloatRow("Fade out", &decal->fadeOut, 0.05f, 0.0f, 100.0f, "%.2f s");
+            if (Ui::MoreRow("Decal")) {
+                SliderFloatRow("Material opacity", &decal->materialOpacity, 0.0f, 1.0f, "%.2f");
+                SliderFloatRow("Normal strength", &decal->normalStrength, 0.0f, 4.0f, "%.2f");
+                SliderFloatRow("Angle fade", &decal->angleFade, 0.0f, 89.0f, "%.0f\xC2\xB0");
+                SliderFloatRow("Edge fade", &decal->edgeFade, 0.0f, 1.0f, "%.2f");
+                PropertyRow("Sort order");
+                ImGui::InputInt("##v", &decal->sortOrder);
+                ImGui::PopID();
+                DragFloatRow("Lifetime (0 = forever)", &decal->lifetime, 0.1f, 0.0f, 100000.0f, "%.1f s");
+                DragFloatRow("Fade out", &decal->fadeOut, 0.05f, 0.0f, 100.0f, "%.2f s");
+            }
             ImGui::EndTable();
         }
         ImGui::TextDisabled("Projects along -Z of the entity onto opaque surfaces inside the box.");
@@ -1414,7 +1442,7 @@ void Editor::DrawInspector()
             registry.Remove<Decal>(e);
     }
 
-    if (FogVolume* fog = registry.TryGet<FogVolume>(e); fog && Ui::Header("Fog Volume", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (FogVolume* fog = registry.TryGet<FogVolume>(e); fog && Ui::Section("Fog Volume")) {
         if (BeginProperties("fogvolume")) {
             Vec3Row("Half extents", &fog->halfExtents, 0.01f, 5.0f);
             SliderFloatRow("Density", &fog->density, 0.0f, 10.0f, "%.3f /m", ImGuiSliderFlags_Logarithmic);
@@ -1434,7 +1462,7 @@ void Editor::DrawInspector()
     }
 
     if (AnimationController* controller = registry.TryGet<AnimationController>(e);
-        controller && Ui::Header("Animation Controller", ImGuiTreeNodeFlags_DefaultOpen)) {
+        controller && Ui::Section("Animation Controller")) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##animgraph", "path/to/graph.uanim", &controller->graph);
         if (ImGui::Button("Browse...##animgraph")) {
@@ -1505,14 +1533,14 @@ void Editor::DrawInspector()
             registry.Remove<AnimationController>(e);
     }
 
-    if (registry.Has<AudioListener>(e) && Ui::Header("Audio Listener", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (registry.Has<AudioListener>(e) && Ui::Section("Audio Listener")) {
         ImGui::TextDisabled("The scene is heard from here (else from the primary camera).");
         if (ImGui::Button("Remove listener"))
             registry.Remove<AudioListener>(e);
     }
 
     if (ReverbZone* zone = registry.TryGet<ReverbZone>(e);
-        zone && Ui::Header("Reverb Zone", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("reverb")) {
+        zone && Ui::Section("Reverb Zone") && BeginProperties("reverb")) {
         Vec3Row("Half extents", &zone->halfExtents, 0.01f, 5.0f);
         zone->halfExtents = glm::max(zone->halfExtents, glm::vec3(0.0f));
         DragFloatRow("Blend distance", &zone->blendDistance, 0.01f, 0.0f, 100.0f);
@@ -1524,7 +1552,7 @@ void Editor::DrawInspector()
     }
 
     if (LevelStreamingVolume* volume = registry.TryGet<LevelStreamingVolume>(e);
-        volume && Ui::Header("Level Streaming Volume", ImGuiTreeNodeFlags_DefaultOpen)) {
+        volume && Ui::Section("Level Streaming Volume")) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##level", "path/to/level.scene.json", &volume->level);
         if (ImGui::Button("Browse...##level")) {
@@ -1562,7 +1590,7 @@ void Editor::DrawInspector()
             registry.Remove<LevelStreamingVolume>(e);
     }
 
-    if (registry.Has<StreamingSource>(e) && Ui::Header("Streaming Source", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (registry.Has<StreamingSource>(e) && Ui::Section("Streaming Source")) {
         ImGui::TextDisabled("Streaming volumes load around this entity (else around the camera).");
         if (ImGui::Button("Remove streaming source"))
             registry.Remove<StreamingSource>(e);
@@ -3053,7 +3081,7 @@ void Editor::DrawSpriteInspector(Entity e)
 {
     Registry& registry = m_Ctx.scene.GetRegistry();
     Sprite*   sprite   = registry.TryGet<Sprite>(e);
-    if (sprite && Ui::Header("Sprite", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (sprite && Ui::Section("Sprite")) {
         bool removed = false;
         if (BeginProperties("sprite")) {
             PropertyRow("Image");
@@ -3133,7 +3161,7 @@ void Editor::DrawSpriteInspector(Entity e)
     }
 
     if (SpriteAnimator* animator = registry.TryGet<SpriteAnimator>(e);
-        animator && Ui::Header("Sprite Animator", ImGuiTreeNodeFlags_DefaultOpen)) {
+        animator && Ui::Section("Sprite Animator")) {
         if (BeginProperties("spriteanimator")) {
             CheckboxRow("By movement", &animator->automatic);
             if (ImGui::IsItemHovered())
@@ -3219,7 +3247,7 @@ void Editor::DrawAiInspector(Entity e)
         ImGui::PopID();
     };
     const auto warn = [](const char* text) { ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)), "%s", text); };
-    if (AiController* ai = registry.TryGet<AiController>(e); ai && Ui::Header("AI Controller", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (AiController* ai = registry.TryGet<AiController>(e); ai && Ui::Section("AI Controller")) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputTextWithHint("##behavior", "path/to/behavior.ubt", &ai->behavior);
         if (ImGui::Button("Browse...##behavior")) {
@@ -3295,7 +3323,7 @@ void Editor::DrawAiInspector(Entity e)
         if (ImGui::Button("Remove AI controller"))
             registry.Remove<AiController>(e);
     }
-    if (AiTarget* target = registry.TryGet<AiTarget>(e); target && Ui::Header("AI Target", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (AiTarget* target = registry.TryGet<AiTarget>(e); target && Ui::Section("AI Target")) {
         if (BeginProperties("aitarget")) {
             textRow("Team", &target->team, "nobody minds it");
             SliderFloatRow("Visibility", &target->visibility, 0.0f, 1.0f, "%.2f");
@@ -3307,7 +3335,7 @@ void Editor::DrawAiInspector(Entity e)
         if (ImGui::Button("Remove AI target"))
             registry.Remove<AiTarget>(e);
     }
-    if (Health* health = registry.TryGet<Health>(e); health && Ui::Header("Health", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (Health* health = registry.TryGet<Health>(e); health && Ui::Section("Health")) {
         if (BeginProperties("health")) {
             if (DragFloatRow("Maximum", &health->max, 1.0f, 1.0f, 1e6f, "%.0f"))
                 health->current = std::min(health->current, health->max);
@@ -3439,7 +3467,7 @@ void Editor::DrawNavigationInspector(Entity e)
     for (const NavAgentProfile& p : settings.profiles)
         profileNames.push_back(p.name);
 
-    if (NavAgent* agent = registry.TryGet<NavAgent>(e); agent && Ui::Header("Nav Agent", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (NavAgent* agent = registry.TryGet<NavAgent>(e); agent && Ui::Section("Nav Agent")) {
         if (BeginProperties("navagent")) {
             nameCombo("Profile", &agent->profile, profileNames);
             DragFloatRow("Max speed", &agent->maxSpeed, 0.05f, 0.0f, 100.0f, "%.2f m/s");
@@ -3466,7 +3494,7 @@ void Editor::DrawNavigationInspector(Entity e)
             registry.Remove<NavAgent>(e);
     }
     if (NavMeshBounds* bounds = registry.TryGet<NavMeshBounds>(e);
-        bounds && Ui::Header("Nav Mesh Bounds", ImGuiTreeNodeFlags_DefaultOpen)) {
+        bounds && Ui::Section("Nav Mesh Bounds")) {
         if (BeginProperties("navbounds")) {
             Vec3Row("Half extents", &bounds->halfExtents, 0.05f, 20.0f);
             bounds->halfExtents = glm::max(bounds->halfExtents, glm::vec3(0.0f));
@@ -3478,7 +3506,7 @@ void Editor::DrawNavigationInspector(Entity e)
         if (ImGui::Button("Remove nav mesh bounds"))
             registry.Remove<NavMeshBounds>(e);
     }
-    if (NavArea* area = registry.TryGet<NavArea>(e); area && Ui::Header("Nav Area", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (NavArea* area = registry.TryGet<NavArea>(e); area && Ui::Section("Nav Area")) {
         if (BeginProperties("navarea")) {
             std::vector<std::string> names = areaNames;
             names.emplace_back(kNavAreaBlocked);
@@ -3491,7 +3519,7 @@ void Editor::DrawNavigationInspector(Entity e)
         if (ImGui::Button("Remove nav area"))
             registry.Remove<NavArea>(e);
     }
-    if (NavLink* link = registry.TryGet<NavLink>(e); link && Ui::Header("Nav Link", ImGuiTreeNodeFlags_DefaultOpen)) {
+    if (NavLink* link = registry.TryGet<NavLink>(e); link && Ui::Section("Nav Link")) {
         if (BeginProperties("navlink")) {
             Vec3Row("Start", &link->start, 0.02f, 0.0f);
             Vec3Row("End", &link->end, 0.02f, 0.0f);
@@ -3506,7 +3534,7 @@ void Editor::DrawNavigationInspector(Entity e)
             registry.Remove<NavLink>(e);
     }
     if (NavObstacle* obstacle = registry.TryGet<NavObstacle>(e);
-        obstacle && Ui::Header("Nav Obstacle", ImGuiTreeNodeFlags_DefaultOpen)) {
+        obstacle && Ui::Section("Nav Obstacle")) {
         if (BeginProperties("navobstacle")) {
             static constexpr const char* kShapes[] = {"Box", "Cylinder"};
             ComboRow("Shape", &obstacle->shape, kShapes);

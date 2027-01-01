@@ -254,7 +254,8 @@ std::vector<Command> BuildCommands()
 
     // --- Only in the running editor ---
     add("play", "Starts the game in the editor (or resumes it)", Needs::Editor, Write,
-        {{"seconds", Number("Wait this long before answering", 0.0, 60.0)}});
+        {{"seconds", Number("Wait this long before answering", 0.0, 60.0)},
+         {"fromCamera", Flag("The figure starts on the ground below the editor camera (see camera) instead of at its place")}});
     add("pause", "Pauses the running game", Needs::Editor, Write,
         {{"steps", Whole("Then run this many physics steps (1/60 s each)", 1, 600)}});
     add("stop", "Stops the game; the scene is as it was before play", Needs::Editor, Write, {});

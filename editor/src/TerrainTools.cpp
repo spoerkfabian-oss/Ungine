@@ -824,7 +824,7 @@ void Editor::DrawTerrainInspector(Entity e)
 {
     Registry& registry = m_Ctx.scene.GetRegistry();
     Terrain*  terrain  = registry.TryGet<Terrain>(e);
-    if (!terrain || !Ui::Header("Terrain", ImGuiTreeNodeFlags_DefaultOpen))
+    if (!terrain || !Ui::Section("Terrain"))
         return;
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputTextWithHint("##terraindata", "path/to/terrain.uterrain", &terrain->data);

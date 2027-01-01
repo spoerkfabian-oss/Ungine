@@ -239,6 +239,25 @@ FetchContent_Declare(imgui
     GIT_SHALLOW    TRUE
     SOURCE_SUBDIR  _none) # no CMake project upstream
 FetchContent_MakeAvailable(imgui)
+# The backend changes the layout of all images of a new window's swapchain before it has acquired them, which Vulkan
+# forbids (newer validation layers report it). Patched copy: the first use of an image starts from UNDEFINED instead
+# (every image is cleared anyway).
+file(READ ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp imgui_vulkan)
+string(REPLACE "\r" "" imgui_vulkan "${imgui_vulkan}")
+foreach(edit "barrier.image = wd->Frames[i].Backbuffer|continue" # the loop in CreateWindowCommandBuffers
+             "barrier.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR|barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED") # RenderWindow
+    string(REPLACE "|" ";" edit "${edit}")
+    list(GET edit 0 from)
+    list(GET edit 1 to)
+    string(FIND "${imgui_vulkan}" "${from}" first)
+    string(FIND "${imgui_vulkan}" "${from}" last REVERSE)
+    if(first EQUAL -1 OR NOT first EQUAL last)
+        message(FATAL_ERROR "imgui_impl_vulkan.cpp has changed: check whether the patch in Dependencies.cmake is still needed")
+    endif()
+    string(REPLACE "${from}" "${to}" imgui_vulkan "${imgui_vulkan}")
+endforeach()
+set(imgui_vulkan_file ${CMAKE_BINARY_DIR}/patched/imgui_impl_vulkan.cpp)
+file(CONFIGURE OUTPUT ${imgui_vulkan_file} CONTENT "${imgui_vulkan}" @ONLY) # (written only when it differs)
 add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui.cpp
     ${imgui_SOURCE_DIR}/imgui_demo.cpp
@@ -246,7 +265,7 @@ add_library(imgui STATIC
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
+    ${imgui_vulkan_file}
     ${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp) # InputText with std::string
 target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends
                            ${imgui_SOURCE_DIR}/misc/cpp)

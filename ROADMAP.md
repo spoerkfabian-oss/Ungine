@@ -63,8 +63,10 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 50d | Health, death, respawn and the attack of the player's figure; health nodes for Blueprints and a behavior box | Done |
 | 50e | Own title bar with the three window buttons of the owner's other programs (confirmed 2027-01-01) | Done |
 | 51 | Learning book: 28 chapters in German and English in the editor (points at the place, does the step) and as web pages | Done |
-| 51b | Timesaver build-24: crash memory of the editor, zones for long steps | In review (one PR) |
-| 51c | From the owner's laptop: rings that are easy to take, jumps that reach an edge, steady frame rate on integrated GPUs | In review (one PR) |
+| 51b | Timesaver build-24: crash memory of the editor, zones for long steps | Done |
+| 51c | From the owner's laptop: rings that are easy to take, jumps that reach an edge, steady frame rate on integrated GPUs | Done |
+| 51d | Load window (processor, graphics card, stutters, table) and windows outside the editor for a second monitor, F3 display in games (owner decision 2027-01-01) | In review |
+| 51e | Small editor wishes: play from the camera, what changed since saving, fast preview, views without light / only light, clearer Inspector | In review |
 
 ## Planned (owner decisions 2026-12-27)
 

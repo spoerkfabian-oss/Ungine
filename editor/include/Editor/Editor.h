@@ -16,6 +16,7 @@
 #include "Engine/Renderer/Vulkan/Image.h"
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Frustum.h"
+#include "Engine/Scene/SceneChanges.h"
 #include "Engine/Terrain/TerrainBrush.h"
 #include "Engine/Script/ScriptGraph.h"
 #include "Engine/UI/UiSystem.h"
@@ -64,6 +65,8 @@ class NavigationWorld;
 class GameOptions;
 struct CookReport;
 class ImGuiLayer;
+class LoadMonitor;
+class LoadWindow;
 class PhysicsWorld;
 class Project;
 class BookWindow;
@@ -119,6 +122,8 @@ struct EditorContext {
     AiSystem* ai = nullptr;
     // Optional: self-update (Help > Check for updates). Owned by main(), which installs after the exit.
     SelfUpdater* updater = nullptr;
+    // Optional: what the program spends its time on (Application::GetLoad), for the Load window.
+    LoadMonitor* load = nullptr;
     // ImGui layout file (empty: not saved).
     std::filesystem::path layoutFile = "editor.ini";
     // Optional: remote control for the command line and AI assistants (Edit > Remote control). The
@@ -132,6 +137,7 @@ struct EditorContext {
 };
 
 enum class PlayState : std::uint8_t { Edit, Playing, Paused };
+enum class PlayStart : std::uint8_t { Scene, Camera };
 
 // ImGui editor: dockspace with Viewport (scene rendered into a texture, GPU picking, outline,
 // transform gizmo), Hierarchy, Inspector, Renderer settings, Stats and Assets; undo/redo of
@@ -217,8 +223,11 @@ public:
 
     // Play mode: Play snapshots the scene and starts the simulation, Stop restores the snapshot
     // (selection kept by UUID). No undo history while playing; scene files are locked.
+    [[nodiscard]] const std::vector<SceneChange>& ChangesSinceSaving(); // while playing: those before Play
     [[nodiscard]] PlayState GetPlayState() const { return m_PlayState; }
-    void                    Play();     // from Edit: snapshot + simulate; from Paused: resume
+    // From Edit: snapshot + simulate; from Paused: resume. Camera: the scene's figure (or the editor's, if the scene has
+    // none) starts on the ground below the editor camera and looks the same way.
+    void                    Play(PlayStart start = PlayStart::Scene);
     void                    Pause();
     void                    Stop();     // back to the snapshot
     // UI automation (tests): input for the next frame, in window pixels. Keys: "Enter", "Escape",
@@ -306,6 +315,8 @@ public:
     [[nodiscard]] BookWindow& LearningBook() { return *m_Book; }
     // As ShowWindow; the window's title.
     std::optional<std::string> OpenWindow(std::string_view name);
+    bool CloseWindow(std::string_view name); // false: unknown
+    [[nodiscard]] LoadWindow& LoadPanel() { return *m_Load; }
 
     // Edit > Keys: waits for the new key of a command (its window opens).
     void ChooseKey(Keys::Command command, std::size_t slot);
@@ -434,6 +445,7 @@ private:
     void DrawStatusBar(); // last message, frame rate
     void SaveSceneOrAsk();
     void DrawViewport();
+    void DrawLookMenu(); // in the viewport's toolbar
     [[nodiscard]] bool GizmoInUse() const;
     bool TurnWithGizmo(const glm::mat4& view, const glm::mat4& projection, const glm::vec4& rect, bool local, bool enabled, glm::mat4& matrix);
     void DrawGizmo(float x, float y, float width, float height);
@@ -442,6 +454,9 @@ private:
     // Play / Open Level, before the scripts begin: takes over the scene's figure or, if none is there
     // and one is needed, a temporary one below `from`.
     void BeginFigure(const FlyCamera& from);
+    // The scene's own one (PlayStart::Camera); false: no ground. With streamed levels it waits at the camera for theirs.
+    bool PlaceFigureBelow(const FlyCamera& from);
+    void WaitForGround(float dt);
     void SpawnPlayFigure();
     void DropPlayFigureIfNotNeeded();
     [[nodiscard]] bool SceneMovesItself();     // blueprints control a character or a camera
@@ -625,7 +640,9 @@ private:
     void ReleaseModelRefs();
 
     EditorContext               m_Ctx;
+    bool                        m_ShowLoad = false; // saved in the layout file, which m_ImGui still writes when it goes
     std::unique_ptr<ImGuiLayer> m_ImGui;
+    std::unique_ptr<LoadWindow> m_Load;
     std::unique_ptr<TextOverlay> m_UiOverlay;
     UiSystem                     m_UiSystem;
     std::vector<UiEvent>         m_UiEvents; // runtime UI while playing: handed to the scripts in Update
@@ -710,6 +727,8 @@ private:
     glm::vec3                 m_PlayFigureSpawn{0.0f};
     std::string               m_FigureProblem;  // why there is none (hint)
     FlyCamera                 m_FigureFrom;     // where the temporary one starts
+    PlayStart                 m_PlayStart = PlayStart::Scene;
+    std::optional<Transform>  m_FigureHome; // while it waits: where the scene has it
     float                     m_FigureRetry = 0.0f; // seconds left to look for ground (streamed levels)
     std::optional<FlyCamera>  m_EditCamera;     // the editor's camera while a figure is played
 
@@ -746,6 +765,12 @@ private:
     bool m_ShowProjectSettings = false;
     bool m_ShowAppearance      = false;
     bool m_ShowKeys            = false;
+    bool m_ShowChanges         = false; // what is different from the saved scene
+    [[nodiscard]] std::string SceneText(const std::filesystem::path& file); // as saved in `file`; throws
+    void                      DrawChanges();
+    std::string               m_SavedText; // of the scene when it was opened or saved; empty: never saved
+    std::vector<SceneChange>  m_Changes;
+    std::uint64_t             m_ChangesRevision = ~std::uint64_t{0}, m_ChangesScene = 0; // m_Changes are of these
 
     void                                                 DrawKeys();
     void                                                 KeysChanged();
@@ -843,6 +868,8 @@ private:
     [[nodiscard]] std::vector<std::filesystem::path> UnsavedFiles() const; // an unsaved scene without a file: an empty path
     void DrawBackupDialog();
     void RegisterBackupSettings();
+    void RegisterWindowSettings();
+    struct NamedWindow;
     // The unsaved scene as its file would be; kept, because while playing the scene is another one.
     struct BackupScene {
         std::string           text;

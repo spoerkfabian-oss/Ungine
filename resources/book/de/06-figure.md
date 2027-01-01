@@ -17,6 +17,11 @@ Jetzt gehst du selbst in deine Welt. Dafür gibt es eine fertige Figur, die lauf
 
 > Was sich beim Spielen ändert, wird nicht gespeichert. Stopp also erst, bevor du weiterbaust.
 
+## Genau hier anfangen
+
+Willst du eine Stelle weit hinten ausprobieren? Flieg mit der Kamera dorthin und drück {key:play-here|Ctrl+Shift+P} oder klick auf das Fadenkreuz neben dem grünen Pfeil. Die Figur startet dann unter der Kamera und schaut in dieselbe Richtung. Nach dem Stoppen steht sie wieder an ihrem alten Platz.
+@show toolbar > play-here
+
 ## Von wo sieht man die Figur?
 
 Wähl die Figur aus. Im `Inspector` unter `Player Controller` entscheidest du, ob der Spieler durch ihre Augen schaut oder ob die Kamera hinter ihr ist. Auch die Ansichten für 2D-Spiele sind dort, und wie schnell sie läuft.

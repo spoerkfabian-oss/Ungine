@@ -18,6 +18,7 @@ add_library(Engine STATIC
     src/Core/FileSystem.cpp
     src/Core/GameOptions.cpp
     src/Core/Input.cpp
+    src/Core/LoadMonitor.cpp
     src/Core/Profiling.cpp
     src/Core/Platform.cpp
     src/Core/Project.cpp
@@ -42,6 +43,7 @@ add_library(Engine STATIC
     src/Renderer/FrameCapture.cpp
     src/Renderer/RenderQuality.cpp
     src/Renderer/SceneRenderer.cpp
+    src/Renderer/LoadDisplay.cpp
     src/Renderer/TextOverlay.cpp
     src/Renderer/ShaderCompiler.cpp
     src/Renderer/ShaderReload.cpp
@@ -60,6 +62,7 @@ add_library(Engine STATIC
     src/Scene/Frustum.cpp
     src/Scene/AabbTree.cpp
     src/Scene/Scene.cpp
+    src/Scene/SceneChanges.cpp
     src/Scene/SceneSerializer.cpp
     src/Scene/Decals.cpp
     src/Terrain/TerrainData.cpp

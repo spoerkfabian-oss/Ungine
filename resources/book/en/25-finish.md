@@ -3,6 +3,11 @@
 
 In the end your game should run on other computers too, without Ungine.
 
+## What did I change?
+
+A star after the name of the scene at the top right means that not everything is saved yet. Click the name: the window `Changes` shows what is new, gone or different. A click on a thing selects it.
+@show menu > View > Changes since saving
+
 ## A quick test
 
 `Build & Run` saves everything and starts your game in its own window, just as it will look later. The key is {key:build-and-run|Ctrl+B}.

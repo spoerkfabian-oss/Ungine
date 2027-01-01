@@ -642,7 +642,7 @@ void AudioSystem::Begin(Scene& scene)
 
 void AudioSystem::Update(Scene& scene, float dt, const CameraData* view)
 {
-    TS_ZONE("Audio update");
+    PROFILE_ZONE("Audio update");
     Impl& s = *m_Impl;
     s.time += dt;
     s.CheckCues();

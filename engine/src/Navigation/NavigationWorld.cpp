@@ -1778,7 +1778,7 @@ void NavigationWorld::Update(Scene& scene, float dt, bool simulate)
 
 void NavigationWorld::Build(Scene& scene)
 {
-    TS_ZONE("Build navigation");
+    PROFILE_ZONE("Build navigation");
     Impl& I = *m_Impl;
     scene.UpdateTransforms();
     I.Collect(scene);

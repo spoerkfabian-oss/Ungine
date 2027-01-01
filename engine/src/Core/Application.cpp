@@ -27,7 +27,7 @@ void Application::Run()
     using Clock = std::chrono::steady_clock;
 
     {
-        TS_ZONE("Initialize");
+        PROFILE_ZONE("Initialize");
         OnInit();
     }
 
@@ -35,9 +35,12 @@ void Application::Run()
     double accumulator = 0.0;
 
     while (!m_Window->ShouldClose()) {
-        m_Input.NewFrame();     // clear last frame's deltas before new events arrive
-        m_Window->PollEvents(); // immediate events (input, resize) dispatched here
-        m_Events.Flush();       // deferred events (e.g. from loader threads)
+        {
+            PROFILE_ZONE("Window events");
+            m_Input.NewFrame();     // clear last frame's deltas before new events arrive
+            m_Window->PollEvents(); // immediate events (input, resize) dispatched here
+            m_Events.Flush();       // deferred events (e.g. from loader threads)
+        }
 
         if (m_Window->IsMinimized()) {
             // No frames: sleep, but wake up regularly so background loads still finish (their
@@ -47,6 +50,7 @@ void Application::Run()
             m_Assets->Update();
             OnIdle();
             previous = Clock::now(); // don't count minimized time as a frame
+            m_Load.SkipTime();
             continue;
         }
 
@@ -57,33 +61,35 @@ void Application::Run()
 
         accumulator += frameTime;
         while (accumulator >= m_Desc.fixedTimestep) {
-            TS_ZONE("Fixed update");
+            PROFILE_ZONE("Fixed update");
             OnFixedUpdate(m_Desc.fixedTimestep);
             accumulator -= m_Desc.fixedTimestep;
         }
 
         {
-            TS_ZONE("Asset updates");
+            PROFILE_ZONE("Asset updates");
             m_Assets->Update(); // finished loads -> AssetLoadedEvent before game code runs
         }
         {
-            TS_ZONE("Update");
+            PROFILE_ZONE("Update");
             OnUpdate(frameTime);
         }
 
         if (auto frame = [&] {
-                TS_ZONE_COLOR("Wait for GPU", 200, 80, 80); // a stutter here: the GPU is behind
+                PROFILE_WAIT("Wait for GPU"); // a stutter here: the GPU is behind
                 return m_Renderer->BeginFrame();
             }()) {
             {
-                TS_ZONE_COLOR("Render", 80, 160, 255);
+                PROFILE_ZONE_COLOR("Render", 80, 160, 255);
                 OnRender(*frame, accumulator / m_Desc.fixedTimestep);
             }
-            TS_ZONE("Submit + present");
+            PROFILE_ZONE("Submit + present");
             m_Renderer->EndFrame(*frame);
         }
         TS_COUNTER("Frame time ms", elapsed * 1000.0);
         TS_FRAME();
+        if (m_Load.Recording())
+            m_Load.EndFrame(&m_Renderer->Profiler(), m_Context->MemoryInUse());
     }
 
     m_Context->WaitIdle(); // GPU must be idle before any resource is destroyed

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <stdexcept>
+#include <utility>
 
 namespace Engine {
 
@@ -41,6 +42,9 @@ ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, std::string iniFile)
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable; // no keyboard nav: arrows and letters stay engine hotkeys
+    if (!m_IniFile.empty()) // windows may leave the main window. Not without a layout file, which keeps their places (tests)
+        io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    io.UserData    = this;
     io.IniFilename = m_IniFile.empty() ? nullptr : m_IniFile.c_str(); // layout
     io.ConfigWindowsMoveFromTitleBarOnly = true; // dragging in the viewport must not move the window
 
@@ -52,7 +56,7 @@ ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, std::string iniFile)
 
     const VulkanContext& ctx       = renderer.GetContext();
     const Swapchain&     swapchain = renderer.GetSwapchain();
-    const VkFormat       format    = swapchain.Format();
+    m_Format                       = swapchain.Format();
 
     ImGui_ImplVulkan_InitInfo info{};
     info.ApiVersion         = VK_API_VERSION_1_3;
@@ -70,12 +74,16 @@ ImGuiLayer::ImGuiLayer(Window& window, Renderer& renderer, std::string iniFile)
     info.PipelineInfoMain.MSAASamples                                         = VK_SAMPLE_COUNT_1_BIT;
     info.PipelineInfoMain.PipelineRenderingCreateInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     info.PipelineInfoMain.PipelineRenderingCreateInfo.colorAttachmentCount    = 1;
-    info.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &format; // copied during Init
+    info.PipelineInfoMain.PipelineRenderingCreateInfo.pColorAttachmentFormats = &m_Format;
+    info.PipelineInfoForViewports = info.PipelineInfoMain; // the same format: the same colors
     info.CheckVkResultFn = CheckVk;
     if (!ImGui_ImplVulkan_Init(&info)) {
         ImGui_ImplGlfw_Shutdown();
         throw std::runtime_error("ImGui Vulkan backend init failed");
     }
+    ImGuiPlatformIO& platform     = ImGui::GetPlatformIO();
+    m_CreateWindow                = std::exchange(platform.Platform_CreateWindow, &CreateSystemWindow);
+    m_DestroyWindow               = std::exchange(platform.Platform_DestroyWindow, &DestroySystemWindow);
     Ui::SetScale(UiScale(window.Native()));
 }
 
@@ -89,14 +97,78 @@ ImGuiLayer::~ImGuiLayer()
     ImGui::DestroyContext();
 }
 
+void ImGuiLayer::CreateSystemWindow(ImGuiViewport* viewport)
+{
+    ImGuiLayer& self = *static_cast<ImGuiLayer*>(ImGui::GetIO().UserData);
+    self.m_CreateWindow(viewport);
+    // The engine's input (camera, keys) works there, too. Menus and tooltips need no icon.
+    self.m_Window.AttachWindow(static_cast<GLFWwindow*>(viewport->PlatformHandle), (viewport->Flags & ImGuiViewportFlags_NoTaskBarIcon) == 0);
+}
+
+void ImGuiLayer::DestroySystemWindow(ImGuiViewport* viewport)
+{
+    ImGuiLayer& self = *static_cast<ImGuiLayer*>(ImGui::GetIO().UserData);
+    self.m_Window.DetachWindow(static_cast<GLFWwindow*>(viewport->PlatformHandle));
+    self.m_DestroyWindow(viewport);
+}
+
+bool ImGuiLayer::CanWindowsLeave()
+{
+    constexpr ImGuiBackendFlags kBoth = ImGuiBackendFlags_PlatformHasViewports | ImGuiBackendFlags_RendererHasViewports;
+    return (ImGui::GetIO().BackendFlags & kBoth) == kBoth;
+}
+
+bool ImGuiLayer::WindowsLeave() { return (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0; }
+
+void ImGuiLayer::SetWindowsLeave(bool leave)
+{
+    ImGuiConfigFlags& flags = ImGui::GetIO().ConfigFlags;
+    flags                   = leave ? flags | ImGuiConfigFlags_ViewportsEnable : flags & ~ImGuiConfigFlags_ViewportsEnable;
+}
+
+// The window manager may put a window elsewhere than asked (so that it fits the screen) or give it another size. The backend
+// does not tell ImGui then, which would look for the mouse in the wrong place.
+void ImGuiLayer::FollowSystemWindows()
+{
+    constexpr int    kSettled = 4; // frames: a move that was asked for takes a moment
+    ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
+    std::erase_if(m_Strays, [&](const Stray& s) { return std::ranges::none_of(platform.Viewports, [&](const ImGuiViewport* v) { return v->ID == s.viewport; }); });
+    for (int i = 1; i < platform.Viewports.Size; ++i) {
+        ImGuiViewport* viewport = platform.Viewports[i];
+        if (!viewport->PlatformHandle || (viewport->Flags & ImGuiViewportFlags_IsMinimized))
+            continue;
+        const ImVec2 at = platform.Platform_GetWindowPos(viewport), size = platform.Platform_GetWindowSize(viewport);
+        const bool   moved = std::abs(at.x - viewport->Pos.x) >= 1.0f || std::abs(at.y - viewport->Pos.y) >= 1.0f;
+        const bool   sized = std::abs(size.x - viewport->Size.x) >= 1.0f || std::abs(size.y - viewport->Size.y) >= 1.0f;
+        auto         stray = std::ranges::find(m_Strays, viewport->ID, &Stray::viewport);
+        if (stray == m_Strays.end())
+            stray = m_Strays.insert(m_Strays.end(), Stray{.viewport = viewport->ID});
+        const bool still = at.x == stray->at.x && at.y == stray->at.y && size.x == stray->size.x && size.y == stray->size.y;
+        stray->frames    = (moved || sized) && still && !ImGui::IsMouseDown(ImGuiMouseButton_Left) ? stray->frames + 1 : 0;
+        stray->at        = at;
+        stray->size      = size;
+        if (stray->frames >= kSettled) {
+            viewport->PlatformRequestMove |= moved;
+            viewport->PlatformRequestResize |= sized;
+            stray->frames = 0;
+        }
+    }
+}
+
 void ImGuiLayer::NewFrame()
 {
-    if (m_FrameOpen)
-        ImGui::EndFrame(); // the previous frame was never rendered (e.g. swapchain out of date)
+    if (m_FrameOpen) { // the previous frame was never rendered (e.g. swapchain out of date)
+        ImGui::EndFrame();
+        ImGui::UpdatePlatformWindows();
+    }
+    // The backend would show a cursor again that another window than the main one has captured.
+    ImGuiConfigFlags& flags = ImGui::GetIO().ConfigFlags;
+    flags = m_Window.CursorCaptured() ? flags | ImGuiConfigFlags_NoMouseCursorChange : flags & ~ImGuiConfigFlags_NoMouseCursorChange;
 
     Ui::SetScale(UiScale(m_Window.Native())); // the window may have moved to another monitor
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplGlfw_NewFrame();
+    FollowSystemWindows();
     ImGui::NewFrame();
     ImGuizmo::BeginFrame();
     m_FrameOpen = true;
@@ -104,9 +176,15 @@ void ImGuiLayer::NewFrame()
 
 void ImGuiLayer::Render(VkCommandBuffer cmd, VkImageView target, VkExtent2D extent)
 {
-    TS_ZONE_COLOR("UI pass", 160, 100, 220); // the editor's ImGui
+    PROFILE_ZONE_COLOR("UI pass", 160, 100, 220); // the editor's ImGui
     ImGui::Render();
+    ImGui::UpdatePlatformWindows(); // windows that left the main window: made, moved, closed
     m_FrameOpen = false;
+    if (ImGui::GetPlatformIO().Viewports.Size > 1) // drawn once this frame is submitted: they show its pictures
+        m_Renderer.SubmitWithFrame([] {
+            PROFILE_ZONE("Other windows");
+            ImGui::RenderPlatformWindowsDefault();
+        });
 
     // Counted in recorded frames (each one waited on its slot's fence): once kFramesInFlight + 1
     // have passed, no submitted command buffer references the texture any more.

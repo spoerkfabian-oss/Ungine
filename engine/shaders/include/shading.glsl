@@ -41,6 +41,12 @@ vec3 ShadeSurface(FrameData frame, SurfaceSample s, bool opaque)
     vec3        emissive  = s.emissive;
     if (opaque) // decals project onto opaque surfaces
         ApplyDecals(frame, s.worldPos, s.geomNormal, viewDepth, base, N, roughness, metallic, emissive);
+    if (frame.aoInfo.z == 1u) // view "Without light"
+        return base + emissive;
+    if (frame.aoInfo.z == 2u) { // view "Only light"
+        base     = vec3(0.5);
+        metallic = 0.0;
+    }
     const float a     = roughness * roughness;
     const vec3  cDiff = mix(base, vec3(0.0), metallic);
     const vec3  f0    = mix(vec3(0.04), base, metallic);

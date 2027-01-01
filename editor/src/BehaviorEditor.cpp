@@ -405,7 +405,7 @@ void BehaviorEditor::Draw(Entity watched)
         m_Selected = Tree().root.id;
     FindWatched(watched);
 
-    ImGui::SetNextWindowSize(Ui::WindowSize(1180.0f, 680.0f), ImGuiCond_FirstUseEver);
+    Ui::PlaceWindow(Ui::WindowSize(1180.0f, 680.0f));
     const std::string title = "Behavior - " + PathToUtf8(File().filename()) + (Dirty() ? " *" : "") + "###behavioreditor";
     bool              open  = true;
     if (!ImGui::Begin(title.c_str(), &open)) {

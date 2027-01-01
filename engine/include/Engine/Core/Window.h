@@ -4,6 +4,7 @@
 #include <glm/glm.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,7 +31,7 @@ struct WindowDesc {
 // What the system does while the left mouse button is held: move the window or change its size at an edge.
 enum class WindowDrag : std::uint8_t { Move, Top, Bottom, Left, Right, TopLeft, TopRight, BottomLeft, BottomRight };
 
-// Single-window platform layer. Owns GLFW lifetime (one Window per process).
+// Platform layer of the program's window. Owns GLFW lifetime (one Window per process).
 // All GLFW callbacks are translated into events on the EventBus.
 class Window {
 public:
@@ -49,6 +50,14 @@ public:
     void CancelClose() const; // from a WindowCloseEvent handler: keep running (e.g. unsaved changes)
     void SetTitle(const std::string& title) const;
     void SetCursorCaptured(bool captured) const; // hidden + raw motion (FPS-style look)
+    [[nodiscard]] bool CursorCaptured() const { return m_CapturedBy != nullptr; }
+
+    // A further window of this program that somebody else owns (the editor's, made by ImGui). Call it once its owner has
+    // set its callbacks: they keep working, and its input is published as this window's, in this window's coordinates.
+    // It is minimized and comes back together with this one.
+    void AttachWindow(GLFWwindow* window, bool icon);
+    void DetachWindow(GLFWwindow* window); // before it is destroyed; unknown ones are ignored
+
     void SetFullscreen(bool fullscreen);          // primary monitor <-> the last windowed placement
     void SetSize(int width, int height);          // windowed size (in fullscreen: used when leaving it)
     [[nodiscard]] bool IsFullscreen() const;
@@ -86,12 +95,19 @@ private:
     bool StartDrag(WindowDrag what) const;
     static EventBus& BusOf(GLFWwindow* handle);
 
+    struct Attached;
+    static Attached& AttachedOf(GLFWwindow* handle);
+    void             InstallAttachedCallbacks(Attached& window);
+
     GLFWwindow* m_Handle = nullptr;
     EventBus*   m_Events = nullptr;
     int         m_WindowedX = 100, m_WindowedY = 100, m_WindowedW = 1600, m_WindowedH = 900;
     mutable bool m_GamepadConnected = false;
     bool         m_OwnFrame = false;
     mutable std::optional<bool> m_CanDrawOwnFrame{};
+    std::vector<std::unique_ptr<Attached>> m_Attached;
+    GLFWwindow*                            m_InputWindow = nullptr; // the one the user last clicked or switched to
+    mutable GLFWwindow*                    m_CapturedBy  = nullptr;
 };
 
 } // namespace Engine

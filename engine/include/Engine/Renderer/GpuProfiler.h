@@ -36,12 +36,16 @@ public:
 
     [[nodiscard]] std::span<const GpuTiming> Results() const { return m_Results; } // in Begin order
     [[nodiscard]] bool Supported() const { return m_Supported; }
+    // Which frame the results are of: FrameSerial() while that one was recorded. 0: none yet.
+    [[nodiscard]] std::uint64_t FrameSerial() const { return m_Serial; }
+    [[nodiscard]] std::uint64_t ResultsSerial() const { return m_ResultsSerial; }
 
 private:
     struct Slot {
         VkQueryPool                 pool = VK_NULL_HANDLE;
         std::vector<GpuTiming>      scopes; // name + depth; timings filled on collect
         std::vector<std::uint32_t>  open;   // stack of open scope ids
+        std::uint64_t               serial = 0;
     };
 
     VkDevice          m_Device     = VK_NULL_HANDLE;
@@ -51,6 +55,7 @@ private:
     std::vector<Slot> m_Slots;
     Slot*             m_Current    = nullptr;
     std::vector<GpuTiming> m_Results;
+    std::uint64_t          m_Serial = 0, m_ResultsSerial = 0;
 };
 
 // RAII scope; tolerates a null profiler.

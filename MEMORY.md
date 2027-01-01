@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2027-01-01
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.55.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.57.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–51, the debug pass and the one-click release are merged
-  (last: phases 50d–51, PR #45; see [docs/history.md](docs/history.md)).
+- Phases 1–51c, the debug pass and the one-click release are merged
+  (last: phases 51b/51c, PR #46; phases 51d and 51e are in review; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -102,9 +102,18 @@ project state materially changes.
   possible from the edge); jump onto the 1.5 m cube worked in 42 of 72 tries, now always (`StepCharacters`); maximized viewport 60 FPS
   still, about 30 moving: not reproduced as more work, dynamic resolution is on for integrated GPUs. Lesson: measure
   CPU time without the validation layer (it made moving objects look 10 ms expensive).
-- **Wishes relayed by the Creative Hub session 2027-01-01** (to be settled with the owner): CPU / GPU load in a window of its own (second
-  monitor, in full detail); README in the suite's layout (+ `docs/GUIDE.md`, `README.de.md`, pictures); play from here; what changed since
-  the last save; quick low-quality preview button; lit / unlit view.
+- **Phase 51d Load window** (owner decision 2027-01-01): all windows can leave the editor; shows only Ungine itself (the whole computer is
+  SysMon's job); stutters, pause and history, CSV, F3 in games. Measuring points are now `PROFILE_ZONE` / `PROFILE_WAIT` (Timesaver and
+  the Load window). Lesson: ImGui's Vulkan backend keeps the pointer to the color formats for other windows (a local one gives
+  dark colors), and it is never told when the window manager moves a window.
+  It also used swapchain images before acquiring them: only the newer validation layer of the Windows CI reports that, so the backend
+  is patched in `Dependencies.cmake`. On the small screen of that CI menus became windows of their own: off in tests.
+- **Phase 51e small editor wishes** (owner "Ja" 2027-01-01): play from here, changes since saving, fast preview, without light / only light,
+  Inspector with *More* and remembered folds. `m_SavedText` is the scene's text after opening, not the file (older files lack fields).
+- **Wishes relayed by the Creative Hub session 2027-01-01** (to be settled with the owner): README in the suite's layout (+ `docs/GUIDE.md`, `README.de.md`, pictures);
+  clearer selection, stronger picture with the default light (look first; existing scenes must not change unasked); repository
+  description and topics (show them to the owner, enter only after a yes). An audit by another AI (unchecked) names allocations per frame in
+  `GpuScene::Update`, `AnimGraphPlayer::Update`, `GatherDraws`, `TextOverlay::Render`: change only what shows in a measurement.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
   with only the build number next to the program in every package: `bin/build.txt` since phase 45b.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The

@@ -13,6 +13,7 @@ add_library(Editor STATIC
     src/Appearance.cpp
     src/Backup.cpp
     src/BookWindow.cpp
+    src/Changes.cpp
     src/ContentBrowser.cpp
     src/Editor.cpp
     src/EditorCommands.cpp
@@ -22,6 +23,7 @@ add_library(Editor STATIC
     src/Levels.cpp
     src/ImGuiLayer.cpp
     src/Panels.cpp
+    src/LoadWindow.cpp
     src/ParticleEditor.cpp
     src/RemoteControl.cpp
     src/MaterialEditor.cpp

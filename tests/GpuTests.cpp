@@ -3,9 +3,11 @@
 #include "BlueprintTestUtil.h"
 #include "MorphTestUtil.h"
 
+#include "Editor/ImGuiLayer.h"
 #include "Editor/BookWindow.h"
 #include "Editor/Editor.h"
 #include "Editor/Keys.h"
+#include "Editor/LoadWindow.h"
 #include "Editor/ProjectLauncher.h"
 #include "Editor/ScriptGraphEditor.h"
 #include "Editor/ParticleEditor.h"
@@ -36,6 +38,8 @@
 #include "Engine/Core/Window.h"
 #include "Engine/Events/EventBus.h"
 #include "Engine/Events/Events.h"
+#include "Engine/Core/Profiling.h"
+#include "Engine/Renderer/LoadDisplay.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Material/MaterialGraph.h"
 #include "Engine/Physics/PhysicsMaterial.h"
@@ -807,6 +811,7 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     PhysicsWorld  physics(*F().jobs, F().events);
     SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
     sceneRenderer.shadows.resolution = 512;
+    LevelStreamer            streamer(*F().jobs, F().assets.get());
     FlyCamera                camera;
     std::vector<ModelHandle> modelRefs;
     Editor editor({.window        = *F().window,
@@ -817,6 +822,7 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
                    .camera        = camera,
                    .modelRefs     = modelRefs,
                    .physics       = &physics,
+                   .streaming     = &streamer,
                    .layoutFile    = {}});
     editor.SetPlayFigure(true);
     // Only simulated input: a real desktop (the Windows CI) also sends focus losses, which release all keys, and
@@ -1058,11 +1064,122 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     editor.Stop();
     runFrames(1);
     CHECK(scene.GetTransform(scene.FindByUuid(playerUuid)).position == glm::vec3(0.0f, 0.0f, 4.0f));
+
+    // Play from here: it starts below the camera and looks the same way; Stop puts it back.
+    const auto figureAt = [&] { return scene.GetTransform(scene.FindByUuid(playerUuid)).position; };
+    camera.position = {6.0f, 5.0f, -3.0f};
+    camera.LookAt({9.0f, 5.0f, -3.0f});
+    runFrames(1);
+    editor.Play(PlayStart::Camera);
+    runFrames(5);
+    CHECK(editor.FigureActive() && glm::length(figureAt() - glm::vec3(6.0f, 0.0f, -3.0f)) < 0.1f);
+    CHECK(camera.Forward().x > 0.99f);
+    editor.Stop();
+    runFrames(1);
+    CHECK(figureAt() == glm::vec3(0.0f, 0.0f, 4.0f));
+    // Nothing below the camera: its usual place.
+    camera.position = {900.0f, 5.0f, 0.0f};
+    runFrames(1);
+    editor.Play(PlayStart::Camera);
+    runFrames(5);
+    CHECK(editor.FigureActive() && glm::length(figureAt() - glm::vec3(0.0f, 0.0f, 4.0f)) < 0.1f);
+    editor.Stop();
+    // With streamed levels the ground may come later: it waits at the camera, so that they load there.
+    const Entity volume = scene.CreateEntity("Volume");
+    r.Emplace<LevelStreamingVolume>(volume);
+    const std::uint64_t volumeUuid = r.Get<Uuid>(volume).value;
+    runFrames(1);
+    editor.Play(PlayStart::Camera);
+    runFrames(5);
+    CHECK(glm::length(figureAt() - glm::vec3(900.0f, 5.0f, 0.0f)) < 0.2f);
+    const Entity there = scene.CreateEntity("Streamed ground");
+    scene.EditTransform(there).position = {900.0f, -0.5f, 0.0f};
+    r.Emplace<RigidBody>(there, RigidBody{.type = BodyType::Static});
+    r.Emplace<Collider>(there, Collider{.halfExtents = glm::vec3(5.0f, 0.5f, 5.0f)});
+    runFrames(10);
+    CHECK(glm::length(figureAt() - glm::vec3(900.0f, 0.0f, 0.0f)) < 0.1f);
+    editor.Stop();
+    scene.DestroyEntity(scene.FindByUuid(volumeUuid));
+    runFrames(1);
+    editor.Play(); // and not from there the next time
+    runFrames(2);
+    CHECK(glm::length(figureAt() - glm::vec3(0.0f, 0.0f, 4.0f)) < 0.1f);
+    editor.Stop();
+    runFrames(1);
     CHECK(editor.Undo());
     CHECK(scene.FindByUuid(playerUuid) == NullEntity);
 
     glfwSetWindowSize(F().window->Native(), 320, 240);
     runFrames(3);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_ChangesSinceSaving)
+{
+    const std::uint32_t         errorsBefore = VulkanContext::ValidationErrorCount();
+    const std::filesystem::path dir          = std::filesystem::temp_directory_path() / "ungine_changes_test";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path file = dir / "Changes.scene.json";
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+    {
+        Scene         scene;
+        SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+        sceneRenderer.shadows.resolution = 512;
+        FlyCamera                camera;
+        std::vector<ModelHandle> modelRefs;
+        const auto               make = [&] {
+            return Editor({.window        = *F().window,
+                           .renderer      = *F().renderer,
+                           .scene         = scene,
+                           .assets        = *F().assets,
+                           .sceneRenderer = sceneRenderer,
+                           .camera        = camera,
+                           .modelRefs     = modelRefs,
+                           .layoutFile    = {}});
+        };
+        Editor     editor = make();
+        const auto frames = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                F().window->PollEvents();
+                F().events.Flush();
+                F().assets->Update();
+                editor.Update(1.0f / 60.0f);
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame);
+                    F().renderer->EndFrame(*frame);
+                }
+            }
+        };
+        CHECK(editor.ChangesSinceSaving().empty());
+        const Entity box = editor.CreatePrimitiveEntity(PrimitiveShape::Box);
+        CHECK(editor.ChangesSinceSaving().size() == 1 && editor.ChangesSinceSaving()[0].kind == SceneChange::Kind::Added); // never saved
+        CHECK(editor.SaveScene(file) && editor.ChangesSinceSaving().empty());
+        const std::uint64_t boxId = scene.GetRegistry().Get<Uuid>(box).value;
+
+        CHECK(editor.OpenScene(file));
+        frames(5); // (its model is there now)
+        CHECK(!editor.HasUnsavedChanges() && editor.ChangesSinceSaving().empty());
+        editor.Select(scene.FindByUuid(boxId));
+        editor.DuplicateSelection();
+        const auto& added = editor.ChangesSinceSaving();
+        CHECK(added.size() == 1 && added[0].kind == SceneChange::Kind::Added);
+        editor.Select(scene.FindByUuid(boxId));
+        editor.DeleteSelection();
+        const auto& changed = editor.ChangesSinceSaving();
+        CHECK(changed.size() == 2 && changed[1].kind == SceneChange::Kind::Removed && changed[1].uuid == boxId);
+        CHECK(editor.OpenWindow("changes") == "Changes");
+        frames(5);
+        if (const char* shot = std::getenv("UNGINE_TEST_SCREENSHOT"))
+            CaptureScreen(shot);
+        CHECK(editor.Undo() && editor.ChangesSinceSaving().size() == 1);
+        CHECK(editor.Undo() && editor.ChangesSinceSaving().empty());
+        CHECK(editor.Redo() && editor.SaveScene(file) && editor.ChangesSinceSaving().empty());
+        editor.NewScene();
+        CHECK(editor.ChangesSinceSaving().empty());
+    }
+    glfwSetWindowSize(F().window->Native(), 320, 240);
+    std::filesystem::remove_all(dir);
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
 
@@ -1384,6 +1501,60 @@ std::vector<std::uint8_t> RenderImage(SceneRenderer& renderer, Scene& scene, con
     return {bytes, bytes + readback.Size()};
 }
 } // namespace
+
+TEST_CASE(Render_WithoutLightOnlyLightAndFastPreview)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const ModelHandle   red = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f, .baseColor = {1.0f, 0.0f, 0.0f, 1.0f}});
+    CHECK(F().Pump([&] { return Settled(red); }));
+    Scene        scene;
+    const Entity box = scene.CreateEntity("Box");
+    scene.GetRegistry().Emplace<MeshRenderer>(box, MeshRenderer{.model = red, .meshIndex = 0});
+    scene.EditTransform(box).scale = glm::vec3(4.0f);
+    scene.UpdateTransforms();
+    SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+    renderer.taa.enabled        = false;
+    renderer.shadows.resolution = 512;
+    renderer.fog.enabled        = true;
+    renderer.fog.density        = 0.2f;
+    renderer.post.autoExposure  = false;
+    const glm::vec3  eye{3.0f, 1.0f, 6.0f};
+    const CameraData camera{.view       = glm::lookAt(eye, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                            .projection = PerspectiveReverseZ(glm::radians(60.0f), 160.0f / 120.0f, 0.05f),
+                            .position   = eye};
+    const auto pixel = [](const std::vector<std::uint8_t>& image, std::size_t x, std::size_t y) {
+        const std::size_t i = (y * 160 + x) * 4;
+        return glm::ivec3(image[i], image[i + 1], image[i + 2]);
+    };
+    const auto lit = pixel(RenderImage(renderer, scene, camera, 3), 80, 60);
+    CHECK(lit.r < 250); // light, fog and tone mapping
+
+    renderer.post.exposure  = 0.25f; // no matter here
+    renderer.post.debugView = DebugView::Unlit;
+    const auto unlit = RenderImage(renderer, scene, camera, 3);
+    for (const std::size_t x : {std::size_t{60}, std::size_t{80}, std::size_t{100}}) // two sides of the box: the same color
+        CHECK(pixel(unlit, x, 60).r > 250 && pixel(unlit, x, 60).g < 5 && pixel(unlit, x, 60).b < 5);
+    CHECK(pixel(unlit, 2, 2) == pixel(unlit, 157, 2) && pixel(unlit, 2, 2).b < 100); // a plain background
+    renderer.post.exposure = 1.0f;
+
+    renderer.fog.enabled    = false;
+    renderer.post.debugView = DebugView::LightOnly;
+    const auto light = pixel(RenderImage(renderer, scene, camera, 3), 80, 60);
+    CHECK(light.g > 20 && light.b > 20); // the box is not red
+    renderer.post.debugView = DebugView::None;
+
+    // Fast preview: half the resolution and quality Low, whatever was chosen; the settings stay.
+    renderer.taa.enabled = true;
+    renderer.details[GraphicsTopic::AmbientOcclusion] = DetailLevel::High;
+    (void)RenderImage(renderer, scene, camera, 2);
+    const std::uint32_t full = renderer.Stats().renderWidth;
+    renderer.fastPreview = true;
+    (void)RenderImage(renderer, scene, camera, 2);
+    CHECK(full == 160 && renderer.Stats().renderWidth == 80);
+    CHECK(renderer.taa.renderScale == 1.0f && renderer.quality == GraphicsQuality::High);
+    F().assets->Release(red);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
 
 TEST_CASE(Render_GpuDrivenMatchesCpu)
 {
@@ -4015,6 +4186,7 @@ static void WalkThroughBook(const char* name, std::size_t first, std::size_t las
         LevelStreamer streamer(*F().jobs, F().assets.get(), &F().events);
         FlyCamera                camera;
         std::vector<ModelHandle> modelRefs;
+        LoadMonitor              load;
         Editor editor({.window        = *F().window,
                        .renderer      = *F().renderer,
                        .scene         = scene,
@@ -4026,6 +4198,7 @@ static void WalkThroughBook(const char* name, std::size_t first, std::size_t las
                        .project       = &*project,
                        .streaming     = &streamer,
                        .navigation    = &navigation,
+                       .load          = &load,
                        .layoutFile    = {},
                        .remoteControl = root / "config",
                        .backup        = true});
@@ -4586,6 +4759,148 @@ TEST_CASE(Editor_Appearance)
 }
 
 // The editor's own title bar: three buttons, moving, double-click, edges; nobody else gets these clicks.
+// The Load window in a window of the system of its own: both show, its mouse and keys count as the main window's, and
+// closing and docking leaves nothing behind. (Under Wayland windows cannot leave: then only the first part.)
+TEST_CASE(Editor_LoadWindowLeaves)
+{
+    const fs::path  root = fs::temp_directory_path() / std::format("ungine-load-{}", std::random_device{}());
+    std::error_code ec;
+    fs::create_directories(root / "config", ec);
+    LoadRecording::RegisterThread("Main");
+    LoadMonitor load;
+    Input       input(F().events);
+    {
+        Scene         scene;
+        SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+        sceneRenderer.shadows.resolution = 512;
+        FlyCamera                camera;
+        std::vector<ModelHandle> modelRefs;
+        std::string              error;
+        const auto templates = ProjectTemplates();
+        const auto blank     = std::ranges::find(templates, "Blank", &ProjectTemplate::id);
+        auto       project   = blank != templates.end() ? Project::Create(root / "game", "LoadGame", *blank) : std::nullopt;
+        CHECK(project.has_value());
+        if (!project)
+            return;
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .project       = &*project,
+                       .load          = &load,
+                       .layoutFile    = {},
+                       .remoteControl = root / "config"});
+        ImGuiLayer::SetWindowsLeave(true); // (off without a layout file)
+        const auto frames = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                input.NewFrame();
+                F().window->PollEvents();
+                F().events.Flush();
+                F().assets->Update();
+                {
+                    PROFILE_ZONE("Update");
+                    editor.Update(1.0f / 60.0f);
+                }
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame);
+                    F().renderer->EndFrame(*frame);
+                }
+                load.EndFrame(&F().renderer->Profiler(), F().context->MemoryInUse());
+            }
+        };
+        frames(5);
+        CHECK(!load.Recording() && load.Frames().empty()); // measures only for the window
+        CHECK(editor.OpenWindow("load").has_value());
+        frames(12);
+        CHECK(load.Recording() && load.Frames().size() >= 10);
+        const auto steps = load.SummarizeThread("Main", 5);
+        CHECK(std::ranges::any_of(steps, [](const LoadSummaryRow& r) { return std::string_view(r.name) == "UI pass"; }));
+        if (F().renderer->Profiler().Supported()) { // the passes arrive later, at the frame they belong to
+            const auto passes = load.SummarizePasses(10);
+            CHECK(!passes.empty() && std::string_view(passes.front().name) == "Frame");
+            CHECK(load.Frames()[5].gpuMs >= 0.0f && load.Frames().back().gpuMs < 0.0f);
+        }
+
+        ImGuiPlatformIO& platform = ImGui::GetPlatformIO();
+        const int        main     = 1;
+        CHECK(platform.Viewports.Size == main);
+        if (glfwGetPlatform() != GLFW_PLATFORM_WAYLAND) {
+            editor.LoadPanel().LeaveMainWindow();
+            frames(6);
+            const ImGuiWindow* window = ImGui::FindWindowByName("Load");
+            CHECK(window && window->ViewportOwned && !window->DockIsActive && platform.Viewports.Size == main + 1);
+            CHECK(!F().window->IsMinimized());
+            if (window && window->ViewportOwned) {
+                auto* native = static_cast<GLFWwindow*>(window->Viewport->PlatformHandle);
+                CHECK(native && native != F().window->Native() && !glfwGetWindowAttrib(native, GLFW_MAXIMIZED));
+                // Keys and mouse there: the engine's input gets them, in coordinates of the main window.
+                int left = 0, top = 0, mainLeft = 0, mainTop = 0;
+                glfwGetWindowPos(native, &left, &top);
+                glfwGetWindowPos(F().window->Native(), &mainLeft, &mainTop);
+                input.NewFrame();
+                const auto key = glfwSetKeyCallback(native, nullptr); // as GLFW would call them
+                glfwSetKeyCallback(native, key);
+                const auto move = glfwSetCursorPosCallback(native, nullptr);
+                glfwSetCursorPosCallback(native, move);
+                key(native, GLFW_KEY_K, 0, GLFW_PRESS, 0);
+                move(native, 30.0, 40.0);
+                CHECK(input.IsKeyDown(GLFW_KEY_K));
+                CHECK(input.MousePosition() == glm::vec2(static_cast<float>(30 + left - mainLeft), static_cast<float>(40 + top - mainTop)));
+                key(native, GLFW_KEY_K, 0, GLFW_RELEASE, 0);
+                CHECK(!input.IsKeyDown(GLFW_KEY_K));
+                // A frame that is never drawn (the main window's image is out of date).
+                editor.Update(1.0f / 60.0f);
+                frames(2);
+                // Another size: its images are made again while the editor's pictures are in use.
+                ImGui::SetWindowSize("Load", ImVec2(500.0f, 420.0f));
+                frames(4);
+                // One frame, and a table of all.
+                editor.LoadPanel().Pause(true);
+                editor.LoadPanel().Select(load.Frames().back());
+                const std::size_t kept = load.Frames().size();
+                frames(3);
+                CHECK(editor.LoadPanel().Selected() && load.Frames().size() == kept);
+                editor.LoadPanel().Pause(false);
+                frames(2);
+                editor.LoadPanel().Select(load.Frames().back()); // its times of the graphics card are still to come
+                CHECK(editor.LoadPanel().Selected()->gpuMs < 0.0f);
+                frames(6);
+                CHECK(!F().renderer->Profiler().Supported() || editor.LoadPanel().Selected()->gpuMs >= 0.0f);
+                editor.LoadPanel().SelectNone();
+                frames(2);
+                CHECK(load.Frames().size() > kept);
+            }
+            // The window goes, its native one with it.
+            CHECK(editor.CloseWindow("load"));
+            frames(6);
+            CHECK(platform.Viewports.Size == main && !load.Recording());
+            CHECK(editor.OpenWindow("load").has_value());
+            editor.LoadPanel().LeaveMainWindow();
+            frames(5);
+        }
+        CHECK(load.SaveCsv(root / "load.csv", &error) && fs::file_size(root / "load.csv", ec) > 500);
+    } // the editor ends with the window outside
+    CHECK(!load.Recording());
+
+    // The display in games.
+    load.SetRecording(true);
+    TextOverlay overlay(*F().renderer);
+    for (int i = 0; i < 4; ++i) {
+        AddLoadDisplay(load, overlay, F().context->DeviceName(), F().renderer->GetSwapchain().Extent(), 1.0f);
+        CHECK(!overlay.Empty());
+        if (auto frame = F().renderer->BeginFrame()) {
+            overlay.Render(*frame);
+            F().renderer->EndFrame(*frame);
+        }
+        load.EndFrame(&F().renderer->Profiler());
+    }
+    load.SetRecording(false);
+    fs::remove_all(root, ec);
+}
+
 TEST_CASE(Editor_WindowBar)
 {
     using Action = WindowBar::Action;
@@ -4904,6 +5219,7 @@ TEST_CASE(Editor_BackupAfterACrash)
         add(editor, "Before the game");
         editor.Play();
         scene.CreateEntity("Of the game");
+        CHECK(editor.ChangesSinceSaving().size() == 1 && editor.ChangesSinceSaving()[0].name == "Before the game"); // first asked while playing
         editor.Blueprints().Edit("Add node", [](ScriptGraph& g) { g.AddNode("Debug.Print", {}); });
         CHECK(editor.BackUpNow());
         frame(editor);
@@ -5340,6 +5656,14 @@ TEST_CASE(Editor_ContentRelocationRepairsEverything)
         CHECK(editor.RenameContent(content / "Sounds" / "hit.wav", "boom.wav"));
         CHECK(blueprints.Dirty() && blueprints.Graph()->nodes.front().defaults.at("Sound") ==
                                         ScriptValue(std::string("Content/Sounds/boom.wav")));
+
+        // Moved files are no changes since saving: their references follow in the scene and in its file.
+        const fs::path changesScene = content / "Scenes" / "Changes.scene.json";
+        CHECK(editor.SaveScene(changesScene) && editor.ChangesSinceSaving().empty());
+        CHECK(editor.RenameContent(movedSparks, "Glow.uparticle") && PathFromUtf8(fxEffect()).filename() == "Glow.uparticle");
+        CHECK(editor.ChangesSinceSaving().empty());
+        CHECK(editor.MoveContent(changesScene, content / "Changes.scene.json") && editor.ChangesSinceSaving().empty());
+        CHECK(editor.Undo() && editor.Undo() && PathFromUtf8(fxEffect()) == movedSparks && editor.ChangesSinceSaving().empty());
 
         // Delete: a dirty open document refuses, a clean one is closed.
         CHECK(!editor.DeleteContent(content / "Scripts") && fs::exists(impact) && blueprints.Count() == 1);
@@ -9298,7 +9622,11 @@ TEST_CASE(Editor_MaterialEditorAndAssignment)
         runFrames(1);
     CHECK(materialOf(file) != nullptr);
 
-    // The window + preview.
+    // The window + preview. (Its first size fits into the main window: that must not be tiny.)
+    int width = 0, height = 0;
+    glfwGetWindowSize(F().window->Native(), &width, &height);
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+    runFrames(6);
     editor.OpenAsset(file);
     MaterialEditor& me = editor.MaterialWindow();
     CHECK(me.IsOpen() && !me.IsInstance() && !me.Dirty());
@@ -9329,11 +9657,7 @@ TEST_CASE(Editor_MaterialEditorAndAssignment)
     runFrames(2);
     CHECK(std::none_of(me.Problems().begin(), me.Problems().end(), [](const MaterialProblem& p) { return p.error; }));
 
-    // Palette by mouse: right click on the canvas, type, Enter (the window must fit the screen).
-    int width = 0, height = 0;
-    glfwGetWindowSize(F().window->Native(), &width, &height);
-    glfwSetWindowSize(F().window->Native(), 1280, 800);
-    runFrames(6);
+    // Palette by mouse: right click on the canvas, type, Enter.
     const glm::vec4 canvas = me.CanvasRect();
     CHECK(canvas.z > 100.0f && canvas.w > 100.0f);
     const auto fresnels = [&] {

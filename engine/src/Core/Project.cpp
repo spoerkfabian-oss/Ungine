@@ -89,6 +89,7 @@ std::string SettingsFromJson(const json& root, ProjectSettings& s)
         s.fullscreen   = w->value("fullscreen", s.fullscreen);
         s.vsync        = w->value("vsync", s.vsync);
     }
+    s.loadDisplay = root.value("loadDisplay", s.loadDisplay);
     if (const auto a = root.find("audio"); a != root.end() && a->is_object()) {
         if (const auto buses = a->find("buses"); buses != a->end() && buses->is_object())
             for (std::size_t i = 0; i < kAudioBusCount; ++i)
@@ -181,6 +182,7 @@ json SettingsToJson(const ProjectSettings& settings)
                       {"height", settings.windowHeight},
                       {"fullscreen", settings.fullscreen},
                       {"vsync", settings.vsync}}},
+                    {"loadDisplay", settings.loadDisplay},
                     {"audio",
                      {{"buses", std::move(buses)},
                       {"occlusion", settings.audio.occlusion},

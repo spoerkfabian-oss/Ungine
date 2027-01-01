@@ -62,8 +62,15 @@ bool SetAlwaysProfile(bool enabled, const std::filesystem::path& folder)
     return WriteFileAtomic(folder / "timesaver.json", nlohmann::json{{"enabled", enabled}}.dump(2) + '\n');
 }
 
+void NameProfiledThread(const std::string& name)
+{
+    timesaver::register_thread(name.c_str());
+    LoadRecording::RegisterThread(name);
+}
+
 ProfilingSession::ProfilingSession(const ProfileOptions& options) : m_Exceptions(std::uncaught_exceptions())
 {
+    LoadRecording::RegisterThread("Main"); // for the Load window, in every build
     if (!options.Enabled())
         return;
     if (!options.program.empty()) {

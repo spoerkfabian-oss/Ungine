@@ -6,9 +6,12 @@
 // it off; the player and the sandbox only with --profile, without crash memory. Without ENGINE_TIMESAVER the TS_* macros compile to nothing and --profile only
 // prints a warning.
 //
-// The measuring macros come from the vendored trace_client.hpp: TS_ZONE("Name") measures to the
-// end of the block, TS_FRAME() marks a frame, TS_COUNTER("Name", value) records a value. They
-// never allocate, lock, wait or do I/O, so they are fine on the render, physics and audio threads.
+// PROFILE_ZONE("Name") measures to the end of the block, PROFILE_WAIT does so for waiting (for the graphics card, the
+// screen); both go to Timesaver and to the editor's Load window (LoadMonitor.h), which works in every build. Only for
+// Timesaver, from the vendored trace_client.hpp: TS_FRAME() marks a frame, TS_COUNTER("Name", value) records a value.
+// They never allocate, lock, wait or do I/O, so they are fine on the render, physics and audio threads.
+#include "Engine/Core/LoadMonitor.h"
+
 #include <trace_client.hpp>
 
 #include <cstdint>
@@ -16,7 +19,22 @@
 #include <string>
 #include <vector>
 
+#define ENGINE_PROFILE_JOIN2(a, b) a##b
+#define ENGINE_PROFILE_JOIN(a, b) ENGINE_PROFILE_JOIN2(a, b)
+#define PROFILE_ZONE(name) \
+    TS_ZONE(name);         \
+    const ::Engine::LoadRecording::Zone ENGINE_PROFILE_JOIN(loadZone, __LINE__)(name)
+#define PROFILE_ZONE_COLOR(name, r, g, b) \
+    TS_ZONE_COLOR(name, r, g, b);         \
+    const ::Engine::LoadRecording::Zone ENGINE_PROFILE_JOIN(loadZone, __LINE__)(name)
+#define PROFILE_WAIT(name)               \
+    TS_ZONE_COLOR(name, 200, 80, 80);    \
+    const ::Engine::LoadRecording::Zone ENGINE_PROFILE_JOIN(loadZone, __LINE__)(name, true)
+
 namespace Engine {
+
+/// Setup of a thread whose zones are to be recorded (Timesaver and the Load window): once, before its work.
+void NameProfiledThread(const std::string& name);
 
 /// Whether this build can profile (configured with ENGINE_TIMESAVER).
 #ifdef ENABLE_TIMESAVER

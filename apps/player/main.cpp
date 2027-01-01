@@ -22,6 +22,7 @@
 #include "Engine/Events/Events.h"
 #include "Engine/Physics/PhysicsWorld.h"
 #include "Engine/Renderer/SceneRenderer.h"
+#include "Engine/Renderer/LoadDisplay.h"
 #include "Engine/Renderer/TextOverlay.h"
 #include "Engine/Renderer/Vulkan/VulkanContext.h"
 #include "Engine/Scene/Camera.h"
@@ -75,6 +76,8 @@ public:
                 m_Options.Changed();
                 (void)m_Options.Save();
             }
+            if (e.key == 292 && m_Project.settings.loadDisplay) // F3
+                GetLoad().SetRecording(!GetLoad().Recording());
         });
     }
 
@@ -364,14 +367,21 @@ protected:
         m_SceneRenderer->spriteParallax = true;
         m_SceneRenderer->Render(frame, m_Scene, CurrentCamera(aspect));
         m_Ui.Draw(m_Scene, *m_Text);
+        if (GetLoad().Recording())
+            AddLoadDisplay(GetLoad(), *m_Text, GetContext().DeviceName(), frame.extent, PixelsPerPoint(frame));
         DrawPrints(frame);
+    }
+
+    [[nodiscard]] float PixelsPerPoint(const FrameContext& frame)
+    {
+        const glm::vec2 window = GetWindow().WindowSize();
+        return window.x > 0.0f ? static_cast<float>(frame.extent.width) / window.x : 1.0f;
     }
 
     // Print String output, newest first, top left (scaled with the display's pixel density).
     void DrawPrints(const FrameContext& frame)
     {
-        const glm::vec2 window = GetWindow().WindowSize();
-        const float     dpi    = window.x > 0.0f ? static_cast<float>(frame.extent.width) / window.x : 1.0f;
+        const float     dpi    = PixelsPerPoint(frame);
         const float     scale  = 2.0f * dpi;
         float           y      = 8.0f * dpi;
         const auto      prints = Scripts().Messages();

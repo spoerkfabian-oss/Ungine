@@ -423,7 +423,16 @@ ma_attenuation_model ToMa(Attenuation a)
 
 } // namespace
 
+namespace {
+struct AudioThread { // both recorders' buffers for the device thread
+    timesaver::ThreadToken* timesaver = nullptr;
+    LoadRecording::Ring*    load      = nullptr;
+};
+} // namespace
+
 struct AudioEngine::Impl {
+    AudioThread deviceThread; // the engine points to it
+
     struct Voice {
         ma_sound                         sound{};
         VoiceNode                        node;
@@ -613,17 +622,18 @@ struct AudioEngine::Impl {
 
 };
 
-#ifdef ENABLE_TIMESAVER
 namespace {
 // miniaudio's own device callback plus measuring. Runs on the device thread, which miniaudio starts
 // (and may replace): it records into the buffer prepared in the constructor. No allocation, lock or I/O.
 void ProfiledDeviceCallback(ma_device* device, void* output, const void*, ma_uint32 frames)
 {
     auto* engine = static_cast<ma_engine*>(device->pUserData);
-    const timesaver::ThreadScope thread(static_cast<timesaver::ThreadToken*>(engine->pProcessUserData));
+    const auto*                      prepared = static_cast<const AudioThread*>(engine->pProcessUserData);
+    const timesaver::ThreadScope     thread(prepared->timesaver);
+    const LoadRecording::ThreadScope loadThread(prepared->load);
     const auto start = std::chrono::steady_clock::now();
     {
-        TS_ZONE_COLOR("Audio block", 230, 200, 80);
+        PROFILE_ZONE_COLOR("Audio block", 230, 200, 80);
         ma_engine_read_pcm_frames(engine, output, frames, nullptr);
     }
     const std::chrono::duration<double> used = std::chrono::steady_clock::now() - start;
@@ -633,7 +643,6 @@ void ProfiledDeviceCallback(ma_device* device, void* output, const void*, ma_uin
     TS_FRAME_NAMED("Audio block");
 }
 } // namespace
-#endif
 
 AudioEngine::AudioEngine(const AudioEngineDesc& desc) : m_Impl(std::make_unique<Impl>())
 {
@@ -648,10 +657,10 @@ AudioEngine::AudioEngine(const AudioEngineDesc& desc) : m_Impl(std::make_unique<
     config.sampleRate       = s.desc.sampleRate;
     config.listenerCount    = 1;
     config.noAutoStart      = MA_TRUE; // started once the graph is complete
-#ifdef ENABLE_TIMESAVER
+    if (desc.device)
+        s.deviceThread = {.timesaver = timesaver::prepare_thread("Audio device"), .load = LoadRecording::PrepareThread("Audio device")};
     config.dataCallback     = ProfiledDeviceCallback;
-    config.pProcessUserData = desc.device ? timesaver::prepare_thread("Audio device") : nullptr;
-#endif
+    config.pProcessUserData = &s.deviceThread;
     ma_result result        = MA_ERROR;
     if (desc.device) {
         result = ma_engine_init(&config, &s.engine);

@@ -523,7 +523,7 @@ ModelData DeserializeModelData(std::span<const std::byte> bytes, const fs::path&
 
 std::optional<ModelData> LoadCookedModel(const fs::path& file, const MeshOptimizeSettings& settings)
 {
-    TS_ZONE("Read cooked model");
+    PROFILE_ZONE("Read cooked model");
     const std::optional<std::vector<std::byte>> bytes = Vfs::ReadCookedFor(file, "models");
     if (!bytes)
         return std::nullopt;
@@ -606,7 +606,7 @@ std::string DlcOf(const fs::path& relative)
 
 CookReport CookProjectContent(const Project& project, const fs::path& pakFile, const CookOptions& options)
 {
-    TS_ZONE("Cook content");
+    PROFILE_ZONE("Cook content");
     const auto  start = std::chrono::steady_clock::now();
     CookReport  report;
     const auto  progress = [&](float value, const std::string& step) {
@@ -1032,7 +1032,7 @@ CookReport CookProjectContent(const Project& project, const fs::path& pakFile, c
         std::vector<std::jthread> pool;
         for (std::uint32_t t = 1; t < std::min<std::uint32_t>(threads, static_cast<std::uint32_t>(jobs.size())); ++t)
             pool.emplace_back([&work, t] {
-                timesaver::register_thread(std::format("Cook {}", t).c_str());
+                NameProfiledThread(std::format("Cook {}", t));
                 work();
             });
         work();

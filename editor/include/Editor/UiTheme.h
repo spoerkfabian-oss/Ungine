@@ -16,6 +16,9 @@ void                SetScale(float scale);
 [[nodiscard]] float Px(float size); // a length designed at 100 %
 [[nodiscard]] ImVec2 Px(ImVec2 size);
 [[nodiscard]] ImVec2 WindowSize(float width, float height); // first size of a window: scaled, fits the main window
+// The next window's first place and size: wholly inside the main window (what sticks out becomes a window of its own).
+void PlaceWindow(ImVec2 corner, ImVec2 size);
+void PlaceWindow(ImVec2 size); // near the upper left corner
 [[nodiscard]] ImFont* BoldFont(); // the default font before ApplyTheme
 
 // Colors as designed (sRGB) for a draw list: the target encodes on write, IM_COL32 comes out brighter.
@@ -50,6 +53,12 @@ bool RadioButton(const char* label, int* value, int button);
 [[nodiscard]] bool Header(const char* label, ImGuiTreeNodeFlags flags = 0);
 
 // Icon with a tooltip; `active` highlights it. `color` 0: the text color.
+// Inspector: a foldable part of an object. What the user folds stays folded, for every object and after a restart;
+// a right click folds or unfolds all of them.
+bool Section(const char* label);
+// A row of a property table that unfolds the rarely used values (closed until the user opens it once).
+bool MoreRow(const char* section);
+void RegisterSectionSettings();
 bool IconButton(const char* icon, const char* id, const char* tooltip, bool active = false, ImU32 color = 0);
 
 // "<icon> text", for labels.

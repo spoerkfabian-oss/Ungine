@@ -58,12 +58,14 @@ protected:
     [[nodiscard]] ThreadPool&    GetJobs()     { return *m_Jobs; }
     [[nodiscard]] AssetManager&  GetAssets()   { return *m_Assets; }
     [[nodiscard]] AudioEngine&   GetAudio()    { return *m_Audio; }
+    [[nodiscard]] LoadMonitor&   GetLoad()     { return m_Load; } // gets every frame while it records
 
 private:
     ApplicationDesc m_Desc;
     // Declaration order = reverse destruction order:
     // audio -> assets -> jobs -> renderer -> context -> window -> input -> event bus -> profiling.
     ProfilingSession               m_Profiling{m_Desc.profile}; // first: every thread is measured
+    LoadMonitor                    m_Load;
     EventBus                       m_Events;
     Input                          m_Input{m_Events};
     std::unique_ptr<Window>        m_Window;

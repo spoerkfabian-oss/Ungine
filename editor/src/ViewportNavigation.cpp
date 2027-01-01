@@ -28,6 +28,7 @@ namespace {
 constexpr float kHintPractice = 20.0f;   // seconds of moving after which the hint hides itself
 constexpr float kGroundSearch = 1000.0f; // below the camera, for the temporary figure
 constexpr float kGroundRetry  = 10.0f;   // seconds: streamed levels bring their ground after Play
+constexpr const char* kNoGroundForOwn = "no solid ground below the camera: the figure starts at its usual place";
 constexpr float kFallLimit    = 100.0f;  // below its start: the temporary figure is put back
 
 bool AltDown(const Input& input) { return input.IsKeyDown(Key::LeftAlt) || input.IsKeyDown(Key::RightAlt); }
@@ -172,7 +173,9 @@ void Editor::UpdateCamera(Input& input, float dt)
 bool Editor::UpdateFigure(Input& input, float dt)
 {
     const bool running = m_Ctx.physics && m_PlayState == PlayState::Playing && !(m_Ctx.scripts && m_Ctx.scripts->DebugPaused());
-    if (running && !m_FigureProblem.empty() && m_FigureRetry > 0.0f) {
+    if (running && m_FigureHome) {
+        WaitForGround(dt);
+    } else if (running && !m_FigureProblem.empty() && m_FigureRetry > 0.0f) {
         m_FigureRetry -= dt;
         SpawnPlayFigure();
     }
@@ -254,15 +257,82 @@ void Editor::BeginFigure(const FlyCamera& from)
     m_FigureRetry = kGroundRetry;
     if (!m_Ctx.physics)
         return;
+    m_FigureHome.reset();
+    if (const Entity own = PlayerControl::Find(m_Ctx.scene); m_PlayStart == PlayStart::Camera && own != NullEntity && !PlaceFigureBelow(from)) {
+        bool streams = false;
+        m_Ctx.scene.GetRegistry().ViewOf<LevelStreamingVolume>().Each([&](Entity, const LevelStreamingVolume&) { streams = true; });
+        if (streams && m_Ctx.streaming) {
+            m_FigureHome = m_Ctx.scene.GetTransform(own);
+            WaitForGround(0.0f);
+        } else {
+            m_FigureProblem = kNoGroundForOwn;
+            m_FigureRetry   = 0.0f;
+        }
+    }
     m_Player.Begin(m_Ctx.scene, *m_Ctx.physics);
-    if (m_Player.Figure() == NullEntity)
+    if (m_Player.Figure() == NullEntity) {
         SpawnPlayFigure();
+    } else if (m_PlayStart == PlayStart::Camera && (m_FigureProblem.empty() || m_FigureHome)) {
+        m_Player.SetView(from.yaw, from.pitch);
+        m_Player.UpdateView(m_Ctx.scene, *m_Ctx.physics);
+    }
+}
+
+void Editor::WaitForGround(float dt)
+{
+    const Entity figure = PlayerControl::Find(m_Ctx.scene, m_Player.Figure());
+    m_FigureRetry -= dt;
+    if (figure == NullEntity || PlaceFigureBelow(m_FigureFrom)) {
+        m_FigureHome.reset();
+        m_FigureProblem.clear();
+        m_Status = "Playing";
+        return;
+    }
+    Transform& t = m_Ctx.scene.EditTransform(figure);
+    if (m_FigureRetry <= 0.0f) {
+        t = *std::exchange(m_FigureHome, std::nullopt);
+        m_FigureProblem = kNoGroundForOwn;
+        m_Status        = std::string("Playing - ") + kNoGroundForOwn;
+    } else { // held at the camera: the levels around it are loaded then
+        const Entity parent = m_Ctx.scene.GetRegistry().Get<Hierarchy>(figure).parent;
+        t.position = parent != NullEntity ? glm::vec3(glm::inverse(m_Ctx.scene.GetRegistry().Get<WorldTransform>(parent).matrix) * glm::vec4(m_FigureFrom.position, 1.0f))
+                                          : m_FigureFrom.position;
+        m_FigureProblem = "waiting for the ground below the camera";
+    }
+    m_Ctx.scene.UpdateTransforms();
+    m_Ctx.physics->Sync(m_Ctx.scene);
+}
+
+bool Editor::PlaceFigureBelow(const FlyCamera& from)
+{
+    const Entity figure = PlayerControl::Find(m_Ctx.scene, m_Player.Figure());
+    if (figure == NullEntity)
+        return false;
+    Registry&       registry = m_Ctx.scene.GetRegistry();
+    const glm::mat4 world    = registry.Get<WorldTransform>(figure).matrix;
+    glm::vec3       at       = from.position;
+    if (from.viewHeight > 0.0f && from.Forward().y > -0.9f) // these stand far away: the middle of the image
+        at = ViewFocus(m_Ctx.scene, from.GetData(1.0f));
+    if (registry.Get<PlayerController>(figure).view == PlayerView::Side)
+        at.z = world[3].z; // its plane
+    const auto ground = m_Ctx.physics->Raycast(at, glm::vec3(0.0f, -1.0f, 0.0f), kGroundSearch, figure);
+    if (!ground)
+        return false;
+    const Entity    parent = registry.Get<Hierarchy>(figure).parent;
+    const glm::vec3 place  = ground->point + glm::vec3(0.0f, 0.02f, 0.0f);
+    Transform&      t      = m_Ctx.scene.EditTransform(figure);
+    t.position = parent != NullEntity ? glm::vec3(glm::inverse(registry.Get<WorldTransform>(parent).matrix) * glm::vec4(place, 1.0f)) : place;
+    if (parent == NullEntity)
+        t.rotation = glm::angleAxis(-from.yaw, glm::vec3(0.0f, 1.0f, 0.0f));
+    m_Ctx.scene.UpdateTransforms();
+    m_Ctx.physics->Sync(m_Ctx.scene);
+    return true;
 }
 
 void Editor::SpawnPlayFigure()
 {
     m_FigureProblem.clear();
-    if (!m_ViewportOptions.figure || PlayerControl::Find(m_Ctx.scene) != NullEntity || SceneMovesItself())
+    if (!(m_ViewportOptions.figure || m_PlayStart == PlayStart::Camera) || PlayerControl::Find(m_Ctx.scene) != NullEntity || SceneMovesItself())
         return;
     glm::vec3 from = m_FigureFrom.position;
     if (m_FigureFrom.viewHeight > 0.0f && m_FigureFrom.Forward().y > -0.9f) // these stand far away: from the upper edge of the image

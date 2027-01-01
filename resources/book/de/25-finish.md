@@ -3,6 +3,11 @@
 
 Am Ende soll dein Spiel auch bei anderen laufen, ohne Ungine.
 
+## Was habe ich geändert?
+
+Steht oben rechts ein Stern hinter dem Namen der Szene, ist noch nicht alles gespeichert. Klick auf den Namen: Das Fenster `Changes` zeigt, was neu, weg oder anders ist. Ein Klick auf ein Ding wählt es aus.
+@show menu > View > Changes since saving
+
 ## Schnell testen
 
 `Build & Run` speichert alles und startet dein Spiel in einem eigenen Fenster, so wie es später aussieht. Die Taste dafür ist {key:build-and-run|Ctrl+B}.
