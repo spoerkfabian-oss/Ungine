@@ -202,8 +202,18 @@ void Editor::RegisterWindowSettings()
     ImGui::AddSettingsHandler(&handler);
 }
 
+namespace {
+// Another program that takes the focus must not release the simulated buttons and keys.
+void IgnoreDesktopFocus(GLFWwindow* window)
+{
+    if (glfwSetWindowFocusCallback(window, nullptr)) // (ImGui puts the callback before its own back when it shuts down)
+        ImGui::GetIO().AddFocusEvent(true);
+}
+} // namespace
+
 void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
 {
+    IgnoreDesktopFocus(m_Ctx.window.Native());
     ImGuiIO& io             = ImGui::GetIO();
     if (io.MouseDoubleClickTime < 2.0f) { // simulated clicks are frames apart
         io.MouseDoubleClickTime  = 2.0f;
@@ -218,6 +228,7 @@ void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
 
 void Editor::SimulateKey(std::string_view key, bool down)
 {
+    IgnoreDesktopFocus(m_Ctx.window.Native());
     for (const auto& [name, mod, left] : {std::tuple{"Ctrl", ImGuiMod_Ctrl, ImGuiKey_LeftCtrl}, std::tuple{"Shift", ImGuiMod_Shift, ImGuiKey_LeftShift},
                                           std::tuple{"Alt", ImGuiMod_Alt, ImGuiKey_LeftAlt}})
         if (key == name) { // the modifier as the platform backend reports it

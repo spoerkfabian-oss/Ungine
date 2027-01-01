@@ -4203,9 +4203,15 @@ static void WalkThroughBook(const char* name, std::size_t first, std::size_t las
                        .remoteControl = root / "config",
                        .backup        = true});
         CHECK(editor.OpenScene(project->StartScene()));
+        int        drawn = 0;
         const auto run = [&](int frames) {
             for (int i = 0; i < frames; ++i) {
                 F().window->PollEvents();
+                if (GLFWwindow* native = F().window->Native(); ++drawn % 3 == 0) // other programs take the focus meanwhile (CI)
+                    if (const auto focus = glfwSetWindowFocusCallback(native, nullptr)) {
+                        glfwSetWindowFocusCallback(native, focus);
+                        focus(native, GLFW_FALSE);
+                    }
                 F().events.Flush();
                 editor.FixedUpdate(1.0f / 60.0f);
                 F().assets->Update();

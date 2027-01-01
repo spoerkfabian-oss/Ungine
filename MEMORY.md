@@ -108,6 +108,8 @@ project state materially changes.
   dark colors), and it is never told when the window manager moves a window.
   It also used swapchain images before acquiring them: only the newer validation layer of the Windows CI reports that, so the backend
   is patched in `Dependencies.cmake`. On the small screen of that CI menus became windows of their own: off in tests.
+  Flaky `Editor_LearningBook*` on both CIs: a smoke's window took the desktop focus between press and release, ImGui then releases
+  everything. Since then simulated input ignores the desktop focus (`Editor::SimulateMouse` / `SimulateKey`).
 - **Phase 51e small editor wishes** (owner "Ja" 2027-01-01): play from here, changes since saving, fast preview, without light / only light,
   Inspector with *More* and remembered folds. `m_SavedText` is the scene's text after opening, not the file (older files lack fields).
 - **Wishes relayed by the Creative Hub session 2027-01-01** (to be settled with the owner): README in the suite's layout (+ `docs/GUIDE.md`, `README.de.md`, pictures);
