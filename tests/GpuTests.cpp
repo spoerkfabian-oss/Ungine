@@ -810,6 +810,7 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     PhysicsWorld  physics(*F().jobs, F().events);
     SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
     sceneRenderer.shadows.resolution = 512;
+    LevelStreamer            streamer(*F().jobs, F().assets.get());
     FlyCamera                camera;
     std::vector<ModelHandle> modelRefs;
     Editor editor({.window        = *F().window,
@@ -820,6 +821,7 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
                    .camera        = camera,
                    .modelRefs     = modelRefs,
                    .physics       = &physics,
+                   .streaming     = &streamer,
                    .layoutFile    = {}});
     editor.SetPlayFigure(true);
     // Only simulated input: a real desktop (the Windows CI) also sends focus losses, which release all keys, and
@@ -1081,6 +1083,23 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     runFrames(5);
     CHECK(editor.FigureActive() && glm::length(figureAt() - glm::vec3(0.0f, 0.0f, 4.0f)) < 0.1f);
     editor.Stop();
+    // With streamed levels the ground may come later: it waits at the camera, so that they load there.
+    const Entity volume = scene.CreateEntity("Volume");
+    r.Emplace<LevelStreamingVolume>(volume);
+    const std::uint64_t volumeUuid = r.Get<Uuid>(volume).value;
+    runFrames(1);
+    editor.Play(PlayStart::Camera);
+    runFrames(5);
+    CHECK(glm::length(figureAt() - glm::vec3(900.0f, 5.0f, 0.0f)) < 0.2f);
+    const Entity there = scene.CreateEntity("Streamed ground");
+    scene.EditTransform(there).position = {900.0f, -0.5f, 0.0f};
+    r.Emplace<RigidBody>(there, RigidBody{.type = BodyType::Static});
+    r.Emplace<Collider>(there, Collider{.halfExtents = glm::vec3(5.0f, 0.5f, 5.0f)});
+    runFrames(10);
+    CHECK(glm::length(figureAt() - glm::vec3(900.0f, 0.0f, 0.0f)) < 0.1f);
+    editor.Stop();
+    scene.DestroyEntity(scene.FindByUuid(volumeUuid));
+    runFrames(1);
     editor.Play(); // and not from there the next time
     runFrames(2);
     CHECK(glm::length(figureAt() - glm::vec3(0.0f, 0.0f, 4.0f)) < 0.1f);
@@ -5198,6 +5217,7 @@ TEST_CASE(Editor_BackupAfterACrash)
         add(editor, "Before the game");
         editor.Play();
         scene.CreateEntity("Of the game");
+        CHECK(editor.ChangesSinceSaving().size() == 1 && editor.ChangesSinceSaving()[0].name == "Before the game"); // first asked while playing
         editor.Blueprints().Edit("Add node", [](ScriptGraph& g) { g.AddNode("Debug.Print", {}); });
         CHECK(editor.BackUpNow());
         frame(editor);
@@ -5634,6 +5654,14 @@ TEST_CASE(Editor_ContentRelocationRepairsEverything)
         CHECK(editor.RenameContent(content / "Sounds" / "hit.wav", "boom.wav"));
         CHECK(blueprints.Dirty() && blueprints.Graph()->nodes.front().defaults.at("Sound") ==
                                         ScriptValue(std::string("Content/Sounds/boom.wav")));
+
+        // Moved files are no changes since saving: their references follow in the scene and in its file.
+        const fs::path changesScene = content / "Scenes" / "Changes.scene.json";
+        CHECK(editor.SaveScene(changesScene) && editor.ChangesSinceSaving().empty());
+        CHECK(editor.RenameContent(movedSparks, "Glow.uparticle") && PathFromUtf8(fxEffect()).filename() == "Glow.uparticle");
+        CHECK(editor.ChangesSinceSaving().empty());
+        CHECK(editor.MoveContent(changesScene, content / "Changes.scene.json") && editor.ChangesSinceSaving().empty());
+        CHECK(editor.Undo() && editor.Undo() && PathFromUtf8(fxEffect()) == movedSparks && editor.ChangesSinceSaving().empty());
 
         // Delete: a dirty open document refuses, a clean one is closed.
         CHECK(!editor.DeleteContent(content / "Scripts") && fs::exists(impact) && blueprints.Count() == 1);

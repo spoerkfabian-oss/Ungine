@@ -1505,8 +1505,16 @@ bool Editor::PerformRelocation(const fs::path& sourcePath, const fs::path& targe
                 m_ProjectDirty = !m_Ctx.project->Save();
             }
     }
+    const fs::path oldScene = m_ScenePath;
     if (const auto relocated = RelocateReference(PathToUtf8(m_ScenePath), source, target, wasDirectory))
         m_ScenePath = *relocated;
+    if (!m_SavedText.empty()) { // as its file: not a change since saving
+        nlohmann::json saved = nlohmann::json::parse(m_SavedText, nullptr, false);
+        if (!saved.is_discarded() && RewriteDocumentPaths(StoredPathDocument::Scene, saved, m_ScenePath.parent_path(), oldScene.parent_path(),
+                                                          source, target, wasDirectory, root.parent_path()) > 0)
+            m_SavedText = saved.dump(2);
+        m_ChangesRevision = ~std::uint64_t{0};
+    }
     RelocateOpenDocuments(source, target, wasDirectory);
 
     // Entities of the open scene: every stored path (AssetPaths.h) of their components; models are

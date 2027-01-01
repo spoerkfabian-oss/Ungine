@@ -782,7 +782,7 @@ void Editor::DrawToolbar()
                 Play();
             ImGui::EndDisabled();
             ImGui::SameLine();
-            ImGui::BeginDisabled(!edit || !m_Ctx.physics);
+            ImGui::BeginDisabled(!edit || !m_Ctx.physics || m_GameCamera); // (Game: the editor camera is not the one you see)
             if (Ui::IconButton(Ui::Icon::Local, "play-here", Keys::WithKey("Play from here: the figure starts below the camera", Keys::Command::PlayHere).c_str()))
                 Play(PlayStart::Camera);
             ImGui::EndDisabled();
@@ -1216,7 +1216,7 @@ void Editor::DrawLookMenu()
     if (Ui::IconButton(Ui::Icon::Light, "look", (std::string("Show: ") + (view == DebugView::None ? "the finished picture" : ToString(view))).c_str(), view != DebugView::None))
         ImGui::OpenPopup("looks");
     ImGui::SameLine();
-    if (Ui::IconButton(Ui::Icon::Event, "fast", "Fast preview: a coarser picture without shadows of lamps, reflections and dark corners.\nOnly this editor; the scene keeps its settings.", sr.fastPreview)) {
+    if (Ui::IconButton(Ui::Icon::Event, "fast", "Fast preview: a coarser picture with few shadows, without reflections and dark corners.\nOnly this editor; the scene keeps its settings.", sr.fastPreview)) {
         sr.fastPreview = !sr.fastPreview;
         ImGui::MarkIniSettingsDirty();
     }
@@ -2095,7 +2095,7 @@ void Editor::HandleHotkeys()
         playStop();
         return;
     }
-    if (Keys::Pressed(Key::PlayHere) && m_PlayState == PlayState::Edit && m_Ctx.physics) {
+    if (Keys::Pressed(Key::PlayHere) && m_PlayState == PlayState::Edit && m_Ctx.physics && !m_GameCamera) {
         Play(PlayStart::Camera);
         return;
     }

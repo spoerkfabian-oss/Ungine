@@ -123,7 +123,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   takes it again, Ctrl+P stops. Pause and breakpoints free the editor camera; Stop puts it back where it was.
   **Play from here** (crosshair beside Play, Ctrl+Shift+P, `Editor::Play(PlayStart::Camera)`, `play` with `fromCamera`): the scene's own
   figure is put on the ground below the camera after the snapshot and looks the same way, so Stop puts it back. Without solid ground
-  there it starts at its usual place; a side view keeps its plane. A scene without a figure gets the temporary one, also with
+  there it starts at its usual place (in a scene with streaming volumes it first waits up to 10 s at the camera for the levels around it); a side view keeps its plane. A scene without a figure gets the temporary one, also with
   *Play as a figure* off.
   Add → **Player Character** creates a third-person one. New primitives (Add → Plane, Cube, …) get a
   static body with a fitting collider, so figures and bodies stand on them.

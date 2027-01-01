@@ -454,7 +454,9 @@ private:
     // Play / Open Level, before the scripts begin: takes over the scene's figure or, if none is there
     // and one is needed, a temporary one below `from`.
     void BeginFigure(const FlyCamera& from);
-    void PlaceFigureBelow(const FlyCamera& from); // the scene's own one (PlayStart::Camera)
+    // The scene's own one (PlayStart::Camera); false: no ground. With streamed levels it waits at the camera for theirs.
+    bool PlaceFigureBelow(const FlyCamera& from);
+    void WaitForGround(float dt);
     void SpawnPlayFigure();
     void DropPlayFigureIfNotNeeded();
     [[nodiscard]] bool SceneMovesItself();     // blueprints control a character or a camera
@@ -726,6 +728,7 @@ private:
     std::string               m_FigureProblem;  // why there is none (hint)
     FlyCamera                 m_FigureFrom;     // where the temporary one starts
     PlayStart                 m_PlayStart = PlayStart::Scene;
+    std::optional<Transform>  m_FigureHome; // while it waits: where the scene has it
     float                     m_FigureRetry = 0.0f; // seconds left to look for ground (streamed levels)
     std::optional<FlyCamera>  m_EditCamera;     // the editor's camera while a figure is played
 

@@ -40,14 +40,22 @@ std::string Editor::SceneText(const std::filesystem::path& file)
 
 const std::vector<SceneChange>& Editor::ChangesSinceSaving()
 {
-    if (m_PlayState != PlayState::Edit || (m_ChangesRevision == m_History->Revision() && m_ChangesScene == m_SceneNumber))
+    if (m_ChangesRevision == m_History->Revision() && m_ChangesScene == m_SceneNumber)
         return m_Changes;
+    // While playing the scene is the one of the game: the text that Play took for the backup is the edited one.
+    const bool playing = m_PlayState != PlayState::Edit;
+    if (playing && HasUnsavedChanges() && !(m_BackupScene && m_BackupScene->revision == m_History->Revision())) {
+        m_Changes.clear();
+        return m_Changes;
+    }
     m_ChangesRevision = m_History->Revision();
     m_ChangesScene    = m_SceneNumber;
     m_Changes.clear();
     try {
+        if (playing && !HasUnsavedChanges())
+            return m_Changes;
         const std::filesystem::path file = m_ScenePath.empty() ? ContentRoot() / "untitled.scene.json" : m_ScenePath;
-        m_Changes = CompareScenes(m_SavedText.empty() ? R"({"entities":[]})" : m_SavedText, SceneText(file));
+        m_Changes = CompareScenes(m_SavedText.empty() ? R"({"entities":[]})" : m_SavedText, playing ? m_BackupScene->text : SceneText(file));
         if (m_SavedText.empty()) // never saved: the settings have nothing to compare with
             std::erase_if(m_Changes, [](const SceneChange& c) { return c.uuid == 0; });
     } catch (const std::exception& e) {
@@ -67,7 +75,7 @@ void Editor::DrawChanges()
     if (m_PlayState != PlayState::Edit)
         ImGui::TextDisabled("As before Play: what happens in the game is gone after Stop.");
     if (changes.empty()) {
-        ImGui::TextWrapped("%s", HasUnsavedChanges() ? "Something was changed that does not show here, for example a painted terrain."
+        ImGui::TextWrapped("%s", HasUnsavedChanges() ? m_PlayState != PlayState::Edit ? "Stop playing to see them." : "Something was changed that does not show here, for example a painted terrain."
                                                      : "Nothing was changed since the scene was last saved.");
     } else {
         ImGui::TextDisabled("%s", m_SavedText.empty() ? "This scene was never saved." : "Since the scene was last saved:");
