@@ -21,6 +21,9 @@ namespace Engine {
 // $XDG_CONFIG_HOME/ungine (~/.config/ungine) elsewhere.
 [[nodiscard]] std::filesystem::path UserConfigDirectory();
 
+// Language of the user's desktop, two letters ("de"); "en" if unknown.
+[[nodiscard]] std::string UserLanguage();
+
 // Starts a program without waiting for it (arguments passed as they are, no shell).
 // workingDirectory empty: inherited. hidden: no console window (Windows) / no input, output discarded
 // and a session of its own (elsewhere): nothing of it reaches our terminal. Returns false if it

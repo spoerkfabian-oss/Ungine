@@ -13,8 +13,26 @@ senses, remembers them for a while and does what its behavior file (`.ubt`) says
 3. Play. The guard patrols, chases the player figure when it sees it, hits it, searches at the last known
    place when it lost it, looks around and goes back.
 
-A hit raises **On Damage** in the Blueprint of whoever is hit. The engine keeps no health: the game subtracts
-the amount itself.
+A hit raises **On Damage** in the Blueprint of whoever is hit and takes the amount from its **Health**. The figure hits
+back (left mouse button or F): four hits bring the guard down. Without a `Health` component nothing is subtracted and a
+game can count for itself.
+
+## Health (`Health`, `engine/src/Ai/Lives.cpp`)
+
+`Health{max, current, respawnAfter, removeAfter, fallOver}`, JSON key `health`. Any entity can have it, a crate as well.
+
+- **Damage** comes from the *Attack* box, *Apply Damage* and the figure's attack. A hit on a part counts for the nearest
+  parent with `Health`. The dead take no more damage.
+- **Dead** at 0: *On Death* (By, Location) runs once. The AI stops thinking, nobody looks for it any longer, a figure
+  cannot be moved. `fallOver` turns a character into a falling body away from the last attacker (not the player's figure).
+- **Afterwards:** `respawnAfter` > 0 s puts it back to where it stood at first with full health (*On Respawn*); otherwise
+  `removeAfter` > 0 s removes it with its children; otherwise it stays. *Set Health* brings it back on the spot (*Heal* only
+  helps the living).
+- **The figure's attack** (`PlayerController{attackDamage, attackReach}`, action *Figure Attack*; 0 = none): hits the
+  nearest one in front of it within reach that is not in its team and has `Health`, is an AI or a target; walls block it
+  (`AiSystem::Strike`). `showHealth` draws a bar and a short red flash when hurt.
+- Ready-made: *Player Character* (100, lives again after 3 s, takes 25), *Guard* (100, falls over, gone after 4 s). Scenes
+  from before have neither health nor an attack until it is added.
 
 ## Components
 
@@ -48,7 +66,7 @@ A tree of boxes, read from the top. The root is a flow box and starts again when
   *One at random*.
 - **Wrappers** (one child): *Not*, *Always fine*, *Repeat*, *Not again for a while* (cooldown), *Time limit*.
 - **Questions:** sees / remembers a target, is suspicious, heard a noise, was hurt, was touched, was alarmed,
-  target near, compare a value, by chance.
+  target near, its health is low, compare a value, by chance.
 - **Actions:** go to a place, chase, run away, patrol, walk around, look around, turn, attack, wait, stand still,
   alarm the team, make a noise, forget, Blueprint event, set a value, remember a place, set an animation value.
 
@@ -84,11 +102,12 @@ are left out with a warning, at most 1000 boxes and 32 levels. The cooker checks
 ## Blueprint nodes (category AI)
 
 Events *On AI Target Spotted*, *On AI Target Lost*, *On AI Heard Noise*, *On Damage* (also on the parents of the entity
-that was hit). Nodes *Make Noise*, *Make Noise at Location*, *Apply Damage*, *AI Alarm Team*, *AI Forget Target*, *Set AI
+that was hit), *On Death*, *On Respawn*. Nodes *Make Noise*, *Make Noise at Location*, *Apply Damage*, *Heal*, *Set Health*, *Get Health* (now, maximum,
+part, alive), *AI Alarm Team*, *AI Forget Target*, *Set AI
 Enabled*, *Get AI Target*, *Set / Get AI Bool, Number, Text, Place, Entity*. The box *Blueprint event* runs a custom event.
 
 ## Order in a frame
 
-Scripts, then `AiSystem::Update`, then `NavigationWorld::Update`. `GameSystems::UpdateAi` passes the light of the
+Scripts, then `AiSystem::Update` (first who died, lives again or goes), then `NavigationWorld::Update`. `GameSystems::UpdateAi` passes the light of the
 scene renderer's sky (`AiLightingOf`). `Reset` on Play, Stop and level changes. Events go out through the `EventBus`
 as `AiEvent`. `PhysicsWorld::SetCharacterFacing` turns a standing character with rotation *Movement*.

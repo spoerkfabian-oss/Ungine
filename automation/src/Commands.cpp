@@ -274,6 +274,8 @@ std::vector<Command> BuildCommands()
         {{"level", Choice("Only this and worse (default info)", {"info", "warning", "error"})},
          {"after", Whole("Only messages after this number (an earlier answer's `last`)", 0, 2000000000)},
          {"limit", Whole("At most this many (default 50)", 1, 500)}});
+    add("asset_open", "Opens a blueprint, material, effect or other asset in its window of the editor (scenes: scene_open)", Needs::Editor, Write,
+        {{"file", Text("File, relative to the project folder")}}, {"file"});
     add("asset_move", "Moves or renames a file or folder; everything that uses it follows", Needs::Editor, Write,
         {{"file", Text("File or folder")}, {"target", Text("Its new path")}}, {"file", "target"});
     add("asset_delete", "Moves a file or folder to the project's trash (undo brings it back)", Needs::Editor, Overwrite,

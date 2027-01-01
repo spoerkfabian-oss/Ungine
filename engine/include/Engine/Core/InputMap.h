@@ -8,7 +8,7 @@ namespace Engine {
 
 // Named input actions and axes of a project (.ungineproj "input"): blueprints use them (Input
 // Action events, Is Action Down, Get Axis) so key bindings live in one place. Keys by name (see
-// KeyNames(): "A".."Z", "0".."9", "Space", "Left", ...) plus "MouseLeft", "MouseRight", "MouseMiddle".
+// BindableKeyNames(): "A".."Z", "0".."9", "Space", "Left", ..., "MouseLeft", ..., "GamepadA", ...).
 struct InputActionBinding {
     std::string              name;
     std::vector<std::string> keys;
@@ -17,7 +17,7 @@ struct InputActionBinding {
 
 struct InputAxisKey {
     std::string key;
-    float       scale = 1.0f; // contribution while held (axis value = clamped sum)
+    float       scale = 1.0f; // contribution while held (axis value = clamped sum); sticks and triggers: as far as pushed
     bool operator==(const InputAxisKey&) const = default;
 };
 
@@ -43,5 +43,14 @@ struct InputMap {
     }
     bool operator==(const InputMap&) const = default;
 };
+
+// The keys of the ready-made figure (Player Controller): ordinary actions with fixed names ("Figure Forward", "Figure
+// Back", "Figure Left", "Figure Right", "Figure Jump", "Figure Run", "Figure Crouch",
+// "Figure Attack"). A project that lists one of
+// them itself chooses other keys. The sticks always walk and look.
+[[nodiscard]] const std::vector<InputActionBinding>& FigureActions();
+[[nodiscard]] bool                                   IsFigureAction(std::string_view name);
+// `map` with the figure's actions it does not have.
+[[nodiscard]] InputMap WithFigureActions(InputMap map);
 
 } // namespace Engine

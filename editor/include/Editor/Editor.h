@@ -1,6 +1,8 @@
 #pragma once
+#include "Editor/Keys.h"
 #include "Editor/Look.h"
 #include "Editor/AssetDocument.h"
+#include "Engine/Core/InputMap.h"
 #include "Engine/Core/WorkBackup.h"
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/Assets/Texture.h"
@@ -63,6 +65,7 @@ struct CookReport;
 class ImGuiLayer;
 class PhysicsWorld;
 class Project;
+class BookWindow;
 class RemoteControl;
 class Scene;
 class SceneRenderer;
@@ -72,6 +75,7 @@ class SelfUpdater;
 class TerrainGeneration;
 class TextOverlay;
 class Window;
+class WindowBar;
 struct ScriptComponent;
 enum class LightType : std::uint8_t;
 enum class PrimitiveShape : std::uint8_t;
@@ -122,6 +126,8 @@ struct EditorContext {
     std::filesystem::path remoteControl{};
     // Copies unsaved work into the project's Saved/Backup now and then, and offers what a crash left there.
     bool backup = false;
+    // The menu row may be the window's title bar (WindowBar; the user can choose the system's).
+    bool ownFrame = false;
 };
 
 enum class PlayState : std::uint8_t { Edit, Playing, Paused };
@@ -220,6 +226,7 @@ public:
     void SimulateMouse(glm::vec2 position, int button = -1, bool down = false);
     void SimulateKey(std::string_view key, bool down);
     void SimulateText(std::string_view utf8);
+    [[nodiscard]] std::string WindowTitle() const; // project and scene, * with unsaved changes
     void FocusViewport() { m_FocusViewport = 1; } // brings the viewport tab to front next frame
     void ExpandAudioMixer() { m_ExpandAudioMixer = true; } // opens the Renderer panel's Audio sections once (UI tests)
     void ExpandRenderingSections() { m_ExpandRendering = true; } // TAA / SSR / decals / fog sections once (UI tests)
@@ -292,6 +299,15 @@ public:
     bool                                   LoadLayout(const std::string& name);
     bool                                   DeleteLayout(const std::string& name);
     void                                   ChangeLook(const Ui::Look& look); // + saved for this user
+
+    [[nodiscard]] int CurrentTool() const { return static_cast<int>(m_GizmoOperation); } // 0 move, 1 rotate, 2 scale
+
+    [[nodiscard]] BookWindow& LearningBook() { return *m_Book; }
+    // As ShowWindow; the window's title.
+    std::optional<std::string> OpenWindow(std::string_view name);
+
+    // Edit > Keys: waits for the new key of a command (its window opens).
+    void ChooseKey(Keys::Command command, std::size_t slot);
 
     // Brings a window to the front: "terrain", "content", "blueprint", "navigation", "levels", "renderer", "hierarchy",
     // "inspector", "stats", "assets", "project-settings" (`UngineEditor --window`). False: no such window.
@@ -395,6 +411,7 @@ public:
     std::filesystem::path CreateChildBlueprint(const std::filesystem::path& parent);
 
 private:
+    friend class BookWindow;    // the steps of the learning book
     friend class RemoteControl; // runs the commands of other programs
 
     enum class GizmoOperation { Translate, Rotate, Scale };
@@ -619,6 +636,8 @@ private:
     std::unique_ptr<MaterialEditor>    m_MaterialEditor;
 
     bool                               m_AlwaysProfile = false; // Edit > Timesaver monitoring
+    std::unique_ptr<BookWindow>        m_Book;
+    std::unique_ptr<WindowBar>         m_WindowBar;
     std::unique_ptr<RemoteControl>     m_Remote; // null without EditorContext::remoteControl
     std::function<void(CapturedFrame)> m_ViewportCapture; // wanted picture of the next drawn viewport
 
@@ -722,6 +741,14 @@ private:
     bool m_ShowAssets = true, m_ShowDemo = false, m_ShowAbout = false, m_ShowBlueprint = true, m_ShowContent = true;
     bool m_ShowProjectSettings = false;
     bool m_ShowAppearance      = false;
+    bool m_ShowKeys            = false;
+
+    void                                                 DrawKeys();
+    void                                                 KeysChanged();
+    void                                                 ChooseCameraKey(const Input& input);
+    std::optional<std::pair<Keys::Command, std::size_t>> m_KeyChoice; // the next key is for this one
+    bool                                                 m_FocusKeys = false;
+    std::array<char, 64>                                 m_KeySearch{};
 
     void                                       ApplyLoadedLayout();
     void                                       DrawLayoutMenu();
@@ -875,6 +902,7 @@ private:
     enum class DialogPurpose { None, OpenScene, SaveScene, LoadModel, NewScript, AssignScript, AssignSound, Package, PackagePatch, PackageDlc, CreatePrefab, ImportContent, MoveContent, AssignLevel, PreviewLevel, AssignPhysicsMaterial, AssignCueSound, AssignEffect, AssignAnimGraph, AssignBehavior, ImportHeightmap, ExportHeightmap, ExportSplatmaps, ExportTerrainObj, TerrainAsset, AssignTerrain } m_DialogPurpose = DialogPurpose::None;
     Entity                      m_LevelTarget  = NullEntity; // entity whose streaming volume the dialog fills
     std::unique_ptr<GameOptions> m_PlayOptions;   // user options while playing (Options nodes)
+    InputMap                     m_PlayInput; // its keys (none yet: the usual ones)
     std::unique_ptr<CookReport>  m_PackageReport; // last packaging
     // Background packaging: the worker owns m_PackagingReport / m_PackageError until m_PackageDone.
     std::jthread                 m_PackageWorker;

@@ -48,6 +48,7 @@ allocator is registered and released before it is.
   for hierarchies → `UpdateTransforms` → contact events.
 - **Interpolation:** `Interpolate(scene, alpha)` blends between the last two steps (flag for bodies
   that fell asleep in between). The editor renders with the fixed-step alpha; pause uses 1.
+  What a script moved, tilted or removed since the last step is left alone (the next sync takes it over).
 - Physics settings (gravity, collision steps, air control, layer matrix, persist events,
   interpolation) are saved in scene files.
 
@@ -67,7 +68,7 @@ allocator is registered and released before it is.
 ## Queries and control
 
 `Raycast`, `SphereCast` (triggers ignored, one entity excluded, normal faces the query, layer mask;
-hits report `surface` and `absorption`), `AddImpulse(At)`, `SetLinearVelocity`, `LinearVelocity`,
+hits report `surface` and `absorption`), `AddImpulse(At)`, `SetLinearVelocity` (pushes of an entity made since the last step wait for its body), `LinearVelocity`,
 `SetCharacterInput(move, jump)` (jump is one-shot), `SetCharacterCrouch`, `SetCharacterYaw`,
 `GetCharacterState` (ground state, ground velocity/entity, crouching, yaw), `Activity`, `HasBody`,
 `Stats()`, `ForEachCollider` / `ForEachJoint` (debug drawing), `Reset()` (everything removed, no

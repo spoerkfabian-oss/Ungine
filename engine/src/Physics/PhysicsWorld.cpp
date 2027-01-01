@@ -689,6 +689,7 @@ struct PhysicsWorld::Impl {
         for (auto& [key, record] : bodies)
             DestroyBody(record.id);
         bodies.clear();
+        pushes.clear();
         for (auto& [key, record] : terrains)
             if (!record.id.IsInvalid())
                 DestroyBody(record.id);
@@ -1670,6 +1671,37 @@ struct PhysicsWorld::Impl {
     std::unique_ptr<EngineJobSystem>             jobSystem;
     std::unique_ptr<JPH::PhysicsSystem>          system;
     std::unordered_map<std::uint64_t, BodyRecord>      bodies;     // by entity
+    // Impulses and velocities of entities whose body the next sync makes (spawned and pushed by the same script).
+    struct Push {
+        Entity                   entity;
+        glm::vec3                value{0.0f};
+        std::optional<glm::vec3> point{};
+        bool                     velocity = false;
+    };
+    static constexpr std::size_t kMaxPushes = 4096;
+    std::vector<Push>            pushes;
+
+    // False: no body yet.
+    bool Apply(const Push& push)
+    {
+        const auto it = bodies.find(Key(push.entity));
+        if (it == bodies.end())
+            return false;
+        if (it->second.type != BodyType::Dynamic)
+            return true;
+        if (push.velocity)
+            Bodies().SetLinearVelocity(it->second.id, ToJolt(push.value));
+        else if (push.point)
+            Bodies().AddImpulse(it->second.id, ToJolt(push.value), JPH::RVec3(ToJolt(*push.point)));
+        else
+            Bodies().AddImpulse(it->second.id, ToJolt(push.value));
+        return true;
+    }
+    void ApplyOrKeep(const Push& push)
+    {
+        if (!Apply(push) && pushes.size() < kMaxPushes)
+            pushes.push_back(push);
+    }
     std::unordered_map<std::uint64_t, CharacterRecord> characters; // by entity
     std::unordered_map<std::uint64_t, TerrainRecord>   terrains;   // by entity
     std::unordered_map<std::uint64_t, TileRecord>      tileMaps;   // by entity
@@ -2173,6 +2205,8 @@ void PhysicsWorld::Impl::SyncAll(Scene& scene, bool stepping)
     }
     w.EndRemovedPairs();
     w.SyncJoints(scene, stepping);
+    for (const Impl::Push& push : std::exchange(w.pushes, {})) // still no body: there is none to push
+        (void)w.Apply(push);
     if (w.stats.removed || w.stats.created) // drop mesh shapes no body uses any more
         std::erase_if(w.meshShapes, [](const auto& entry) { return entry.second->GetRefCount() == 1; });
     if (w.stats.created > 256)
@@ -2273,12 +2307,24 @@ void PhysicsWorld::Interpolate(Scene& scene, float alpha)
     // Without interpolation (or after it was switched off) bodies are snapped to their last step.
     alpha   = settings.interpolate ? std::clamp(alpha, 0.0f, 1.0f) : 1.0f;
     Impl& w = *m_Impl;
+    // Since the last step scripts may have removed an entity or its body, or put it somewhere else: theirs counts (the
+    // next sync takes it over).
+    scene.UpdateTransforms();
+    const Registry& registry  = scene.GetRegistry();
+    const auto      untouched = [&]<class T>(const T*, Entity e, const glm::vec3& position, const glm::quat* rotation) {
+        if (!registry.Valid(e) || !registry.Has<T>(e) || !registry.Has<WorldTransform>(e))
+            return false;
+        const Pose pose = Decompose(registry.Get<WorldTransform>(e).matrix);
+        return !Moved(pose.position, position) && !(rotation && Rotated(pose.rotation, *rotation));
+    };
     std::vector<Impl::PoseWrite> writes;
     for (auto& [key, r] : w.bodies) {
         if (r.type != BodyType::Dynamic)
             continue;
         const bool moving = r.simPrevious.position != r.simCurrent.position || r.simPrevious.rotation != r.simCurrent.rotation;
         if (!moving && !r.between) // at rest and already shown at its last step
+            continue;
+        if (!untouched(static_cast<const RigidBody*>(nullptr), r.entity, r.last.position, &r.last.rotation))
             continue;
         writes.push_back({.entity   = r.entity,
                           .position = glm::mix(r.simPrevious.position, r.simCurrent.position, alpha),
@@ -2289,6 +2335,8 @@ void PhysicsWorld::Interpolate(Scene& scene, float alpha)
         const bool turns  = r.settings.rotation != CharacterRotation::None;
         const bool moving = r.simPrevious != r.simCurrent || (turns && r.simPreviousYaw != r.simCurrentYaw);
         if (!moving && !r.between)
+            continue;
+        if (!untouched(static_cast<const CharacterController*>(nullptr), r.entity, r.lastPosition, nullptr))
             continue;
         const float yaw = r.simPreviousYaw + WrapAngle(r.simCurrentYaw - r.simPreviousYaw) * alpha;
         writes.push_back({.entity   = r.entity,
@@ -2373,26 +2421,20 @@ std::optional<PhysicsHit> PhysicsWorld::SphereCast(const glm::vec3& origin, floa
 // reach Jolt: non-finite vectors are ignored.
 void PhysicsWorld::AddImpulse(Entity entity, const glm::vec3& impulse)
 {
-    if (!IsFinite(impulse))
-        return;
-    if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
-        m_Impl->Bodies().AddImpulse(it->second.id, ToJolt(impulse));
+    if (IsFinite(impulse))
+        m_Impl->ApplyOrKeep({.entity = entity, .value = impulse});
 }
 
 void PhysicsWorld::AddImpulseAt(Entity entity, const glm::vec3& impulse, const glm::vec3& worldPoint)
 {
-    if (!IsFinite(impulse) || !IsFinite(worldPoint))
-        return;
-    if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
-        m_Impl->Bodies().AddImpulse(it->second.id, ToJolt(impulse), JPH::RVec3(ToJolt(worldPoint)));
+    if (IsFinite(impulse) && IsFinite(worldPoint))
+        m_Impl->ApplyOrKeep({.entity = entity, .value = impulse, .point = worldPoint});
 }
 
 void PhysicsWorld::SetLinearVelocity(Entity entity, const glm::vec3& velocity)
 {
-    if (!IsFinite(velocity))
-        return;
-    if (const auto it = m_Impl->bodies.find(Key(entity)); it != m_Impl->bodies.end() && it->second.type == BodyType::Dynamic)
-        m_Impl->Bodies().SetLinearVelocity(it->second.id, ToJolt(velocity));
+    if (IsFinite(velocity))
+        m_Impl->ApplyOrKeep({.entity = entity, .value = velocity, .velocity = true});
 }
 
 glm::vec3 PhysicsWorld::LinearVelocity(Entity entity) const

@@ -3,6 +3,7 @@
 add_library(Automation STATIC
     src/AssetCommands.cpp
     src/BlueprintCommands.cpp
+    src/Book.cpp
     src/CommandImpl.h
     src/Commands.cpp
     src/FileHost.cpp
@@ -12,7 +13,7 @@ add_library(Automation STATIC
     src/Router.cpp
     src/SceneCommands.cpp)
 target_include_directories(Automation PUBLIC include PRIVATE src "${CMAKE_SOURCE_DIR}/engine/src")
-target_compile_definitions(Automation PRIVATE UNGINE_VERSION="${ENGINE_PACKAGE_VERSION}")
+target_compile_definitions(Automation PRIVATE UNGINE_VERSION="${ENGINE_PACKAGE_VERSION}" UNGINE_BOOK_DIR="${CMAKE_SOURCE_DIR}/resources/book")
 target_link_libraries(Automation PUBLIC Engine nlohmann_json::nlohmann_json PRIVATE $<$<PLATFORM_ID:Windows>:ws2_32>)
 engine_set_warnings(Automation)
 set_target_properties(Automation PROPERTIES FOLDER "Engine")

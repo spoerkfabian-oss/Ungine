@@ -3,7 +3,9 @@
 #include "BlueprintTestUtil.h"
 #include "MorphTestUtil.h"
 
+#include "Editor/BookWindow.h"
 #include "Editor/Editor.h"
+#include "Editor/Keys.h"
 #include "Editor/ProjectLauncher.h"
 #include "Editor/ScriptGraphEditor.h"
 #include "Editor/ParticleEditor.h"
@@ -11,8 +13,10 @@
 #include "Editor/BehaviorEditor.h"
 #include "Engine/Ai/AiSystem.h"
 #include "Editor/MaterialEditor.h"
+#include "Editor/UiPointer.h"
 #include "Editor/UiTheme.h"
 #include "Editor/TerrainGeneration.h"
+#include "Editor/WindowBar.h"
 #include "Automation/Remote.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Assets/AssetManager.h"
@@ -956,6 +960,13 @@ TEST_CASE(Editor_MoveAroundAndPlayAsAFigure)
     mouse(400.0, 0.0);
     runFrames(1);
     CHECK(camera.Forward().x > 0.5f);
+    // The figure has the mouse: Ctrl can be one of its keys and does not stop it.
+    const float beforeCtrl = camera.position.x;
+    key(Key::LeftControl, true);
+    hold(Key::W, 30);
+    key(Key::LeftControl, false);
+    runFrames(1);
+    CHECK(camera.position.x > beforeCtrl + 0.5f);
 
     // Esc gives the mouse back (the figure stays), a click takes it again.
     hold(Key::Escape, 1);
@@ -3820,6 +3831,205 @@ TEST_CASE(Editor_ContentDeleteGoesToTrashAndUndoes)
     fs::remove_all(root, ec);
 }
 
+// Every "Show me" of the learning book finds its place, every "Do it for me" works and can be taken back.
+static void WalkThroughBook(const char* name, std::size_t first, std::size_t last)
+{
+    using Kind = Automation::BookBlock::Kind;
+    glfwSetWindowSize(F().window->Native(), 1024, 700); // as large as the screen of the Windows CI allows
+    const fs::path  root = fs::temp_directory_path() / "ungine_tests" / name;
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const auto templates = ProjectTemplates();
+    const auto basic     = std::ranges::find_if(templates, [](const ProjectTemplate& t) { return t.id == "Basic"; });
+    std::optional<Project> project = basic != templates.end() ? Project::Create(root, "BookGame", *basic) : std::nullopt;
+    CHECK(project.has_value());
+    if (!project)
+        return;
+    fs::create_directories(root / "config", ec);
+    std::string shown; // the last chapter
+    {
+        Scene         scene;
+        PhysicsWorld  physics(*F().jobs, F().events);
+        SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+        sceneRenderer.shadows.resolution = 512;
+        sceneRenderer.quality            = GraphicsQuality::Low;
+        NavigationWorld navigation(F().jobs.get(), F().assets.get(), &physics);
+        LevelStreamer streamer(*F().jobs, F().assets.get(), &F().events);
+        FlyCamera                camera;
+        std::vector<ModelHandle> modelRefs;
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .physics       = &physics,
+                       .project       = &*project,
+                       .streaming     = &streamer,
+                       .navigation    = &navigation,
+                       .layoutFile    = {},
+                       .remoteControl = root / "config",
+                       .backup        = true});
+        CHECK(editor.OpenScene(project->StartScene()));
+        const auto run = [&](int frames) {
+            for (int i = 0; i < frames; ++i) {
+                F().window->PollEvents();
+                F().events.Flush();
+                editor.FixedUpdate(1.0f / 60.0f);
+                F().assets->Update();
+                editor.Update(1.0f / 60.0f);
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame);
+                    F().renderer->EndFrame(*frame);
+                }
+            }
+        };
+        const auto click = [&](const Ui::Mark& mark) {
+            const glm::vec2 at{0.5f * (mark.min.x + mark.max.x), 0.5f * (mark.min.y + mark.max.y)};
+            editor.SimulateMouse(at);
+            run(1);
+            editor.SimulateMouse(at, 0, true);
+            run(1);
+            editor.SimulateMouse(at, 0, false);
+            run(2);
+        };
+        BookWindow& window = editor.LearningBook();
+        CHECK(editor.ShowWindow("book"));
+        run(3);
+        window.SetLanguage("de");
+        run(2);
+        window.SetLanguage("en"); // both are drawn once
+        run(2);
+        window.Open("figure");
+        run(2);
+        const Automation::Book book = window.Content(); // a copy: the steps stay valid
+        CHECK(book.chapters.size() >= 26);
+
+        // Something to see in the Inspector; stop builds the scene anew, so by its id.
+        const std::uint64_t cube = scene.GetRegistry().Get<Uuid>(editor.CreatePrimitiveEntity(PrimitiveShape::Box)).value;
+        const auto          selectCube = [&] {
+            if (const Entity e = scene.FindByUuid(cube); editor.Selected() != e)
+                editor.Select(e);
+        };
+        selectCube();
+        run(2);
+        for (std::size_t c = first; c < std::min(last, book.chapters.size()); ++c) {
+            const Automation::BookChapter& chapter = book.chapters[c];
+            window.Open(chapter.id);
+            run(1);
+            for (const Automation::BookBlock& b : chapter.blocks) {
+                for (const Automation::BookText& t : b.text) // the key in the text is the one of the Ungine set
+                    if (t.style == Automation::BookText::Style::Key) {
+                        const char* label = Keys::LabelOf(t.command);
+                        if (!label || t.text != label)
+                            std::fprintf(stderr, "  %s: {key:%s|%s} is %s\n", chapter.id.c_str(), t.command.c_str(), t.text.c_str(), label ? label : "unknown");
+                        CHECK(label && t.text == label);
+                    }
+                if (b.kind == Kind::Show) {
+                    CHECK(window.Show(b));
+                    const std::size_t wanted = b.path.size() - 1;
+                    run(6); // a hidden tab comes to the front, the window scrolls
+                    auto        mark = Ui::PointerMark();
+                    std::size_t found = mark ? mark->found : 0;
+                    for (; mark && found > 0 && found < wanted; found = mark ? mark->found : 0) { // open menu after menu
+                        const std::size_t before = found;
+                        click(*mark);
+                        mark = Ui::PointerMark();
+                        if (!mark || mark->found <= before)
+                            break;
+                    }
+                    if (!mark || found != wanted) {
+                        std::string path;
+                        for (const std::string& p : b.path)
+                            path += p + " / ";
+                        std::fprintf(stderr, "  %s: %s found %zu of %zu%s\n", chapter.id.c_str(), path.c_str(), found, wanted, mark ? "" : ", no window");
+                    }
+                    CHECK(mark && found == wanted);
+                    Ui::StopPointing();
+                    if (GImGui->OpenPopupStack.Size > 0) // the user's next click closes it
+                        ImGui::ClosePopupToLevel(0, false);
+                    run(1);
+                    selectCube();
+                } else if (b.kind == Kind::Do) {
+                    const std::size_t before = scene.GetRegistry().AliveCount();
+                    CHECK(window.Do(b));
+                    for (int i = 0; i < 300 && window.Busy(); ++i)
+                        run(1);
+                    if (!window.Problem().empty() || window.Busy())
+                        std::fprintf(stderr, "  %s: %s: %s\n", chapter.id.c_str(), b.commands.front().name.c_str(), window.Problem().c_str());
+                    CHECK(!window.Busy() && window.Problem().empty());
+                    run(2);
+                    if (window.CanTakeBack())
+                        window.TakeBack();
+                    run(1);
+                    const std::string& command = b.commands.front().name;
+                    const std::size_t  after = scene.GetRegistry().AliveCount();
+                    if (command != "play" && command != "stop" && after != before) // playing streams levels in
+                        std::fprintf(stderr, "  %s: %s leaves %zu entities, %zu before\n", chapter.id.c_str(), command.c_str(), after, before);
+                    CHECK(command == "play" || command == "stop" || after == before);
+                    selectCube();
+                }
+            }
+        }
+        CHECK(editor.GetPlayState() == PlayState::Edit);
+        shown = '"' + book.chapters[std::min(last, book.chapters.size()) - 1].id + '"';
+        // Undo in the book never takes back what the user did after the step, nor works while playing.
+        Automation::BookBlock create{.kind = Kind::Do, .commands = {{"entity_create", {{"kind", "cube"}}}}};
+        const auto            make = [&] {
+            CHECK(window.Do(create));
+            for (int i = 0; i < 300 && window.Busy(); ++i)
+                run(1);
+            CHECK(window.CanTakeBack());
+        };
+        make();
+        const std::size_t made = scene.GetRegistry().AliveCount();
+        editor.Play();
+        window.TakeBack();
+        CHECK(!window.CanTakeBack());
+        editor.Stop();
+        run(1);
+        CHECK(scene.GetRegistry().AliveCount() == made);
+        CHECK(editor.Undo());
+        editor.DuplicateSelection(); // as many steps as after the book's
+        selectCube();
+        editor.DuplicateSelection();
+        const std::size_t own = scene.GetRegistry().AliveCount();
+        window.TakeBack();
+        CHECK(!window.CanTakeBack() && scene.GetRegistry().AliveCount() == own);
+        // A click into a window that is only shown ends the pointing, too.
+        CHECK(window.Show({.kind = Kind::Show, .path = {"hierarchy"}}));
+        run(3);
+        if (auto mark = Ui::PointerMark()) {
+            mark->max.x = mark->min.x + 20.0f; // at the edge: the book may lie on the middle
+            mark->min.y = mark->max.y - 20.0f;
+            click(*mark);
+        }
+        CHECK(!Ui::Pointing());
+        // A click on the last place ends the pointing; a step that fails says why.
+        Automation::BookBlock step{.kind = Kind::Show, .path = {"toolbar", "undo"}};
+        CHECK(window.Show(step));
+        run(2);
+        if (const auto mark = Ui::PointerMark())
+            click(*mark);
+        CHECK(!Ui::Pointing());
+        step = {.kind = Kind::Do, .commands = {{"entity_get", {{"entity", "Nobody"}}}}};
+        CHECK(window.Do(step));
+        run(3);
+        CHECK(!window.Busy() && window.Problem().find("Nobody") != std::string::npos);
+        glfwSetWindowSize(F().window->Native(), 320, 240); // the next tests count on it
+        run(2);
+    }
+    // Language and chapter are kept.
+    const auto kept = Vfs::ReadText(root / "config" / "book.json");
+    CHECK(kept && kept->find(shown) != std::string::npos && kept->find("\"en\"") != std::string::npos);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Editor_LearningBook) { WalkThroughBook("learning_book", 0, 13); }
+TEST_CASE(Editor_LearningBook2) { WalkThroughBook("learning_book_2", 13, 1000); }
+
 TEST_CASE(Editor_RemoteControl)
 {
     // Commands of another program (UngineCli, an AI assistant's MCP server), once the user switched it on:
@@ -3967,6 +4177,9 @@ TEST_CASE(Editor_RemoteControl)
         // A Blueprint in its window shows the new content afterwards; one with unsaved changes is left alone.
         const fs::path hi = project->Root() / "Content/Scripts/Hi.ugraph";
         editor.OpenAsset(hi);
+        CHECK(send("asset_open", {{"file", "Content/Scripts/Hi.ugraph"}}).value("opened", "") == "Content/Scripts/Hi.ugraph" && editor.Blueprints().Count() == 1);
+        CHECK(refused(send("asset_open", {{"file", project->Relative(main)}}), "scene_open") && refused(send("asset_open", {{"file", "Content/No.umat"}}), "no file"));
+        CHECK(WriteFileAtomic(project->Root() / "Content/Note.txt", std::string_view("x")) && refused(send("asset_open", {{"file", "Content/Note.txt"}}), "no window"));
         const Json print = {{{"op", "add_node"}, {"type", "Debug.Print"}}};
         CHECK(send("blueprint_edit", {{"file", "Content/Scripts/Hi.ugraph"}, {"operations", print}}).contains("newNodes"));
         CHECK(editor.Blueprints().Count() == 1 && editor.Blueprints().DocumentPath(0).filename() == hi.filename());
@@ -3985,6 +4198,179 @@ TEST_CASE(Editor_RemoteControl)
 }
 
 // Every theme can be read, whatever the accent color; the choices are kept, damaged ones ignored.
+TEST_CASE(Editor_Keys)
+{
+    ImGuiContext* previous = ImGui::GetCurrentContext();
+    ImGuiContext* context  = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    using enum Keys::Command;
+    using Keys::Area, Keys::Chord;
+    // Every key of the sets can be read, and no set has two commands on one key.
+    for (const Keys::Set set : {Keys::Set::Ungine, Keys::Set::Unreal, Keys::Set::Unity}) {
+        Keys::UseSet(set);
+        for (std::size_t i = 0; i < Keys::kCommandCount; ++i) {
+            const auto command = static_cast<Keys::Command>(i);
+            CHECK(Keys::Get(command, 0).key != 0 && *Keys::Label(command) && !Keys::Changed(command));
+            for (std::size_t slot = 0; slot < Keys::kSlots; ++slot) {
+                CHECK(Keys::Conflicts(command, slot).empty());
+                if (const Chord chord = Keys::Get(command, slot); chord.key != 0)
+                    CHECK(Keys::FromText(Keys::ToText(chord, Keys::AreaOf(command)), Keys::AreaOf(command)) == chord);
+            }
+        }
+    }
+    Keys::UseSet(Keys::Set::Ungine);
+    CHECK(std::string(Keys::Label(Redo)) == "Ctrl+Y" && std::string(Keys::Label(Delete)) == "Del" && Keys::WithKey("Save", Save) == "Save (Ctrl+S)");
+    for (const char* text : {"", "Ctrl+", "Escape", "LeftShift", "Ctrl+Ctrl+S", "MouseLeft", "Pink"})
+        CHECK(!Keys::FromText(text, Area::Scene));
+    for (const char* text : {"", "Escape", "Up", "LeftShift", "Ctrl+W", "GamepadA"})
+        CHECK(!Keys::FromText(text, Area::Camera));
+
+    // Conflicts: only where both can be meant. The camera and the tools share keys when the camera needs the mouse.
+    Keys::Change(ToolMove, 0, *Keys::FromText("W", Area::Tools));
+    CHECK(Keys::Conflicts(ToolMove, 0) == std::vector{MoveForward} && Keys::Conflicts(MoveForward, 0) == std::vector{ToolMove});
+    Keys::SetMoveOnlyWithMouse(true);
+    CHECK(Keys::Conflicts(ToolMove, 0).empty());
+    Keys::Change(Comment, 0, *Keys::FromText("Ctrl+N", Area::Blueprint)); // another window
+    CHECK(Keys::Conflicts(Comment, 0).empty());
+    Keys::Change(Comment, 1, *Keys::FromText("Ctrl+S", Area::Blueprint));
+    CHECK(Keys::Conflicts(Comment, 1) == std::vector{Save});
+    // Removing the first key moves the second one up; the same key twice is one.
+    Keys::Change(Redo, 0, {});
+    CHECK(std::string(Keys::Label(Redo)) == "Ctrl+Shift+Z" && Keys::Get(Redo, 1).key == 0);
+    Keys::Change(Redo, 1, Keys::Get(Redo, 0));
+    CHECK(Keys::Get(Redo, 1).key == 0);
+    Keys::Change(Duplicate, 0, {});
+    CHECK(*Keys::Label(Duplicate) == 0 && Keys::WithKey("Duplicate", Duplicate) == "Duplicate");
+
+    // The file keeps the set and the changes, removed keys too.
+    const fs::path dir = fs::temp_directory_path() / "ungine_tests" / "keys";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    CHECK(Keys::Save(dir));
+    Keys::UseSet(Keys::Set::Unity);
+    Keys::Load(dir);
+    CHECK(Keys::CurrentSet() == Keys::Set::Ungine && Keys::MoveOnlyWithMouse() && Keys::Get(Duplicate, 0).key == 0);
+    CHECK(std::string(Keys::Label(ToolMove)) == "W" && std::string(Keys::Label(Redo)) == "Ctrl+Shift+Z" && Keys::Conflicts(Comment, 1) == std::vector{Save});
+    Keys::Reset(ToolMove);
+    CHECK(std::string(Keys::Label(ToolMove)) == "1" && !Keys::Changed(ToolMove));
+    // Damaged: what can be read counts.
+    WriteFile(dir / "keys.json", std::string_view(R"({"set":"unreal","moveOnlyWithMouse":3,"changes":{"save":["Pink"],"undo":[4,"Ctrl+U"],"redo":"x","new":["A"]}})"));
+    Keys::Load(dir);
+    CHECK(Keys::CurrentSet() == Keys::Set::Unreal && Keys::MoveOnlyWithMouse() && !Keys::Changed(Save) && !Keys::Changed(Redo));
+    CHECK(std::string(Keys::Label(Undo)) == "Ctrl+U" && std::string(Keys::Label(Play)) == "Alt+P");
+    WriteFile(dir / "keys.json", std::string_view("{"));
+    Keys::Load(dir);
+    CHECK(Keys::CurrentSet() == Keys::Set::Ungine && !Keys::MoveOnlyWithMouse() && !Keys::Changed(Undo));
+
+    Keys::UseSet(Keys::Set::Ungine);
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
+}
+
+// Unreal's keys in the viewport: W is the move tool, and the camera's forward only with the right mouse button. A key
+// chosen in the window works at once and does nothing while it is chosen.
+TEST_CASE(Editor_KeysInTheViewport)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    glfwSetWindowSize(F().window->Native(), 1280, 800);
+    Scene         scene;
+    SceneRenderer sceneRenderer(*F().renderer, *F().context, *F().assets);
+    sceneRenderer.shadows.resolution = 512;
+    FlyCamera                camera;
+    std::vector<ModelHandle> modelRefs;
+    Editor editor({.window        = *F().window,
+                   .renderer      = *F().renderer,
+                   .scene         = scene,
+                   .assets        = *F().assets,
+                   .sceneRenderer = sceneRenderer,
+                   .camera        = camera,
+                   .modelRefs     = modelRefs,
+                   .layoutFile    = {}});
+    EventBus   inputEvents;
+    Input      input(inputEvents);
+    glm::vec2  pointer(-1.0f);
+    const auto runFrames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            F().window->PollEvents();
+            F().events.Flush();
+            inputEvents.Flush();
+            if (pointer.x >= 0.0f && !camera.IsCaptured())
+                editor.SimulateMouse(pointer);
+            editor.UpdateCamera(input, 1.0f / 60.0f);
+            F().assets->Update();
+            editor.Update(1.0f / 60.0f);
+            if (auto frame = F().renderer->BeginFrame()) {
+                editor.Render(*frame);
+                F().renderer->EndFrame(*frame);
+            }
+            input.NewFrame();
+        }
+    };
+    // A key of the keyboard: for the camera and for the shortcuts.
+    const auto press = [&](int code, const char* name, int frames = 3) {
+        inputEvents.Publish(KeyEvent{code, 0, InputAction::Press, 0});
+        editor.SimulateKey(name, true);
+        runFrames(frames);
+        inputEvents.Publish(KeyEvent{code, 0, InputAction::Release, 0});
+        editor.SimulateKey(name, false);
+        runFrames(2);
+    };
+    constexpr int kKeyI = 73;
+    Keys::UseSet(Keys::Set::Unreal);
+    camera.position = {0.0f, 1.7f, 6.0f};
+    camera.LookAt({0.0f, 1.7f, 0.0f});
+    runFrames(5);
+    const glm::vec4 rect = editor.ViewportRect();
+    pointer              = {rect.x + rect.z * 0.5f, rect.y + rect.w * 0.5f};
+    runFrames(2);
+    editor.SimulateMouse(pointer, 0, true);
+    runFrames(1);
+    editor.SimulateMouse(pointer, 0, false);
+    runFrames(2);
+    const glm::vec3 rest = camera.position;
+    press(Key::E, "E");
+    CHECK(editor.CurrentTool() == 1);
+    press(Key::W, "W");
+    CHECK(editor.CurrentTool() == 0 && camera.position == rest);
+    press(Key::E, "E");
+    inputEvents.Publish(MouseButtonEvent{MouseButton::Right, InputAction::Press, 0});
+    runFrames(1);
+    press(Key::W, "W", 10);
+    inputEvents.Publish(MouseButtonEvent{MouseButton::Right, InputAction::Release, 0});
+    runFrames(2);
+    CHECK(editor.CurrentTool() == 1 && camera.position.z < rest.z - 0.1f);
+
+    // Choose T for the move tool (with the window open the viewport keeps its keys, too).
+    editor.ChooseKey(Keys::Command::ToolMove, 0);
+    runFrames(2);
+    press(Key::T, "T");
+    CHECK(std::string(Keys::Label(Keys::Command::ToolMove)) == "T" && editor.CurrentTool() == 1);
+    // A key of the camera; Escape chooses nothing.
+    editor.ChooseKey(Keys::Command::MoveForward, 0);
+    runFrames(2);
+    press(Key::Escape, "Escape");
+    CHECK(Keys::Get(Keys::Command::MoveForward, 0).key == Key::W);
+    editor.ChooseKey(Keys::Command::MoveForward, 0);
+    runFrames(2);
+    press(kKeyI, "I");
+    CHECK(Keys::Get(Keys::Command::MoveForward, 0).key == kKeyI);
+
+    // Going on elsewhere gives the choice up: the key does what it does.
+    editor.ChooseKey(Keys::Command::ToolScale, 0);
+    runFrames(2);
+    pointer = {rect.x * 0.25f, rect.y + rect.w * 0.5f}; // the hierarchy: on a small screen the window covers most of the view
+    editor.SimulateMouse(pointer, 0, true);
+    runFrames(1);
+    editor.SimulateMouse(pointer, 0, false);
+    runFrames(2);
+    press(Key::T, "T");
+    CHECK(std::string(Keys::Label(Keys::Command::ToolScale)) == "R");
+
+    Keys::UseSet(Keys::Set::Ungine);
+    F().context->WaitIdle();
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Editor_Appearance)
 {
     ImGuiContext* previous = ImGui::GetCurrentContext();
@@ -4030,14 +4416,134 @@ TEST_CASE(Editor_Appearance)
     fs::remove_all(dir);
     fs::create_directories(dir);
     CHECK(!Ui::LoadLook(dir));
-    const Ui::Look look{.theme = Ui::Theme::Light, .accent = 0xABCDEF, .fontSize = 20.0f};
+    const Ui::Look look{.theme = Ui::Theme::Light, .accent = 0xABCDEF, .fontSize = 20.0f, .ownTitleBar = false};
     CHECK(Ui::SaveLook(dir, look) && Ui::LoadLook(dir) == look);
-    WriteFile(dir / "look.json", std::string_view(R"({"theme":"pink","accent":-5,"fontSize":"big"})"));
+    WriteFile(dir / "look.json", std::string_view(R"({"theme":"pink","accent":-5,"fontSize":"big","ownTitleBar":3})"));
     CHECK(Ui::LoadLook(dir) == Ui::Look{});
     WriteFile(dir / "look.json", std::string_view("{"));
     CHECK(!Ui::LoadLook(dir));
 
     Ui::SetLook(before);
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
+}
+
+// The editor's own title bar: three buttons, moving, double-click, edges; nobody else gets these clicks.
+TEST_CASE(Editor_WindowBar)
+{
+    using Action = WindowBar::Action;
+    ImGuiContext* previous = ImGui::GetCurrentContext();
+    ImGuiContext* context  = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    ImGuiIO& io    = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1000.0f, 700.0f);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Ui::ApplyTheme();
+    Ui::SetScale(1.0f);
+
+    WindowBar        bar;
+    WindowBar::State state{.shown = true};
+    bool             dialog = false;
+    int              clicks = 0; // of a button that fills the window below the row
+    const auto       frame  = [&](float dt = 0.016f) {
+        io.DeltaTime = dt;
+        ImGui::NewFrame();
+        const Action action = bar.TakeMouse(state);
+        if (ImGui::BeginMainMenuBar()) {
+            if (ImGui::BeginMenu("File"))
+                ImGui::EndMenu();
+            bar.Row("Game - Level - Ungine Editor");
+            ImGui::EndMainMenuBar();
+        }
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("All", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus);
+        ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
+        clicks += ImGui::Button("content", io.DisplaySize);
+        if (dialog)
+            ImGui::OpenPopup("Ask");
+        if (ImGui::BeginPopupModal("Ask"))
+            ImGui::EndPopup();
+        ImGui::End();
+        bar.Draw();
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) // as a renderer would
+            if (texture->Status != ImTextureStatus_Destroyed)
+                texture->SetStatus(texture->Status == ImTextureStatus_WantDestroy ? ImTextureStatus_Destroyed : ImTextureStatus_OK);
+        return action;
+    };
+    // Everything that comes out of these frames.
+    const auto run = [&](auto&&... steps) {
+        std::vector<Action> out;
+        const auto          keep = [&](Action a) {
+            if (a != Action::None)
+                out.push_back(a);
+        };
+        (([&] {
+             steps();
+             keep(frame());
+         }()),
+         ...);
+        keep(frame());
+        return out;
+    };
+    const auto at    = [&](float x, float y) { return [&io, x, y] { io.AddMousePosEvent(x, y); }; };
+    const auto press = [&] { io.AddMouseButtonEvent(0, true); };
+    const auto let   = [&] { io.AddMouseButtonEvent(0, false); };
+    const auto click = [&](float x, float y) {
+        (void)frame(1.0f); // no double-click with the one before
+        return run(at(x, y), press, let);
+    };
+    using Actions = std::vector<Action>;
+    (void)frame();
+    (void)frame();
+    const auto buttons = bar.Buttons();
+    CHECK(buttons.has_value());
+    if (!buttons)
+        return;
+    const float middle = 0.5f * (*buttons)[0].max.y;
+    for (const WindowBar::Button& b : *buttons)
+        CHECK(click(0.5f * (b.min.x + b.max.x), middle) == Actions{b.action});
+    // Close up to the corner, where the window's edge is, too.
+    CHECK(click(999.5f, 0.5f) == Actions{Action::Close} && click(999.5f, middle) == Actions{Action::Close});
+    // Pressed and let go somewhere else: nothing. The press is not seen by what lies below.
+    const float closeX = (*buttons)[2].min.x + 5.0f;
+    (void)frame(1.0f);
+    CHECK(run(at(closeX, middle), press, at(500.0f, 400.0f), let).empty() && clicks == 0);
+    (void)frame(1.0f);
+    CHECK(run(at(500.0f, 400.0f), press, at(closeX, middle), let).empty());
+
+    // The edges, at once with the press; the content gets the rest.
+    clicks = 0;
+    CHECK(click(1.0f, 300.0f) == Actions{Action::Left} && click(998.0f, 300.0f) == Actions{Action::Right} && click(500.0f, 698.0f) == Actions{Action::Bottom} &&
+          click(500.0f, 0.5f) == Actions{Action::Top});
+    CHECK(click(2.0f, 1.0f) == Actions{Action::TopLeft} && click(998.0f, 690.0f) == Actions{Action::BottomRight} && click(8.0f, 698.0f) == Actions{Action::BottomLeft});
+    CHECK(clicks == 0 && click(500.0f, 400.0f).empty() && clicks == 1);
+
+    // The row: a click does nothing, a longer way moves, two clicks change the size. The menu stays a menu.
+    CHECK(click(400.0f, middle).empty());
+    (void)frame(1.0f);
+    CHECK(run(at(400.0f, middle), press, at(430.0f, middle), at(460.0f, middle), let) == Actions{Action::Move});
+    (void)frame(1.0f);
+    CHECK(run(at(400.0f, middle), press, let, press, let) == Actions{Action::Maximize});
+    (void)frame(1.0f);
+    CHECK(run(at(15.0f, middle), press, at(430.0f, middle), at(460.0f, middle), let).empty());
+    (void)click(500.0f, 400.0f);
+
+    // Full size: no edges. A dialog blocks neither moving nor closing.
+    state.maximized = true;
+    CHECK(click(1.0f, 300.0f).empty() && click(999.5f, 0.5f) == Actions{Action::Close});
+    dialog = true;
+    (void)frame();
+    CHECK(click(closeX, middle) == Actions{Action::Close});
+    (void)frame(1.0f);
+    CHECK(run(at(400.0f, middle), press, at(460.0f, middle), let) == Actions{Action::Move});
+
+    // The system's title bar: nothing is drawn or taken.
+    state.shown = false;
+    (void)frame();
+    CHECK(!bar.Buttons() && click(closeX, middle).empty() && click(400.0f, middle).empty());
     ImGui::DestroyContext(context);
     ImGui::SetCurrentContext(previous);
 }
@@ -6727,7 +7233,7 @@ TEST_CASE(Editor_BehaviorWindowGuardAndPlay)
     const std::size_t before = r.AliveCount();
     const Entity      guard  = editor.CreateGuardEntity();
     const fs::path    file   = project->ContentDirectory() / "AI" / "Guard.ubt";
-    CHECK(guard != NullEntity && fs::exists(file) && r.Has<AiController>(guard) && r.Has<NavAgent>(guard));
+    CHECK(guard != NullEntity && fs::exists(file) && r.Has<AiController>(guard) && r.Has<NavAgent>(guard) && r.Has<Health>(guard));
     if (guard == NullEntity)
         return;
     const std::uint64_t uuid  = r.Get<Uuid>(guard).value;

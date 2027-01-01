@@ -57,6 +57,9 @@ options: [docs/build-and-test.md](docs/build-and-test.md).
 
 ## Working with the editor
 
+**New here?** *Help > Learning book* explains everything step by step, in English and German: it shows you where to click
+and can do each step for you.
+
 ### Projects
 
 1. Start **UngineEditor** → project browser: recent projects, a new project from a template (*Blank*,
@@ -139,7 +142,8 @@ while it is closed. Switch it off with *Edit > Timesaver monitoring*. More in [d
   `Library.Function`). In the side bar: *+ Macro* (several exec pins, delays allowed), *Custom Events*
   with parameters, *Event Dispatchers* (Call/Bind; parameters must match), *Interfaces*, *Timelines*
   (curve editor: double-click adds a key, drag moves it). Nodes include *Switch*, *Select*, *Tween*
-  (Move/Rotate/Scale To), *Save Game*, *Open Level*, *Input Actions* (Project Settings → *Input*),
+  (Move/Rotate/Scale To), *Save Game*, *Open Level*, *Input Actions* (Project Settings → *Input*;
+  keys, mouse and gamepad),
   math/vector/string/array utilities and *Async Load Model*. Latent nodes such as *Delay* and
   *AI Move To* also work inside functions.
 - **Construction Script** event: runs in the editor after every change and before BeginPlay; what it
@@ -210,8 +214,8 @@ Hierarchy → *Add* → *Guard (AI)*: an enemy that walks its patrol route, chas
 it, searches when it lost it and goes back. Drag the points of *Patrol Route* to where it should walk, then
 press Play. Double-click `Content/AI/Guard.ubt` to change what it does, as a list or as connected boxes; while
 playing you see which box runs. How well it sees and hears, its team and its memory are in the inspector (*AI
-Controller*). Darkness, crouching and walking quietly help to sneak past. When something is hit, its Blueprint
-gets *On Damage*. More: [docs/ai.md](docs/ai.md).
+Controller*). Darkness, crouching and walking quietly help to sneak past. You hit back with the left mouse
+button or F. Everything with a *Health* component can be hurt and die; Blueprints get *On Damage* and *On Death*. More: [docs/ai.md](docs/ai.md).
 
 ### Animation
 
@@ -242,11 +246,16 @@ opening its file). *Open Level* loads in the background behind a loading screen;
 *Project Settings → Loading screen* (a scene with a UI canvas; a progress bar tagged `LoadingProgress`
 shows the progress).
 
+### Your own keys
+
+*Edit → Keys...* lists every shortcut and the camera keys of the editor. Start from the keys of Ungine, Unreal or Unity, click a key
+and press the new one. Orange: another command has the same key. The keys apply to all your projects.
+
 ### Options and save games
 
 The player's pause menu has *Options*: graphics (fullscreen, VSync, shadow quality, AO, bloom), audio
-(bus volumes) and controls (rebind keys with a conflict hint, reset), saved per user
-(`Settings.json`). Blueprint categories *Options* and *Input → Remap Action*. *Project Settings → Save
+(bus volumes) and controls (rebind keys and gamepad buttons with a conflict hint, reset; also those of the ready-made
+figure), saved per user (`Settings.json`). Blueprint categories *Options* and *Input → Remap Action*. *Project Settings → Save
 version* versions save games: older slots fire *Migrate Save Game* when loaded; slots of a newer game
 version are refused (not read, not overwritten).
 

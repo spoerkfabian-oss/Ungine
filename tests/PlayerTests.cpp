@@ -4,6 +4,7 @@
 
 #include "Engine/Assets/AssetHandle.h"
 #include "Engine/Core/Input.h"
+#include "Engine/Core/InputMap.h"
 #include "Engine/Core/ThreadPool.h"
 #include "Engine/Events/EventBus.h"
 #include "Engine/Game/PlayerControl.h"
@@ -13,14 +14,17 @@
 #include "Engine/Scene/Camera.h"
 #include "Engine/Scene/Components.h"
 #include "Engine/Scene/Scene.h"
+#include "Engine/Script/ScriptNodes.h"
 #include "Engine/Scene/SceneSerializer.h"
 #include "Engine/Sprites/Sprite.h"
 
 #include <glm/gtc/constants.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -278,6 +282,85 @@ TEST_CASE(Player_ReadsKeyboardMouseAndGamepad)
     read = PlayerControl::Read(input, 0.1f, {.mouse = false, .keyboard = false}, 0.5f);
     CHECK(read.move == glm::vec2(0.0f, 1.0f) && read.look.x > 1.0f && read.look.y == 0.0f && read.jump);
     CHECK(!PlayerControl::Read(input, 0.1f, {.mouse = false, .keyboard = false, .menu = true}, 0.5f).jump);
+
+    // The attack: mouse button, key and gamepad; not while a menu is clicked.
+    CHECK(!read.attack);
+    events.Publish(MouseButtonEvent{MouseButton::Left, InputAction::Press, 0});
+    CHECK(PlayerControl::Read(input, 0.1f, {}, 0.016f).attack && !PlayerControl::Read(input, 0.1f, {.buttons = false}, 0.016f).attack &&
+          !PlayerControl::Read(input, 0.1f, {.menu = true}, 0.016f).attack);
+    events.Publish(MouseButtonEvent{MouseButton::Left, InputAction::Release, 0});
+    input.NewFrame();
+    CHECK(!PlayerControl::Read(input, 0.1f, {}, 0.016f).attack);
+    pad.buttons[GamepadButton::RightBumper] = 1;
+    events.Publish(pad);
+    CHECK(PlayerControl::Read(input, 0.1f, {}, 0.016f).attack);
+}
+
+TEST_CASE(Player_OwnKeysAndGamepadButtons)
+{
+    EventBus   events;
+    Input      input(events);
+    const auto key = [&](int code, InputAction action) { events.Publish(KeyEvent{code, 0, action, 0}); };
+    InputMap   map;
+    map.actions = {{"Figure Forward", {"I"}}, {"Figure Jump", {"MouseRight", "GamepadRT"}}, {"Figure Run", {}}};
+    const auto read = [&](PlayerControl::Devices devices = {}) { return PlayerControl::Read(input, 0.1f, devices, 0.016f, &map); };
+    for (const int code : {Key::W, Key::Space, Key::LeftShift, Key::D})
+        key(code, InputAction::Press);
+    CHECK(read().move == glm::vec2(1.0f, 0.0f) && !read().jump && !read().sprint); // D: not listed, the usual key
+    key(73, InputAction::Press); // I
+    events.Publish(MouseButtonEvent{MouseButton::Right, InputAction::Press, 0});
+    CHECK(read().move == glm::vec2(1.0f, 1.0f) && read().jump && read({.mouse = false}).jump && !read({.buttons = false}).jump && !read({.menu = true}).jump);
+    events.Publish(MouseButtonEvent{MouseButton::Right, InputAction::Release, 0});
+    input.NewFrame();
+
+    // Triggers and sticks are buttons, too: with two limits, and gone with the device.
+    GamepadStateEvent pad{.connected = true};
+    pad.axes[GamepadAxis::LeftTrigger] = pad.axes[GamepadAxis::RightTrigger] = -1.0f;
+    const auto send = [&](float trigger, float stick) {
+        input.NewFrame();
+        pad.axes[GamepadAxis::RightTrigger] = trigger;
+        pad.axes[GamepadAxis::LeftY]        = stick;
+        events.Publish(pad);
+    };
+    const auto is = [&](const char* name, KeyQuery query) { return QueryKey(input, name, query); };
+    send(-1.0f, 0.0f);
+    for (const std::string& name : BindableKeyNames())
+        CHECK(!IsGamepadKey(name) || (!is(name.c_str(), KeyQuery::Down) && KeyStrength(input, name) == 0.0f));
+    send(1.0f, -1.0f);
+    CHECK(is("GamepadRT", KeyQuery::Pressed) && is("GamepadLeftStickUp", KeyQuery::Down) && !is("GamepadLeftStickDown", KeyQuery::Down) && !is("GamepadLT", KeyQuery::Down));
+    CHECK(read({.mouse = false, .keyboard = false}).jump);
+    send(0.0f, -0.6f); // half: still held
+    CHECK(is("GamepadRT", KeyQuery::Down) && !is("GamepadRT", KeyQuery::Pressed) && KeyStrength(input, "GamepadRT") == 0.5f);
+    CHECK(KeyStrength(input, "GamepadLeftStickUp") > 0.4f && KeyStrength(input, "GamepadLeftStickUp") < 0.6f);
+    send(-1.0f, 0.0f);
+    CHECK(is("GamepadRT", KeyQuery::Released) && !is("GamepadRT", KeyQuery::Down));
+    send(1.0f, 0.0f);
+    pad.connected = false;
+    send(1.0f, 0.0f);
+    CHECK(is("GamepadRT", KeyQuery::Released) && KeyStrength(input, "GamepadRT") == 0.0f);
+
+    CHECK(KeyLabel("GamepadLeftStickUp") == "Pad Left Stick Up" && KeyLabel("GamepadLB") == "Pad LB" && KeyLabel("LeftShift") == "Left Shift" && KeyLabel("F11") == "F11");
+    std::vector<std::string> names(BindableKeyNames().begin(), BindableKeyNames().end());
+    std::ranges::sort(names);
+    CHECK(std::ranges::adjacent_find(names) == names.end());
+    CHECK(WithFigureActions(map).actions.size() == FigureActions().size() && WithFigureActions(map).FindAction("Figure Run")->keys.empty());
+}
+
+TEST_CASE(Player_HealthOnTheScreenGoesWithTheFigure)
+{
+    PlayerFixture f;
+    Registry&     r = f.scene.GetRegistry();
+    r.Emplace<Health>(f.Player());
+    const auto screens = [&] {
+        int n = 0;
+        r.ViewOf<UiCanvas>().Each([&](Entity, const UiCanvas&) { ++n; });
+        return n;
+    };
+    f.Run({}, 0.1f);
+    CHECK(screens() == 1);
+    f.scene.DestroyEntity(f.player); // dead and removed (removeAfter), no other figure
+    f.Run({}, 0.1f);
+    CHECK(screens() == 0 && f.control.Figure() == NullEntity);
 }
 
 TEST_CASE(Player_ControllerInSceneFiles)
@@ -285,7 +368,7 @@ TEST_CASE(Player_ControllerInSceneFiles)
     Scene                  scene;
     const Entity           e = scene.CreateEntity("Player");
     const PlayerController settings{.walkSpeed = 2.0f, .sprintSpeed = 8.0f, .eyeHeight = 1.4f, .cameraDistance = 3.0f,
-                                    .mouseSensitivity = 0.2f, .fovY = 1.0f};
+                                    .mouseSensitivity = 0.2f, .fovY = 1.0f, .attackDamage = 30.0f, .attackReach = 3.0f, .showHealth = false};
     scene.GetRegistry().Emplace<PlayerController>(e, settings);
     const std::string snapshot = SnapshotEntities(scene, std::span(&e, 1));
     auto              copies   = RestoreEntities(scene, snapshot, RestoreMode::Duplicate);

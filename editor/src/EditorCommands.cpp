@@ -342,11 +342,12 @@ Entity Editor::CreatePlayerEntity()
     const Entity player = m_Ctx.scene.CreateEntity("Player");
     m_Ctx.scene.EditTransform(player).position = PlacementPoint(std::max(m_Ctx.camera.moveSpeed, 1.0f) * 2.0f);
     registry.Emplace<CharacterController>(player, CharacterController{.rotation = CharacterRotation::Movement});
-    registry.Emplace<PlayerController>(player, PlayerController{.cameraDistance = 4.0f});
+    registry.Emplace<PlayerController>(player, PlayerController{.cameraDistance = 4.0f, .attackDamage = kFigureAttack});
+    registry.Emplace<Health>(player, Health{.respawnAfter = 3.0f});
     AddFigureBody(player, {0.85f, 0.87f, 0.9f, 1.0f}, {0.05f, 0.35f, 0.9f, 1.0f});
     const Entity roots[] = {player};
     PushCreated("Create player character", roots);
-    m_Status = another ? "The scene has more than one player character: Play controls only one of them" : "Play (Ctrl+P) controls the player character";
+    m_Status = another ? "The scene has more than one player character: Play controls only one of them" : Keys::WithKey("Play", Keys::Command::Play) + " controls the player character";
     return player;
 }
 
@@ -396,11 +397,12 @@ Entity Editor::CreateGuardEntity()
     registry.Emplace<NavAgent>(guard);
     registry.Emplace<AiController>(guard, AiController{.behavior    = PathToUtf8(fs::absolute(file, ec).lexically_normal()),
                                                        .patrolRoute = UuidOf(route)});
+    registry.Emplace<Health>(guard, Health{.removeAfter = 4.0f, .fallOver = true});
     AddFigureBody(guard, {0.75f, 0.3f, 0.26f, 1.0f}, {0.95f, 0.75f, 0.1f, 1.0f});
     created.insert(created.end(), {route, guard});
     PushCreated("Create guard", created); // one undo step
-    m_Status = ground ? "The guard walks between the points of its patrol route; Play (Ctrl+P) starts it"
-                      : "Guard, patrol route and walkable ground created; Play (Ctrl+P) starts it";
+    m_Status = ground ? "The guard walks between the points of its patrol route; " + Keys::WithKey("Play", Keys::Command::Play) + " starts it"
+                      : "Guard, patrol route and walkable ground created; " + Keys::WithKey("Play", Keys::Command::Play) + " starts it";
     return guard;
 }
 
@@ -1102,7 +1104,10 @@ void Editor::Play()
             // Options nodes work on the same Settings.json as the development player; while
             // playing in the editor only the key bindings apply (window / graphics stay the editor's).
             m_PlayOptions = std::make_unique<GameOptions>(m_Ctx.project->settings, m_Ctx.project->SavedDirectory() / "Settings.json");
-            m_PlayOptions->SetApply([scripts = m_Ctx.scripts](const GameOptions& o) { scripts->SetInputMap(o.Input()); });
+            m_PlayOptions->SetApply([this](const GameOptions& o) {
+                m_PlayInput = o.Input();
+                m_Ctx.scripts->SetInputMap(m_PlayInput);
+            });
             m_PlayOptions->Changed();
             m_Ctx.scripts->SetGameOptions(m_PlayOptions.get());
         }

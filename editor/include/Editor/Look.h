@@ -13,6 +13,7 @@ struct Look {
     Theme         theme    = Theme::Dark;
     std::uint32_t accent   = 0x0070E0; // 0xRRGGBB: buttons, selection
     float         fontSize = 16.0f;    // at 100 % display scaling; everything grows with it
+    bool          ownTitleBar = true;  // the menu row is the title bar (WindowBar); false: the system's
 
     bool operator==(const Look&) const = default;
 };

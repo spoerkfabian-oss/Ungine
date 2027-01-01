@@ -250,12 +250,15 @@ std::optional<Look> LoadLook(const std::filesystem::path& folder)
         look.accent = a->get<std::uint32_t>();
     if (const auto f = j.find("fontSize"); f != j.end() && f->is_number())
         look.fontSize = std::clamp(f->get<float>(), kSmallestFont, kLargestFont);
+    if (const auto t = j.find("ownTitleBar"); t != j.end() && t->is_boolean())
+        look.ownTitleBar = t->get<bool>();
     return look;
 }
 
 bool SaveLook(const std::filesystem::path& folder, const Look& look)
 {
-    const nlohmann::json j{{"version", 1}, {"theme", kThemeKeys[static_cast<std::size_t>(look.theme)]}, {"accent", look.accent}, {"fontSize", look.fontSize}};
+    const nlohmann::json j{{"version", 1}, {"theme", kThemeKeys[static_cast<std::size_t>(look.theme)]}, {"accent", look.accent}, {"fontSize", look.fontSize},
+                           {"ownTitleBar", look.ownTitleBar}};
     std::string          error;
     if (WriteFileAtomic(folder / "look.json", j.dump(2) + '\n', &error))
         return true;

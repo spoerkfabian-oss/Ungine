@@ -1543,6 +1543,35 @@ TEST_CASE(Physics_CharacterWalksClimbsAndJumps)
     CHECK(!f.physics.HasBody(player) && f.physics.Stats().characters == 0);
 }
 
+// Between two steps a script moves, tilts or removes something that is in motion: showing the motion must not undo that.
+TEST_CASE(Physics_InterpolationKeepsWhatScriptsDo)
+{
+    PhysicsFixture f;
+    Registry&      r    = f.scene.GetRegistry();
+    const Entity   ball = f.Body("Ball", {0.0f, 50.0f, 0.0f}, BodyType::Dynamic, PhysicsFixture::Sphere(0.5f));
+    const Entity   gone = f.Body("Gone", {5.0f, 50.0f, 0.0f}, BodyType::Dynamic, PhysicsFixture::Sphere(0.5f));
+    const auto     character = [&](float x) {
+        const Entity e = f.scene.CreateEntity("Character");
+        f.scene.EditTransform(e).position = {x, 50.0f, 0.0f};
+        r.Emplace<CharacterController>(e);
+        return e;
+    };
+    const Entity walker = character(10.0f), body = character(15.0f);
+    f.Run(0.2f);
+    f.scene.EditTransform(ball).position   = {0.0f, 10.0f, 3.0f};
+    f.scene.EditTransform(walker).position = {10.0f, 10.0f, 3.0f};
+    const glm::quat tilt = glm::angleAxis(0.3f, glm::vec3(1.0f, 0.0f, 0.0f));
+    r.Remove<CharacterController>(body);
+    f.scene.EditTransform(body).rotation = tilt;
+    f.scene.DestroyEntity(gone);
+    f.physics.Interpolate(f.scene, 0.5f);
+    CHECK(Near(f.WorldPosition(ball), {0.0f, 10.0f, 3.0f}, 1e-4f) && Near(f.WorldPosition(walker), {10.0f, 10.0f, 3.0f}, 1e-4f));
+    CHECK(std::abs(glm::dot(f.scene.GetTransform(body).rotation, tilt)) > 0.9999f);
+    f.physics.Step(f.scene, 1.0f / 60.0f);
+    f.physics.Interpolate(f.scene, 0.5f);
+    CHECK(Near(f.WorldPosition(ball), {0.0f, 10.0f, 3.0f}, 0.2f) && Near(f.WorldPosition(walker), {10.0f, 10.0f, 3.0f}, 0.2f));
+}
+
 TEST_CASE(Physics_InterpolationAndContinuousCollision)
 {
     PhysicsFixture f;

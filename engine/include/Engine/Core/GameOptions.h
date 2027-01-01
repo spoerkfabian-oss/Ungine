@@ -51,15 +51,18 @@ public:
     void ResetToDefaults();
     void ResetInput(); // only the bindings
 
-    // The project's bindings with the user's remappings.
+    // The project's bindings and the figure's (FigureActions) with the user's remappings.
     [[nodiscard]] InputMap        Input() const;
     [[nodiscard]] const InputMap& ProjectInput() const { return m_ProjectInput; }
     // Replaces key `index` of an action or axis (index == key count: appends; the axis key keeps
     // its scale, a new one gets 1). An empty key removes it. False: no such action / axis.
     bool RemapAction(std::string_view action, std::size_t index, const std::string& key);
     bool RemapAxis(std::string_view axis, std::size_t index, const std::string& key, float scale = 1.0f);
-    // Actions / axes (except `except`) whose bindings contain `key`: a remap conflict hint.
-    [[nodiscard]] std::vector<std::string> Conflicts(std::string_view key, std::string_view except = {}) const;
+    // Actions / axes (except `except`) whose bindings contain `key`: a remap conflict hint. `figure`: the
+    // game has the ready-made figure, its actions count, too (else only when the project lists them).
+    [[nodiscard]] std::vector<std::string> Conflicts(std::string_view key, std::string_view except = {}, bool figure = false) const;
+    // Whether the user can see an action: all but those of a figure the game does not have.
+    [[nodiscard]] bool Shows(std::string_view action, bool figure) const;
 
     [[nodiscard]] const std::filesystem::path& File() const { return m_File; }
     [[nodiscard]] const UserSettings&          Defaults() const { return m_Defaults; }
@@ -68,7 +71,8 @@ public:
 
 private:
     std::filesystem::path                        m_File;
-    InputMap                                     m_ProjectInput;
+    InputMap                                     m_ProjectInput; // with the figure's actions
+    std::vector<std::string>                     m_OwnFigure;    // of these, the ones the project lists itself
     UserSettings                                 m_Defaults;
     UserSettings                                 m_Values;
     MoveOnlyFunction<void(const GameOptions&)>   m_Apply;

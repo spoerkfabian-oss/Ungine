@@ -73,7 +73,7 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   physics, scripts, audio, particles, navigation, animation, AI, streaming, project, layout file,
   model references): dock space with a default layout (DockBuilder).
 - **Viewport:** scene rendered into a texture sized to the panel, only when visible; left bar with
-  gizmo modes (keys 1/2/3, local/world), Anchor (joint frame), Link start / Link end (the gizmo moves a selected Nav Link's
+  gizmo modes (keys 1/2/3, local/world; all keys here: the Ungine set), Anchor (joint frame), Link start / Link end (the gizmo moves a selected Nav Link's
   point, one undo step per drag); right bar with Game (view through the primary camera, gizmo off) and the
   Show menu (Lights, Audio, Effects, Volumes, Colliders, Bones, Navigation, AI, BVH).
   **Bones** draws the skin joints of the selected model instances (or of the instance a selected node
@@ -95,6 +95,13 @@ The engine core does not depend on ImGui; everything editor-related lives in the
 
   The view button (*3D*, *2D side*, *2D above*, *Isometric*) switches to a view without perspective: right mouse button,
   middle button, W A S D and arrow keys move, the wheel zooms ([2d.md](2d.md)).
+
+  **Keys** (Edit → Keys…, `Editor/Keys.h`): one table of commands (`Keys::Command`) with an area (everywhere, scene, viewport tools,
+  camera, Blueprint window), two keys each and three sets to start from (Ungine, Unreal, Unity: W E R for the tools, the camera
+  only with the right mouse button). Code asks `Keys::Pressed` / `Keys::Held`, menus and tooltips `Keys::Label` / `Keys::WithKey`;
+  never a fixed `ImGuiKey` for a command. The window has a search, shows conflicts (same key where both can be meant) and saves the
+  set plus the user's changes in `keys.json` of the user's config folder, for all projects; what cannot be read of a damaged file
+  is as in the set.
 
   Keys with Ctrl are shortcuts, never movement (also when Ctrl is released first); text fields keep their
   keys. A hint at the bottom of the viewport lists the keys; it hides itself after 20 s of moving
@@ -122,11 +129,18 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   the ground is moved away from the text until the contrast fits. Rules for new windows: colored text through `Ui::Readable`
   (write the color for the dark theme), grounds of lists and cards through `Ui::Surface`, areas that stay dark in every theme
   (graphs, bars over the scene) inside a `Ui::DarkArea`.
+- **Title bar** (`Editor/WindowBar.h`, `Engine::Window`, `WindowFrame.cpp`): the menu row is the window's title bar, with the three
+  buttons of the owner's other programs (minimize, maximize, close). Empty parts of the row move the window, a double-click
+  changes between full and normal size, the window's edges change its size; all of it works while a dialog is open, too. `Window::SetOwnFrame`
+  removes the system's bar, `BeginDrag` hands moving and resizing to the system (X11: `_NET_WM_MOVERESIZE`; Windows:
+  `WM_NCLBUTTONDOWN` on a window whose whole area is content). The system keeps the release of the mouse button for itself, so `BeginDrag`
+  sends one. *Edit > Appearance > Title bar* brings the system's back; where the window manager cannot move windows on request
+  (also native Wayland, macOS) it stays anyway. Games keep the system's title bar.
 - **Window layouts** (View → *Window layout*): *Standard*, *2D*, *Blueprint*, *Landscape* (`Editor::SetLayout`), and own ones under a
   name (`SaveLayout` / `LoadLayout` / `DeleteLayout`), kept per user in `layouts.json` for all projects. Only which windows are
   shown and the `[Window]` / `[Docking]` sections are stored: other choices of the project's layout file are not touched.
 - **Windows by name:** `UngineEditor <project> --window terrain` opens with that window in front (`Editor::ShowWindow`: terrain, content,
-  blueprint, navigation, levels, renderer, hierarchy, inspector, stats, assets, project-settings, appearance; others are ignored with a warning).
+  blueprint, navigation, levels, renderer, hierarchy, inspector, stats, assets, project-settings, appearance, keys; others are ignored with a warning).
 - **Hierarchy:** tree, selection, drag & drop reparenting (world pose kept), context menu (create
   child, focus, delete, lights, prefab operations), "Add" menu (entities, lights, audio, particles,
   volumes, decals, fog, navigation, terrain). Changes are applied after drawing. Colors: prefab
@@ -213,6 +227,11 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
   `CreateTerrain`, `BakeNavigation`, `CreateChildBlueprint`, `CreatePrefabVariantOf`,
   `ExpandAudioMixer`, `ExpandRenderingSections`, `UndoLabel`).
 
+## Learning book
+
+*Help > Learning book*: a tutorial whose buttons point at things in the editor or do a step. See
+[learning-book.md](learning-book.md).
+
 ## Build menu
 
 - **Build & Run** (Ctrl+B): Save all, set a start scene if none, launch `UnginePlayer <project>`
@@ -243,7 +262,11 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
   `Input()` = project map + overrides; `RemapAction / RemapAxis`, `Conflicts`, `ResetInput /
   ResetToDefaults`. `ApplyOptions`: fullscreen, `Window::SetSize`, `Renderer::SetVSync`, caps shadow/
   AO/bloom settings of the level (quality 0 = no sun and local shadows), bus volumes, input map. The
-  pause menu has Graphics/Audio/Controls tabs (key capture, conflict hint, paging, resets). Editor
+  pause menu has Graphics/Audio/Controls tabs (key and gamepad capture, conflict hint, paging, resets). Actions and axes take the
+  names of `BindableKeyNames()`: keyboard, `MouseLeft`…, `GamepadA`…, triggers and stick directions (axes: as far as pushed).
+  `Input()` also has the eight actions of the ready-made figure (`FigureActions()`: *Figure Forward*, … *Figure Crouch*, *Figure Attack*); the menu
+  shows them when the level has a Player Controller, a project that lists them (Project Settings → Input → *+ Figure keys*) sets
+  its own defaults. Editor
   Play applies only the input part. Blueprint nodes in categories Options and Input.
 
 - `--scene <file>` starts with another scene, `--screenshot <file.png>` (with `--frames N`) saves the last frame.

@@ -170,8 +170,12 @@ These are known, accepted limitations — not regressions. Unverified platforms 
   moment while they are written.
 - Appearance: the drawing areas of the Blueprint, material, animation and behavior windows and the bars over the scene stay dark in
   the light theme. Window layouts hold positions in pixels; on a much smaller screen floating windows may have to be moved.
+- Own title bar: no window menu on a right click, no snap menu of Windows 11 over the maximize button (Win + arrow keys and dragging to
+  the screen's edge work).
+- Editor keys: up to two per command; Escape, Enter and the arrow keys of lists, the mouse and the keys of a figure in Play are not in the
+  list; shortcuts go by what is printed on a key, camera keys by its place. The Unreal and Unity sets change keys, not mouse habits.
 - Options nodes used in the editor's Play mode change the input options only; graphics options take effect in the player.
-- Player Controller: one user, fixed keys (no remapping through the game options' actions), no swimming,
+- Player Controller: one user; the sticks and arrow keys of the figure are fixed (its other keys are not); while a 2D game plays in the editor, Ctrl belongs to the editor's shortcuts; no swimming,
   climbing or flying. The temporary figure exists only in the editor: UnginePlayer needs a Player Controller
   in the scene. It also appears in games whose camera is moved by a Blueprint on an unrelated entity (switch it
   off: Show → Play as a figure). Trackpad gestures (pinch, two-finger pan) are not used by the editor camera.
@@ -195,7 +199,7 @@ These are known, accepted limitations — not regressions. Unverified platforms 
   patches (a new version replaces the file) and no version check against the base game. Patches cover `Content/` and the
   project file, not the player or shaders; games have no download/update client.
 - Save versions: migration only via the Blueprint event, the version is raised by hand.
-- Options: the menu shows/remaps only an action's first key; no resolution/monitor/texture quality; axis remap changes keys only; no gamepad bindings; graphics options cap the level settings
+- Options: the menu shows/remaps only an action's first key of the keyboard or mouse and its first gamepad button; no resolution/monitor/texture quality; axis remap changes keys only; a gamepad's buttons carry Xbox names; graphics options cap the level settings
   and apply only in the player.
 
 ## Particles
@@ -222,7 +226,9 @@ link endpoints; the overlay draws at most 40 000 triangles; the test path covers
 
 ## AI
 
-No health in the engine (*On Damage* only tells the game). No jumping or climbing except over Nav Links, no cover,
+Health is one number: no armor, kinds of damage, short invulnerability or hit reactions; the figure's attack has no
+animation of its own (On Damage and the action *Figure Attack* can start one) and repeats every half second while the button
+is held. No jumping or climbing except over Nav Links, no cover,
 flanking or formations; attacks hit by distance, not by the shape of a weapon. Smells, footprints, found bodies and
 opened doors are not noticed. Teams are either the same or enemies (no neutral ones except an empty team). Walls block
 sight and light through colliders only; glass blocks unless it has none; light counts sun, sky, point and spot lights,

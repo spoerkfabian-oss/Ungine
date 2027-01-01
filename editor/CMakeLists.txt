@@ -12,11 +12,13 @@ add_library(Editor STATIC
     "${editor_font_source}"
     src/Appearance.cpp
     src/Backup.cpp
+    src/BookWindow.cpp
     src/ContentBrowser.cpp
     src/Editor.cpp
     src/EditorCommands.cpp
     src/FileDialog.cpp
     src/History.cpp
+    src/Keys.cpp
     src/Levels.cpp
     src/ImGuiLayer.cpp
     src/Panels.cpp
@@ -30,9 +32,11 @@ add_library(Editor STATIC
     src/SpriteTools.cpp
     src/TileTools.cpp
     src/TerrainGeneratorPanel.cpp
+    src/UiPointer.cpp
     src/UiTheme.cpp
     src/UpdateWindow.cpp
     src/ViewportNavigation.cpp
+    src/WindowBar.cpp
     src/ProjectLauncher.cpp
     src/ScriptGraphEditor.cpp)
 target_include_directories(Editor PUBLIC include PRIVATE src)

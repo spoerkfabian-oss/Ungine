@@ -14,6 +14,7 @@ class FileDialog;
 class ImGuiLayer;
 class SelfUpdater;
 class Window;
+class WindowBar;
 
 // Project browser shown by UngineEditor when it is started without a project: recent projects,
 // a new project from a template (name + location) and "Open..." for any .ungineproj. Has its own
@@ -21,7 +22,8 @@ class Window;
 class ProjectLauncher {
 public:
     // updater (optional): the "Check for updates" button and the update window.
-    ProjectLauncher(Window& window, Renderer& renderer, SelfUpdater* updater = nullptr);
+    // ownFrame: with the editor's own title bar, unless the user has chosen the system's.
+    ProjectLauncher(Window& window, Renderer& renderer, SelfUpdater* updater = nullptr, bool ownFrame = false);
     ~ProjectLauncher();
 
     ProjectLauncher(const ProjectLauncher&)            = delete;
@@ -43,6 +45,8 @@ private:
 
     Window&                     m_Window;
     SelfUpdater*                m_Updater = nullptr;
+    bool                        m_OwnFrame = false;
+    std::unique_ptr<WindowBar>  m_WindowBar;
     std::unique_ptr<ImGuiLayer> m_ImGui;
     std::unique_ptr<FileDialog> m_Dialog;
     enum class DialogPurpose { None, Open, Location } m_DialogPurpose = DialogPurpose::None;

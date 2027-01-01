@@ -26,6 +26,8 @@ public:
     [[nodiscard]] bool IsGamepadButtonDown(int button) const;
     [[nodiscard]] bool WasGamepadButtonPressed(int button) const;
     [[nodiscard]] bool WasGamepadButtonReleased(int button) const;
+    // How far a button (0 or 1), a trigger or a stick direction is pushed, 0..1; small stick movements count as 0.
+    [[nodiscard]] float GamepadStrength(int button) const;
     [[nodiscard]] float GamepadAxisValue(int axis) const;
 
     [[nodiscard]] glm::vec2 MousePosition() const { return m_MousePos; }
@@ -35,8 +37,9 @@ public:
 private:
     std::bitset<Key::Last + 1>         m_Keys, m_KeysPressed, m_KeysReleased;
     std::bitset<MouseButton::Last + 1> m_Buttons, m_ButtonsPressed, m_ButtonsReleased;
-    std::bitset<GamepadButton::Last + 1> m_GamepadButtons, m_GamepadPressed, m_GamepadReleased;
+    std::bitset<GamepadButton::LastMade + 1> m_GamepadButtons, m_GamepadPressed, m_GamepadReleased;
     std::array<float, GamepadAxis::Last + 1> m_GamepadAxes{};
+    bool                                     m_GamepadConnected = false; // without one its triggers rest at 0, not at -1
     glm::vec2 m_MousePos{0.0f}, m_MouseDelta{0.0f};
     float     m_Scroll    = 0.0f;
     bool      m_FirstMove = true;

@@ -58,7 +58,11 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 49a | 2D and 2.5D games, part 1: cameras without perspective, sprites and their animation, figures in a plane, fixed player views, template 2.5D | Merged (PR #39) |
 | 49b | 2D and 2.5D games, part 2: tile levels painted with brush, rectangle, fill and eraser, solid tiles, isometric pictures; templates 2D Platformer and 2D from Above | Merged (PR #40) |
 | 50a | Editor comfort, part 1: automatic backup of unsaved work with recovery after a crash, start argument `--window <name>` | Merged (PR #41) |
-| 50b | Editor comfort, part 2: themes, accent color, text size, window layouts, graphics settings per topic in the editor and in games | PR #42 |
+| 50b | Editor comfort, part 2: themes, accent color, text size, window layouts, graphics settings per topic in the editor and in games | Merged (PR #42) |
+| 50c | Editor comfort, part 3: own keys in the editor and in games, gamepad buttons for actions | PR #44 |
+| 50d | Health, death, respawn and the attack of the player's figure; health nodes for Blueprints and a behavior box | In review (one PR) |
+| 50e | Own title bar with the three window buttons of the owner's other programs (confirmed 2027-01-01) | In review (one PR) |
+| 51 | Learning book: 28 chapters in German and English in the editor (points at the place, does the step) and as web pages | In review (one PR) |
 
 ## Planned (owner decisions 2026-12-27)
 
@@ -68,8 +72,6 @@ proposal along the dependencies; the owner may change it before every phase.
 
 | Topic | What | Owner's choices |
 |---|---|---|
-| 50 Editor comfort | (50a and 50b above first.) Own key bindings in the editor and in games; at the end German and English | All four settings topics; language switchable, at first the computer's |
-| 51 Learning book | Everything important with pictures, search and "show me" buttons in the editor; the same content as a web page | Both places. The owner wants one for each of the suite's programs |
 | 52 Room acoustics | Duller through walls by material, reverb from the real room, sound around corners, 3D sound for headphones; sound paths in the editor, symbols for deaf players in the game | In Ungine *and* as an own program (Acousticon, Rust, C interface): needs its own repository from the owner. Written only from published literature, see below |
 | 53 Bounced light | Three methods to choose from per game: live on every PC, live with ray tracing cards, computed beforehand | All three; realistic and stylized looks, hardware target set per game |
 | 54 Weather, camera effects | Clouds, rain, snow, course of the day; depth of field, motion blur, color grading | |
@@ -79,10 +81,11 @@ proposal along the dependencies; the owner may change it before every phase.
 | 58 Water and sand | Lakes, sea, rivers, swimming and buoyancy; water, sand and lava that really flow, as an effect in games and as a playground | |
 | 59 Figures | Animations fit other bodies; body, clothes and hair kit; climbing and rolling; motion matching; lips move with speech; cloth and hair | Figures from the net, from the kit and from Blender; no motion capture for now |
 | 60 Cutscenes | Timeline with camera, figures, sound and events | Only in the game, no video export |
-| 61 Game kits | Health, weapons, abilities; inventory; quests and dialogs; saving anywhere - adaptable to different games; also a simple script language and Blueprints from a described wish | All three ways to write rules |
+| 61 Game kits | Weapons, abilities (health is there since 50d); inventory; quests and dialogs; saving anywhere - adaptable to different games; also a simple script language and Blueprints from a described wish | All three ways to write rules |
 | 62 Vehicles, breaking things | Cars, boats, aircraft; objects break into prepared pieces | |
 | 63 Multiplayer | On one PC (split screen), then 2-8 friends, servers for many players later | Servers later |
 | 64 Platforms | Steam Deck, Android, browser | Android and browser need a second, simpler renderer |
+| End of the list: program language | The program itself in German and English, at first in the computer's language (owner 2026-12-31: at the very end) | Switchable |
 | End of the list | VR, film studio technology, robots, CAD, kernel anti-cheat, cloud services; a store for the games is not chosen yet | "At the end of the list", not dropped |
 
 **Vercidium Audio:** the owner uploaded its SDK (1.12.1). Its license forbids putting it into an engine and using
@@ -98,6 +101,4 @@ Not scheduled; to be discussed with the owner:
   file association, process launch) — highest priority, needs the owner's machine.
 - Rendering: mip streaming, a deferred path, area lights.
 - Paks: key rotation, an update client, DLC version checks.
-- Passed on by the owner's other sessions on 2026-12-26, to be confirmed with the owner: the window buttons
-  shared by the owner's apps instead of the system's title bar (Musiton, `window_bar.rs`).
 - Known limitations per system are listed in [docs/limitations.md](docs/limitations.md).

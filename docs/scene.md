@@ -33,7 +33,8 @@ camera.
 
 ### Player Controller
 
-`PlayerController{walkSpeed, sprintSpeed, eyeHeight, cameraDistance, mouseSensitivity, fovY}` (fixed views from the
+`PlayerController{walkSpeed, sprintSpeed, eyeHeight, cameraDistance, mouseSensitivity, fovY, attackDamage, attackReach,
+showHealth}` (attack and health: [ai.md](ai.md#health-health-enginesrcailivescpp); fixed views from the
 side, above and isometric: [2d.md](2d.md)) on an entity
 with a `CharacterController`: the figure the user controls, without any Blueprint. `cameraDistance` 0 is
 first person; otherwise the camera stays that far behind the eyes and moves in front of walls (sphere cast).
@@ -47,7 +48,8 @@ the figure; *Set Active Camera* can switch to another camera and back, also in B
 scripts). With several figures the lowest UUID
 is played; one that is streamed in later does not take over. A visible clickable widget
 (`UiSystem::HasInteractive`) frees the mouse for the game's menu, which then also gets the arrow keys, Space
-and gamepad South.
+and gamepad South. The keys are the actions of `FigureActions()` (`Core/InputMap.h`), which the project and the player's options can
+change; the sticks and arrow keys stay.
 
 ## Prefabs
 

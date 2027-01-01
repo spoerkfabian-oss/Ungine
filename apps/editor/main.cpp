@@ -3,6 +3,7 @@
 // the project browser first (recent projects, new project from a template, open).
 #include "Editor/Editor.h"
 #include "Editor/ProjectLauncher.h"
+#include "Editor/Keys.h"
 #include "Editor/Look.h"
 #include "Engine/Assets/AssetManager.h"
 #include "Engine/Audio/AudioSystem.h"
@@ -45,7 +46,7 @@ public:
     [[nodiscard]] const std::optional<fs::path>& Chosen() const { return m_Chosen; }
 
 protected:
-    void OnInit() override { m_Launcher = std::make_unique<ProjectLauncher>(GetWindow(), GetRenderer(), &m_Updater); }
+    void OnInit() override { m_Launcher = std::make_unique<ProjectLauncher>(GetWindow(), GetRenderer(), &m_Updater, /*ownFrame=*/true); }
     void OnUpdate(double) override
     {
         m_Launcher->Update();
@@ -109,7 +110,8 @@ protected:
                                                                  .layoutFile    = m_Project.SavedDirectory() / "EditorLayout.ini",
                                                                  // Not in smoke tests.
                                                                  .remoteControl = m_ExitAfterFrames == 0 ? UserConfigDirectory() : fs::path(),
-                                                                 .backup        = m_ExitAfterFrames == 0});
+                                                                 .backup        = m_ExitAfterFrames == 0,
+                                                                 .ownFrame      = true});
         m_Editor->SetPlayFigure(true); // unless the layout file says otherwise
         std::error_code ec;
         if (const fs::path start = m_Project.StartScene(); !start.empty() && fs::exists(start, ec))
@@ -129,12 +131,8 @@ protected:
 
         m_TitleTimer += dt;
         if (m_TitleTimer > 0.5) {
-            m_TitleTimer             = 0.0;
-            const fs::path&   scene  = m_Editor->ScenePath();
-            const std::string title  = std::format("{} - {}{} - Ungine Editor", m_Project.settings.name,
-                                                   scene.empty() ? std::string("untitled") : PathToUtf8(scene.filename()),
-                                                   m_Editor->HasUnsavedChanges() ? "*" : "");
-            GetWindow().SetTitle(title);
+            m_TitleTimer = 0.0;
+            GetWindow().SetTitle(m_Editor->WindowTitle());
         }
         if (m_ExitAfterFrames > 0 && ++m_Frames >= m_ExitAfterFrames) // smoke tests
             GetWindow().RequestClose();
@@ -225,6 +223,8 @@ int main(int argc, char** argv)
     if (frames == 0) // not in smoke tests
         if (const auto look = Ui::LoadLook(UserConfigDirectory()))
             Ui::SetLook(*look);
+    if (frames == 0)
+        Keys::Load(UserConfigDirectory());
     try {
         if (projectFile.empty()) {
             ApplicationDesc desc;

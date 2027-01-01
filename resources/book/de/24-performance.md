@@ -1,0 +1,34 @@
+# Schönes Bild, flüssiges Spiel
+
+Ein Spiel soll gut aussehen und flüssig laufen. **FPS** sagt, wie viele Bilder dein Computer in jeder Sekunde schafft. 60 ist gut, unter 30 ruckelt es. Die Zahl steht unten rechts im Editor.
+
+## Der Editor ist langsam?
+
+In `Renderer` unter `Performance (this editor)` stellst du die Qualität ein. Das ändert nur, wie der Editor zeichnet. Deine Szene bleibt, wie sie ist.
+@show renderer > Performance (this editor)
+
+## Was kostet am meisten?
+
+Das Fenster `Stats` zeigt, womit dein Computer beschäftigt ist.
+@show stats
+- Viele Lampen mit Schatten kosten viel. Schalte den Schatten bei kleinen Lampen aus.
+- Sehr feine Modelle kosten viel, wenn sie überall stehen.
+- Blueprints, die in jedem Bild etwas suchen, bremsen. Besser ist ein Ereignis, das nur manchmal kommt.
+
+## Schöner machen
+
+- `Ambient occlusion` macht Ecken etwas dunkler. Dadurch wirken Dinge schwerer.
+@show renderer > Ambient occlusion
+- `Reflections (SSR)` spiegelt die Umgebung auf glatten Böden.
+@show renderer > Reflections (SSR)
+- `Anti-aliasing (TAA)` macht Kanten glatt.
+@show renderer > Anti-aliasing (TAA)
+- Ein `Decal` klebt ein Bild auf eine Wand, zum Beispiel Schmutz, Risse oder ein Plakat.
+@show hierarchy > Add >> Decal
+
+## Ganz genau nachsehen
+
+**Timesaver** ist ein Programm, das zeigt, was dein Spiel in jeder Tausendstelsekunde tut. Ist es offen, verbindet sich Ungine von selbst damit.
+@show menu > Edit > Timesaver monitoring
+
+@see finish

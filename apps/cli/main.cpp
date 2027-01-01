@@ -1,10 +1,12 @@
 // UngineCli: Ungine from the command line and for AI assistants.
 //   ungine-cli <command> [value] [--name value ...] [--json '{...}'] [--project P] [--scene S]
 //   ungine-cli help [command]
+//   ungine-cli book <folder>  writes the learning book as web pages
 //   ungine-cli mcp            MCP server on stdin / stdout (Claude Code and other clients start it)
 //   ungine-cli setup-claude   adds that server to Claude Code
 // The answer goes to stdout as JSON, messages go to stderr.
 // Exit code 0: done; 1: the command failed; 2: wrong usage.
+#include "Automation/Book.h"
 #include "Automation/Commands.h"
 #include "Automation/Mcp.h"
 #include "Automation/Remote.h"
@@ -46,6 +48,7 @@ void PrintHelp()
                 "  ungine-cli <command> --json '{\"name\": value, ...}'   all arguments as JSON (- reads them from stdin)\n"
                 "  ungine-cli help <command>                             its arguments\n"
                 "  ungine-cli setup-claude                               lets Claude Code use Ungine\n"
+                "  ungine-cli book <folder>                              writes the learning book as web pages\n"
                 "  ungine-cli mcp                                        MCP server on stdin/stdout (for any MCP client)\n\n"
                 "  --project <folder or file>   default: the project of the current folder, else the one open in the editor\n\n");
     for (const Command& c : Commands())
@@ -187,6 +190,15 @@ int main(int argc, char** argv)
         }
         if (name == "setup-claude")
             return SetupClaude();
+        if (name == "book") {
+            if (args.size() != 1)
+                throw UsageError("ungine-cli book <folder>");
+            std::string error;
+            if (!WriteBookPages(BookDirectory(), PathFromUtf8(args.front()), &error))
+                throw Failure(error);
+            std::printf("%s\n", PathToUtf8(PathFromUtf8(args.front()) / "index.html").c_str());
+            return 0;
+        }
         if (name == "mcp") {
 #ifdef _WIN32 // no \r\n
             (void)_setmode(_fileno(stdin), _O_BINARY);

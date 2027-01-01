@@ -48,7 +48,7 @@ enum class BehaviorNodeType : std::uint8_t {
     // Wrappers
     Invert, Succeed, Repeat, Cooldown, TimeLimit,
     // Questions
-    SeesTarget, RemembersTarget, Suspicious, HeardNoise, WasHurt, WasTouched, Alarmed, TargetWithin, Value, Chance,
+    SeesTarget, RemembersTarget, Suspicious, HeardNoise, WasHurt, WasTouched, Alarmed, TargetWithin, HealthBelow, Value, Chance,
     // Actions
     MoveTo, Chase, Flee, Patrol, Wander, LookAround, Face, Attack, Wait, Stop, CallTeam, MakeNoise, Forget, RunEvent,
     SetValue, SavePlace, SetAnimation,

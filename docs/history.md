@@ -64,6 +64,10 @@ Each phase was delivered as one or more commits and, from Phase 24 on, as one pu
 | 49b | 2D and 2.5D, part 2: tile maps (painting in the editor, solid tiles, navigation, flat and isometric drawing, nodes, `tilemap_edit`), templates *2D Platformer* and *2D from Above* |
 | 50a | Editor comfort, part 1: automatic backup of unsaved work, recovery after a crash, `--window <name>` |
 | 50b | Editor comfort, part 2: themes, accent color and text size, window layouts, graphics settings per topic in the editor and in games |
+| 50c | Editor comfort, part 3: own keys in the editor (search, conflicts, Ungine / Unreal / Unity sets) and in games (figure, mouse, gamepad) |
+| 50d | `Health` with death, falling over, respawn and removal; the figure hits what is in front of it and shows a health bar; Blueprint events and nodes, behavior box |
+| 50e | The editor's menu row is the title bar: three buttons as in the owner's other programs, moving and resizing, switch back to the system's |
+| 51 | Learning book: 28 chapters in German and English in the editor (points at buttons and menus, does steps that can be taken back) and as web pages; `asset_open` |
 
 Details of each phase's verification are in [verification.md](verification.md); decisions and lessons
 are in [MEMORY.md](../MEMORY.md).

@@ -253,6 +253,7 @@ target_include_directories(imgui SYSTEM PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURC
 target_compile_definitions(imgui PUBLIC
     IMGUI_IMPL_VULKAN_USE_VOLK        # backend calls through volk's function pointers
     IMGUI_DISABLE_OBSOLETE_FUNCTIONS
+    IMGUI_ENABLE_TEST_ENGINE          # only the hooks: Ui::PointAt finds widgets by their label (UiPointer.cpp)
     GLFW_INCLUDE_NONE)
 target_link_libraries(imgui PUBLIC glfw volk)
 set_target_properties(imgui PROPERTIES FOLDER "ThirdParty")

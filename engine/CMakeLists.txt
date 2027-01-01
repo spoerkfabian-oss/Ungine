@@ -26,6 +26,7 @@ add_library(Engine STATIC
     src/Core/Sha256.cpp
     src/Core/ThreadPool.cpp
     src/Core/Window.cpp
+    src/Core/WindowFrame.cpp
     src/Events/EventBus.cpp
     src/Game/GameSystems.cpp
     src/Game/PlayerControl.cpp
@@ -85,6 +86,7 @@ add_library(Engine STATIC
     src/Renderer/SpriteBatch.cpp
     src/Ai/BehaviorTree.cpp
     src/Ai/AiSystem.cpp
+    src/Ai/Lives.cpp
     src/Animation/AnimGraph.cpp
     src/Animation/AnimGraphPlayer.cpp
     src/Animation/AnimIk.cpp
@@ -120,6 +122,12 @@ target_link_libraries(Engine
     PRIVATE cgltf stb nlohmann_json::nlohmann_json Jolt meshoptimizer bc7enc miniaudio recastnav zstd monocypher
             glslang glslang-default-resource-limits
             $<$<PLATFORM_ID:Windows>:shell32>)
+
+# WindowFrame.cpp talks to the window manager through GLFW's X11 connection (needs the headers only).
+if(UNIX AND NOT APPLE AND GLFW_BUILD_X11)
+    set_property(SOURCE src/Core/WindowFrame.cpp APPEND PROPERTY COMPILE_DEFINITIONS ENGINE_X11)
+    target_link_libraries(Engine PRIVATE ${CMAKE_DL_LIBS})
+endif()
 
 # Project templates (installed next to the executables, see the root CMakeLists).
 target_compile_definitions(Engine PRIVATE ENGINE_TEMPLATE_DIR="${CMAKE_SOURCE_DIR}/templates")

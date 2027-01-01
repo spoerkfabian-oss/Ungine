@@ -6,6 +6,7 @@
 #include "Engine/Core/FileSystem.h"
 #include "Engine/Core/Log.h"
 #include "Engine/Core/Platform.h"
+#include "Engine/Core/Window.h"
 
 #include <imgui.h>
 #include <imgui_internal.h> // DockBuilder
@@ -379,6 +380,14 @@ void Editor::DrawAppearance()
             ImGui::EndCombo();
         }
         ImGui::TextDisabled("Buttons and windows grow with it.");
+        if (m_Ctx.ownFrame && m_Ctx.window.CanDrawOwnFrame()) {
+            ImGui::SeparatorText("Title bar");
+            if (Ui::RadioButton("In the menu row", look.ownTitleBar))
+                look.ownTitleBar = true;
+            ImGui::SameLine();
+            if (Ui::RadioButton("Of the system", !look.ownTitleBar))
+                look.ownTitleBar = false;
+        }
         ImGui::Spacing();
         if (ImGui::Button("Back to the standard look")) {
             look = {};
