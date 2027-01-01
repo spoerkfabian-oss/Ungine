@@ -764,6 +764,7 @@ TEST_CASE(Ai_GuardAndFigureFight)
         CHECK(run(20.0f, [&] { return !AiSystem::Alive(r, w.figure); }));
         CHECK(run(0.5f, [&] { return w.Count(AiEvent::Kind::Died) == 1; }));
         // Dead it does not walk, nobody is after it, and the guard does not hit it again.
+        (void)run(0.2f, [] { return false; }); // the guard's next step
         const glm::vec3   at   = w.At(w.figure);
         const std::size_t hits = w.Count(AiEvent::Kind::Damage);
         CHECK(!run(1.0f, [&] { return w.Info().knows || w.Count(AiEvent::Kind::Damage) != hits; }));
@@ -802,7 +803,7 @@ TEST_CASE(Ai_StrikesHitWhatIsInFront)
     };
     const Entity close = thing("Near", {0.0f, 0.5f, -1.5f}), behind = thing("Behind", {0.0f, 0.5f, 1.0f});
     const Entity farther = thing("Farther", {0.3f, 0.5f, -1.9f});
-    const Entity mate = w.Character("Mate", {0.0f, 0.0f, -1.0f});
+    const Entity mate = w.Character("Mate", {0.7f, 0.0f, -0.7f});
     r.Emplace<AiTarget>(mate); // team "Player", as the figure
     w.Start();
     const glm::vec3 ahead{0.0f, 0.0f, -1.0f};
