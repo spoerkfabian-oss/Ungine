@@ -44,10 +44,11 @@ float DistanceToSegment(glm::vec2 p, glm::vec2 a, glm::vec2 b)
 
 } // namespace
 
-void RotateGizmo::Begin()
+void RotateGizmo::Begin(int frame)
 {
-    if (!m_Updated)
+    if (!m_Updated || frame != m_Frame + 1)
         *this = {};
+    m_Frame   = frame;
     m_Updated = false;
 }
 
@@ -83,7 +84,9 @@ bool RotateGizmo::Update(const glm::mat4& view, const glm::mat4& projection, con
     };
     const std::optional<glm::vec2> center = project(pivot);
     if (!center || !std::isfinite(center->x) || !std::isfinite(center->y) || rect.z < 1.0f || rect.w < 1.0f) {
-        *this = {}; // behind the camera
+        const int frame = m_Frame;
+        *this           = {}; // behind the camera
+        m_Frame         = frame;
         return false;
     }
     m_Updated = true;
@@ -143,7 +146,9 @@ bool RotateGizmo::Update(const glm::mat4& view, const glm::mat4& projection, con
         return false;
 
     const float before = m_Angle;
-    if (m_Circular) {
+    if (!(std::max(std::abs(pointer.position.x), std::abs(pointer.position.y)) < 1e6f)) {
+        // The pointer left the window (ImGui: -FLT_MAX): the object stays as it is.
+    } else if (m_Circular) {
         if (const std::optional<float> angle = angleAt(pointer.position)) {
             m_Angle += std::remainder(*angle - m_LastAngle, glm::two_pi<float>());
             m_LastAngle = *angle;

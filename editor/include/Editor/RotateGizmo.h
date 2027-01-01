@@ -23,8 +23,9 @@ public:
 
     static constexpr float kReach = 18.0f; // pixels beside a ring that still take it (times the interface scale)
 
-    /// Call once per frame before Update: without an Update since the last one a drag ends.
-    void Begin();
+    /// Call once per frame, before RingAt and Update, with a counter of the frames: when the rings were not shown in
+    /// the frame before, they are forgotten and a drag ends.
+    void Begin(int frame);
     /// One frame. `rect`: x, y, width, height of the viewport. Turns `matrix` about its position while dragging
     /// (`local`: about its own axes) and returns whether it did.
     bool Update(const glm::mat4& view, const glm::mat4& projection, const glm::vec4& rect, float scale, bool local,
@@ -48,7 +49,8 @@ private:
     std::array<Shape, kRings> m_Shapes{};
     glm::vec2 m_Center{0.0f};
     float     m_Scale   = 1.0f;
-    bool      m_Updated = false;
+    int       m_Frame   = 0;     // of the last Begin
+    bool      m_Updated = false; // since then
     Ring      m_Hovered = Ring::None, m_Active = Ring::None;
     // The drag:
     glm::mat4 m_Start{1.0f};     // matrix when it began

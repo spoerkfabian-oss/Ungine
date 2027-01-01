@@ -899,6 +899,7 @@ void Editor::DrawViewport()
         m_UiEvents.insert(m_UiEvents.end(), events.begin(), events.end());
         uiPointer = m_UiSystem.CapturesPointer();
     }
+    m_RotateGizmo.Begin(ImGui::GetFrameCount());
     const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver() && !GizmoInUse() &&
                          m_RotateGizmo.RingAt({ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y}) == RotateGizmo::Ring::None &&
                          !uiPointer && !m_FigureActive && !ImGui::GetIO().KeyAlt; // Alt + drag orbits
@@ -1280,7 +1281,6 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
 {
     Registry&    registry = m_Ctx.scene.GetRegistry();
     const Entity primary  = Selected();
-    m_RotateGizmo.Begin();
     if (primary == NullEntity || TerrainToolActive() || TileToolActive()) { // the brushes own the left button
         m_GizmoEdit.reset();
         return;
@@ -1290,7 +1290,10 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
     ImGuizmo::SetDrawlist();
     ImGuizmo::SetRect(x, y, width, height);
     // Alt + drag orbits, also over the gizmo. The click that selected something does not take hold of it, too.
-    const bool selecting = std::exchange(m_GizmoEntity, primary) != primary && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    const bool other     = std::exchange(m_GizmoEntity, primary) != primary;
+    const bool selecting = other && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    if (other)
+        m_RotateGizmo = {}; // a drag does not go on with another entity
     const bool enabled = !ImGui::GetIO().KeyAlt && !selecting;
     ImGuizmo::Enable(enabled || ImGuizmo::IsUsing());
 
@@ -1348,7 +1351,8 @@ void Editor::DrawGizmo(float x, float y, float width, float height)
         // The same world-space delta for all roots: they move / turn / scale about the primary's pivot.
         const glm::mat4 delta = world * glm::inverse(before);
         for (Entity e : roots)
-            SetWorldMatrix(m_Ctx.scene, e, e == primary ? world : delta * registry.Get<WorldTransform>(e).matrix);
+            if (e == primary || FiniteMatrix(delta)) // not when the primary is flat (scale 0)
+                SetWorldMatrix(m_Ctx.scene, e, e == primary ? world : delta * registry.Get<WorldTransform>(e).matrix);
     }
     if (!GizmoInUse() && m_GizmoEdit) {
         const char* label = turning ? "Rotate" : op == ImGuizmo::TRANSLATE ? "Move" : "Scale";

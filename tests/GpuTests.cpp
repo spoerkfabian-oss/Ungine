@@ -81,6 +81,7 @@
 #include <filesystem>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <random>
 #include <thread>
@@ -3632,8 +3633,9 @@ TEST_CASE(Editor_RotateGizmo)
     const auto turnAt = [&](FlyCamera camera, glm::vec2 from, glm::vec2 to, bool local, glm::mat4 matrix, float* degrees, int steps = 20) {
         const CameraData view = camera.GetData(rect.z / rect.w);
         RotateGizmo      gizmo;
+        int              count = 0;
         const auto       frame = [&](glm::vec2 at, bool pressed, bool down) {
-            gizmo.Begin();
+            gizmo.Begin(++count);
             (void)gizmo.Update(view.view, view.projection, rect, 1.0f, local, {.position = at, .pressed = pressed, .down = down}, matrix);
         };
         const glm::mat4 before = matrix;
@@ -3670,16 +3672,47 @@ TEST_CASE(Editor_RotateGizmo)
         CHECK(turnAt(camera, middle + glm::vec2(kRadius * 0.9f, kRadius * 0.9f), middle + glm::vec2(0.0f, -150.0f), false, cube, &degrees) == Ring::Screen);
         CHECK(degrees > 100.0f);
     }
-    // More than half a turn, back and forth; size and place stay; a flat object has no broken axes.
+    // Around and back again; a pointer that leaves the window, rings that were not shown, and objects behind the camera.
     FlyCamera camera;
-    camera.position = {0.0f, 0.0f, 10.0f};
-    const glm::mat4 flat = glm::scale(glm::mat4(1.0f), {2.0f, 0.0f, 1.0f});
-    (void)turnAt(camera, middle + glm::vec2(kRadius, 0.0f) * 0.7071f, middle, true, flat, &degrees);
-    camera.position = {0.0f, 0.0f, -10.0f}; // behind the camera
-    RotateGizmo     hidden;
-    glm::mat4       same(1.0f);
-    const CameraData view = camera.GetData(1.0f);
-    CHECK(!hidden.Update(view.view, view.projection, rect, 1.0f, false, {.position = middle, .pressed = true, .down = true}, same) && !hidden.Active());
+    camera.position       = {0.0f, 0.0f, 10.0f};
+    const CameraData view = camera.GetData(rect.z / rect.w);
+    RotateGizmo      gizmo;
+    glm::mat4        matrix = glm::scale(glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 0.0f}), {2.0f, 0.5f, 1.0f});
+    int              count  = 0;
+    const auto       step   = [&](glm::vec2 at, bool pressed, bool down) {
+        gizmo.Begin(++count);
+        (void)gizmo.Update(view.view, view.projection, rect, 1.0f, true, {.position = at, .pressed = pressed, .down = down}, matrix);
+    };
+    const auto on = [&](float angle) { return middle + glm::vec2(std::cos(glm::radians(angle)), -std::sin(glm::radians(angle))) * kRadius; };
+    step(on(45.0f), false, false);
+    step(on(45.0f), true, true);
+    CHECK(gizmo.ActiveRing() == Ring::Z);
+    for (int a = 45; a <= 45 + 270; a += 10)
+        step(on(static_cast<float>(a)), false, true);
+    for (int a = 45 + 270; a >= 45 + 120; a -= 10)
+        step(on(static_cast<float>(a)), false, true);
+    step(on(45.0f + 120.0f), false, true);
+    const glm::mat4 turned120 = glm::rotate(glm::mat4(1.0f), glm::radians(120.0f), {0.0f, 0.0f, 1.0f}) * glm::scale(glm::mat4(1.0f), {2.0f, 0.5f, 1.0f});
+    const auto      near      = [](const glm::mat4& a, const glm::mat4& b) {
+        float worst = 0.0f;
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 4; ++r)
+                worst = std::max(worst, std::abs(a[c][r] - b[c][r]));
+        return worst < 0.03f;
+    };
+    CHECK(near(matrix, turned120));
+    step(glm::vec2(-std::numeric_limits<float>::max()), false, true);
+    CHECK(gizmo.Active());
+    step(glm::vec2(-std::numeric_limits<float>::max()), false, false); // the window lost the focus
+    CHECK(!gizmo.Active() && near(matrix, turned120));
+    step(on(45.0f), true, true);
+    CHECK(gizmo.Active());
+    ++count; // a frame without the rings
+    gizmo.Begin(++count);
+    CHECK(!gizmo.Active() && gizmo.RingAt(on(45.0f)) == Ring::None);
+    camera.position       = {0.0f, 0.0f, -10.0f};
+    const CameraData away = camera.GetData(1.0f);
+    CHECK(!gizmo.Update(away.view, away.projection, rect, 1.0f, false, {.position = middle, .pressed = true, .down = true}, matrix) && !gizmo.Active());
 
     // In the editor: from beside the ring, one undo step, and the selection stays.
     const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();

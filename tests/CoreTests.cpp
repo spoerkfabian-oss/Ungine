@@ -1575,6 +1575,32 @@ TEST_CASE(Physics_CharacterJumpsOntoEdges)
     CHECK(stood == 12);
     CHECK(!jump(1.8f, 0.0f) && !jump(1.8f, 30.0f));
     CHECK(!jump(1.5f, 0.0f, 0.0f)); // without steps
+
+    // A long fall along a wall is not stopped by a ledge; a figure that stays in its plane does not step out of it.
+    PhysicsFixture f;
+    f.Ground();
+    Collider box;
+    box.halfExtents = {0.5f, 0.5f, 0.5f};
+    f.Body("Ledge", {1.0f, 4.0f, 0.0f}, BodyType::Static, box);
+    f.Body("Beside", {10.0f, 0.5f, 0.81f}, BodyType::Static, box); // 1 m high, its side just outside the plane
+    const auto figure = [&](glm::vec3 at, bool keepInPlane) {
+        const Entity e = f.scene.CreateEntity("Figure");
+        f.scene.EditTransform(e).position = at;
+        f.scene.GetRegistry().Emplace<CharacterController>(e, CharacterController{.keepInPlane = keepInPlane});
+        return e;
+    };
+    const Entity falling = figure({0.15f, 12.0f, 0.0f}, false), flat = figure({10.0f, 0.02f, 0.0f}, true);
+    f.Run(0.1f);
+    float highest = 0.0f;
+    for (int i = 0; i < 180; ++i) {
+        f.physics.SetCharacterInput(falling, {3.0f, 0.0f, 0.0f}, false);
+        f.physics.SetCharacterInput(flat, {0.0f, 0.0f, 3.0f}, i == 10);
+        f.Run(1.1f / 60.0f);
+        const auto state = f.physics.GetCharacterState(flat);
+        highest          = state && state->onGround ? std::max(highest, f.WorldPosition(flat).y) : highest;
+    }
+    CHECK(f.WorldPosition(falling).y < 0.1f);
+    CHECK(highest < 0.1f && std::abs(f.WorldPosition(flat).z) < 1e-3f);
 }
 
 // Between two steps a script moves, tilts or removes something that is in motion: showing the motion must not undo that.

@@ -50,7 +50,7 @@ only logs a warning.
 | Audio device | Audio block |
 | Package, Cook *n* | Package game / patch / DLC, Cook content, Prepare texture |
 | Import | Import files |
-| Updates | Check for updates, Download update |
+| Updates | Check for updates (*Help* menu; the check at the start runs before the recording), Download update |
 
 Long steps, on the thread that does them: Start Vulkan, Start renderer, Start scene renderer, Initialize, Create pipeline, Compile shader,
 Open scene, Read scene, Build scene, Save scene, Save all, Back up, Start playing, Stop playing, Build & Run, Import model, Optimize model,
