@@ -11,7 +11,7 @@ Everything in your world has a place, a rotation and a size. You change them wit
 @do camera {"lookAt":[0,0.5,0],"position":[3,2.5,5]}
 2. **Move** with {key:tool-move|1}: drag one of the three colored arrows.
 @show viewport > move
-3. **Rotate** with {key:tool-rotate|2}: drag one of the rings.
+3. **Rotate** with {key:tool-rotate|2}: drag one of the rings. You need not hit it exactly: the yellow ring is the one you take.
 @show viewport > rotate
 4. **Scale** with {key:tool-scale|3}: drag one of the handles.
 @show viewport > scale

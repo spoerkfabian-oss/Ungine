@@ -74,7 +74,9 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   model references): dock space with a default layout (DockBuilder).
 - **Viewport:** scene rendered into a texture sized to the panel, only when visible; left bar with
   gizmo modes (keys 1/2/3, local/world; all keys here: the Ungine set), Anchor (joint frame), Link start / Link end (the gizmo moves a selected Nav Link's
-  point, one undo step per drag); right bar with Game (view through the primary camera, gizmo off) and the
+  point, one undo step per drag). Turning uses own rings (`RotateGizmo`): the nearest one within 18 px (times the
+  interface scale) is taken and shown in yellow, also one seen from its edge; a drag follows the pointer around the center, or along a
+  ring seen from its edge. Moving and scaling: ImGuizmo. Right bar with Game (view through the primary camera, gizmo off) and the
   Show menu (Lights, Audio, Effects, Volumes, Colliders, Bones, Navigation, AI, BVH).
   **Bones** draws the skin joints of the selected model instances (or of the instance a selected node
   belongs to); a click on a joint selects its node entity. While playing, the Animation Controller
@@ -255,7 +257,8 @@ and terrains. `EditorContext::modelRefs` owns all models the editor acquired (re
   `player.log`; prints audio/particle/navigation/animation stats on exit.
 - Open Level loads asynchronously behind a loading screen (see [scene.md](scene.md#level-streaming)).
 - The editor's own performance settings (Renderer > *Performance*: quality, single topics, dynamic resolution) apply to
-  its viewport only and are kept in the layout file (`[Performance]` in `Saved/EditorLayout.ini`).
+  its viewport only and are kept in the layout file (`[Performance]` in `Saved/EditorLayout.ini`). Dynamic resolution
+  (`KeepFps`) is on from the start for integrated GPUs: with vsync a frame that is a little late halves the frame rate.
 - **Options** (`Core/GameOptions.h`, `apps/player/OptionsMenu.h`): `UserSettings` (fullscreen,
   vsync, window size, quality 0–2, a level per graphics topic (`details`), dynamic resolution FPS, shadow quality 0–3, AO, bloom, bus volumes/mute, remapped actions/axes) with
   project defaults, saved as `Settings.json` (`{version, graphics, audio, input}`) per user.

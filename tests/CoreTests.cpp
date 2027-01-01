@@ -1543,6 +1543,40 @@ TEST_CASE(Physics_CharacterWalksClimbsAndJumps)
     CHECK(!f.physics.HasBody(player) && f.physics.Stats().characters == 0);
 }
 
+// A jump (1.25 m high) that ends just below an edge still gets onto it, from every side of a turning box; what is higher
+// than the jump and a step is not climbed.
+TEST_CASE(Physics_CharacterJumpsOntoEdges)
+{
+    const auto jump = [](float height, float angle, float stepHeight = 0.35f) {
+        PhysicsFixture f;
+        f.Ground();
+        Collider box;
+        box.halfExtents   = {0.5f, 0.5f, 0.5f};
+        const Entity cube = f.Body("Cube", {0.0f, height - 0.5f, 0.0f}, BodyType::Kinematic, box);
+        const Entity e    = f.scene.CreateEntity("Figure");
+        f.scene.EditTransform(e).position = {0.1f, 0.02f, 1.3f};
+        f.scene.GetRegistry().Emplace<CharacterController>(e, CharacterController{.stepHeight = stepHeight});
+        f.Run(0.1f);
+        bool stood = false;
+        for (int i = 0; i < 180; ++i) { // walks against it, one jump, walks on
+            f.scene.EditTransform(cube).rotation = glm::angleAxis(glm::radians(angle + 0.75f * static_cast<float>(i)), glm::vec3(0.0f, 1.0f, 0.0f));
+            const glm::vec3 at = f.WorldPosition(e);
+            const glm::vec3 to{-at.x, 0.0f, -at.z};
+            f.physics.SetCharacterInput(e, glm::length(to) > 0.05f ? glm::normalize(to) * 3.0f : glm::vec3(0.0f), i == 60);
+            f.Run(1.1f / 60.0f);
+            const auto state = f.physics.GetCharacterState(e);
+            stood |= state && state->onGround && std::abs(f.WorldPosition(e).y - height) < 0.05f;
+        }
+        return stood;
+    };
+    int stood = 0;
+    for (int i = 0; i < 12; ++i)
+        stood += jump(1.5f, 7.5f * static_cast<float>(i)) ? 1 : 0; // the basic template's cube
+    CHECK(stood == 12);
+    CHECK(!jump(1.8f, 0.0f) && !jump(1.8f, 30.0f));
+    CHECK(!jump(1.5f, 0.0f, 0.0f)); // without steps
+}
+
 // Between two steps a script moves, tilts or removes something that is in motion: showing the motion must not undo that.
 TEST_CASE(Physics_InterpolationKeepsWhatScriptsDo)
 {

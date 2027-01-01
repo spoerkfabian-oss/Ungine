@@ -2,6 +2,7 @@
 #include "Editor/Keys.h"
 #include "Editor/Look.h"
 #include "Editor/AssetDocument.h"
+#include "Editor/RotateGizmo.h"
 #include "Engine/Core/InputMap.h"
 #include "Engine/Core/WorkBackup.h"
 #include "Engine/Assets/AssetHandle.h"
@@ -433,6 +434,8 @@ private:
     void DrawStatusBar(); // last message, frame rate
     void SaveSceneOrAsk();
     void DrawViewport();
+    [[nodiscard]] bool GizmoInUse() const;
+    bool TurnWithGizmo(const glm::mat4& view, const glm::mat4& projection, const glm::vec4& rect, bool local, bool enabled, glm::mat4& matrix);
     void DrawGizmo(float x, float y, float width, float height);
     void DrawControlsHint(float x, float y, float width, float height);
     bool UpdateFigure(Input& input, float dt); // false: no figure is played
@@ -722,6 +725,7 @@ private:
     // Edits in progress: gizmo drag, inspector widget (one undo step each when they end).
     std::optional<std::vector<StateEdit>> m_GizmoEdit;
     Entity                 m_GizmoEntity = NullEntity; // whose gizmo was drawn last
+    RotateGizmo            m_RotateGizmo;              // moving and scaling: ImGuizmo
     GizmoTarget              m_GizmoTarget = GizmoTarget::Transform;
     std::string              m_IkGizmoGoal;                // GizmoTarget::IkGoal
     Entity                   m_IkGizmoEntity = NullEntity; // the controller m_IkGizmoTarget was set on

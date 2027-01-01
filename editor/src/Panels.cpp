@@ -2072,7 +2072,8 @@ void Editor::DrawRendererSettings()
         ImGui::BeginDisabled(!sr.taa.enabled || sr.details[GraphicsTopic::AntiAliasing] == DetailLevel::Off);
         changed |= CheckboxRow("Dynamic resolution", &d.enabled);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Lowers the render scale when the GPU cannot keep the target frame rate (needs TAA)");
+            ImGui::SetTooltip("Draws the scene a little coarser while the GPU cannot keep the target frame rate (needs TAA).\n"
+                              "On from the start for graphics built into the processor.");
         ImGui::BeginDisabled(!d.enabled);
         SliderFloatRow("Target FPS", &d.targetFps, 20.0f, 240.0f, "%.0f");
         changed |= ImGui::IsItemDeactivatedAfterEdit();

@@ -11,7 +11,7 @@ Alles in deiner Welt hat einen Ort, eine Drehung und eine Größe. Die änderst 
 @do camera {"lookAt":[0,0.5,0],"position":[3,2.5,5]}
 2. **Verschieben** mit {key:tool-move|1}: Zieh an einem der drei bunten Pfeile.
 @show viewport > move
-3. **Drehen** mit {key:tool-rotate|2}: Zieh an einem der Ringe.
+3. **Drehen** mit {key:tool-rotate|2}: Zieh an einem der Ringe. Du musst ihn nicht genau treffen: Der gelbe Ring ist der, den du greifst.
 @show viewport > rotate
 4. **Größe ändern** mit {key:tool-scale|3}: Zieh an einem der Griffe.
 @show viewport > scale

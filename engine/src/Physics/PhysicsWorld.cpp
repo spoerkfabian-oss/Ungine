@@ -1437,6 +1437,18 @@ struct PhysicsWorld::Impl {
             update.mWalkStairsStepUp     = JPH::Vec3(0.0f, r.settings.stepHeight, 0.0f);
             update.mStickToFloorStepDown = JPH::Vec3(0.0f, -std::max(r.settings.stepHeight, 0.1f), 0.0f);
             c.ExtendedUpdate(dt, g, update, broadPhase, layers, {}, {}, *tempAllocator);
+            // Jolt climbs stairs only from the ground: a jump that ends just below an edge would slide down again.
+            // Falling against a wall with a floor within the step height above: onto it.
+            if (!c.IsSupported() && r.settings.stepHeight > 0.0f && velocity.GetY() - ground.GetY() <= 0.0f && !desired.IsNearZero(1e-4f)) {
+                const bool wall = std::ranges::any_of(c.GetActiveContacts(), [&](const JPH::CharacterContact& contact) {
+                    return contact.mHadCollision && !contact.mWasDiscarded && !contact.mIsSensorB &&
+                           contact.mSurfaceNormal.Dot(desired) < -0.1f * desired.Length() && c.IsSlopeTooSteep(contact.mSurfaceNormal);
+                });
+                const JPH::Vec3 ahead = desired.Normalized();
+                if (wall)
+                    (void)c.WalkStairs(dt, update.mWalkStairsStepUp, ahead * std::max(update.mWalkStairsMinStepForward, desired.Length() * dt),
+                                       ahead * update.mWalkStairsStepForwardTest, JPH::Vec3::sZero(), broadPhase, layers, {}, {}, *tempAllocator);
+            }
             if (r.settings.keepInPlane) { // pushed aside by something round or slanted
                 JPH::RVec3 position = c.GetPosition();
                 position.SetZ(plane);

@@ -6,7 +6,7 @@ project state materially changes.
 
 - Last updated: 2027-01-01
 - Repository: spoerkfabian-oss/Ungine, default branch `main`, working branch `branch`
-- Version: 0.54.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
+- Version: 0.55.0 (`CMakeLists.txt`), licensed MIT OR Apache-2.0
 
 ## 1. Collaboration preferences
 
@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–50b, the debug pass and the one-click release are merged
-  (last: phase 50b, PR #42; see [docs/history.md](docs/history.md)).
+- Phases 1–51, the debug pass and the one-click release are merged
+  (last: phases 50d–51, PR #45; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -98,6 +98,13 @@ project state materially changes.
   Timesaver at every start, switch in the Edit menu; not in games made with Ungine. Client copy: Timesaver build-24.
 - **Phase 51b crash memory** (owner "Ja" 2027-01-01): with the same switch the editor keeps its last seconds on disk for the case of a
   crash; long steps have zones with fixed names, see [docs/profiling.md](docs/profiling.md). Not in games.
+- **Phase 51c** (owner feedback 2027-01-01, Basic template on the Iris Xe): `RotateGizmo` instead of ImGuizmo's rings (8 px, hardly
+  possible from the edge); jump onto the 1.5 m cube worked in 42 of 72 tries, now always (`StepCharacters`); maximized viewport 60 FPS
+  still, about 30 moving: not reproduced as more work, dynamic resolution is on for integrated GPUs. Lesson: measure
+  CPU time without the validation layer (it made moving objects look 10 ms expensive).
+- **Wishes relayed by the Creative Hub session 2027-01-01** (to be settled with the owner): CPU / GPU load in a window of its own (second
+  monitor, in full detail); README in the suite's layout (+ `docs/GUIDE.md`, `README.de.md`, pictures); play from here; what changed since
+  the last save; quick low-quality preview button; lit / unlit view.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
   with only the build number next to the program in every package: `bin/build.txt` since phase 45b.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
