@@ -3,6 +3,7 @@
 // ASan/UBSan to catch use-after-free; the checks catch logical corruption.
 #include "Test.h"
 
+#include "Engine/Core/FileSystem.h"
 #include "Engine/Events/EventBus.h"
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
@@ -368,6 +369,60 @@ TEST_CASE(Lifecycle_ScriptsDestroyAndSpawnWhileRunning)
     problems += CheckSceneInvariants(scene, "end");
     CHECK(problems == 0);
     CHECK(scripts.Stats().instances == 0);
+}
+
+// A broken snapshot or scene file leaves nothing behind; a hierarchy written in any order is kept.
+TEST_CASE(Lifecycle_FailedRestoreAndLoadChangeNothing)
+{
+    Scene             scene;
+    const Entity      a = scene.CreateEntity("A");
+    const Entity      b = scene.CreateEntity("B", a);
+    const Entity      roots[] = {a};
+    const std::string good = SnapshotEntities(scene, roots);
+    std::string       bad  = good;
+    const std::string link = std::format("\"parent\":{}", scene.GetRegistry().Get<Uuid>(a).value);
+    CHECK(bad.find(link) != std::string::npos);
+    bad.replace(bad.find(link), link.size(), "\"parent\":12345"); // B below an entity that is not in the snapshot
+    scene.DestroyEntity(a);
+    CHECK(!scene.GetRegistry().Valid(b));
+    bool thrown = false;
+    try {
+        (void)RestoreEntities(scene, bad, RestoreMode::Original);
+    } catch (const std::exception&) {
+        thrown = true;
+    }
+    CHECK(thrown && AliveEntities(scene).empty());
+    CHECK(RestoreEntities(scene, good, RestoreMode::Original).size() == 1 && AliveEntities(scene).size() == 2);
+    scene.Clear();
+
+    const fs::path dir = fs::temp_directory_path() / std::format("ungine_restore_{}", std::random_device{}());
+    fs::create_directories(dir);
+    const auto load = [&](const char* text) {
+        CHECK(WriteFileAtomic(dir / "Test.scene.json", std::string_view(text)));
+        (void)LoadSceneFile(dir / "Test.scene.json", scene, nullptr);
+    };
+    // The child before its parent, a parent that is missing, entities without a UUID.
+    load(R"({"version":1,"entities":[{"uuid":2,"parent":1,"name":"Child"},{"uuid":1,"parent":0,"name":"Parent"},
+                   {"uuid":3,"parent":99,"name":"Lost"},{"parent":0,"name":"No id"},{"uuid":4,"parent":0,"name":"Root"}]})");
+    const auto& r = scene.GetRegistry();
+    CHECK(AliveEntities(scene).size() == 5);
+    CHECK(r.Get<Hierarchy>(scene.FindByUuid(2)).parent == scene.FindByUuid(1));
+    CHECK(r.Get<Hierarchy>(scene.FindByUuid(3)).parent == NullEntity && r.Get<Hierarchy>(scene.FindByUuid(4)).parent == NullEntity);
+    CHECK(CheckSceneInvariants(scene, "file in any order") == 0);
+    scene.Clear();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    // No place below a parent without extent: nothing changes (it was NaN or kept a wrong local transform).
+    const Entity flat = scene.CreateEntity("Flat"), child = scene.CreateEntity("Child");
+    scene.EditTransform(flat).scale     = {1.0f, 0.0f, 1.0f};
+    scene.EditTransform(child).position = {1.0f, 2.0f, 3.0f};
+    scene.UpdateTransforms();
+    CHECK(!scene.SetParentKeepWorld(child, flat) && r.Get<Hierarchy>(child).parent == NullEntity);
+    CHECK(r.Get<Transform>(child).position == glm::vec3(1.0f, 2.0f, 3.0f));
+    scene.EditTransform(flat).scale = {1.0f, 2.0f, 1.0f};
+    scene.UpdateTransforms();
+    CHECK(scene.SetParentKeepWorld(child, flat) && std::abs(r.Get<Transform>(child).position.y - 1.0f) < 1e-5f);
 }
 
 TEST_CASE(Lifecycle_PrefabMemberMovedOutSurvivesSave)

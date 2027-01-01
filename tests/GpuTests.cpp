@@ -4165,12 +4165,25 @@ TEST_CASE(Editor_ContentDeleteGoesToTrashAndUndoes)
         CHECK(editor.DeleteContent(content / "Stuff"));
         CHECK(!fs::exists(content / "Stuff") && trashEntries() == 1);
         fs::create_directories(content / "Stuff", ec);
-        CHECK(editor.Undo());
+        CHECK(!editor.Undo());
         CHECK(editor.Status().starts_with("Cannot restore") && trashEntries() == 1);
-        CHECK(fs::is_empty(content / "Stuff"));
+        CHECK(fs::is_empty(content / "Stuff") && editor.UndoLabel() == "Delete Stuff" && !editor.CanRedo());
         fs::remove(content / "Stuff", ec);
-        CHECK(editor.Redo() && editor.Undo()); // the command stays usable once the name is free
-        CHECK(fs::exists(content / "Stuff" / "notes.txt"));
+        CHECK(editor.Undo()); // the same step, once the name is free
+        CHECK(fs::exists(content / "Stuff" / "notes.txt") && editor.Redo() && editor.Undo());
+
+        // Two files in one step: both come back or none. The same for a rename whose old name is taken.
+        CHECK(editor.DeleteContent(level) && trashEntries() == 2);
+        WriteFile(level, std::string_view("somebody else's"));
+        CHECK(!editor.Undo() && trashEntries() == 2 && !fs::exists(NavMeshFileFor(level)));
+        fs::remove(level, ec);
+        CHECK(editor.Undo() && fs::exists(level) && fs::exists(NavMeshFileFor(level)) && trashEntries() == 0);
+        const fs::path notes = content / "Stuff" / "notes.txt";
+        CHECK(editor.RenameContent(notes, "renamed.txt") && !fs::exists(notes));
+        WriteFile(notes, std::string_view("in the way"));
+        CHECK(!editor.Undo() && editor.Status().starts_with("Cannot move") && !editor.CanRedo());
+        fs::remove(notes, ec);
+        CHECK(editor.Undo() && fs::exists(notes) && !fs::exists(content / "Stuff" / "renamed.txt"));
     }
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
     fs::remove_all(root, ec);
@@ -10015,7 +10028,9 @@ TEST_CASE(Editor_SettingsUndoAndNestedPrefabs)
         editor.Select(shade);
         runFrames(3); // inspector: levels + "Apply to..."
 
-        // Apply into the nested lamp prefab: an undo restores the scene (the file stays written).
+        // Apply into the nested lamp prefab: undo takes back the scene and the file.
+        const fs::path    lampFile   = content / "Prefabs" / "Lamp.uprefab";
+        const std::string lampBefore = Vfs::ReadText(lampFile).value_or("");
         r.Get<Tags>(shade).values = {"shade", "applied"};
         editor.RunPrefabOp(Editor::PrefabOp::Apply, shade, {}, 1);
         runFrames(1);
@@ -10028,6 +10043,19 @@ TEST_CASE(Editor_SettingsUndoAndNestedPrefabs)
             CHECK(check.GetRegistry().Get<Tags>(shadeCopy).Has("applied"));
         }
         CHECK(PrefabOverrides(scene, F().assets.get(), room).empty());
+        const std::string   lampAfter = Vfs::ReadText(lampFile).value_or("");
+        const std::uint64_t roomUuid = r.Get<Uuid>(room).value, shadeUuid = r.Get<Uuid>(shade).value;
+        CHECK(editor.Undo() && Vfs::ReadText(lampFile).value_or("") == lampBefore && lampBefore != lampAfter);
+        runFrames(1);
+        (void)RefreshPrefabInstances(scene, F().assets.get(), modelRefs); // the instances fit the file again
+        CHECK(!PrefabOverrides(scene, F().assets.get(), scene.FindByUuid(roomUuid)).empty());
+        CHECK(r.Get<Tags>(scene.FindByUuid(shadeUuid)).Has("applied")); // edited by hand before the step
+        WriteFile(lampFile, std::string_view("changed by another program"));
+        CHECK(!editor.Redo() && editor.CanRedo() && Vfs::ReadText(lampFile).value_or("") == "changed by another program");
+        WriteFile(lampFile, std::string_view(lampBefore));
+        CHECK(editor.Redo() && Vfs::ReadText(lampFile).value_or("") == lampAfter);
+        (void)RefreshPrefabInstances(scene, F().assets.get(), modelRefs);
+        CHECK(PrefabOverrides(scene, F().assets.get(), scene.FindByUuid(roomUuid)).empty());
 
         // A variant of the room, placed and edited.
         const fs::path variant = editor.CreatePrefabVariantOf(content / "Prefabs" / "Room.uprefab");

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace Engine {
@@ -179,12 +180,18 @@ bool Scene::SetParentKeepWorld(Entity child, Entity parent)
         return false;
     const glm::mat4 childWorld  = m_Registry.Get<WorldTransform>(child).matrix;
     const glm::mat4 parentWorld = parent != NullEntity ? m_Registry.Get<WorldTransform>(parent).matrix : glm::mat4(1.0f);
+    // The new local transform first: a parent without extent in a direction (scale 0) has none, then nothing changes.
+    const glm::mat4 local = glm::inverse(parentWorld) * childWorld;
+    for (int column = 0; column < 4; ++column)
+        if (!glm::all(glm::lessThan(glm::abs(local[column]), glm::vec4(std::numeric_limits<float>::max()))))
+            return false; // also NaN
+    glm::vec3  scale, translation, skew;
+    glm::vec4  perspective;
+    glm::quat  rotation;
+    const bool decomposed = glm::decompose(local, scale, rotation, translation, skew, perspective);
     if (!SetParent(child, parent))
         return false;
-    glm::vec3 scale, translation, skew;
-    glm::vec4 perspective;
-    glm::quat rotation;
-    if (glm::decompose(glm::inverse(parentWorld) * childWorld, scale, rotation, translation, skew, perspective)) {
+    if (decomposed) { // else the child has no extent itself: it keeps its local values
         Transform& t = EditTransform(child);
         t.position   = translation;
         t.rotation   = glm::normalize(rotation);

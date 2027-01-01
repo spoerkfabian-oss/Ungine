@@ -191,6 +191,17 @@ void Editor::TrackCameraFieldEdit(const CameraFields& before)
     PushCommand({"Camera settings", [apply, start] { apply(start); }, [apply, after] { apply(after); }, false});
 }
 
+bool Editor::RunHistory(bool (History::*step)())
+{
+    try {
+        return (*m_History.*step)();
+    } catch (const std::exception& e) { // the command stays in the history, the scene as it was (RestoreEntities)
+        m_Status = std::string("Undo / redo failed: ") + e.what();
+        ENGINE_ERROR("{}", m_Status);
+        return false;
+    }
+}
+
 bool Editor::Undo()
 {
     if (m_PlayState != PlayState::Edit)
@@ -199,7 +210,7 @@ bool Editor::Undo()
     m_InspectorEdit.reset();
     FlushTerrainEdit(); // an edit still open is the step to undo
     EndTileStroke();
-    const bool done = m_History->Undo();
+    const bool done = RunHistory(&History::Undo);
     ValidateSelection();
     m_Ctx.scene.UpdateTransforms();
     return done;
@@ -213,7 +224,7 @@ bool Editor::Redo()
     m_InspectorEdit.reset();
     FlushTerrainEdit();
     EndTileStroke();
-    const bool done = m_History->Redo();
+    const bool done = RunHistory(&History::Redo);
     ValidateSelection();
     m_Ctx.scene.UpdateTransforms();
     return done;
@@ -463,7 +474,10 @@ void Editor::Reparent(Entity child, Entity parent)
     };
     const Place before = place(child);
 
-    m_Ctx.scene.SetParentKeepWorld(child, parent);
+    if (!m_Ctx.scene.SetParentKeepWorld(child, parent)) {
+        m_Status = "Cannot move the entity there: the new parent's size is 0 in a direction";
+        return;
+    }
     const Place after = place(child);
 
     const std::uint64_t uuid  = UuidOf(child);
@@ -493,19 +507,63 @@ std::vector<Entity> Editor::OutermostRoots(const std::vector<std::uint64_t>& uui
     return roots;
 }
 
-void Editor::PushSubtreesChange(std::string label, const std::vector<std::uint64_t>& uuids, std::string before)
+bool Editor::SwapSubtrees(const std::vector<std::uint64_t>& roots, const std::string& snapshot)
+{
+    std::vector<Entity> present;
+    for (const std::uint64_t uuid : roots)
+        if (const Entity e = m_Ctx.scene.FindByUuid(uuid); e != NullEntity)
+            present.push_back(e);
+    const std::string current = SnapshotEntities(m_Ctx.scene, present);
+    DestroyByUuids(roots);
+    try {
+        (void)RestoreEntities(m_Ctx.scene, snapshot, RestoreMode::Original);
+    } catch (const std::exception& e) {
+        m_Status = std::string("Cannot restore the entities: ") + e.what();
+        ENGINE_ERROR("{}", m_Status);
+        (void)RestoreEntities(m_Ctx.scene, current, RestoreMode::Original);
+        ValidateSelection();
+        return false;
+    }
+    ValidateSelection();
+    return true;
+}
+
+bool Editor::SwapPrefabText(const PrefabText& file, const std::string& from, const std::string& to)
+{
+    if (file.file.empty() || from == to)
+        return true;
+    const std::string name = PathToUtf8(file.file.filename());
+    if (Vfs::ReadText(file.file) != from) { // never over work from elsewhere
+        m_Status = "Cannot undo / redo: " + name + " was changed or removed meanwhile";
+        return false;
+    }
+    std::string error;
+    if (WritePrefabText(file.file, to, &error))
+        return true;
+    m_Status = "Cannot write " + name + ": " + error;
+    ENGINE_ERROR("{}", m_Status);
+    return false;
+}
+
+void Editor::PushSubtreesChange(std::string label, const std::vector<std::uint64_t>& uuids, std::string before, PrefabText file)
 {
     std::vector<std::uint64_t> rootUuids;
     for (Entity e : OutermostRoots(uuids))
         rootUuids.push_back(UuidOf(e));
     std::string after = SnapshotEntities(m_Ctx.scene, OutermostRoots(uuids));
-    const auto  swap  = [this, rootUuids](const std::string& snapshot) {
-        DestroyByUuids(rootUuids);
-        (void)RestoreEntities(m_Ctx.scene, snapshot, RestoreMode::Original);
-        ValidateSelection();
+    // The entities and the prefab file they were written into go together.
+    const auto swap = [this, rootUuids, file](const std::string& snapshot, const std::string& from, const std::string& to) {
+        if (!SwapPrefabText(file, from, to))
+            return false;
+        if (SwapSubtrees(rootUuids, snapshot))
+            return true;
+        const std::string status = m_Status;
+        (void)SwapPrefabText(file, to, from);
+        m_Status = status;
+        return false;
     };
-    PushCommand({std::move(label), [swap, before = std::move(before)] { swap(before); },
-                 [swap, after = std::move(after)] { swap(after); }});
+    PushCommand({std::move(label), [swap, before = std::move(before), file] { return swap(before, file.after, file.before); },
+                 [swap, after = std::move(after), file] { return swap(after, file.before, file.after); }});
 }
 
 bool Editor::CreatePrefabFrom(Entity root, const std::filesystem::path& file)
@@ -514,6 +572,7 @@ bool Editor::CreatePrefabFrom(Entity root, const std::filesystem::path& file)
         return false;
     const std::vector<std::uint64_t> uuids{UuidOf(root)};
     std::string                      before = SnapshotEntities(m_Ctx.scene, OutermostRoots(uuids));
+    const std::optional<std::string> replaced = Vfs::ReadText(file); // over an existing prefab: undo brings it back
     try {
         CreatePrefab(file, m_Ctx.scene, &m_Ctx.assets, root);
     } catch (const std::exception& e) {
@@ -521,7 +580,10 @@ bool Editor::CreatePrefabFrom(Entity root, const std::filesystem::path& file)
         ENGINE_ERROR("{}", m_Status);
         return false;
     }
-    PushSubtreesChange("Create prefab", uuids, std::move(before));
+    PrefabText text;
+    if (replaced)
+        text = {file, *replaced, Vfs::ReadText(file).value_or(std::string())};
+    PushSubtreesChange("Create prefab", uuids, std::move(before), std::move(text));
     m_Status = "Prefab " + PathToUtf8(file.filename());
     RefreshContent();
     return true;
@@ -572,6 +634,9 @@ bool Editor::RunPrefabOp(PrefabOp op, Entity entity, const std::string& key, std
         });
     }
     std::string before = SnapshotEntities(m_Ctx.scene, OutermostRoots(affected));
+    PrefabText  text; // Apply: the file is part of the step
+    if (op == PrefabOp::Apply)
+        text = {PathFromUtf8(target), Vfs::ReadText(PathFromUtf8(target)).value_or(std::string()), {}};
     const std::string label = op == PrefabOp::Apply ? "Apply to " + PathToUtf8(PathFromUtf8(target).filename())
                               : op == PrefabOp::Revert ? std::string("Revert to prefab")
                                                        : std::string("Unlink prefab");
@@ -582,11 +647,21 @@ bool Editor::RunPrefabOp(PrefabOp op, Entity entity, const std::string& key, std
         case PrefabOp::Unlink: UnlinkPrefabInstance(m_Ctx.scene, root); break;
         }
     } catch (const std::exception& e) {
+        ENGINE_ERROR("{}", e.what());
+        if (op == PrefabOp::Apply) { // perhaps half done: the file and the instances as they were
+            std::vector<std::uint64_t> roots;
+            for (const Entity r : OutermostRoots(affected))
+                roots.push_back(UuidOf(r));
+            if (!text.before.empty())
+                (void)WritePrefabText(text.file, text.before);
+            (void)SwapSubtrees(roots, before);
+        }
         m_Status = e.what();
-        ENGINE_ERROR("{}", m_Status);
         return false;
     }
-    PushSubtreesChange(label, affected, std::move(before));
+    if (op == PrefabOp::Apply)
+        text.after = Vfs::ReadText(text.file).value_or(std::string());
+    PushSubtreesChange(label, affected, std::move(before), std::move(text));
     ValidateSelection();
     m_Ctx.scene.UpdateTransforms();
     m_Status = label;
