@@ -170,6 +170,8 @@ These are known, accepted limitations — not regressions. Unverified platforms 
   moment while they are written.
 - Appearance: the drawing areas of the Blueprint, material, animation and behavior windows and the bars over the scene stay dark in
   the light theme. Window layouts hold positions in pixels; on a much smaller screen floating windows may have to be moved.
+- Own title bar: no window menu on a right click, no snap menu of Windows 11 over the maximize button (Win + arrow keys and dragging to
+  the screen's edge work).
 - Editor keys: up to two per command; Escape, Enter and the arrow keys of lists, the mouse and the keys of a figure in Play are not in the
   list; shortcuts go by what is printed on a key, camera keys by its place. The Unreal and Unity sets change keys, not mouse habits.
 - Options nodes used in the editor's Play mode change the input options only; graphics options take effect in the player.

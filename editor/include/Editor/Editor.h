@@ -75,6 +75,7 @@ class SelfUpdater;
 class TerrainGeneration;
 class TextOverlay;
 class Window;
+class WindowBar;
 struct ScriptComponent;
 enum class LightType : std::uint8_t;
 enum class PrimitiveShape : std::uint8_t;
@@ -125,6 +126,8 @@ struct EditorContext {
     std::filesystem::path remoteControl{};
     // Copies unsaved work into the project's Saved/Backup now and then, and offers what a crash left there.
     bool backup = false;
+    // The menu row may be the window's title bar (WindowBar; the user can choose the system's).
+    bool ownFrame = false;
 };
 
 enum class PlayState : std::uint8_t { Edit, Playing, Paused };
@@ -223,6 +226,7 @@ public:
     void SimulateMouse(glm::vec2 position, int button = -1, bool down = false);
     void SimulateKey(std::string_view key, bool down);
     void SimulateText(std::string_view utf8);
+    [[nodiscard]] std::string WindowTitle() const; // project and scene, * with unsaved changes
     void FocusViewport() { m_FocusViewport = 1; } // brings the viewport tab to front next frame
     void ExpandAudioMixer() { m_ExpandAudioMixer = true; } // opens the Renderer panel's Audio sections once (UI tests)
     void ExpandRenderingSections() { m_ExpandRendering = true; } // TAA / SSR / decals / fog sections once (UI tests)
@@ -633,6 +637,7 @@ private:
 
     bool                               m_AlwaysProfile = false; // Edit > Timesaver monitoring
     std::unique_ptr<BookWindow>        m_Book;
+    std::unique_ptr<WindowBar>         m_WindowBar;
     std::unique_ptr<RemoteControl>     m_Remote; // null without EditorContext::remoteControl
     std::function<void(CapturedFrame)> m_ViewportCapture; // wanted picture of the next drawn viewport
 

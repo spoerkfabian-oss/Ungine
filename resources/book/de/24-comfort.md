@@ -6,6 +6,8 @@
 Hell oder dunkel, deine Lieblingsfarbe und die Größe der Schrift stellst du hier ein:
 @show menu > Edit > Appearance...
 
+Dort wählst du auch, ob die Titelleiste in der Menüzeile liegt oder ob dein Computer seine eigene darüber zeichnet.
+
 ## Tasten
 
 Du kannst jede Taste ändern oder die von Unreal oder Unity übernehmen. Dieses Buch zeigt danach deine Tasten an.

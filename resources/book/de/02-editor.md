@@ -22,6 +22,8 @@ Der Editor ist deine Werkstatt. Er besteht aus mehreren Fenstern, und jedes hat 
 Hier sind die Knöpfe, die du am meisten brauchst: speichern, rückgängig, und in der Mitte abspielen, anhalten und stoppen. Ganz rechts öffnet der Hut dieses Buch.
 @show toolbar > play
 
+Darüber liegt die Menüzeile. Die drei bunten Knöpfe an ihrem Ende legen Ungine ab, machen es so groß wie den Bildschirm und schließen es. An der leeren Stelle neben den Menüs ziehst du das ganze Fenster.
+
 ## Ein Fenster ist weg?
 
 Im Menü `View` steht jedes Fenster. Ein Klick darauf holt es zurück. Du kannst Fenster auch an ihrem Reiter anfassen und an eine andere Stelle ziehen.

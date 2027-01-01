@@ -16,6 +16,7 @@
 #include "Editor/UiPointer.h"
 #include "Editor/UiTheme.h"
 #include "Editor/TerrainGeneration.h"
+#include "Editor/WindowBar.h"
 #include "Automation/Remote.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Assets/AssetManager.h"
@@ -4415,14 +4416,134 @@ TEST_CASE(Editor_Appearance)
     fs::remove_all(dir);
     fs::create_directories(dir);
     CHECK(!Ui::LoadLook(dir));
-    const Ui::Look look{.theme = Ui::Theme::Light, .accent = 0xABCDEF, .fontSize = 20.0f};
+    const Ui::Look look{.theme = Ui::Theme::Light, .accent = 0xABCDEF, .fontSize = 20.0f, .ownTitleBar = false};
     CHECK(Ui::SaveLook(dir, look) && Ui::LoadLook(dir) == look);
-    WriteFile(dir / "look.json", std::string_view(R"({"theme":"pink","accent":-5,"fontSize":"big"})"));
+    WriteFile(dir / "look.json", std::string_view(R"({"theme":"pink","accent":-5,"fontSize":"big","ownTitleBar":3})"));
     CHECK(Ui::LoadLook(dir) == Ui::Look{});
     WriteFile(dir / "look.json", std::string_view("{"));
     CHECK(!Ui::LoadLook(dir));
 
     Ui::SetLook(before);
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
+}
+
+// The editor's own title bar: three buttons, moving, double-click, edges; nobody else gets these clicks.
+TEST_CASE(Editor_WindowBar)
+{
+    using Action = WindowBar::Action;
+    ImGuiContext* previous = ImGui::GetCurrentContext();
+    ImGuiContext* context  = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    ImGuiIO& io    = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1000.0f, 700.0f);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    Ui::ApplyTheme();
+    Ui::SetScale(1.0f);
+
+    WindowBar        bar;
+    WindowBar::State state{.shown = true};
+    bool             dialog = false;
+    int              clicks = 0; // of a button that fills the window below the row
+    const auto       frame  = [&](float dt = 0.016f) {
+        io.DeltaTime = dt;
+        ImGui::NewFrame();
+        const Action action = bar.TakeMouse(state);
+        if (ImGui::BeginMainMenuBar()) {
+            if (ImGui::BeginMenu("File"))
+                ImGui::EndMenu();
+            bar.Row("Game - Level - Ungine Editor");
+            ImGui::EndMainMenuBar();
+        }
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("All", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus);
+        ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
+        clicks += ImGui::Button("content", io.DisplaySize);
+        if (dialog)
+            ImGui::OpenPopup("Ask");
+        if (ImGui::BeginPopupModal("Ask"))
+            ImGui::EndPopup();
+        ImGui::End();
+        bar.Draw();
+        ImGui::Render();
+        for (ImTextureData* texture : ImGui::GetPlatformIO().Textures) // as a renderer would
+            if (texture->Status != ImTextureStatus_Destroyed)
+                texture->SetStatus(texture->Status == ImTextureStatus_WantDestroy ? ImTextureStatus_Destroyed : ImTextureStatus_OK);
+        return action;
+    };
+    // Everything that comes out of these frames.
+    const auto run = [&](auto&&... steps) {
+        std::vector<Action> out;
+        const auto          keep = [&](Action a) {
+            if (a != Action::None)
+                out.push_back(a);
+        };
+        (([&] {
+             steps();
+             keep(frame());
+         }()),
+         ...);
+        keep(frame());
+        return out;
+    };
+    const auto at    = [&](float x, float y) { return [&io, x, y] { io.AddMousePosEvent(x, y); }; };
+    const auto press = [&] { io.AddMouseButtonEvent(0, true); };
+    const auto let   = [&] { io.AddMouseButtonEvent(0, false); };
+    const auto click = [&](float x, float y) {
+        (void)frame(1.0f); // no double-click with the one before
+        return run(at(x, y), press, let);
+    };
+    using Actions = std::vector<Action>;
+    (void)frame();
+    (void)frame();
+    const auto buttons = bar.Buttons();
+    CHECK(buttons.has_value());
+    if (!buttons)
+        return;
+    const float middle = 0.5f * (*buttons)[0].max.y;
+    for (const WindowBar::Button& b : *buttons)
+        CHECK(click(0.5f * (b.min.x + b.max.x), middle) == Actions{b.action});
+    // Close up to the corner, where the window's edge is, too.
+    CHECK(click(999.5f, 0.5f) == Actions{Action::Close} && click(999.5f, middle) == Actions{Action::Close});
+    // Pressed and let go somewhere else: nothing. The press is not seen by what lies below.
+    const float closeX = (*buttons)[2].min.x + 5.0f;
+    (void)frame(1.0f);
+    CHECK(run(at(closeX, middle), press, at(500.0f, 400.0f), let).empty() && clicks == 0);
+    (void)frame(1.0f);
+    CHECK(run(at(500.0f, 400.0f), press, at(closeX, middle), let).empty());
+
+    // The edges, at once with the press; the content gets the rest.
+    clicks = 0;
+    CHECK(click(1.0f, 300.0f) == Actions{Action::Left} && click(998.0f, 300.0f) == Actions{Action::Right} && click(500.0f, 698.0f) == Actions{Action::Bottom} &&
+          click(500.0f, 0.5f) == Actions{Action::Top});
+    CHECK(click(2.0f, 1.0f) == Actions{Action::TopLeft} && click(998.0f, 690.0f) == Actions{Action::BottomRight} && click(8.0f, 698.0f) == Actions{Action::BottomLeft});
+    CHECK(clicks == 0 && click(500.0f, 400.0f).empty() && clicks == 1);
+
+    // The row: a click does nothing, a longer way moves, two clicks change the size. The menu stays a menu.
+    CHECK(click(400.0f, middle).empty());
+    (void)frame(1.0f);
+    CHECK(run(at(400.0f, middle), press, at(430.0f, middle), at(460.0f, middle), let) == Actions{Action::Move});
+    (void)frame(1.0f);
+    CHECK(run(at(400.0f, middle), press, let, press, let) == Actions{Action::Maximize});
+    (void)frame(1.0f);
+    CHECK(run(at(15.0f, middle), press, at(430.0f, middle), at(460.0f, middle), let).empty());
+    (void)click(500.0f, 400.0f);
+
+    // Full size: no edges. A dialog blocks neither moving nor closing.
+    state.maximized = true;
+    CHECK(click(1.0f, 300.0f).empty() && click(999.5f, 0.5f) == Actions{Action::Close});
+    dialog = true;
+    (void)frame();
+    CHECK(click(closeX, middle) == Actions{Action::Close});
+    (void)frame(1.0f);
+    CHECK(run(at(400.0f, middle), press, at(460.0f, middle), let) == Actions{Action::Move});
+
+    // The system's title bar: nothing is drawn or taken.
+    state.shown = false;
+    (void)frame();
+    CHECK(!bar.Buttons() && click(closeX, middle).empty() && click(400.0f, middle).empty());
     ImGui::DestroyContext(context);
     ImGui::SetCurrentContext(previous);
 }

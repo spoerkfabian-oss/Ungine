@@ -129,6 +129,13 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   the ground is moved away from the text until the contrast fits. Rules for new windows: colored text through `Ui::Readable`
   (write the color for the dark theme), grounds of lists and cards through `Ui::Surface`, areas that stay dark in every theme
   (graphs, bars over the scene) inside a `Ui::DarkArea`.
+- **Title bar** (`Editor/WindowBar.h`, `Engine::Window`, `WindowFrame.cpp`): the menu row is the window's title bar, with the three
+  buttons of the owner's other programs (minimize, maximize, close). Empty parts of the row move the window, a double-click
+  changes between full and normal size, the window's edges change its size; all of it works while a dialog is open, too. `Window::SetOwnFrame`
+  removes the system's bar, `BeginDrag` hands moving and resizing to the system (X11: `_NET_WM_MOVERESIZE`; Windows:
+  `WM_NCLBUTTONDOWN` on a window whose whole area is content). The system keeps the release of the mouse button for itself, so `BeginDrag`
+  sends one. *Edit > Appearance > Title bar* brings the system's back; where the window manager cannot move windows on request
+  (also native Wayland, macOS) it stays anyway. Games keep the system's title bar.
 - **Window layouts** (View → *Window layout*): *Standard*, *2D*, *Blueprint*, *Landscape* (`Editor::SetLayout`), and own ones under a
   name (`SaveLayout` / `LoadLayout` / `DeleteLayout`), kept per user in `layouts.json` for all projects. Only which windows are
   shown and the `[Window]` / `[Docking]` sections are stored: other choices of the project's layout file are not touched.

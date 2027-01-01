@@ -2,6 +2,7 @@
 #include "Editor/FileDialog.h"
 #include "Editor/ImGuiLayer.h"
 #include "Editor/UiTheme.h"
+#include "Editor/WindowBar.h"
 #include "Editor/UpdateWindow.h"
 
 #include "Engine/Core/Log.h"
@@ -47,9 +48,11 @@ std::string FormatTime(std::int64_t seconds)
 }
 } // namespace
 
-ProjectLauncher::ProjectLauncher(Window& window, Renderer& renderer, SelfUpdater* updater)
+ProjectLauncher::ProjectLauncher(Window& window, Renderer& renderer, SelfUpdater* updater, bool ownFrame)
     : m_Window(window),
       m_Updater(updater),
+      m_OwnFrame(ownFrame),
+      m_WindowBar(std::make_unique<WindowBar>()),
       m_ImGui(std::make_unique<ImGuiLayer>(window, renderer, std::string())), // no layout file
       m_Dialog(std::make_unique<FileDialog>()),
       m_Recent(LoadRecentProjects()),
@@ -96,7 +99,14 @@ bool ProjectLauncher::CreateProject(const std::string& name, const fs::path& loc
 
 void ProjectLauncher::Update()
 {
+    if (m_OwnFrame)
+        m_Window.SetOwnFrame(Ui::CurrentLook().ownTitleBar);
     m_ImGui->NewFrame();
+    m_WindowBar->TakeMouse(m_Window);
+    if (m_Window.HasOwnFrame() && ImGui::BeginMainMenuBar()) { // only the title bar
+        m_WindowBar->Row("Ungine");
+        ImGui::EndMainMenuBar();
+    }
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);
@@ -221,6 +231,7 @@ void ProjectLauncher::Update()
             m_Location = PathToUtf8(*path);
         m_DialogPurpose = DialogPurpose::None;
     }
+    m_WindowBar->Draw();
 }
 
 void ProjectLauncher::Render(const FrameContext& frame) { m_ImGui->Render(frame.cmd, frame.view, frame.extent); }

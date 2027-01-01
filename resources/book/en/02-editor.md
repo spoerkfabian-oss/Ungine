@@ -22,6 +22,8 @@ The editor is your workshop. It has several windows, and each one has a job.
 These are the buttons you need most: save, undo, and in the middle play, pause and stop. The hat on the far right opens this book.
 @show toolbar > play
 
+Above it is the menu row. The three colorful buttons at its end put Ungine away, make it as large as the screen and close it. The empty part beside the menus moves the whole window.
+
 ## A window is gone?
 
 Every window is in the menu `View`. A click there brings it back. You can also grab a window by its tab and drag it to another place.

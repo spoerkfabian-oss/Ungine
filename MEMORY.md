@@ -82,6 +82,9 @@ project state materially changes.
   left over from a second AI logic of phase 48, written at the same time by another session and not used. Lessons: before a
   phase look at the remote branches, the open PRs and the Knowledge note; push every commit at once (this phase was lost with a
   cloud container and written twice).
+- **Phase 50e title bar** (owner confirmed 2027-01-01): the menu row is the title bar with the three buttons of Musiton
+  (`window_bar.rs`), `WindowBar` + `WindowFrame.cpp`; *Edit > Appearance > Title bar* brings the system's back. Not tried on
+  Windows and GNOME (Zorin OS) yet.
 - **Phase 51 learning book** (owner choices 2026-12-31: German *and* English from the start; all features, as a tutorial; both buttons,
   one shows the place, one does the step; editor and web page): 26 chapters, see [docs/learning-book.md](docs/learning-book.md).
   The web pages are not published anywhere: ask the owner first. The translation of the program itself comes at the very end

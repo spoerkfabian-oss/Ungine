@@ -21,6 +21,7 @@
 #include "Editor/ImGuiLayer.h"
 #include "Editor/UiPointer.h"
 #include "Editor/UiTheme.h"
+#include "Editor/WindowBar.h"
 #include "Editor/UpdateWindow.h"
 
 #include "Engine/Assets/AssetManager.h"
@@ -161,6 +162,7 @@ Editor::Editor(const EditorContext& context)
         m_Ctx.streaming->volumesEnabled = false; // edit mode: previews only
     if (m_Ctx.project && !m_Ctx.remoteControl.empty())
         m_Remote = std::make_unique<RemoteControl>(*this, m_Ctx.remoteControl);
+    m_WindowBar = std::make_unique<WindowBar>();
     m_Book = std::make_unique<BookWindow>(*this, m_Ctx.remoteControl);
     RegisterBackupSettings();
     if (m_Ctx.project && m_Ctx.backup) {
@@ -296,7 +298,10 @@ void Editor::Update(float dt)
         io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
 
     ApplyLoadedLayout();
+    if (m_Ctx.ownFrame)
+        m_Ctx.window.SetOwnFrame(Ui::CurrentLook().ownTitleBar);
     m_ImGui->NewFrame();
+    m_WindowBar->TakeMouse(m_Ctx.window);
     DrawMenuBar();
     DrawToolbar();
     DrawStatusBar();
@@ -361,6 +366,7 @@ void Editor::Update(float dt)
         m_Remote->DrawWindow();
     m_Book->Draw();
     Ui::DrawPointer();
+    m_WindowBar->Draw();
 
     HandleHotkeys();
     ApplyPendingEdits();
@@ -537,6 +543,12 @@ void Editor::EnsureViewportTarget(std::uint32_t width, std::uint32_t height)
     m_ViewportTexture = m_ImGui->AddTexture(m_ViewportImage.View(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
+std::string Editor::WindowTitle() const
+{
+    const std::string scene = (m_ScenePath.empty() ? std::string("untitled") : PathToUtf8(m_ScenePath.filename())) + (HasUnsavedChanges() ? "*" : "");
+    return m_Ctx.project ? std::format("{} - {} - Ungine Editor", m_Ctx.project->settings.name, scene) : scene + " - Ungine Editor";
+}
+
 void Editor::DrawMenuBar()
 {
     if (!ImGui::BeginMainMenuBar())
@@ -684,6 +696,7 @@ void Editor::DrawMenuBar()
             m_ShowAbout = true;
         ImGui::EndMenu();
     }
+    m_WindowBar->Row(WindowTitle());
     ImGui::EndMainMenuBar();
 }
 

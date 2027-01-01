@@ -6,6 +6,8 @@
 Light or dark, your favorite color and the size of the text are here:
 @show menu > Edit > Appearance...
 
+There you also choose whether the title bar is in the menu row or your computer draws its own above it.
+
 ## Keys
 
 You can change every key or take over those of Unreal or Unity. This book then shows your keys.

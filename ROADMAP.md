@@ -61,6 +61,7 @@ Blueprints (see [docs/history.md](docs/history.md)). The roadmap phases since th
 | 50b | Editor comfort, part 2: themes, accent color, text size, window layouts, graphics settings per topic in the editor and in games | Merged (PR #42) |
 | 50c | Editor comfort, part 3: own keys in the editor and in games, gamepad buttons for actions | PR #44 |
 | 50d | Health, death, respawn and the attack of the player's figure; health nodes for Blueprints and a behavior box | In progress |
+| 50e | Own title bar with the three window buttons of the owner's other programs (confirmed 2027-01-01) | In progress |
 | 51 | Learning book: 26 chapters in German and English in the editor (points at the place, does the step) and as web pages | In progress |
 
 ## Planned (owner decisions 2026-12-27)
@@ -100,6 +101,4 @@ Not scheduled; to be discussed with the owner:
   file association, process launch) — highest priority, needs the owner's machine.
 - Rendering: mip streaming, a deferred path, area lights.
 - Paks: key rotation, an update client, DLC version checks.
-- Passed on by the owner's other sessions on 2026-12-26, to be confirmed with the owner: the window buttons
-  shared by the owner's apps instead of the system's title bar (Musiton, `window_bar.rs`).
 - Known limitations per system are listed in [docs/limitations.md](docs/limitations.md).
