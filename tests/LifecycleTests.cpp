@@ -4,10 +4,12 @@
 #include "Test.h"
 
 #include "Engine/Core/FileSystem.h"
+#include "Engine/Core/Platform.h"
 #include "Engine/Events/EventBus.h"
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
 #include "Engine/Scene/SceneSerializer.h"
+#include "Engine/Scene/Components.h"
 #include "Engine/Script/ScriptGraph.h"
 #include "Engine/Script/ScriptSystem.h"
 
@@ -545,6 +547,59 @@ TEST_CASE(Lifecycle_ApplyWithForeignMemberKeepsPrefabUuidsUnique)
     for (const Entity root : roots)
         if (root != original && root != second)
             CHECK(arms(root) == 2);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// Destroy Entity gives the scripts of the entity and everything below it exactly one End Play, in which they can still
+// read the scene; a script that destroys itself goes on to the end of its chain and hears nothing afterwards.
+TEST_CASE(Lifecycle_DestroyRunsEndPlayOnce)
+{
+    const fs::path dir = fs::temp_directory_path() / "ungine_destroy_endplay";
+    fs::create_directories(dir);
+    const auto     say = [](ScriptGraph& g, const char* text) {
+        const auto n = g.AddNode("Debug.Print", {});
+        g.FindNode(n)->defaults["Text"]     = std::string(text);
+        g.FindNode(n)->defaults["Duration"] = 100.0f;
+        return n;
+    };
+    ScriptGraph child; // its End Play destroys its own entity again: harmless
+    {
+        const auto end = child.AddNode("Event.EndPlay", {}), print = say(child, "child ended"), again = child.AddNode("Entity.Destroy", {});
+        CHECK(child.Connect(end, "Out", print, "In").empty() && child.Connect(print, "Then", again, "In").empty());
+    }
+    ScriptGraph parent; // destroys itself (Target not connected)
+    {
+        const auto begin = parent.AddNode("Event.Tick", {}), destroy = parent.AddNode("Entity.Destroy", {});
+        const auto after = say(parent, "after destroy"), end = parent.AddNode("Event.EndPlay", {}), print = say(parent, "parent ended");
+        CHECK(parent.Connect(begin, "Out", destroy, "In").empty() && parent.Connect(destroy, "Then", after, "In").empty());
+        CHECK(parent.Connect(end, "Out", print, "In").empty());
+    }
+    EventBus     bus;
+    Scene        scene;
+    ScriptSystem scripts(bus);
+    scripts.Provide(dir / "Parent.ugraph", parent);
+    scripts.Provide(dir / "Child.ugraph", child);
+    Registry&    r = scene.GetRegistry();
+    const Entity a = scene.CreateEntity("A"), b = scene.CreateEntity("B", a), c = scene.CreateEntity("C", b);
+    const Entity stays = scene.CreateEntity("Stays");
+    r.Emplace<ScriptComponent>(a, ScriptComponent{PathToUtf8(dir / "Parent.ugraph")});
+    r.Emplace<ScriptComponent>(c, ScriptComponent{PathToUtf8(dir / "Child.ugraph")});
+    r.Emplace<ScriptComponent>(stays, ScriptComponent{PathToUtf8(dir / "Child.ugraph")});
+    scripts.Begin(scene);
+    const auto printed = [&](std::string_view text) {
+        return std::ranges::count_if(scripts.Messages(), [&](const ScriptMessage& m) { return m.text == text; });
+    };
+    for (int i = 0; i < 3; ++i)
+        scripts.Update(scene, 1.0f / 60.0f);
+    CHECK(!r.Valid(a) && !r.Valid(b) && !r.Valid(c) && r.Valid(stays));
+    CHECK(printed("parent ended") == 1);
+    CHECK(printed("child ended") == 1);
+    CHECK(printed("after destroy") == 1);
+    CHECK(scripts.Stats().instances == 1);
+    CHECK(std::ranges::none_of(scripts.Messages(), [](const ScriptMessage& m) { return m.error; }));
+    scripts.End(scene);
+    CHECK(printed("child ended") == 2); // the one that stayed, when play ends
     std::error_code ec;
     fs::remove_all(dir, ec);
 }

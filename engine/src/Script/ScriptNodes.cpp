@@ -1187,8 +1187,8 @@ std::vector<NodeDesc> BuildRegistry()
     }, "Local scale"));
     add(Action("Entity.Destroy", "Destroy Entity", "Entity", {In("Target", P::Entity)}, [](ScriptContext& c) {
         if (const auto e = Target(c, 2))
-            c.GetScene().DestroyEntity(*e);
-    }, "Destroys the entity and its children"));
+            c.Destroy(*e);
+    }, "Destroys the entity and its children (their scripts get End Play first)"));
     add(Action("Entity.SpawnEmpty", "Spawn Entity", "Entity",
                {In("Location", P::Vec3), In("Name", P::String), In("Parent", P::Entity), Out("Spawned", P::Entity)},
                [](ScriptContext& c) {

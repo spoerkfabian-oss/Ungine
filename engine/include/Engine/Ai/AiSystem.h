@@ -81,6 +81,9 @@ public:
                       AnimationSystem* animation = nullptr);
     ~AiSystem();
 
+    // Called before a dead entity is removed (Health::removeAfter): End Play of its scripts.
+    void SetRemoveHook(std::function<void(Scene&, Entity)> hook);
+
     AiSystem(const AiSystem&)            = delete;
     AiSystem& operator=(const AiSystem&) = delete;
 
