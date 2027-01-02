@@ -207,8 +207,10 @@ The engine core does not depend on ImGui; everything editor-related lives in the
   snapshots; the inspector detects changes by comparing snapshots per frame (an active widget is one
   session until released). One gizmo drag = one step (multi-selection moves by the same world delta
   around the primary's pivot). Create, delete (subtrees with parent and sibling index), duplicate
-  (Ctrl+D), reparent (world pose kept), prefab operations (subtree snapshots; writing the prefab file
-  itself is not undone).
+  (Ctrl+D), reparent (world pose kept), prefab operations (subtree snapshots; *Apply to prefab* and
+  *Create prefab* over an existing file also restore the prefab file, unless it was changed elsewhere meanwhile).
+- A step that cannot be undone or redone (a file in use, unsaved edits in the way) changes nothing, keeps its place in the
+  history and says why in the status line (`History::Run`; lambdas may return `bool`).
 - **Settings undo** (`TrackSettings`, every frame after the panels): baselines for renderer settings
   (scene-file JSON without debug flags), physics settings, project settings and the view state
   (overlays, Game cam, debug view). A difference with no active widget becomes one step ("Renderer

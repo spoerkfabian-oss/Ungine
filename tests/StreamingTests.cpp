@@ -312,6 +312,16 @@ TEST_CASE(Streaming_ScriptsEndPlayAndCrossLevelReferences)
     scripts.Update(scene, 1.0f / 60.0f);
     CHECK(printed("level gone") == 1);
     CHECK(scripts.Stats().instances == 1);
+
+    // The level comes back: the variable that pointed into it finds its entity again.
+    streamer.Load(dir / "A.scene.json");
+    const auto again = std::chrono::steady_clock::now();
+    while (printed("target resolved") < 2 && std::chrono::steady_clock::now() - again < std::chrono::seconds(5)) {
+        scripts.Update(scene, 1.0f / 60.0f);
+        streamer.Update(scene);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(printed("target resolved") == 2);
     scripts.End(scene);
     std::error_code ec;
     fs::remove_all(dir, ec);

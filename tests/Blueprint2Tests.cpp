@@ -1,6 +1,7 @@
 #include "Test.h"
 #include "BlueprintTestUtil.h"
 
+#include "Engine/Animation/AnimationSystem.h"
 #include "Engine/Core/Input.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Core/Platform.h"
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 
 using namespace BlueprintTest;
@@ -1252,4 +1254,53 @@ TEST_CASE(Blueprint2_DamagedSaveSlotShapes)
         r.scripts.End(r.scene);
     }
     fs::remove_all(dir);
+}
+
+// What is left of one play must not reach the next, and what a destroyed entity waited for is dropped at once.
+TEST_CASE(Blueprint2_NothingOfAnEndedScriptStays)
+{
+    ScriptRegistry::Clear();
+    Graph g;
+    g.g.variables.push_back({"exists", PinType::Bool, false, false});
+    g.g.variables.push_back({"after", PinType::Bool, true, false});
+    g.g.variables.push_back({"time", PinType::Float, 0.0f, false});
+    const std::uint32_t begin = g.Node("Event.BeginPlay"), wait = g.Node("Flow.Delay");
+    g.Set(wait, "Duration", 1000.0f);
+    g.Link(begin, "Out", wait, "In");
+    g.Link(g.Node("Event.AnimNotify"), "Out", Print(g, "step"), "In");
+    // A slot that lives in memory only (no save directory): it is there, goes, and is gone.
+    const std::uint32_t begin2 = g.Node("Event.BeginPlay"), put = g.Node("SaveGame.SetValue", "int");
+    g.Set(put, "Key", std::string("Gold"));
+    g.Link(begin2, "Out", put, "In");
+    const std::uint32_t exists = SetVar(g, put, "Then", "exists", g.Node("SaveGame.Exists"), "Exists");
+    const std::uint32_t erase  = g.Node("SaveGame.Delete");
+    g.Link(exists, "Then", erase, "In");
+    SetVar(g, erase, "Then", "after", g.Node("SaveGame.Exists"), "Exists");
+    CHECK(g.Valid());
+
+    Runner       r;
+    const Entity keeper = r.Add("Keeper", "rest.ugraph", g.g), goes = r.Add("Goes", "rest.ugraph", g.g);
+    r.scripts.Begin(r.scene);
+    r.Run(0.1f);
+    CHECK(std::get<bool>(r.Var("rest.ugraph", keeper, "exists")) && !std::get<bool>(r.Var("rest.ugraph", keeper, "after")));
+    CHECK(r.scripts.Stats().waiting == 2);
+    const Entity roots[] = {goes};
+    r.scripts.EndPlayFor(r.scene, roots);
+    r.scene.DestroyEntity(goes);
+    r.scripts.Update(r.scene, std::numeric_limits<float>::quiet_NaN()); // (a step that is no number counts as none)
+    r.scripts.Update(r.scene, 0.1f);
+    CHECK(r.scripts.Stats().waiting == 1);
+
+    AnimNotifyEvent foot;
+    foot.entity = keeper;
+    foot.name   = "Foot";
+    r.bus.Publish(foot); // arrives after the last update
+    r.scripts.End(r.scene);
+    r.scripts.Begin(r.scene);
+    r.Run(0.2f);
+    CHECK(!r.Printed("step"));
+    r.bus.Publish(foot);
+    r.Run(0.1f);
+    CHECK(r.Printed("step"));
+    r.scripts.End(r.scene);
 }

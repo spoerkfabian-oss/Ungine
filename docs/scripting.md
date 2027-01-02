@@ -105,7 +105,10 @@ particles, navigation, animation, streaming, assets, IsA, Construct, …).
   an object with an object `values`) are refused with a message; damaged entries read as missing.
   Slot Version / Game Version nodes.
 - **Levels:** Open Level / Quit through `TakeLevelRequest()`; Load/Unload Stream Level (latent),
-  Is Level Loaded, level events; `EndPlayFor` when a level unloads.
+  Is Level Loaded, level events; `EndPlayFor` when a level unloads (entity variables of other scripts that point into it find their
+  target again when the level comes back).
+- **End Play** runs exactly once: when play ends, when the level unloads, when the script is exchanged, and before *Destroy Entity* or the
+  removal of the dead (`Health::removeAfter`) takes the entity and everything below it. Its Delays are dropped.
 - `Provide(file, graph)` runs unsaved editor versions (drops all programs, child classes included).
   `Debug(file)` gives node/link timings and diagnostics, `Messages()` the Print output. Entities
   spawned by scripts are released at `End`.

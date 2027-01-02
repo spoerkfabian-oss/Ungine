@@ -64,6 +64,7 @@ offset, textures sampled at LOD 0) and `EvaluateMaterial` (pixel).
 
 ## Runtime compilation (`Renderer/ShaderCompiler.h`)
 
+- `#include` finds virtual files and the engine's shader sources only (at most 4 MiB each, 64 levels deep).
 - glslang `CompileGlsl` / `CompileEngineShader` with defines and virtual includes, target **SPIR-V
   1.5** (1.6 turns `discard` into DemoteToHelperInvocation, which needs an extra feature).
 - Sources: `ShaderSourceDirectory()` = env `UNGINE_SHADER_SOURCE_DIR` → the source tree in a build tree
