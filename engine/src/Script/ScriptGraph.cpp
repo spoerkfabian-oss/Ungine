@@ -797,6 +797,9 @@ std::string ScriptGraphToJson(const ScriptGraph& graph)
     return root.dump(2);
 }
 
+// 1e39 in a file is no float.
+static float Finite(float value, float other) { return std::isfinite(value) ? value : other; }
+
 ScriptGraph ScriptGraphFromJson(const std::string& text)
 {
     ScriptGraph graph;
@@ -838,7 +841,7 @@ ScriptGraph ScriptGraphFromJson(const std::string& text)
         for (const json& t : root.value("timelines", json::array())) {
             ScriptTimeline timeline;
             timeline.name     = t.at("name").get<std::string>();
-            timeline.length   = t.value("length", 1.0f);
+            timeline.length   = Finite(t.value("length", 1.0f), 1.0f);
             timeline.loop     = t.value("loop", false);
             timeline.autoPlay = t.value("autoPlay", false);
             for (const json& tr : t.value("tracks", json::array())) {
@@ -848,12 +851,14 @@ ScriptGraph ScriptGraphFromJson(const std::string& text)
                 track.kind = kind == "vector" ? ScriptTrackKind::Vector : kind == "event" ? ScriptTrackKind::Event : ScriptTrackKind::Float;
                 for (const json& k : tr.value("keys", json::array())) {
                     ScriptTimelineKey key;
-                    key.time                = k.value("t", 0.0f);
+                    key.time                = Finite(k.value("t", 0.0f), 0.0f);
                     const std::string interp = k.value("i", std::string("linear"));
                     key.interp = interp == "constant" ? ScriptInterp::Constant : interp == "smooth" ? ScriptInterp::Smooth : ScriptInterp::Linear;
                     if (const auto v = k.find("v"); v != k.end())
                         key.value = v->is_array() ? glm::vec3(v->at(0).get<float>(), v->at(1).get<float>(), v->at(2).get<float>())
                                                   : glm::vec3(v->get<float>(), 0.0f, 0.0f);
+                    for (int c = 0; c < 3; ++c)
+                        key.value[c] = Finite(key.value[c], 0.0f);
                     track.keys.push_back(key);
                 }
                 std::ranges::stable_sort(track.keys, {}, &ScriptTimelineKey::time);

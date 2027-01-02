@@ -211,6 +211,10 @@ TEST_CASE(Ai_BehaviorTreeFilesAndEdits)
     CHECK(partly && partly->root.children.size() == 2 && partly->root.children[0].id != 1 && partly->root.children[1].children.empty());
     CHECK(partly && partly->values.size() == 1 && partly->values[0].value == AiValue(0.0f) && warnings.size() >= 5);
 
+    // Numbers from a file stay in the setting's range.
+    const auto wild = ParseBehaviorTree(R"({"root":{"type":"selector","id":1,"children":[{"type":"moveTo","settings":{"distance":1e39,"speed":-7}}]}})");
+    CHECK(wild && wild->root.children.size() == 1 && wild->root.children[0].Number("distance") == 100.0f && wild->root.children[0].Number("speed") == 0.0f);
+
     const auto high = ParseBehaviorTree(R"({"root":{"type":"selector","id":1,"children":[{"type":"wait","id":4294967294},{"type":"wait"},{"type":"wait"}]}})");
     CHECK(high.has_value());
     if (high)

@@ -64,6 +64,7 @@ void GameSystems::Build(const Desc& desc)
     step();
     m_Ai = std::make_unique<AiSystem>(&desc.events, m_Physics.get(), m_Navigation.get(), m_Animation.get());
     m_Scripts->SetAiSystem(m_Ai.get());
+    m_Ai->SetRemoveHook([scripts](Scene& scene, Entity e) { scripts->EndPlayFor(scene, std::span(&e, 1)); });
     step();
 }
 

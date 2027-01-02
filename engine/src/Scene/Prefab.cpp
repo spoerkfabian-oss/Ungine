@@ -809,6 +809,14 @@ std::vector<Entity> InstanceRoots(Scene& scene)
 
 // --- Public API -----------------------------------------------------------------------------------
 
+bool WritePrefabText(const std::filesystem::path& file, std::string_view text, std::string* error)
+{
+    if (!WriteFileAtomic(file, text, error))
+        return false;
+    InvalidatePrefab(NormalizedFile(file));
+    return true;
+}
+
 void CreatePrefab(const std::filesystem::path& file, Scene& scene, const AssetManager* assets, Entity root)
 {
     if (!scene.GetRegistry().Has<Hierarchy>(root))

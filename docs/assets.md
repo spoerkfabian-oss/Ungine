@@ -50,6 +50,8 @@ textures → `BuildModelMaterials` (materials and `GpuSubmesh` records; CPU copy
   kind (the same file as Color and Linear = two assets). glTF images become sources: external files
   go through `LoadTexture`, embedded ones are shared by content hash (FNV-1a) across models and
   reloads. Models hold texture references.
+- Pictures wider than 16384 pixels are used smaller (graphics cards take no more), beyond 16384 x 16384 pixels they are refused before decoding.
+  glTF files may name files beside or relative to the model; absolute paths, also of another computer, are refused.
 - `CookTexture` (worker): PNG/JPG/KTX2 → CPU mips (sRGB filtered in linear space, normals
   renormalized) → **BC7** (Color/Linear, bc7enc) or **BC5** (Normal, rgbcx; the shader reconstructs
   Z) → KTX2 (own reader/writer, no supercompression); RGBA8 without compression or without BC

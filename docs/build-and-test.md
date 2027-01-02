@@ -116,6 +116,7 @@ frame (hold end positions for two frames). See [folders/tests.md](folders/tests.
   (LunarG's hashes are in the winget-pkgs manifests `KhronosGroup.VulkanSDK` / `KhronosGroup.VulkanRT`;
   Mesa: `sha256sum` of the release asset). Values reach scripts through `env`, never through `${{ }}`
   inside `run`.
+- **Publishing waits for the workflow `CI`** of the same commit and stops when it is red or was cancelled.
 - **`.github/workflows/release.yml`**, automatic builds: every push to `main` builds and tests both
   platforms and publishes the release `build-<run number>` (version `<CMakeLists>-build.<n>`, notes = title
   of the merged PR). The number is compiled in (`-DENGINE_BUILD_NUMBER`), the self-updater compares it

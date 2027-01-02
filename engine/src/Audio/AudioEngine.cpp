@@ -190,6 +190,22 @@ ma_result InitVoiceNode(ma_engine& engine, VoiceNode& node, float volume, float 
     return ma_node_init(ma_engine_get_node_graph(&engine), &config, nullptr, &node);
 }
 
+// Values from outside (Blueprints, files): one that is not a number would silence the whole mix for good.
+bool Valid(AudioBus bus) { return static_cast<std::size_t>(bus) < kAudioBusCount; }
+bool Finite(const glm::vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+// A number of at least `least`; `other` when it is none.
+float AtLeast(float value, float least, float other) { return std::isfinite(value) ? std::clamp(value, least, 1e9f) : other; }
+float FadeSeconds(float value) { return std::isfinite(value) ? std::clamp(value, 0.0f, 3600.0f) : 0.0f; }
+
+// Positions of decoded sounds lie in the samples.
+bool Playable(const SoundData& sound)
+{
+    if (sound.channels == 0 || sound.channels > MA_MAX_CHANNELS || sound.sampleRate == 0)
+        return false;
+    return sound.Streamed() || (!sound.samples.empty() && sound.frames <= sound.samples.size() / sound.channels);
+}
+
 // Lock-free for the audio thread (miniaudio's smoothed ma_sound volume is not).
 void SetNodeVolume(VoiceNode& node, float volume, float rampSeconds)
 {
@@ -736,12 +752,25 @@ const std::string& AudioEngine::DeviceName() const { return m_Impl->deviceName; 
 std::uint32_t      AudioEngine::SampleRate() const { return ma_engine_get_sample_rate(&m_Impl->engine); }
 std::uint32_t      AudioEngine::Channels() const { return ma_engine_get_channels(&m_Impl->engine); }
 
-VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDesc& desc)
+VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDesc& wanted)
 {
     Impl& s = *m_Impl;
-    if (!sound || (!sound->Streamed() && (sound->samples.empty() || sound->channels == 0)))
+    if (!sound || !Playable(*sound))
         return 0;
-    const AudioBus bus = desc.bus == AudioBus::Master || desc.bus == AudioBus::Count ? AudioBus::World : desc.bus;
+    VoiceDesc desc     = wanted;
+    desc.volume        = AtLeast(desc.volume, 0.0f, 1.0f);
+    desc.pitch         = AtLeast(desc.pitch, 0.01f, 1.0f);
+    desc.fadeInSeconds = FadeSeconds(desc.fadeInSeconds);
+    desc.startSeconds  = std::isfinite(desc.startSeconds) ? std::clamp(desc.startSeconds, 0.0, 1e9) : 0.0;
+    desc.minDistance   = AtLeast(desc.minDistance, 0.01f, 1.0f);
+    desc.maxDistance   = std::max(AtLeast(desc.maxDistance, 0.0f, 50.0f), desc.minDistance);
+    desc.rolloff       = AtLeast(desc.rolloff, 0.0f, 1.0f);
+    desc.doppler       = AtLeast(desc.doppler, 0.0f, 1.0f);
+    if (!Finite(desc.position) || !Finite(desc.velocity)) {
+        ENGINE_WARN("Audio: a sound without a valid position is not played");
+        return 0;
+    }
+    const AudioBus bus = desc.bus == AudioBus::Master || !Valid(desc.bus) ? AudioBus::World : desc.bus;
     if (!s.Admit(desc, bus)) {
         ++s.stats.dropped;
         return 0;
@@ -755,7 +784,7 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
         // Opened, sought and prefilled by the streaming thread (no file access or decompression on
         // the caller's thread); the voice starts once the prefill is there. The format is the one
         // the sound was loaded with; a file that vanished since does not play.
-        if (v.data->channels == 0 || v.data->sampleRate == 0 || !Vfs::Exists(v.data->streamFile)) {
+        if (!Vfs::Exists(v.data->streamFile)) {
             ENGINE_WARN("Audio: cannot stream '{}' (missing or unsupported)", Engine::PathToUtf8(v.data->streamFile));
             return 0;
         }
@@ -778,7 +807,7 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
         source              = &v.buffer;
     }
 
-    if (InitVoiceNode(s.engine, v.node, std::max(desc.volume, 0.0f), std::max(desc.fadeInSeconds, 0.0f)) != MA_SUCCESS)
+    if (InitVoiceNode(s.engine, v.node, desc.volume, desc.fadeInSeconds) != MA_SUCCESS)
         return 0;
     v.nodeInit = true;
     ma_node_attach_output_bus(&v.node, 0, &s.Group(bus), 0);
@@ -793,13 +822,13 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
     if (ma_sound_init_ex(&s.engine, &config, &v.sound) != MA_SUCCESS)
         return 0;
     v.soundInit = true;
-    ma_sound_set_pitch(&v.sound, std::max(desc.pitch, 0.01f));
+    ma_sound_set_pitch(&v.sound, desc.pitch);
     if (desc.spatial) {
         ma_sound_set_attenuation_model(&v.sound, ToMa(desc.attenuation));
-        ma_sound_set_min_distance(&v.sound, std::max(desc.minDistance, 0.01f));
-        ma_sound_set_max_distance(&v.sound, std::max(desc.maxDistance, desc.minDistance));
-        ma_sound_set_rolloff(&v.sound, std::max(desc.rolloff, 0.0f));
-        ma_sound_set_doppler_factor(&v.sound, std::max(desc.doppler, 0.0f));
+        ma_sound_set_min_distance(&v.sound, desc.minDistance);
+        ma_sound_set_max_distance(&v.sound, desc.maxDistance);
+        ma_sound_set_rolloff(&v.sound, desc.rolloff);
+        ma_sound_set_doppler_factor(&v.sound, desc.doppler);
         ma_sound_set_position(&v.sound, desc.position.x, desc.position.y, desc.position.z);
         ma_sound_set_velocity(&v.sound, desc.velocity.x, desc.velocity.y, desc.velocity.z);
     }
@@ -807,7 +836,7 @@ VoiceId AudioEngine::Play(std::shared_ptr<const SoundData> sound, const VoiceDes
     v.bus         = bus;
     v.priority    = desc.priority;
     v.group       = desc.group;
-    v.volume      = std::max(desc.volume, 0.0f);
+    v.volume      = desc.volume;
     v.spatial     = desc.spatial;
     v.position    = desc.position;
     v.attenuation = desc.attenuation;
@@ -832,6 +861,7 @@ void AudioEngine::Stop(VoiceId id, float fadeOutSeconds)
     Impl::Voice* v = s.Find(id);
     if (!v)
         return;
+    fadeOutSeconds = FadeSeconds(fadeOutSeconds);
     if (fadeOutSeconds <= 0.0f || v->paused || !ma_sound_is_playing(&v->sound)) {
         s.voices.erase(id);
         return;
@@ -858,15 +888,15 @@ bool AudioEngine::IsPlaying(VoiceId id) const
 
 void AudioEngine::SetVolume(VoiceId id, float volume, float fadeSeconds)
 {
-    if (Impl::Voice* v = m_Impl->Find(id)) {
-        v->volume = std::max(volume, 0.0f);
-        SetNodeVolume(v->node, volume, fadeSeconds);
+    if (Impl::Voice* v = m_Impl->Find(id); v && std::isfinite(volume)) {
+        v->volume = AtLeast(volume, 0.0f, 1.0f);
+        SetNodeVolume(v->node, v->volume, FadeSeconds(fadeSeconds));
     }
 }
 
 void AudioEngine::SetPitch(VoiceId id, float pitch)
 {
-    if (Impl::Voice* v = m_Impl->Find(id))
+    if (Impl::Voice* v = m_Impl->Find(id); v && std::isfinite(pitch))
         ma_sound_set_pitch(&v->sound, std::max(pitch, 0.01f));
 }
 
@@ -890,7 +920,7 @@ void AudioEngine::SetLooping(VoiceId id, bool loop)
 
 void AudioEngine::SetTransform(VoiceId id, const glm::vec3& position, const glm::vec3& velocity)
 {
-    if (Impl::Voice* v = m_Impl->Find(id)) {
+    if (Impl::Voice* v = m_Impl->Find(id); v && Finite(position) && Finite(velocity)) {
         v->position = position;
         ma_sound_set_position(&v->sound, position.x, position.y, position.z);
         ma_sound_set_velocity(&v->sound, velocity.x, velocity.y, velocity.z);
@@ -899,7 +929,7 @@ void AudioEngine::SetTransform(VoiceId id, const glm::vec3& position, const glm:
 
 void AudioEngine::SetSpatialRange(VoiceId id, float minDistance, float maxDistance, float rolloff)
 {
-    if (Impl::Voice* v = m_Impl->Find(id)) {
+    if (Impl::Voice* v = m_Impl->Find(id); v && std::isfinite(minDistance) && std::isfinite(maxDistance) && std::isfinite(rolloff)) {
         v->minDistance = minDistance;
         v->maxDistance = maxDistance;
         v->rolloff     = rolloff;
@@ -911,7 +941,7 @@ void AudioEngine::SetSpatialRange(VoiceId id, float minDistance, float maxDistan
 
 void AudioEngine::SetOcclusion(VoiceId id, float occlusion)
 {
-    if (Impl::Voice* v = m_Impl->Find(id)) {
+    if (Impl::Voice* v = m_Impl->Find(id); v && std::isfinite(occlusion)) {
         v->occlusion = std::clamp(occlusion, 0.0f, 1.0f);
         v->node.targetOcclusion.store(v->occlusion, std::memory_order_relaxed);
     }
@@ -929,6 +959,8 @@ double AudioEngine::Cursor(VoiceId id) const
 
 void AudioEngine::SetListener(const glm::vec3& position, const glm::vec3& forward, const glm::vec3& up, const glm::vec3& velocity)
 {
+    if (!Finite(position) || !Finite(forward) || !Finite(up) || !Finite(velocity))
+        return; // the last place counts
     // miniaudio's listener world-up is not synchronized with the mixer: it stays +Y. Looking
     // straight up / down, the camera's up decides which way is "right" (tilted forward).
     glm::vec3 f = glm::length(forward) > 1e-6f ? glm::normalize(forward) : glm::vec3(0.0f, 0.0f, -1.0f);
@@ -943,20 +975,20 @@ void AudioEngine::SetListener(const glm::vec3& position, const glm::vec3& forwar
 
 void AudioEngine::SetBusVolume(AudioBus bus, float volume)
 {
-    if (bus == AudioBus::Count)
+    if (!Valid(bus) || !std::isfinite(volume))
         return;
-    m_Impl->busVolume[static_cast<std::size_t>(bus)] = std::max(volume, 0.0f);
+    m_Impl->busVolume[static_cast<std::size_t>(bus)] = AtLeast(volume, 0.0f, 1.0f);
     m_Impl->ApplyBusVolume(bus);
 }
 
 float AudioEngine::BusVolume(AudioBus bus) const
 {
-    return bus == AudioBus::Count ? 0.0f : m_Impl->busVolume[static_cast<std::size_t>(bus)];
+    return !Valid(bus) ? 0.0f : m_Impl->busVolume[static_cast<std::size_t>(bus)];
 }
 
 void AudioEngine::SetBusMuted(AudioBus bus, bool muted)
 {
-    if (bus == AudioBus::Count)
+    if (!Valid(bus))
         return;
     m_Impl->busMuted[static_cast<std::size_t>(bus)] = muted;
     m_Impl->ApplyBusVolume(bus);
@@ -964,29 +996,29 @@ void AudioEngine::SetBusMuted(AudioBus bus, bool muted)
 
 bool AudioEngine::BusMuted(AudioBus bus) const
 {
-    return bus != AudioBus::Count && m_Impl->busMuted[static_cast<std::size_t>(bus)];
+    return Valid(bus) && m_Impl->busMuted[static_cast<std::size_t>(bus)];
 }
 
 void AudioEngine::SetBusMix(AudioBus bus, float gain, float fadeSeconds)
 {
-    if (bus == AudioBus::Count)
+    if (!Valid(bus))
         return;
     const float g = std::isfinite(gain) ? std::max(gain, 0.0f) : 1.0f;
     float&      mix = m_Impl->busMix[static_cast<std::size_t>(bus)];
     if (mix == g)
         return;
     mix = g;
-    m_Impl->ApplyBusVolume(bus, fadeSeconds);
+    m_Impl->ApplyBusVolume(bus, FadeSeconds(fadeSeconds));
 }
 
 float AudioEngine::BusMix(AudioBus bus) const
 {
-    return bus == AudioBus::Count ? 1.0f : m_Impl->busMix[static_cast<std::size_t>(bus)];
+    return !Valid(bus) ? 1.0f : m_Impl->busMix[static_cast<std::size_t>(bus)];
 }
 
 void AudioEngine::SetBusVoiceLimit(AudioBus bus, std::uint32_t limit, VoiceLimitMode mode)
 {
-    if (bus == AudioBus::Count || bus == AudioBus::Master)
+    if (!Valid(bus) || bus == AudioBus::Master)
         return;
     m_Impl->busLimit[static_cast<std::size_t>(bus)]     = limit;
     m_Impl->busLimitMode[static_cast<std::size_t>(bus)] = mode;
@@ -997,33 +1029,35 @@ void AudioEngine::SetDucking(const std::vector<DuckingRule>& rules)
     Impl& s = *m_Impl;
     std::array<std::array<const DuckingRule*, kAudioBusCount>, kAudioBusCount> table{}; // [target][source]
     for (const DuckingRule& r : rules)
-        if (r.source != r.target && r.source != AudioBus::Count && r.target != AudioBus::Count && r.target != AudioBus::Master)
+        if (r.source != r.target && Valid(r.source) && Valid(r.target) && r.target != AudioBus::Master)
             table[static_cast<std::size_t>(r.target)][static_cast<std::size_t>(r.source)] = &r; // the last one wins
     for (std::size_t t = 0; t < kAudioBusCount; ++t)
         for (std::size_t src = 0; src < kAudioBusCount; ++src) {
             BusNode::DuckSlot& slot = s.busNodes[t].ducks[src];
             const DuckingRule* r    = table[t][src];
-            slot.threshold.store(r ? std::max(r->threshold, 0.0f) : 0.01f, std::memory_order_relaxed);
-            slot.attack.store(r ? std::max(r->attack, 0.0f) : 0.05f, std::memory_order_relaxed);
-            slot.release.store(r ? std::max(r->release, 0.0f) : 0.5f, std::memory_order_relaxed);
-            slot.depth.store(r ? std::clamp(r->depth, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+            slot.threshold.store(r ? AtLeast(r->threshold, 0.0f, 0.01f) : 0.01f, std::memory_order_relaxed);
+            slot.attack.store(r ? AtLeast(r->attack, 0.0f, 0.05f) : 0.05f, std::memory_order_relaxed);
+            slot.release.store(r ? AtLeast(r->release, 0.0f, 0.5f) : 0.5f, std::memory_order_relaxed);
+            slot.depth.store(r && std::isfinite(r->depth) ? std::clamp(r->depth, 0.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
         }
 }
 
 float AudioEngine::BusLevel(AudioBus bus) const
 {
-    return bus == AudioBus::Count ? 0.0f : m_Impl->busNodes[static_cast<std::size_t>(bus)].level.load(std::memory_order_relaxed);
+    return !Valid(bus) ? 0.0f : m_Impl->busNodes[static_cast<std::size_t>(bus)].level.load(std::memory_order_relaxed);
 }
 
 float AudioEngine::BusDuckGain(AudioBus bus) const
 {
-    return bus == AudioBus::Count ? 1.0f : m_Impl->busNodes[static_cast<std::size_t>(bus)].duckGain.load(std::memory_order_relaxed);
+    return !Valid(bus) ? 1.0f : m_Impl->busNodes[static_cast<std::size_t>(bus)].duckGain.load(std::memory_order_relaxed);
 }
 
 void AudioEngine::SetReverb(const ReverbParams& params)
 {
     Impl& s = *m_Impl;
     ReverbParams p;
+    if (!std::isfinite(params.roomSize) || !std::isfinite(params.damping) || !std::isfinite(params.wet) || !std::isfinite(params.width))
+        return;
     p.roomSize = std::clamp(params.roomSize, 0.0f, 1.0f);
     p.damping  = std::clamp(params.damping, 0.0f, 1.0f);
     p.wet      = std::clamp(params.wet, 0.0f, 1.0f);

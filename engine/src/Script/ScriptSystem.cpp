@@ -272,6 +272,8 @@ struct ScriptSystem::Impl {
     struct Instance {
         Entity                                 entity = NullEntity;
         std::uint64_t                          serial = 0; // distinguishes re-created instances
+        bool                                   ending = false; // EndPlay started: it runs once
+        bool                                   ended  = false; // EndPlay ran: no more events
         std::shared_ptr<const Program>         program;
         std::vector<ScriptValue>               variables;
         std::vector<std::vector<ScriptValue>>  locals;  // per function
@@ -433,6 +435,13 @@ struct ScriptSystem::Impl {
         NodeState&         State() override { return m_Instance.states[static_cast<std::size_t>(node)]; }
         Entity             Self() const override { return m_Instance.entity; }
         Scene&             GetScene() override { return m_Scene; }
+        void               Destroy(Entity entity) override
+        {
+            const Entity roots[] = {entity};
+            if (m_Impl.running)
+                m_Impl.EndPlay(m_Scene, roots);
+            m_Scene.DestroyEntity(entity);
+        }
         double             Time() const override { return m_Impl.time; }
         PhysicsWorld*      Physics() override { return m_Impl.physics; }
         AssetManager*      Assets() override { return m_Impl.assets; }
@@ -637,16 +646,19 @@ struct ScriptSystem::Impl {
         bool SaveExists(const std::string& slot) override
         {
             std::error_code ec;
-            return ValidSlot(slot) && !m_Impl.saveDirectory.empty() && std::filesystem::exists(m_Impl.SlotFile(slot), ec);
+            if (!ValidSlot(slot))
+                return false;
+            return m_Impl.saveDirectory.empty() ? m_Impl.saves.contains(slot) // kept in memory only
+                                                : std::filesystem::exists(m_Impl.SlotFile(slot), ec);
         }
         bool SaveDelete(const std::string& slot) override
         {
             if (!ValidSlot(slot))
                 return false;
-            m_Impl.saves.erase(slot);
+            const bool inMemory = m_Impl.saves.erase(slot) > 0;
             m_Impl.incompatibleSlots.erase(slot);
             std::error_code ec;
-            return !m_Impl.saveDirectory.empty() && std::filesystem::remove(m_Impl.SlotFile(slot), ec);
+            return m_Impl.saveDirectory.empty() ? inMemory : std::filesystem::remove(m_Impl.SlotFile(slot), ec);
         }
         std::vector<std::string> SaveSlots() override
         {
@@ -1123,6 +1135,41 @@ struct ScriptSystem::Impl {
         return count;
     }
 
+    // EndPlay for the scripts of `roots` and everything below them, parents first, before the entities go. The instances stay
+    // in memory until the next update: one of them may be the script that is running.
+    void EndPlay(Scene& scene, std::span<const Entity> roots)
+    {
+        std::vector<Entity> open(roots.rbegin(), roots.rend()), subtree;
+        while (!open.empty()) {
+            const Entity     e         = open.back();
+            const Hierarchy* hierarchy = scene.GetRegistry().TryGet<Hierarchy>(e);
+            open.pop_back();
+            if (!hierarchy)
+                continue;
+            subtree.push_back(e);
+            open.insert(open.end(), hierarchy->children.rbegin(), hierarchy->children.rend());
+        }
+        for (const Entity e : subtree) {
+            const auto it = instances.find(EntityKey(e));
+            if (it == instances.end())
+                continue;
+            retired.push_back(std::move(it->second));
+            instances.erase(it);
+            EndInstance(scene, *retired.back());
+        }
+    }
+
+    // The last event of an instance that is no longer in `instances`; its Delays are dropped.
+    void EndInstance(Scene& scene, Instance& inst)
+    {
+        if (std::exchange(inst.ending, true)) // it destroys itself in its End Play
+            return;
+        const std::uint64_t serial = inst.serial;
+        FireSimple(scene, inst, "Event.EndPlay");
+        inst.ended = true;
+        std::erase_if(waiting, [&](const Waiting& w) { return w.serial == serial; });
+    }
+
     // Adds / removes instances to match the scene's ScriptComponents. Decides first, then fires
     // (scripts may create / destroy entities, which must not happen while the view iterates).
     void SyncInstances(Scene& scene)
@@ -1153,7 +1200,7 @@ struct ScriptSystem::Impl {
         }
         for (const auto& inst : ended) // graph changed or component removed: the entity lives on
             if (registry.Valid(inst->entity) && registry.Has<Transform>(inst->entity))
-                FireSimple(scene, *inst, "Event.EndPlay");
+                EndInstance(scene, *inst);
         for (const auto& [e, graph] : added)
             if (registry.Valid(e) && registry.Has<ScriptComponent>(e))
                 FireSimple(scene, *CreateInstance(scene, e, graph), "Event.BeginPlay");
@@ -1615,7 +1662,7 @@ struct ScriptSystem::Impl {
     void Fire(Scene& scene, Instance& inst, const std::string& type, const std::string* param,
               const std::function<void(const CompiledNode&, std::vector<ScriptValue>&)>& outputs)
     {
-        if (!inst.program || !scene.GetRegistry().Valid(inst.entity)) // destroyed: no more events
+        if (!inst.program || inst.ended || !scene.GetRegistry().Valid(inst.entity)) // destroyed: no more events
             return;
         const auto it = inst.program->events.find(type);
         if (it == inst.program->events.end())
@@ -1640,7 +1687,7 @@ struct ScriptSystem::Impl {
     void FireIf(Scene& scene, Instance& inst, const std::string& type, const std::function<bool(const CompiledNode&)>& accept,
                 const std::function<void(const CompiledNode&, std::vector<ScriptValue>&)>& outputs)
     {
-        if (!inst.program || !scene.GetRegistry().Valid(inst.entity))
+        if (!inst.program || inst.ended || !scene.GetRegistry().Valid(inst.entity))
             return;
         const auto it = inst.program->events.find(type);
         if (it == inst.program->events.end())
@@ -1708,9 +1755,11 @@ struct ScriptSystem::Impl {
     void Clear()
     {
         instances.clear();
+        retired.clear();
         waiting.clear();
         collisions.clear();
         brokenJoints.clear();
+        animNotifies.clear();
         aiEvents.clear();
         levelEvents.clear();
         paused.reset();
@@ -1734,6 +1783,7 @@ struct ScriptSystem::Impl {
     Subscription  notifySub;
     std::vector<JointBrokenEvent> brokenJoints; // since the last update
     std::vector<AnimNotifyEvent>  animNotifies; // since the last update
+    std::vector<std::unique_ptr<Instance>> retired; // ended since the last update (EndPlay)
     Subscription                  aiSub;
     std::vector<AiEvent>          aiEvents;     // since the last update
     Subscription  levelSub;
@@ -1846,8 +1896,9 @@ void ScriptSystem::Update(Scene& scene, float dt, bool acceptInput)
     w.acceptInput         = acceptInput;
     w.stats.nodesExecuted = 0;
     w.stats.eventsFired   = 0;
-    w.time += std::max(dt, 0.0f);
-    w.frameDt = std::max(dt, 0.0f);
+    w.retired.clear();
+    w.frameDt = std::isfinite(dt) ? std::max(dt, 0.0f) : 0.0f;
+    w.time += w.frameDt;
     scene.UpdateTransforms();
     if (!w.pendingMigrations.empty()) // slots read without a scene at hand
         w.RunMigrations(scene);
@@ -2173,7 +2224,8 @@ void ScriptSystem::End(Scene& scene)
     const Registry& registry = scene.GetRegistry();
     for (std::uint64_t key : keys)
         if (const auto it = w.instances.find(key);
-            it != w.instances.end() && registry.Valid(it->second->entity) && registry.Has<Transform>(it->second->entity)) {
+            it != w.instances.end() && registry.Valid(it->second->entity) && registry.Has<Transform>(it->second->entity) &&
+            !std::exchange(it->second->ending, true)) { // (stays in the list: others may still call it)
             w.FireSimple(scene, *it->second, "Event.EndPlay");
             if (w.paused) { // a breakpoint inside EndPlay: ignored now
                 w.paused.reset();
@@ -2288,23 +2340,18 @@ void ScriptSystem::EndPlayFor(Scene& scene, std::span<const Entity> roots)
     Impl& w = *m_Impl;
     if (!w.running)
         return;
+    w.EndPlay(scene, roots);
+    // Entity variables of the others that point at what is about to go: kept by UUID, for when the level comes back.
     const Registry& registry = scene.GetRegistry();
-    const auto      inside   = [&](Entity e) {
-        return std::ranges::any_of(roots, [&](Entity root) { return e == root || scene.IsAncestor(root, e); });
-    };
-    std::vector<std::uint64_t> keys;
     for (const auto& [key, inst] : w.instances)
-        if (registry.Valid(inst->entity) && inside(inst->entity))
-            keys.push_back(key);
-    for (const std::uint64_t key : keys) {
-        const auto it = w.instances.find(key);
-        if (it == w.instances.end())
-            continue;
-        std::unique_ptr<Impl::Instance> inst = std::move(it->second); // alive while EndPlay runs
-        w.instances.erase(it);
-        if (registry.Valid(inst->entity))
-            w.FireSimple(scene, *inst, "Event.EndPlay");
-    }
+        for (std::size_t i = 0; i < inst->variables.size(); ++i) {
+            const Entity* e = std::get_if<Entity>(&inst->variables[i]);
+            if (!e || !registry.Valid(*e) || !registry.Has<Uuid>(*e) ||
+                std::ranges::none_of(roots, [&](Entity root) { return *e == root || scene.IsAncestor(root, *e); }))
+                continue;
+            std::erase_if(inst->pendingRefs, [&](const auto& ref) { return ref.first == i; });
+            inst->pendingRefs.emplace_back(i, registry.Get<Uuid>(*e).value);
+        }
 }
 
 void ScriptSystem::SetBreakpoints(const std::filesystem::path& file, std::vector<std::uint32_t> nodes)

@@ -138,7 +138,10 @@ private:
             std::string uri = image.uri;
             cgltf_decode_uri(uri.data()); // %20 etc.
             uri.resize(std::strlen(uri.c_str()));
-            tex.file = (m_BaseDir / Utf8Path(uri)).lexically_normal();
+            if (Utf8Path(uri).has_root_path())
+                ENGINE_WARN("glTF: '{}' is an absolute path, only files next to the model are read", uri);
+            else
+                tex.file = (m_BaseDir / Utf8Path(uri)).lexically_normal();
         }
 
         if (tex.file.empty() && tex.encoded.empty()) {
@@ -775,7 +778,17 @@ ModelData LoadGltf(const std::filesystem::path& path)
         throw std::runtime_error(std::format("glTF: parse error {} in '{}'", static_cast<int>(r), Utf8(path)));
     CgltfPtr data{raw};
 
-    // External .bin files are resolved relative to the .gltf (through ReadUtf8File).
+    // External .bin files are resolved relative to the .gltf (through ReadUtf8File). Absolute ones (also of another
+    // computer, "//server/...") are refused.
+    for (cgltf_size i = 0; i < data->buffers_count; ++i)
+        if (const char* uri = data->buffers[i].uri; uri && std::strncmp(uri, "data:", 5) != 0) {
+            std::string decoded = uri;
+            cgltf_decode_uri(decoded.data());
+            decoded.resize(std::strlen(decoded.c_str()));
+            if (Utf8Path(decoded).has_root_path())
+                throw std::runtime_error(std::format("glTF: '{}' needs the absolute path '{}', only files next to the model are read",
+                                                     Utf8(path), decoded));
+        }
     if (const cgltf_result r = cgltf_load_buffers(&options, data.get(), Utf8(path).c_str());
         r != cgltf_result_success)
         throw std::runtime_error(std::format("glTF: failed to load buffers ({}) for '{}'", static_cast<int>(r),

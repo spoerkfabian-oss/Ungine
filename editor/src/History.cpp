@@ -45,18 +45,31 @@ bool History::Undo()
 {
     if (!CanUndo())
         return false;
-    m_Commands[--m_Position].undo();
-    ++m_Revision;
-    return true;
+    --m_Position;
+    return Run(m_Commands[m_Position].undo, m_Position + 1);
 }
 
 bool History::Redo()
 {
     if (!CanRedo())
         return false;
-    m_Commands[m_Position++].redo();
+    ++m_Position;
+    return Run(m_Commands[m_Position - 1].redo, m_Position - 1);
+}
+
+bool History::Run(const EditStep& step, std::size_t positionBefore)
+{
     ++m_Revision;
-    return true;
+    bool done = false;
+    try {
+        done = step();
+    } catch (...) {
+        m_Position = positionBefore;
+        throw;
+    }
+    if (!done)
+        m_Position = positionBefore;
+    return done;
 }
 
 void History::Clear()

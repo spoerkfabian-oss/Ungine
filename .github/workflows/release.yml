@@ -5,7 +5,8 @@
 #            .ungineproj files; made by resources/linux/make-deb.sh) and a portable .tar.gz
 # Every package is tested before it is published: CPU tests of the Release build, then the package
 # itself is unpacked, a project is made from its Basic template and cooked with its UngineCook (Linux
-# also runs the packaged game on lavapipe).
+# also runs the packaged game on lavapipe). Publishing waits for the workflow CI of the same commit and
+# stops when it is red.
 #
 # Automatic builds: every push to main (a merged PR) publishes the release "build-<run number>". The
 # number is compiled in; installed copies compare it with the newest release and update themselves
@@ -337,7 +338,28 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read # the result of the CI workflow
     steps:
+      # The packages are tested above, the whole engine (GPU tests, every compiler) by the workflow CI:
+      # nothing is published while it is red for this commit, or when a newer push cancelled it.
+      - name: Wait for the tests of this commit (workflow CI)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for ((i = 0; i < 120; ++i)); do
+            runs=$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=50" \
+              --jq '.workflow_runs[] | .status + " " + (.conclusion // "-")') || runs="unknown -"
+            if grep -q '^completed success$' <<< "$runs"; then echo "CI is green."; exit 0; fi
+            if [[ -z "$runs" && $i -ge 5 ]]; then
+              echo "::error::The workflow CI never ran for $GITHUB_SHA: start it there first."; exit 1
+            fi
+            if [[ -n "$runs" ]] && ! grep -qv '^completed ' <<< "$runs"; then
+              echo "::error::The workflow CI is not green for $GITHUB_SHA: $runs"; exit 1
+            fi
+            sleep 60
+          done
+          echo "::error::The workflow CI did not finish within two hours."; exit 1
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: packages

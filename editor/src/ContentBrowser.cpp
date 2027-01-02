@@ -1393,13 +1393,17 @@ bool Editor::RelocateContentAsset(const fs::path& source, const fs::path& target
     command.sceneChange = sceneChanged;
     command.undo        = [this, from, to] {
         bool changed = false;
-        if (!PerformRelocation(to, from, changed))
-            m_Status = "Cannot move " + PathToUtf8(to.filename()) + " back: " + m_Status;
+        if (PerformRelocation(to, from, changed))
+            return true;
+        m_Status = "Cannot move " + PathToUtf8(to.filename()) + " back: " + m_Status;
+        return false;
     };
     command.redo = [this, from, to] {
         bool changed = false;
-        if (!PerformRelocation(from, to, changed))
-            m_Status = "Cannot move " + PathToUtf8(from.filename()) + " again: " + m_Status;
+        if (PerformRelocation(from, to, changed))
+            return true;
+        m_Status = "Cannot move " + PathToUtf8(from.filename()) + " again: " + m_Status;
+        return false;
     };
     PushCommand(std::move(command));
     m_Status = status;
@@ -1777,8 +1781,12 @@ bool Editor::DeleteContent(const fs::path& target)
                          if (fs::exists(it->from, e) || !MoveContentPath(it->to, it->from, e)) {
                              m_Status = "Cannot restore " + PathToUtf8(it->from.filename()) +
                                         (e ? ": " + e.message() : std::string(": a file with that name exists"));
+                             while (it != moves.rbegin()) { // all or nothing
+                                 --it;
+                                 (void)MoveContentPath(it->from, it->to, e);
+                             }
                              RefreshContent();
-                             return;
+                             return false;
                          }
                      if (clearedStart) {
                          m_Ctx.project->settings.startScene = oldStart;
@@ -1788,23 +1796,29 @@ bool Editor::DeleteContent(const fs::path& target)
                          m_ScenePath = oldScene;
                      m_Status = "Restored " + name;
                      RefreshContent();
+                     return true;
                  };
     command.redo = [this, target, moves, name, forget] {
                      if (!CloseDocumentsOf(target)) { // reopened since the undo: Save would recreate the file
                          m_Status = "Cannot delete " + name + " again: " + m_Status;
-                         return;
+                         return false;
                      }
                      std::error_code e;
-                     for (const TrashMove& m : moves)
-                         if (fs::exists(m.to, e) || !MoveContentPath(m.from, m.to, e)) {
-                             m_Status = "Cannot delete " + PathToUtf8(m.from.filename()) + " again" +
+                     for (auto it = moves.begin(); it != moves.end(); ++it)
+                         if (fs::exists(it->to, e) || !MoveContentPath(it->from, it->to, e)) {
+                             m_Status = "Cannot delete " + PathToUtf8(it->from.filename()) + " again" +
                                         (e ? ": " + e.message() : std::string());
+                             while (it != moves.begin()) {
+                                 --it;
+                                 (void)MoveContentPath(it->to, it->from, e);
+                             }
                              RefreshContent();
-                             return;
+                             return false;
                          }
                      forget();
                      m_Status = "Deleted " + name + std::format(" ({} restores it)", Keys::Label(Keys::Command::Undo));
                      RefreshContent();
+                     return true;
                  };
     PushCommand(std::move(command));
     return true;

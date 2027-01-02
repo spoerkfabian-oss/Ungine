@@ -198,6 +198,7 @@ struct AiSystem::Impl {
     std::vector<Noise>                                         noises;
     std::vector<AiEvent>                                       damages, outgoing;
     Lives                                                      lives;
+    std::function<void(Scene&, Entity)>                        removing;
 
     Impl(EventBus* e, PhysicsWorld* p, NavigationWorld* n, AnimationSystem* a) : events(e), physics(p), navigation(n), animation(a)
     {
@@ -1284,7 +1285,7 @@ struct AiSystem::Impl {
         lives.Update(scene, clock, physics, [&](Entity e) {
             if (const auto it = instances.find(e); it != instances.end()) // gives its agent back as it was
                 AbortAll(scene, it->second);
-        }, outgoing);
+        }, outgoing, removing);
         Registry&             registry = scene.GetRegistry();
         std::vector<Instance*> due;
         registry.ViewOf<AiController, WorldTransform>().Each([&](Entity e, const AiController& settings, const WorldTransform&) {
@@ -1398,6 +1399,8 @@ bool AiSystem::Heal(Registry& registry, Entity target, float amount)
     health.current = std::max(health.current, std::min(health.current + amount, Finite(health.max, 100.0f)));
     return true;
 }
+
+void AiSystem::SetRemoveHook(std::function<void(Scene&, Entity)> hook) { m_Impl->removing = std::move(hook); }
 
 bool AiSystem::Alive(const Registry& registry, Entity entity) { return !Lives::Dead(registry, entity); }
 

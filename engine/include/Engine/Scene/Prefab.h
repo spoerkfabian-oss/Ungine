@@ -94,6 +94,9 @@ void RevertPrefabOverrides(Scene& scene, AssetManager* assets, Entity entity, st
                            std::vector<ModelHandle>& models);
 // Makes the instance ordinary entities.
 void UnlinkPrefabInstance(Scene& scene, Entity root);
+// Replaces the prefab file with a stored text (undo of CreatePrefab / ApplyPrefabLevel); instances follow with
+// RefreshPrefabInstances.
+bool WritePrefabText(const std::filesystem::path& file, std::string_view text, std::string* error = nullptr);
 // Updates instances whose prefab file changed on disk since they were built (overrides stay);
 // returns how many were updated.
 std::size_t RefreshPrefabInstances(Scene& scene, AssetManager* assets, std::vector<ModelHandle>& models);

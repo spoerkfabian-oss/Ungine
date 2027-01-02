@@ -21,8 +21,10 @@ public:
 
     // Takes `amount` away. False: it is dead already (the hit does not count).
     bool Hurt(Registry& registry, Entity hit, float amount, Entity from);
+    // `removing`: called before a dead entity is destroyed (Health::removeAfter).
     // `resting`: the AI of the entity stops what it does (before its components change).
-    void Update(Scene& scene, double clock, PhysicsWorld* physics, const std::function<void(Entity)>& resting, std::vector<AiEvent>& events);
+    void Update(Scene& scene, double clock, PhysicsWorld* physics, const std::function<void(Entity)>& resting, std::vector<AiEvent>& events,
+                const std::function<void(Scene&, Entity)>& removing = {});
     void Clear() { m_Lives.clear(); }
 
 private:

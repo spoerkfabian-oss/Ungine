@@ -49,8 +49,10 @@ class Includer final : public glslang::TShader::Includer {
 public:
     explicit Includer(const ShaderCompileOptions& options) : m_Options(options) {}
 
-    IncludeResult* includeLocal(const char* header, const char* includer, size_t) override
+    IncludeResult* includeLocal(const char* header, const char* includer, size_t depth) override
     {
+        if (depth > kMaxDepth) // a file that includes itself
+            return nullptr;
         for (const ShaderSource& file : m_Options.virtualFiles)
             if (file.name == header)
                 return Result(file.name, file.text);
@@ -58,11 +60,13 @@ public:
         if (!base.empty())
             if (IncludeResult* r = FromFile(base / PathFromUtf8(header)))
                 return r;
-        return includeSystem(header, includer, 0);
+        return includeSystem(header, includer, depth);
     }
 
-    IncludeResult* includeSystem(const char* header, const char*, size_t) override
+    IncludeResult* includeSystem(const char* header, const char*, size_t depth) override
     {
+        if (depth > kMaxDepth)
+            return nullptr;
         const fs::path& root = ShaderSourceDirectory();
         if (IncludeResult* r = FromFile(root / "include" / PathFromUtf8(header)))
             return r;
@@ -78,11 +82,20 @@ public:
     }
 
 private:
+    static constexpr size_t         kMaxDepth = 64;
+    static constexpr std::uintmax_t kMaxBytes = 4u << 20;
+
+    // Only files of the shader sources: shader text may come from a project's materials.
     IncludeResult* FromFile(const fs::path& path)
     {
         std::error_code ec;
-        if (!fs::is_regular_file(path, ec))
+        if (!fs::is_regular_file(path, ec) || fs::file_size(path, ec) > kMaxBytes)
             return nullptr;
+        const fs::path below = fs::weakly_canonical(path, ec).lexically_relative(fs::weakly_canonical(ShaderSourceDirectory(), ec));
+        if (ec || below.empty() || *below.begin() == "..") {
+            ENGINE_WARN("Shader: '{}' lies outside the shader sources and is not included", PathToUtf8(path));
+            return nullptr;
+        }
         std::string text;
         if (!ReadTextFile(path, text))
             return nullptr;

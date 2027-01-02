@@ -83,7 +83,8 @@ enum class RestoreMode {
                // entity variables) point into the copy; prefab members of a duplicated instance
                // follow its new root, members duplicated without their root become plain
 };
-// Returns the restored roots. A recorded parent that no longer exists makes the root a root.
+// Returns the restored roots. A recorded parent that no longer exists makes the root a root. Throws for a broken snapshot; nothing
+// of it is left in the scene then.
 std::vector<Entity> RestoreEntities(Scene& scene, const std::string& snapshot, RestoreMode mode);
 
 // Components of one entity (name, transform, all serialized components), not its place in the hierarchy.

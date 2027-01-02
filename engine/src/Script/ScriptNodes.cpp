@@ -453,6 +453,7 @@ int RunTimeline(ScriptContext& c, int entry)
     const double before = s.time;
     double       after  = before + (s.flag2 ? -1.0 : 1.0) * c.DeltaTime();
     bool         wrapped = false, finished = false;
+    const bool   around  = t->loop && c.DeltaTime() >= length; // a whole turn or more: every event key once
     if (!s.flag2 && after >= length) {
         wrapped  = t->loop;
         finished = !t->loop;
@@ -467,7 +468,7 @@ int RunTimeline(ScriptContext& c, int entry)
     // Event keys passed: (before, after] forward, [after, before) backwards (both ends at the start).
     const auto passed = [&](double k) {
         const bool atStart = s.flag2 ? before >= length && k >= length : before <= 0.0 && k <= 0.0;
-        if (atStart)
+        if (atStart || around)
             return true;
         if (!s.flag2)
             return wrapped ? k > before || k <= after : k > before && k <= after;
@@ -1187,8 +1188,8 @@ std::vector<NodeDesc> BuildRegistry()
     }, "Local scale"));
     add(Action("Entity.Destroy", "Destroy Entity", "Entity", {In("Target", P::Entity)}, [](ScriptContext& c) {
         if (const auto e = Target(c, 2))
-            c.GetScene().DestroyEntity(*e);
-    }, "Destroys the entity and its children"));
+            c.Destroy(*e);
+    }, "Destroys the entity and its children (their scripts get End Play first)"));
     add(Action("Entity.SpawnEmpty", "Spawn Entity", "Entity",
                {In("Location", P::Vec3), In("Name", P::String), In("Parent", P::Entity), Out("Spawned", P::Entity)},
                [](ScriptContext& c) {

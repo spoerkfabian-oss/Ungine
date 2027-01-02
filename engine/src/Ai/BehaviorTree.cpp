@@ -319,7 +319,7 @@ struct Reader {
                 if (std::holds_alternative<bool>(setting->fallback) && value.is_boolean())
                     node.Set(key, value.get<bool>());
                 else if (std::holds_alternative<float>(setting->fallback) && value.is_number())
-                    node.Set(key, value.get<float>());
+                    node.Set(key, static_cast<float>(std::clamp(value.get<double>(), double{setting->min}, double{setting->max})));
                 else if (std::holds_alternative<std::string>(setting->fallback) && value.is_string())
                     node.Set(key, value.get<std::string>());
                 else

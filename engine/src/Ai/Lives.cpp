@@ -100,7 +100,8 @@ void Lives::StandUp(Scene& scene, Entity entity, Life& life)
     scene.EditTransform(entity).rotation = life.start.rotation;
 }
 
-void Lives::Update(Scene& scene, double clock, PhysicsWorld* physics, const std::function<void(Entity)>& resting, std::vector<AiEvent>& events)
+void Lives::Update(Scene& scene, double clock, PhysicsWorld* physics, const std::function<void(Entity)>& resting, std::vector<AiEvent>& events,
+                   const std::function<void(Scene&, Entity)>& removing)
 {
     Registry&           r = scene.GetRegistry();
     std::vector<Entity> all;
@@ -147,6 +148,8 @@ void Lives::Update(Scene& scene, double clock, PhysicsWorld* physics, const std:
             scene.UpdateTransforms();
             events.push_back({.kind = AiEvent::Kind::Respawned, .entity = e, .place = PlaceOf(r, e)});
         } else if (!(health.respawnAfter > 0.0f) && health.removeAfter > 0.0f && dead >= static_cast<double>(health.removeAfter)) {
+            if (removing)
+                removing(scene, e);
             scene.DestroyEntity(e);
         }
     }

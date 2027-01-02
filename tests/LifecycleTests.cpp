@@ -3,10 +3,13 @@
 // ASan/UBSan to catch use-after-free; the checks catch logical corruption.
 #include "Test.h"
 
+#include "Engine/Core/FileSystem.h"
+#include "Engine/Core/Platform.h"
 #include "Engine/Events/EventBus.h"
 #include "Engine/Scene/Prefab.h"
 #include "Engine/Scene/Scene.h"
 #include "Engine/Scene/SceneSerializer.h"
+#include "Engine/Scene/Components.h"
 #include "Engine/Script/ScriptGraph.h"
 #include "Engine/Script/ScriptSystem.h"
 
@@ -370,6 +373,60 @@ TEST_CASE(Lifecycle_ScriptsDestroyAndSpawnWhileRunning)
     CHECK(scripts.Stats().instances == 0);
 }
 
+// A broken snapshot or scene file leaves nothing behind; a hierarchy written in any order is kept.
+TEST_CASE(Lifecycle_FailedRestoreAndLoadChangeNothing)
+{
+    Scene             scene;
+    const Entity      a = scene.CreateEntity("A");
+    const Entity      b = scene.CreateEntity("B", a);
+    const Entity      roots[] = {a};
+    const std::string good = SnapshotEntities(scene, roots);
+    std::string       bad  = good;
+    const std::string link = std::format("\"parent\":{}", scene.GetRegistry().Get<Uuid>(a).value);
+    CHECK(bad.find(link) != std::string::npos);
+    bad.replace(bad.find(link), link.size(), "\"parent\":12345"); // B below an entity that is not in the snapshot
+    scene.DestroyEntity(a);
+    CHECK(!scene.GetRegistry().Valid(b));
+    bool thrown = false;
+    try {
+        (void)RestoreEntities(scene, bad, RestoreMode::Original);
+    } catch (const std::exception&) {
+        thrown = true;
+    }
+    CHECK(thrown && AliveEntities(scene).empty());
+    CHECK(RestoreEntities(scene, good, RestoreMode::Original).size() == 1 && AliveEntities(scene).size() == 2);
+    scene.Clear();
+
+    const fs::path dir = fs::temp_directory_path() / std::format("ungine_restore_{}", std::random_device{}());
+    fs::create_directories(dir);
+    const auto load = [&](const char* text) {
+        CHECK(WriteFileAtomic(dir / "Test.scene.json", std::string_view(text)));
+        (void)LoadSceneFile(dir / "Test.scene.json", scene, nullptr);
+    };
+    // The child before its parent, a parent that is missing, entities without a UUID.
+    load(R"({"version":1,"entities":[{"uuid":2,"parent":1,"name":"Child"},{"uuid":1,"parent":0,"name":"Parent"},
+                   {"uuid":3,"parent":99,"name":"Lost"},{"parent":0,"name":"No id"},{"uuid":4,"parent":0,"name":"Root"}]})");
+    const auto& r = scene.GetRegistry();
+    CHECK(AliveEntities(scene).size() == 5);
+    CHECK(r.Get<Hierarchy>(scene.FindByUuid(2)).parent == scene.FindByUuid(1));
+    CHECK(r.Get<Hierarchy>(scene.FindByUuid(3)).parent == NullEntity && r.Get<Hierarchy>(scene.FindByUuid(4)).parent == NullEntity);
+    CHECK(CheckSceneInvariants(scene, "file in any order") == 0);
+    scene.Clear();
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    // No place below a parent without extent: nothing changes (it was NaN or kept a wrong local transform).
+    const Entity flat = scene.CreateEntity("Flat"), child = scene.CreateEntity("Child");
+    scene.EditTransform(flat).scale     = {1.0f, 0.0f, 1.0f};
+    scene.EditTransform(child).position = {1.0f, 2.0f, 3.0f};
+    scene.UpdateTransforms();
+    CHECK(!scene.SetParentKeepWorld(child, flat) && r.Get<Hierarchy>(child).parent == NullEntity);
+    CHECK(r.Get<Transform>(child).position == glm::vec3(1.0f, 2.0f, 3.0f));
+    scene.EditTransform(flat).scale = {1.0f, 2.0f, 1.0f};
+    scene.UpdateTransforms();
+    CHECK(scene.SetParentKeepWorld(child, flat) && std::abs(r.Get<Transform>(child).position.y - 1.0f) < 1e-5f);
+}
+
 TEST_CASE(Lifecycle_PrefabMemberMovedOutSurvivesSave)
 {
     // A member dragged out of its instance becomes an ordinary entity; reverting the instance
@@ -490,6 +547,110 @@ TEST_CASE(Lifecycle_ApplyWithForeignMemberKeepsPrefabUuidsUnique)
     for (const Entity root : roots)
         if (root != original && root != second)
             CHECK(arms(root) == 2);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// Destroy Entity gives the scripts of the entity and everything below it exactly one End Play, in which they can still
+// read the scene; a script that destroys itself goes on to the end of its chain and hears nothing afterwards.
+TEST_CASE(Lifecycle_DestroyRunsEndPlayOnce)
+{
+    const fs::path dir = fs::temp_directory_path() / "ungine_destroy_endplay";
+    fs::create_directories(dir);
+    const auto     say = [](ScriptGraph& g, const char* text) {
+        const auto n = g.AddNode("Debug.Print", {});
+        g.FindNode(n)->defaults["Text"]     = std::string(text);
+        g.FindNode(n)->defaults["Duration"] = 100.0f;
+        return n;
+    };
+    ScriptGraph child; // its End Play destroys its own entity again: harmless
+    {
+        const auto end = child.AddNode("Event.EndPlay", {}), print = say(child, "child ended"), again = child.AddNode("Entity.Destroy", {});
+        CHECK(child.Connect(end, "Out", print, "In").empty() && child.Connect(print, "Then", again, "In").empty());
+    }
+    ScriptGraph parent; // destroys itself (Target not connected)
+    {
+        const auto begin = parent.AddNode("Event.Tick", {}), destroy = parent.AddNode("Entity.Destroy", {});
+        const auto after = say(parent, "after destroy"), end = parent.AddNode("Event.EndPlay", {}), print = say(parent, "parent ended");
+        CHECK(parent.Connect(begin, "Out", destroy, "In").empty() && parent.Connect(destroy, "Then", after, "In").empty());
+        CHECK(parent.Connect(end, "Out", print, "In").empty());
+    }
+    EventBus     bus;
+    Scene        scene;
+    ScriptSystem scripts(bus);
+    scripts.Provide(dir / "Parent.ugraph", parent);
+    scripts.Provide(dir / "Child.ugraph", child);
+    Registry&    r = scene.GetRegistry();
+    const Entity a = scene.CreateEntity("A"), b = scene.CreateEntity("B", a), c = scene.CreateEntity("C", b);
+    const Entity stays = scene.CreateEntity("Stays");
+    r.Emplace<ScriptComponent>(a, ScriptComponent{PathToUtf8(dir / "Parent.ugraph")});
+    r.Emplace<ScriptComponent>(c, ScriptComponent{PathToUtf8(dir / "Child.ugraph")});
+    r.Emplace<ScriptComponent>(stays, ScriptComponent{PathToUtf8(dir / "Child.ugraph")});
+    scripts.Begin(scene);
+    const auto printed = [&](std::string_view text) {
+        return std::ranges::count_if(scripts.Messages(), [&](const ScriptMessage& m) { return m.text == text; });
+    };
+    for (int i = 0; i < 3; ++i)
+        scripts.Update(scene, 1.0f / 60.0f);
+    CHECK(!r.Valid(a) && !r.Valid(b) && !r.Valid(c) && r.Valid(stays));
+    CHECK(printed("parent ended") == 1);
+    CHECK(printed("child ended") == 1);
+    CHECK(printed("after destroy") == 1);
+    CHECK(scripts.Stats().instances == 1);
+    CHECK(std::ranges::none_of(scripts.Messages(), [](const ScriptMessage& m) { return m.error; }));
+    scripts.End(scene);
+    CHECK(printed("child ended") == 2); // the one that stayed, when play ends
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// Numbers a float cannot hold and rotations without length leave the field as it is; a UUID a prefab member had that another
+// entity has now gives the member a new one, and references inside the instance follow it.
+TEST_CASE(Lifecycle_DamagedNumbersAndTakenUuids)
+{
+    const fs::path dir = fs::temp_directory_path() / "ungine_damaged_numbers";
+    fs::create_directories(dir);
+    Scene     scene;
+    Registry& r = scene.GetRegistry();
+    {
+        std::ofstream(dir / "A.scene.json") << R"({"version":1,"camera":{"fovY":1e39,"yaw":1e39},"entities":[
+            {"uuid":1,"name":"Lamp","transform":{"position":[1,2,3],"rotation":[0,0,0,0],"scale":[1,1,1]},"light":{"type":"point","intensity":1e39,"range":7}},
+            {"uuid":2,"name":"Turned","transform":{"position":[0,0,0],"rotation":[0,3e30,0,3e30],"scale":[1,1,1]}}]})";
+        (void)LoadSceneFile(dir / "A.scene.json", scene, nullptr);
+        const Entity lamp = scene.FindByUuid(1), turned = scene.FindByUuid(2);
+        CHECK(lamp != NullEntity && turned != NullEntity);
+        if (lamp != NullEntity && turned != NullEntity) {
+            const Light* light = r.TryGet<Light>(lamp);
+            CHECK(light && std::isfinite(light->intensity) && light->range == 7.0f);
+            CHECK(r.Get<Transform>(lamp).rotation == glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            CHECK(std::abs(glm::length(r.Get<Transform>(turned).rotation) - 1.0f) < 1e-5f);
+        }
+    }
+    scene.Clear();
+    {
+        const Entity root = scene.CreateEntity("Root"), target = scene.CreateEntity("Target", root, 777);
+        ScriptComponent script{PathToUtf8(dir / "None.ugraph")};
+        script.variables["Target"] = {NullEntity, 777};
+        r.Emplace<ScriptComponent>(root, script);
+        (void)target;
+        CreatePrefab(dir / "P.uprefab", scene, nullptr, root);
+        SaveSceneFile(dir / "B.scene.json", scene, nullptr);
+        std::string       text = Vfs::ReadText(dir / "B.scene.json").value_or("");
+        const std::size_t at   = text.find('[', text.find("\"entities\""));
+        CHECK(at != std::string::npos);
+        text.insert(at + 1, R"({"uuid":777,"name":"Stranger"},)");
+        std::ofstream(dir / "B.scene.json", std::ios::trunc | std::ios::binary) << text;
+        scene.Clear();
+        (void)LoadSceneFile(dir / "B.scene.json", scene, nullptr);
+        Entity instance = NullEntity;
+        r.ViewOf<PrefabInstance>().Each([&](Entity e, const PrefabInstance&) { instance = e; });
+        CHECK(instance != NullEntity && r.Get<Name>(scene.FindByUuid(777)).value == "Stranger");
+        if (instance != NullEntity) {
+            const std::uint64_t reference = r.Get<ScriptComponent>(instance).variables.at("Target").entityUuid;
+            const Entity        member    = scene.FindByUuid(reference);
+            CHECK(reference != 777 && member != NullEntity && r.Get<Hierarchy>(member).parent == instance);
+        }
+    }
     std::error_code ec;
     fs::remove_all(dir, ec);
 }

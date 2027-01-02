@@ -103,6 +103,7 @@ public:
 
     [[nodiscard]] virtual Entity        Self() const = 0;
     [[nodiscard]] virtual Scene&        GetScene() = 0;
+    virtual void                        Destroy(Entity entity) = 0; // with its children, after EndPlay of their scripts
     [[nodiscard]] virtual double        Time() const = 0; // seconds since the script system began
     [[nodiscard]] virtual PhysicsWorld* Physics() = 0;    // may be null
     [[nodiscard]] virtual AssetManager* Assets() = 0;     // may be null

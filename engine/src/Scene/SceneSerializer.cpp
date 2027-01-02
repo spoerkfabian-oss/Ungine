@@ -87,7 +87,11 @@ template <class T>
 std::optional<T> As(const json& j)
 {
     try {
-        return j.get<T>();
+        T value = j.get<T>();
+        if constexpr (std::is_floating_point_v<T>)
+            if (!std::isfinite(value)) // 1e39 in a file is no float
+                return std::nullopt;
+        return value;
     } catch (const json::exception&) {
         return std::nullopt;
     }
@@ -110,7 +114,7 @@ std::optional<glm::vec<N, float, glm::defaultp>> ReadVector(const json& j, const
     glm::vec<N, float, glm::defaultp> v;
     for (glm::length_t i = 0; i < N; ++i) {
         const auto c = As<float>((*it)[static_cast<std::size_t>(i)]);
-        if (!c || !std::isfinite(*c)) // 1e39 in a file
+        if (!c)
             return std::nullopt;
         v[i] = *c;
     }
@@ -125,7 +129,15 @@ void Read(const json& j, const char* key, glm::vec<N, float, glm::defaultp>& v)
 void Read(const json& j, const char* key, glm::quat& q)
 {
     if (const auto v = ReadVector<4>(j, key))
-        q = glm::normalize(glm::quat(v->w, v->x, v->y, v->z));
+    {
+        glm::quat   read(v->w, v->x, v->y, v->z);
+        const float length2 = glm::dot(read, read);
+        if (!std::isfinite(length2) || length2 < 1e-30f) { // the squares leave the range, or there is nothing to normalize
+            const float largest = std::max({std::abs(v->x), std::abs(v->y), std::abs(v->z), std::abs(v->w)});
+            read                = largest > 0.0f ? glm::quat(v->w / largest, v->x / largest, v->y / largest, v->z / largest) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+        q = glm::normalize(read);
+    }
 }
 template <class E>
 void ReadEnum(const json& j, const char* key, E& value)
@@ -2059,22 +2071,26 @@ std::vector<Entity> InstantiatePreparedScene(const PreparedScene& prepared, Scen
     models.constAssets = assets;
     models.baseDir     = prepared.baseDir;
     models.acquired    = &sceneModels;
-    std::vector<Entity>                       created, roots;
-    std::unordered_map<std::uint64_t, Entity> byFileUuid;
+    std::vector<Entity>                           created, roots;
+    std::unordered_map<std::uint64_t, Entity>     byFileUuid;
+    std::vector<std::pair<Entity, std::uint64_t>> waiting; // the parent comes later in the file (or never)
     try {
         for (const json& j : root.at("entities")) {
             std::uint64_t uuid = 0, parentUuid = 0;
             Read(j, "uuid", uuid);
             Read(j, "parent", parentUuid);
-            const auto          parentIt   = byFileUuid.find(parentUuid);
+            const auto          parentIt   = parentUuid != 0 ? byFileUuid.find(parentUuid) : byFileUuid.end();
             const Entity        parent     = parentIt != byFileUuid.end() ? parentIt->second : NullEntity;
             std::string         name = "Entity";
             Read(j, "name", name);
             const Entity        e = scene.CreateEntity(name, parent, uuid);
             created.push_back(e);
-            if (parent == NullEntity)
+            if (parent == NullEntity && parentUuid != 0)
+                waiting.emplace_back(e, parentUuid);
+            else if (parent == NullEntity)
                 roots.push_back(e);
-            byFileUuid[uuid] = e;
+            if (uuid != 0)
+                byFileUuid[uuid] = e;
             if (const auto prefab = j.find("prefab"); prefab != j.end() && prefab->is_object()) {
                 json own = json::object(); // the root's own name and transform; the rest comes from the prefab
                 for (const char* key : {"name", "transform"})
@@ -2087,6 +2103,14 @@ std::vector<Entity> InstantiatePreparedScene(const PreparedScene& prepared, Scen
             } else {
                 SceneJson::ApplyComponents(scene, e, j, models);
             }
+        }
+        for (const auto& [e, parentUuid] : waiting) {
+            const auto it = byFileUuid.find(parentUuid);
+            if (it != byFileUuid.end() && scene.SetParent(e, it->second))
+                continue;
+            ENGINE_WARN("'{}': the parent {} of '{}' is missing; the entity is at the top level now", ToUtf8(prepared.file), parentUuid,
+                        scene.GetRegistry().Get<Name>(e).value);
+            roots.push_back(e);
         }
         if (options.renderer)
             if (const auto it = root.find("renderer"); it != root.end())
@@ -2165,11 +2189,10 @@ std::string SnapshotEntities(const Scene& scene, std::span<const Entity> roots)
     return out.dump();
 }
 
-std::vector<Entity> RestoreEntities(Scene& scene, const std::string& snapshot, RestoreMode mode)
+namespace {
+void RestoreRecords(Scene& scene, const json& in, RestoreMode mode, std::vector<Entity>& roots)
 {
-    const json          in = json::parse(snapshot);
-    ModelRefs           models;
-    std::vector<Entity> roots;
+    ModelRefs models;
     for (const json& record : in) {
         const Entity parent = scene.FindByUuid(record.at("parent").get<std::uint64_t>());
         std::unordered_map<std::uint64_t, Entity> byOldUuid;
@@ -2180,10 +2203,10 @@ std::vector<Entity> RestoreEntities(Scene& scene, const std::string& snapshot, R
             Entity              e;
             if (first) {
                 e = scene.CreateEntity(j.value("name", std::string()), NullEntity, uuid);
+                roots.push_back(e);
                 if (parent != NullEntity)
                     scene.SetParent(e, parent,
                                     mode == RestoreMode::Original ? record.at("index").get<std::size_t>() : Scene::kAppend);
-                roots.push_back(e);
                 first = false;
             } else {
                 e = scene.CreateEntity(j.value("name", std::string()), byOldUuid.at(j.at("parent").get<std::uint64_t>()),
@@ -2220,6 +2243,20 @@ std::vector<Entity> RestoreEntities(Scene& scene, const std::string& snapshot, R
         }
     }
     BindModelNodeRefsToInstances(scene);
+}
+} // namespace
+
+std::vector<Entity> RestoreEntities(Scene& scene, const std::string& snapshot, RestoreMode mode)
+{
+    const json          in = json::parse(snapshot);
+    std::vector<Entity> roots;
+    try {
+        RestoreRecords(scene, in, mode, roots);
+    } catch (...) {
+        for (auto it = roots.rbegin(); it != roots.rend(); ++it)
+            scene.DestroyEntity(*it); // with everything below
+        throw;
+    }
     return roots;
 }
 

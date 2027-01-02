@@ -335,6 +335,20 @@ TEST_CASE(Material_EveryNodeCompiles)
     const ShaderCompileResult broken = CompileEngineShader(ShaderStage::Fragment, "mesh.frag", options);
     CHECK(!broken.Ok() && !broken.log.empty());
     CHECK(ShaderSourceHash() != 0 && ShaderSourceHash() == ShaderSourceHash());
+
+    // Shader text from a project includes only the engine's shader sources, and a file that includes itself ends.
+    const fs::path dir = MaterialTempDir("shader_includes");
+    std::ofstream(dir / "private.txt") << "#error secret\n";
+    const auto compile = [&](const std::string& include) {
+        ShaderCompileOptions own;
+        own.virtualFiles.push_back({"loop.glsl", "#include \"loop.glsl\"\n"});
+        const std::string text = "#version 460\n#include \"" + include + "\"\nlayout(local_size_x = 1) in;\nvoid main() {}\n";
+        return CompileGlsl(ShaderStage::Compute, {"generated.comp", text}, own);
+    };
+    const ShaderCompileResult outside = compile(PathToUtf8(dir / "private.txt"));
+    CHECK(!outside.Ok() && outside.log.find("secret") == std::string::npos);
+    CHECK(!compile("loop.glsl").Ok());
+    CHECK(compile("engine_shared.h").Ok());
 }
 
 TEST_CASE(Material_OverridesFilesNodesAndTemplate)

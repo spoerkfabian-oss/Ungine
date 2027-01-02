@@ -52,6 +52,12 @@ is played; one that is streamed in later does not take over. A visible clickable
 and gamepad South. The keys are the actions of `FigureActions()` (`Core/InputMap.h`), which the project and the player's options can
 change; the sticks and arrow keys stay.
 
+### Damaged files
+
+Numbers a float cannot hold (`1e39`) and fields of the wrong type keep the default, a rotation without length is none. A child may stand before its
+parent in the file; a parent that does not exist is reported and the entity stays at the top level. `RestoreEntities` restores everything
+or nothing. `Scene::SetParentKeepWorld` returns false and changes nothing below a parent without extent (scale 0).
+
 ## Prefabs
 
 - A `.uprefab` is the scene format of one subtree (paths relative to the prefab, root transform
@@ -67,6 +73,7 @@ change; the sticks and arrow keys stay.
   `InstantiatePrefab`, `PrefabOverrides`, `PrefabOverriddenKeys`, `ApplyPrefabInstance` (other
   instances keep their overrides), `RevertPrefabOverrides` (key/entity/instance),
   `UnlinkPrefabInstance`, `RefreshPrefabInstances` (mtime cache; the editor polls once per second).
+  `WritePrefabText` writes a prefab file and drops it from the cache (the editor's undo).
   A missing prefab file keeps the instance data (`unresolved`) and writes it back unchanged.
 
 ### Nested prefabs and variants (file format v2; v1 still loads)

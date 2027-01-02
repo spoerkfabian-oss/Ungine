@@ -51,6 +51,9 @@ Audio uses miniaudio 0.11.22 (only `AudioEngine.cpp`, `Sound.cpp` and `SoundFile
   envelope per source bus per target, the strongest reduction wins (`BusDuckGain`). One block of
   latency when the target mixes before the source.
 
+Input from outside is checked here: a number that is none never reaches the mixer (the call is ignored, a voice uses the default), unknown buses
+are refused, and a decoded sound whose length does not fit its samples is not played.
+
 ## Components
 
 - `AudioSource`: sound or cue path, bus, volume, pitch, loop, play on start, stream, fade-in, spatial,

@@ -25,6 +25,7 @@
 
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -183,6 +184,70 @@ TEST_CASE(Audio_MixBusesAndVoiceLimit)
     audio.StopAll();
     audio.Update();
     CHECK(audio.Stats().voices == 0 && !audio.IsPlaying(voice));
+}
+
+// Numbers that are none, buses that do not exist and sounds whose length does not fit their samples: refused or replaced,
+// the mix stays audible and nothing is read or written beside its place.
+TEST_CASE(Audio_InvalidInputDoesNotReachTheMixer)
+{
+    AudioEngine audio(Offline());
+    const auto  tone = Share(MakeTone(440.0f, 5.0f, 48000, 0.5f));
+    const float full = 0.5f / std::sqrt(2.0f), nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    const auto  loud = [&] { // the tone is there, unchanged
+        const auto out = Mix(audio, 0.1);
+        return std::ranges::all_of(out, [](float v) { return std::isfinite(v); }) && Near(Rms(out, 0, 0.5), full, 0.02f);
+    };
+
+    SoundData tooLong = MakeTone(440.0f, 0.01f);
+    tooLong.channels  = 2;
+    tooLong.frames    = 100000;
+    CHECK(audio.Play(Share(tooLong)) == 0);
+    SoundData rate    = MakeTone(440.0f, 0.01f);
+    rate.sampleRate   = 0;
+    CHECK(audio.Play(Share(rate)) == 0);
+    SoundData many    = MakeTone(440.0f, 0.01f);
+    many.channels     = 5000;
+    many.frames       = 0;
+    CHECK(audio.Play(Share(many)) == 0);
+
+    VoiceDesc desc;
+    desc.volume = desc.pitch = desc.fadeInSeconds = nan;
+    desc.startSeconds        = nan;
+    const VoiceId voice      = audio.Play(tone, desc);
+    CHECK(voice != 0 && loud());
+    VoiceDesc nowhere;
+    nowhere.spatial  = true;
+    nowhere.position = glm::vec3(0.0f, nan, 0.0f);
+    CHECK(audio.Play(tone, nowhere) == 0);
+
+    for (const float bad : {nan, inf, -inf}) {
+        audio.SetVolume(voice, bad, bad);
+        audio.SetPitch(voice, bad);
+        audio.SetOcclusion(voice, bad);
+        audio.SetTransform(voice, glm::vec3(bad), glm::vec3(bad));
+        audio.SetSpatialRange(voice, bad, bad, bad);
+        audio.SetListener(glm::vec3(bad), glm::vec3(bad), glm::vec3(bad), glm::vec3(bad));
+        audio.SetBusVolume(AudioBus::World, bad);
+        audio.SetBusMix(AudioBus::World, bad, bad);
+        audio.SetReverb({.roomSize = bad, .damping = bad, .wet = bad, .width = bad});
+        audio.SetDucking({{.source = AudioBus::Music, .target = AudioBus::World, .depth = bad, .threshold = bad, .attack = bad, .release = bad}});
+        CHECK(loud());
+    }
+    audio.SetVolume(voice, 1.0f, 1e30f); // a fade longer than any number of samples
+    audio.SetVolume(voice, 1.0f, 0.0f);
+
+    const auto noBus = static_cast<AudioBus>(255);
+    audio.SetBusVolume(noBus, 0.0f);
+    audio.SetBusMuted(noBus, true);
+    audio.SetBusMix(noBus, 0.0f);
+    audio.SetBusVoiceLimit(noBus, 1);
+    audio.SetDucking({{.source = noBus, .target = AudioBus::World}, {.source = AudioBus::Music, .target = noBus}});
+    CHECK(audio.BusVolume(noBus) == 0.0f && !audio.BusMuted(noBus) && audio.BusMix(noBus) == 1.0f && audio.BusLevel(noBus) == 0.0f);
+    VoiceDesc lost;
+    lost.bus = noBus;
+    CHECK(audio.Play(Share(MakeTone(440.0f, 0.01f)), lost) != 0); // on World
+    (void)Mix(audio, 0.1);
+    CHECK(loud());
 }
 
 TEST_CASE(Audio_SpatialPanningDistanceDoppler)

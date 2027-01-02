@@ -494,7 +494,15 @@ private:
     // The graph of a script file: the open editor document (unsaved edits) or the file (cached by mtime).
     [[nodiscard]] const ScriptGraph* GraphFor(const std::string& file);
     // Instance roots `uuids` (whole subtrees) were rebuilt: undo restores `before`.
-    void PushSubtreesChange(std::string label, const std::vector<std::uint64_t>& uuids, std::string before);
+    // A prefab file written by the step (empty path: none).
+    struct PrefabText {
+        std::filesystem::path file;
+        std::string           before, after;
+    };
+    void PushSubtreesChange(std::string label, const std::vector<std::uint64_t>& uuids, std::string before, PrefabText file = {});
+    bool SwapSubtrees(const std::vector<std::uint64_t>& roots, const std::string& snapshot); // false: the scene is as before
+    bool SwapPrefabText(const PrefabText& file, const std::string& from, const std::string& to);
+    bool RunHistory(bool (History::*step)());
     [[nodiscard]] std::vector<Entity> OutermostRoots(const std::vector<std::uint64_t>& uuids) const;
     void DrawLevels();             // streaming volumes and sub-levels (preview load / unload)
     void DrawNavigation();         // Navigation window: overlay, bake, auto rebuild, test path, stats
