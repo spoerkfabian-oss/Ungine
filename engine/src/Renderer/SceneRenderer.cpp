@@ -1,4 +1,5 @@
 #include "Engine/Renderer/SceneRenderer.h"
+#include "GiRenderer.h"
 #include "GpuCulling.h"
 #include "GpuScene.h"
 #include "ParticleRenderer.h"
@@ -92,6 +93,7 @@ struct FrameUniforms { // mirrors FrameData in frame.glsl
     VkDeviceAddress morphDeltas;    // geometry pool
     VkDeviceAddress morphWeights;   // GPU scene: per-instance weights (GpuInstance::morphWeightOffset)
     VkDeviceAddress prevMorphWeights;
+    VkDeviceAddress gi; // GiVolume
 };
 
 // Scene resolution for an output: renderScale (0.5..1) of it per axis, at least 1 texel.
@@ -358,6 +360,7 @@ const char* ToString(DebugView v)
     case DebugView::Reflections:      return "Reflections (SSR)";
     case DebugView::Unlit:            return "Without light";
     case DebugView::LightOnly:        return "Only light";
+    case DebugView::BouncedLight:     return "Only bounced light";
     default:                          return "?";
     }
 }
@@ -399,6 +402,7 @@ SceneRenderer::SceneRenderer(Renderer& renderer, const VulkanContext& ctx, Asset
     m_GpuCulling = std::make_unique<GpuCulling>(renderer);
     m_Particles  = std::make_unique<ParticleRenderer>(renderer, assets, kHdrFormat, kVelocityFormat, kDepthFormat);
     m_Sprites    = std::make_unique<SpriteBatch>(renderer, assets, kHdrFormat, kVelocityFormat, kDepthFormat);
+    m_Gi         = std::make_unique<GiRenderer>(renderer);
     m_Terrain    = std::make_unique<TerrainRenderer>(renderer, assets,
                                                      TerrainRenderer::Formats{.hdr      = kHdrFormat,
                                                                               .velocity = kVelocityFormat,
@@ -566,6 +570,7 @@ void SceneRenderer::RebuildPipelines()
         m_Particles->CreatePipelines();
         m_Sprites->CreatePipelines();
         m_Terrain->CreatePipelines();
+        m_Gi->RebuildPipelines();
         ENGINE_INFO("Scene renderer: pipelines rebuilt (shader generation {})", m_Renderer.ShaderGeneration());
     } catch (const std::exception& e) {
         ENGINE_ERROR("Scene renderer: pipeline rebuild failed, keeping the old ones: {}", e.what());
@@ -579,6 +584,7 @@ SceneRenderer::~SceneRenderer()
     m_Particles.reset();
     m_Sprites.reset();
     m_Terrain.reset();
+    m_Gi.reset();
     ReleaseTargets();
     ReleaseShadowMap();
     ReleaseShadowAtlas();
@@ -1363,6 +1369,7 @@ void SceneRenderer::SetFeatures(const SceneFeatures& f)
     fog          = f.fog;
     taa          = f.taa;
     culling      = f.culling;
+    gi           = f.gi;
 }
 
 void SceneRenderer::Render(const FrameContext& frame, Scene& scene, const CameraData& camera,
@@ -1518,6 +1525,17 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
     }
     m_Stats.cpuCullingMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cullStart).count();
     AssignLocalShadows(camera); // sets GpuLight::shadow
+    const bool bounced = m_Gi->Prepare({.cmd         = cmd,
+                                        .scene       = scene,
+                                        .spatial     = m_Spatial,
+                                        .gpuScene    = *m_GpuScene,
+                                        .assets      = m_Assets,
+                                        .terrain     = *m_Terrain,
+                                        .settings    = gi,
+                                        .camera      = camera.position,
+                                        .sky         = sky,
+                                        .skyStrength = lighting.iblIntensity,
+                                        .lights      = CollectBouncedLights(scene, camera.position)});
     const auto pushArray = [&]<class T>(const std::vector<T>& values) -> VkDeviceAddress {
         if (values.empty())
             return 0;
@@ -1567,7 +1585,8 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
                                        PcssMaxRadius(shadows.maxSoftness, shadows.filterRadius),
                                        PcssMaxRadius(localShadows.maxSoftness, localShadows.filterRadius), 0.0f),
           .cascadeDepth    = glm::vec4(0.0f),
-          .aoInfo          = glm::uvec4(m_AoSampled, ao.enabled ? 1u : 0u, unlit ? 1u : post.debugView == DebugView::LightOnly ? 2u : 0u, 0u),
+          .aoInfo          = glm::uvec4(m_AoSampled, ao.enabled ? 1u : 0u, unlit ? 1u : post.debugView == DebugView::LightOnly ? 2u : post.debugView == DebugView::BouncedLight ? 4u : 0u,
+                                       bounced ? 1u : 0u),
           .clusterParams   = glm::vec4(sliceScale, sliceBias, static_cast<float>(kClusterGridX) / static_cast<float>(extent.width),
                                        static_cast<float>(kClusterGridY) / static_cast<float>(extent.height)),
           .clusterDepth    = glm::vec4(clusterNear, clusterFar, camera.farPlane, 0.0f),
@@ -1612,7 +1631,8 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
           .morphDeltas     = m_Renderer.Geometry().Address(GeometryKind::Morphs),
           .morphWeights    = m_GpuScene->MorphWeightAddress(),
           .prevMorphWeights = m_GpuScene->PrevMorphWeightAddress() ? m_GpuScene->PrevMorphWeightAddress()
-                                                                   : m_GpuScene->MorphWeightAddress()};
+                                                                   : m_GpuScene->MorphWeightAddress(),
+          .gi              = m_Gi->Volume()};
     ++m_FrameCounter;
     for (std::uint32_t c = 0; c < kMaxCascades; ++c) {
         uniforms.cascadeViewProj[c] = cascades[c].viewProj;
@@ -1621,6 +1641,15 @@ void SceneRenderer::RenderScene(const FrameContext& frame, Scene& scene, const C
         uniforms.cascadeDepth[c]    = cascades[c].depthRange;
     }
     const VkDeviceAddress frameAddress = m_Renderer.PushTransient(uniforms);
+    {
+        GpuScope scope(profiler, cmd, "Bounced light");
+        m_Gi->Update(cmd, frameAddress, [&](std::uint32_t view) {
+            FrameUniforms material = uniforms;
+            material.aoInfo        = glm::uvec4(uniforms.aoInfo.x, 0u, view, 0u);
+            return m_Renderer.PushTransient(material);
+        });
+        m_Stats.gi = m_Gi->LastStats();
+    }
 
     // Cascade casters can be culled against the camera Hi-Z (GPU path with occlusion): then the
     // cascades are rendered after the prepass, which builds it.
@@ -1822,7 +1851,7 @@ void SceneRenderer::AssignLocalShadows(const CameraData& camera)
         return [&entry](const Aabb& region) {
             const glm::vec3 offset = glm::clamp(entry.position, region.min, region.max) - entry.position;
             return glm::dot(offset, offset) <= entry.range * entry.range;
-        };
+    };
     };
     for (ShadowCacheEntry& entry : m_ShadowCache)
         if (std::ranges::any_of(m_Spatial.ChangedRegions(), reaches(entry)) ||
@@ -2053,6 +2082,31 @@ void SceneRenderer::RenderLocalShadows(VkCommandBuffer cmd, VkDeviceAddress fram
     m_ShadowAtlasWritten = true;
 }
 
+namespace {
+// Null: gives no light.
+std::optional<GpuLight> ToGpuLight(const Light& light, const glm::mat4& world)
+{
+    GpuLight gpu;
+    gpu.range = EffectiveRange(light);
+    gpu.color = light.color * light.intensity;
+    if (gpu.range <= 0.0f || std::max({gpu.color.r, gpu.color.g, gpu.color.b}) <= 0.0f)
+        return std::nullopt;
+    gpu.position  = world[3];
+    gpu.direction = glm::normalize(-glm::vec3(world[2])); // local -Z (glTF)
+    if (light.type == LightType::Spot) {
+        const float outer = std::clamp(light.outerConeAngle, 1e-3f, glm::half_pi<float>());
+        const float inner = std::clamp(light.innerConeAngle, 0.0f, outer);
+        const float cosOuter = std::cos(outer);
+        gpu.spotScale  = 1.0f / std::max(std::cos(inner) - cosOuter, 1e-4f);
+        gpu.spotOffset = -cosOuter * gpu.spotScale;
+        gpu.cosOuter   = cosOuter;
+        gpu.sinOuter   = std::sin(outer);
+        gpu.type       = 1;
+    }
+    return gpu;
+}
+} // namespace
+
 void SceneRenderer::CollectLights(Scene& scene, const Frustum& frustum)
 {
     m_Lights.clear();
@@ -2064,12 +2118,8 @@ void SceneRenderer::CollectLights(Scene& scene, const Frustum& frustum)
     m_Spatial.QueryLights(frustum, [&](Entity entity) { // light BVH: only candidates near the view
         const Light&          light = registry.Get<Light>(entity);
         const WorldTransform& world = registry.Get<WorldTransform>(entity);
-        const float range = EffectiveRange(light);
-        const glm::vec3 radiance = light.color * light.intensity;
-        if (!lights.enabled || range <= 0.0f || std::max({radiance.r, radiance.g, radiance.b}) <= 0.0f)
-            return;
-        const glm::vec3 position = world.matrix[3];
-        if (!frustum.Intersects({position - glm::vec3(range), position + glm::vec3(range)}))
+        const std::optional<GpuLight> gpu = ToGpuLight(light, world.matrix);
+        if (!lights.enabled || !gpu || !frustum.Intersects({gpu->position - glm::vec3(gpu->range), gpu->position + glm::vec3(gpu->range)}))
             return;
         if (m_Lights.size() >= kMaxVisibleLights) {
             static bool warned = false;
@@ -2080,25 +2130,48 @@ void SceneRenderer::CollectLights(Scene& scene, const Frustum& frustum)
 
         m_LightCastsShadows.push_back(light.castShadows);
         m_LightEntities.push_back(entity);
-        m_LightSourceRadius.push_back(std::isfinite(light.sourceRadius) ? std::clamp(light.sourceRadius, 0.0f, range) : 0.0f);
-        GpuLight& gpu = m_Lights.emplace_back();
-        gpu.position  = position;
-        gpu.range     = range;
-        gpu.color     = radiance;
-        gpu.direction = glm::normalize(-glm::vec3(world.matrix[2])); // local -Z (glTF)
-        if (light.type == LightType::Spot) {
-            const float outer = std::clamp(light.outerConeAngle, 1e-3f, glm::half_pi<float>());
-            const float inner = std::clamp(light.innerConeAngle, 0.0f, outer);
-            const float cosOuter = std::cos(outer);
-            gpu.spotScale  = 1.0f / std::max(std::cos(inner) - cosOuter, 1e-4f);
-            gpu.spotOffset = -cosOuter * gpu.spotScale;
-            gpu.cosOuter   = cosOuter;
-            gpu.sinOuter   = std::sin(outer);
-            gpu.type       = 1;
-        }
+        m_LightSourceRadius.push_back(std::isfinite(light.sourceRadius) ? std::clamp(light.sourceRadius, 0.0f, gpu->range) : 0.0f);
+        m_Lights.push_back(*gpu);
     });
     m_Stats.lights = static_cast<std::uint32_t>(m_Lights.size());
 }
+
+// Lights for the rays of bounced light: also those behind the camera. The strongest ones.
+std::span<const GpuLight> SceneRenderer::CollectBouncedLights(const Scene& scene, const glm::vec3& camera)
+{
+    constexpr std::size_t kMaxLights = 64;
+    m_BouncedLights.clear();
+    if (!lights.enabled || (!m_Gi->Baking() && gi.method != GiMethod::Live && gi.method != GiMethod::RayTracing))
+        return {};
+    std::vector<std::pair<float, GpuLight>> found;
+    scene.GetRegistry().ViewOf<Light, WorldTransform>().Each([&](Entity, const Light& light, const WorldTransform& world) {
+        const std::optional<GpuLight> gpu = ToGpuLight(light, world.matrix);
+        if (!gpu)
+            return;
+        const float strength = std::max({gpu->color.r, gpu->color.g, gpu->color.b});
+        const float distance = m_Gi->Baking() ? 0.0f : glm::distance(camera, gpu->position);
+        // Reaches the probes at all, or a surface their rays meet.
+        if (!m_Gi->Baking() && distance > gpu->range + 3.0f * Sanitized(gi).distance)
+            return;
+        found.emplace_back(-strength / (1.0f + distance * distance), *gpu);
+    });
+    if (found.size() > kMaxLights) {
+        std::ranges::nth_element(found, found.begin() + kMaxLights, {}, &std::pair<float, GpuLight>::first);
+        found.resize(kMaxLights);
+    }
+    for (const auto& [order, light] : found)
+        m_BouncedLights.push_back(light);
+    return m_BouncedLights;
+}
+
+void  SceneRenderer::SetBakedGi(std::shared_ptr<const BakedGi> baked) { m_Gi->SetBaked(std::move(baked)); }
+bool  SceneRenderer::HasBakedGi() const { return m_Gi->HasBaked(); }
+void  SceneRenderer::StartGiBake() { m_Gi->StartBake(Sanitized(gi).spacing); }
+void  SceneRenderer::CancelGiBake() { m_Gi->CancelBake(); }
+bool  SceneRenderer::GiBaking() const { return m_Gi->Baking(); }
+float SceneRenderer::GiBakeProgress() const { return m_Gi->BakeProgress(); }
+std::optional<BakedGi> SceneRenderer::TakeGiBake() { return m_Gi->TakeBake(); }
+const std::string&     SceneRenderer::GiBakeError() const { return m_Gi->BakeError(); }
 
 std::span<const SpriteQuad> SceneRenderer::Sprites() const { return m_Sprites->Quads(); }
 

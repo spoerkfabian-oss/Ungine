@@ -1715,6 +1715,9 @@ json RendererToJson(const SceneRenderer& sr)
           {"anisotropy", f.anisotropy}, {"sunScale", f.sunScale}, {"ambientScale", f.ambientScale},
           {"lightScale", f.lightScale}, {"volumetric", f.volumetric}, {"volumetricDistance", f.volumetricDistance},
           {"temporalFeedback", f.temporalFeedback}}},
+        {"bouncedLight",
+         {{"method", ToString(sr.gi.method)}, {"intensity", sr.gi.intensity}, {"spacing", sr.gi.spacing},
+          {"distance", sr.gi.distance}, {"probesPerFrame", sr.gi.probesPerFrame}}},
     };
 }
 
@@ -1723,6 +1726,17 @@ void RendererFromJson(const json& j, SceneRenderer& sr)
     // Files from before 2D do not have it: a sky, whatever scene was open before.
     sr.lighting.plainBackground = SceneLighting{}.plainBackground;
     sr.lighting.background      = SceneLighting{}.background;
+    sr.gi = {}; // older files: off
+    if (const auto it = j.find("bouncedLight"); it != j.end() && it->is_object()) {
+        std::string method;
+        Read(*it, "method", method);
+        sr.gi.method = GiMethodFromString(method).value_or(GiMethod::Off);
+        Read(*it, "intensity", sr.gi.intensity);
+        Read(*it, "spacing", sr.gi.spacing);
+        Read(*it, "distance", sr.gi.distance);
+        Read(*it, "probesPerFrame", sr.gi.probesPerFrame);
+        sr.gi = Sanitized(sr.gi);
+    }
     if (const auto it = j.find("lighting"); it != j.end()) {
         Read(*it, "sunDirection", sr.lighting.sky.sunDirection);
         Read(*it, "sunColor", sr.lighting.sky.sunColor);

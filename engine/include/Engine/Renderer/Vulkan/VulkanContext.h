@@ -55,6 +55,9 @@ public:
     // VK_EXT_swapchain_maintenance1: present fences -> swapchain recreation without a device wait.
     [[nodiscard]] bool SupportsSwapchainMaintenance() const { return m_SwapchainMaintenance; }
 
+    // VK_KHR_ray_query with acceleration structures: bounced light with hardware rays (GiRenderer).
+    [[nodiscard]] bool SupportsRayQuery() const { return m_RayQuery; }
+
     // Shared by every pipeline creation (see Pipeline.h), persisted in VulkanContextDesc::pipelineCache.
     [[nodiscard]] VkPipelineCache PipelineCache() const { return m_PipelineCache; }
 
@@ -81,6 +84,7 @@ private:
     Queue m_Graphics{}, m_Present{}, m_Transfer{};
     bool  m_TextureCompressionBC = false;
     bool  m_SurfaceMaintenance   = false; // instance: VK_EXT_surface_maintenance1
+    bool  m_RayQuery             = false;
     bool  m_SwapchainMaintenance = false; // device: VK_EXT_swapchain_maintenance1 (feature enabled)
 };
 

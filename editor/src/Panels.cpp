@@ -2049,6 +2049,8 @@ void Editor::DrawRendererSettings()
         Ui::Hint("Sun/sky changes regenerate the IBL maps.");
     }
 
+    DrawBouncedLightSettings();
+
     // Not part of the scene: how this editor draws it (kept in the layout file, see Editor::Editor).
     if (Ui::Header("Performance (this editor)", ImGuiTreeNodeFlags_DefaultOpen) && BeginProperties("performance")) {
         bool changed = false;
@@ -2066,7 +2068,7 @@ void Editor::DrawRendererSettings()
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Low suits integrated GPUs. Lowers the settings below while drawing; the scene keeps them.");
         ImGui::PopID();
-        static constexpr std::array<const char*, kGraphicsTopicCount> kTopics{"Shadows", "Ambient occlusion", "Reflections", "Light fog", "Smooth edges (TAA)", "Distant detail"};
+        static constexpr std::array<const char*, kGraphicsTopicCount> kTopics{"Shadows", "Ambient occlusion", "Reflections", "Light fog", "Smooth edges (TAA)", "Distant detail", "Bounced light"};
         for (std::size_t i = 0; i < kGraphicsTopicCount; ++i) {
             const auto        topic = static_cast<GraphicsTopic>(i);
             const bool        onOff = !HasLevel(topic, DetailLevel::Low);

@@ -25,6 +25,7 @@
 #include "Engine/Assets/Packaging.h"
 #include "Engine/Core/Project.h"
 #include "Engine/Navigation/NavigationWorld.h"
+#include "Engine/Renderer/Gi.h"
 #include "Engine/Physics/PhysicsMaterial.h"
 #include "Engine/Renderer/SceneRenderer.h"
 #include "Engine/Scene/Camera.h"
@@ -989,7 +990,7 @@ void Editor::RefreshContent()
         const fs::path&   path  = it->path();
         const std::string label = PathToUtf8(path.filename());
         const std::string lower = Lower(label);
-        if (label.starts_with('.') || EndsWith(lower, ".tmp") || EndsWith(lower, ".unav")) // .unav: a scene's baked navmesh
+        if (label.starts_with('.') || EndsWith(lower, ".tmp") || EndsWith(lower, ".unav") || EndsWith(lower, ".ugi")) // .unav, .ugi: a scene's baked navmesh and light
             continue;
         ContentItem item{path, label, ContentItem::Kind::Other};
         std::error_code typeError;
@@ -1481,11 +1482,16 @@ bool Editor::PerformRelocation(const fs::path& sourcePath, const fs::path& targe
                                  : "Relocation cancelled because references could not be repaired: " + referenceError;
         return false;
     }
-    // A scene's baked navmesh goes along (best effort: it is rebuilt from the scene otherwise).
+    // A scene's baked navmesh and light go along (best effort: the navmesh is rebuilt from the scene otherwise).
     if (!wasDirectory && EndsWith(Lower(PathToUtf8(source.filename())), ".json")) {
         std::error_code navError;
         if (const fs::path baked = NavMeshFileFor(source); fs::exists(baked, navError))
             fs::rename(baked, NavMeshFileFor(target), navError);
+        if (const fs::path baked = GiFileFor(source); fs::exists(baked, navError)) {
+            fs::rename(baked, GiFileFor(target), navError);
+            if (!navError && m_BakedGiFile == baked)
+                m_BakedGiFile = GiFileFor(target);
+        }
     }
     m_Status = (source.parent_path() == target.parent_path() ? "Renamed " + PathToUtf8(source.filename()) + " to "
                                                               : "Moved " + PathToUtf8(source.filename()) + " to ") +
@@ -1728,11 +1734,12 @@ bool Editor::DeleteContent(const fs::path& target)
     if (!CloseDocumentsOf(target)) // an open document would write the file back (or lose its edits)
         return false;
 
-    // What goes (a scene takes its baked navmesh along) and, with a project, where it goes.
+    // What goes (a scene takes its baked navmesh and light along) and, with a project, where it goes.
     std::vector<TrashMove> moves{{target.lexically_normal(), {}}};
     if (EndsWith(Lower(name), ".json"))
-        if (const fs::path nav = NavMeshFileFor(target); fs::exists(nav, ec))
-            moves.push_back({nav.lexically_normal(), {}});
+        for (const fs::path& baked : {NavMeshFileFor(target), GiFileFor(target)})
+            if (fs::exists(baked, ec))
+                moves.push_back({baked.lexically_normal(), {}});
     if (m_Ctx.project) {
         const auto     now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
         const fs::path bin = m_Ctx.project->SavedDirectory() / "Trash" / std::format("{:%Y%m%d-%H%M%S}-{}", now, ++m_TrashCounter);

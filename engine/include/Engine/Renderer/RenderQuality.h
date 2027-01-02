@@ -36,8 +36,9 @@ enum class GraphicsTopic : std::uint8_t {
     Fog,              // volumetric fog and light shafts (Off: plain fog)
     AntiAliasing,     // TAA; Off: also the full resolution
     MeshDetail,       // how early distant models get simpler (no Off)
+    BouncedLight,     // Gi.h: how fast and fine it follows; Off: only the sky's even light
 };
-inline constexpr std::size_t kGraphicsTopicCount = 6;
+inline constexpr std::size_t kGraphicsTopicCount = 7;
 
 struct GraphicsDetails {
     std::array<DetailLevel, kGraphicsTopicCount> levels{}; // Auto

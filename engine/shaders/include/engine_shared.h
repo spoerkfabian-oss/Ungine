@@ -111,6 +111,13 @@
 #define ENGINE_SPRITE_TILES  4u // a chunk of a tile map
 #define ENGINE_TILE_CHUNK_SIZE 16u
 
+// Bounced light (GiRenderer.h, gi_common.glsl).
+#define ENGINE_GI_RAYS         64u // rays per probe and update, also the texels of a probe's distance map
+#define ENGINE_GI_DISTANCE_MAP 8   // octahedral distance map, texels per side
+#define ENGINE_GI_STACK        32  // levels of a ray tree at most (GiBvh.cpp keeps to it)
+#define ENGINE_GI_DOUBLE_SIDED 1u  // GiInstance::flags
+#define ENGINE_GI_TERRAIN      2u
+
 // GPU-simulated particles (GpuParticles.h, particle_simulate.comp, particle_sort.comp).
 #define ENGINE_PGPU_GROUP_SIZE    64
 #define ENGINE_PGPU_CURVE_SAMPLES 128

@@ -1,0 +1,7 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_nonuniform_qualifier : require
+// Probe rays through the engine's own tree of boxes: every graphics card.
+#include "gi_common.glsl"
+#include "gi_trace.glsl"

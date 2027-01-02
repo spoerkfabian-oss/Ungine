@@ -126,6 +126,22 @@ public:
     [[nodiscard]] bool                      ShadowsChanged() const { return m_ShadowsChanged; }
     [[nodiscard]] const TerrainRenderStats& Stats() const { return m_Stats; }
 
+    // The terrains of the last Prepare (bounced light). `origin`: the -X/-Z corner at height 0.
+    struct Placed {
+        const std::string&                    path;
+        std::uint64_t                         revision;
+        const std::shared_ptr<TerrainData>&   data;
+        glm::vec3                             origin;
+        const std::array<GpuTerrainLayer, 8>& layers;
+    };
+    template <class F>
+    void VisitPlaced(F&& fn) const
+    {
+        for (const auto& i : m_Instances)
+            if (i->seen == m_Frame && i->data)
+                fn(Placed{i->path, i->revision, i->data, i->origin, i->layers});
+    }
+
 private:
     struct Texture {
         Image         image;
@@ -174,6 +190,7 @@ private:
         glm::vec3                    origin{0.0f};
         float                        size = 0.0f;
         VkDeviceAddress              gpu = 0;   // this frame's GpuTerrain
+        std::array<GpuTerrainLayer, 8> layers{}; // the same layers on the CPU
         std::vector<GpuTerrainNode>  cameraNodes;
         std::array<std::vector<GpuTerrainNode>, 4> cascadeNodes;
         VkDeviceAddress              cameraAddress = 0;

@@ -342,6 +342,7 @@ void Editor::Update(float dt)
     if (const std::optional<Entity> picked = m_Ctx.sceneRenderer.TakePickResult())
         SelectFromClick(*picked, m_PickAdditive);
     ValidateSelection();
+    UpdateBouncedLight();
 
     // Mouse look hides and warps the cursor: keep ImGui from hovering widgets meanwhile.
     ImGuiIO& io = ImGui::GetIO();
@@ -1242,9 +1243,10 @@ void Editor::DrawLookMenu()
     }
     ImGui::SameLine();
     if (ImGui::BeginPopup("looks")) {
-        static constexpr std::array<std::pair<DebugView, const char*>, 4> kLooks{{{DebugView::None, "Finished picture"},
+        static constexpr std::array<std::pair<DebugView, const char*>, 5> kLooks{{{DebugView::None, "Finished picture"},
                                                                                   {DebugView::Unlit, "Without light (only colors)"},
                                                                                   {DebugView::LightOnly, "Only light (everything gray)"},
+                                                                                  {DebugView::BouncedLight, "Only bounced light"},
                                                                                   {DebugView::Normals, "Directions of the surfaces"}}};
         for (const auto& [look, label] : kLooks)
             if (ImGui::MenuItem(label, nullptr, view == look))

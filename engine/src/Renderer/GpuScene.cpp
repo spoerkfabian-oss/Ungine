@@ -757,6 +757,7 @@ void GpuScene::MarkInstance(std::uint32_t index)
 
 void GpuScene::MarkDraw(std::uint32_t index)
 {
+    ++m_DrawVersion;
     if (!m_DrawDirty[index]) {
         m_DrawDirty[index] = true;
         m_DirtyDraws.push_back(index);

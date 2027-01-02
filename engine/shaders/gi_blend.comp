@@ -1,0 +1,73 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+// Mixes the rays of an update (gi_trace.glsl) into the probes. One group per probe: one invocation
+// per texel of the distance map, the first also does the light.
+#include "gi_common.glsl"
+
+layout(push_constant) uniform GiBlendPush {
+    GiVolume     volume;
+    GiRayBuffer  rays;
+    GiSlotBuffer slots;
+    uint  probeCount;
+    uint  seed;
+    float minBlend;   // weight of an update at least: follows changes (0: a plain average)
+    float maxUpdates; // counts at most this many earlier updates (few after a change of the light)
+} pc;
+
+layout(local_size_x = 64) in;
+shared float sOld; // updates that count
+shared uint  sSlot, sKey;
+
+void main()
+{
+    const uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (group >= pc.probeCount)
+        return;
+    const uint index = gl_LocalInvocationID.x, first = group * ENGINE_GI_RAYS;
+    if (index == 0u) {
+        sSlot            = pc.slots.s[group];
+        sKey             = GiCellKey(GiCellOf(pc.volume, sSlot));
+        const bool same  = floatBitsToUint(pc.volume.probes.p[sSlot].lx.w) == sKey;
+        sOld             = same ? min(pc.volume.probes.p[sSlot].l0.w, pc.maxUpdates) : 0.0;
+    }
+    barrier();
+    const float blend = sOld > 0.0 ? max(1.0 / (sOld + 1.0), pc.minBlend) : 1.0;
+
+    // Distances: rays close to this texel's direction.
+    const vec2  texel = vec2(index % ENGINE_GI_DISTANCE_MAP, index / ENGINE_GI_DISTANCE_MAP);
+    const vec3  dir   = GiOctDecode((texel + 0.5) / float(ENGINE_GI_DISTANCE_MAP) * 2.0 - 1.0);
+    vec2        sum   = vec2(0.0);
+    float       total = 0.0;
+    for (uint i = 0u; i < ENGINE_GI_RAYS; ++i) {
+        const float w = pow(max(dot(dir, GiRayDirection(i, pc.seed)), 0.0), 32.0);
+        if (w < 1e-4)
+            continue;
+        const float t = min(abs(pc.rays.r[first + i].w) / pc.volume.params.x, 1.0);
+        sum   += w * vec2(t, t * t);
+        total += w;
+    }
+    const vec2 before = sOld > 0.0 ? unpackUnorm2x16(pc.volume.probes.p[sSlot].distances[index]) : vec2(1.0);
+    const vec2 now    = total > 0.0 ? mix(before, sum / total, blend) : before;
+    pc.volume.probes.p[sSlot].distances[index] = packUnorm2x16(now);
+
+    if (index != 0u)
+        return;
+    vec3  l0 = vec3(0.0), lx = vec3(0.0), ly = vec3(0.0), lz = vec3(0.0);
+    float back = 0.0;
+    for (uint i = 0u; i < ENGINE_GI_RAYS; ++i) {
+        const vec4 ray = pc.rays.r[first + i];
+        const vec3 d   = GiRayDirection(i, pc.seed);
+        l0 += ray.rgb;
+        lx += ray.rgb * d.x;
+        ly += ray.rgb * d.y;
+        lz += ray.rgb * d.z;
+        back += ray.w < 0.0 ? 1.0 : 0.0;
+    }
+    const float n   = 1.0 / float(ENGINE_GI_RAYS);
+    GiProbeBuffer b = pc.volume.probes;
+    const bool keep = sOld > 0.0;
+    b.p[sSlot].l0   = vec4(keep ? mix(b.p[sSlot].l0.rgb, l0 * n, blend) : l0 * n, min(sOld + 1.0, 65536.0));
+    b.p[sSlot].lx   = vec4(keep ? mix(b.p[sSlot].lx.rgb, lx * n, blend) : lx * n, uintBitsToFloat(sKey));
+    b.p[sSlot].ly   = vec4(keep ? mix(b.p[sSlot].ly.rgb, ly * n, blend) : ly * n, keep ? mix(b.p[sSlot].ly.w, back * n, blend) : back * n);
+    b.p[sSlot].lz   = vec4(keep ? mix(b.p[sSlot].lz.rgb, lz * n, blend) : lz * n, 0.0);
+}

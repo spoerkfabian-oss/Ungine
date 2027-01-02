@@ -29,6 +29,7 @@ add_library(Editor STATIC
     src/MaterialEditor.cpp
     src/AnimGraphEditor.cpp
     src/BehaviorEditor.cpp
+    src/BouncedLight.cpp
     src/Navigation.cpp
     src/TerrainTools.cpp
     src/SpriteTools.cpp

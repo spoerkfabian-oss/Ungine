@@ -149,6 +149,20 @@ void VulkanContext::CreateDevice()
     if (!m_SwapchainMaintenance)
         ENGINE_INFO("No VK_EXT_swapchain_maintenance1: swapchain recreation waits for the device");
 
+    {
+        const std::vector<const char*> names{VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+                                             VK_KHR_RAY_QUERY_EXTENSION_NAME};
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR structures{};
+        structures.sType                 = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+        structures.accelerationStructure = VK_TRUE;
+        VkPhysicalDeviceRayQueryFeaturesKHR query{};
+        query.sType    = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+        query.rayQuery = VK_TRUE;
+        m_RayQuery = m_PhysicalDevice.enable_extensions_if_present(names) &&
+                     m_PhysicalDevice.enable_extension_features_if_present(structures) &&
+                     m_PhysicalDevice.enable_extension_features_if_present(query);
+    }
+
     m_Device = Expect(vkb::DeviceBuilder{m_PhysicalDevice}.build(), "Device creation failed");
     volkLoadDevice(m_Device.device); // direct device dispatch, skips loader trampoline
 

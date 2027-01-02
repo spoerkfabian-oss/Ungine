@@ -169,6 +169,8 @@ public:
     [[nodiscard]] const GpuSubmesh&  DrawSubmesh(std::uint32_t index) const { return m_DrawSubmeshes[index]; }
     [[nodiscard]] const GpuBatch&    Batch(std::uint32_t index) const { return m_Batches[index]; }
     [[nodiscard]] std::uint32_t InstanceCount() const { return m_LiveInstances; }
+    // Grows when a draw record changed (other geometry or material).
+    [[nodiscard]] std::uint64_t DrawVersion() const { return m_DrawVersion; }
     [[nodiscard]] std::uint32_t LiveDraws() const { return m_LiveDraws; }
     // Visible list size per view: every LOD batch has room for all draws of its submesh.
     [[nodiscard]] std::uint32_t VisibleCapacity() const { return m_VisibleCapacity; }
@@ -269,6 +271,7 @@ private:
     std::vector<GpuDraw>       m_Draws;         // mirror
     std::vector<GpuSubmesh>    m_DrawSubmeshes; // CPU path: geometry of each draw
     std::uint32_t              m_LiveDraws  = 0;
+    std::uint64_t              m_DrawVersion = 0;
     std::uint32_t              m_BlendDraws = 0;
     std::uint32_t              m_DisplacedDraws = 0; // draws whose material displaces vertices
     bool                       m_ReportedFull = false;

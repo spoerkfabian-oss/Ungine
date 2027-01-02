@@ -527,6 +527,7 @@ void TerrainRenderer::Prepare(VkCommandBuffer cmd, Scene& scene, const glm::vec3
             gpu.layers[i].tint     = glm::vec4(l.tint, 1.0f / std::max(l.tiling, 0.01f));
             gpu.layers[i].material = glm::vec4(l.roughness, l.metallic, l.normalStrength, 0.0f);
         }
+        std::ranges::copy(gpu.layers, instance.layers.begin());
         instance.gpu      = m_Renderer.PushTransient(gpu, 16);
         instance.material = PrepareMaterial(data.material, false);
 

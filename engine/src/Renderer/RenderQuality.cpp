@@ -56,7 +56,7 @@ float RenderScaleController::Update(const DynamicResolutionSettings& settings, f
 }
 
 namespace {
-constexpr std::array<const char*, kGraphicsTopicCount> kTopicNames{"shadows", "ambientOcclusion", "reflections", "fog", "antiAliasing", "meshDetail"};
+constexpr std::array<const char*, kGraphicsTopicCount> kTopicNames{"shadows", "ambientOcclusion", "reflections", "fog", "antiAliasing", "meshDetail", "bouncedLight"};
 constexpr std::array<const char*, 5>                   kLevelNames{"auto", "off", "low", "medium", "high"};
 } // namespace
 
@@ -155,6 +155,12 @@ void LimitQuality(SceneFeatures& f, GraphicsQuality quality, const GraphicsDetai
         f.taa.enabled = false;
     if (const DetailLevel l = level(GraphicsTopic::MeshDetail); l != DetailLevel::High)
         f.culling.lodPixelError = std::max(f.culling.lodPixelError, l == DetailLevel::Low ? 2.0f : 1.5f);
+    if (const DetailLevel l = level(GraphicsTopic::BouncedLight); l == DetailLevel::Off)
+        f.gi.method = GiMethod::Off;
+    else if (l != DetailLevel::High) { // computed beforehand costs next to nothing: it stays
+        f.gi.probesPerFrame = std::max(f.gi.probesPerFrame / (l == DetailLevel::Low ? 4u : 2u), 16u);
+        f.gi.spacing        = std::isfinite(f.gi.spacing) ? f.gi.spacing * (l == DetailLevel::Low ? 1.5f : 1.0f) : f.gi.spacing;
+    }
     if (quality == GraphicsQuality::Low)
         f.taa.renderScale = std::min(f.taa.renderScale, 0.75f);
 }

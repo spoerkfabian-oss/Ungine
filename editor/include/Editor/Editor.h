@@ -523,6 +523,11 @@ private:
     void DrawNavigationOverlay(float x, float y, float width, float height); // navmesh, links, agents, test path
     void SaveNavigation(const std::filesystem::path& scene); // bakes next to a saved scene (none: removes the file)
     void LoadNavigation(const std::filesystem::path& scene); // fresh navmesh + the scene's baked file
+    // Bounced light computed beforehand (Main.ugi next to Main.scene.json).
+    void LoadBouncedLight(const std::filesystem::path& scene);
+    void SaveBouncedLight(const std::filesystem::path& scene);
+    void UpdateBouncedLight(); // takes a finished computation
+    void DrawBouncedLightSettings();
     void UpdateNavigationTestPath();
     void DrawTerrainTools();       // Terrain window: brushes, layers, foliage, settings, import / export
     void DrawTerrainInspector(Entity entity);
@@ -867,6 +872,8 @@ private:
     std::optional<glm::vec3> m_NavStart, m_NavEnd; // test path end points
     NavPath                  m_NavPath;
     bool                     m_NavOtherLevel = false; // Open Level while playing replaced the navmesh
+    std::shared_ptr<const BakedGi> m_BakedGi;     // of the edit scene
+    std::filesystem::path          m_BakedGiFile; // holds it; empty: not saved yet
     AssetDocument<BlueprintTypeDef, BlueprintTypeEqual> m_BlueprintType; // the enum / struct / interface edited there
     std::uint32_t m_TrashCounter = 0; // makes trash folders of one second unique
     std::vector<ModelHandle> m_RelocationKeepAlive; // models with one keep-alive entry in modelRefs (content moves)

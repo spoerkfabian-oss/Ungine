@@ -43,6 +43,8 @@ vec3 ShadeSurface(FrameData frame, SurfaceSample s, bool opaque)
         ApplyDecals(frame, s.worldPos, s.geomNormal, viewDepth, base, N, roughness, metallic, emissive);
     if (frame.aoInfo.z == 1u) // view "Without light"
         return base + emissive;
+    if (frame.aoInfo.z == 3u) // (average colors of a material for bounced light)
+        return emissive;
     if (frame.aoInfo.z == 2u) { // view "Only light"
         base     = vec3(0.5);
         metallic = 0.0;
@@ -100,12 +102,25 @@ vec3 ShadeSurface(FrameData frame, SurfaceSample s, bool opaque)
 
     const vec3  R        = reflect(-V, N);
     const float maxLod   = float(frame.ibl.w - 1u);
-    vec3        radiance = SampleCube(frame.ibl.y, SAMPLER_LINEAR_CLAMP, R, roughness * maxLod).rgb;
+    vec3        radiance = SampleCube(frame.ibl.y, SAMPLER_LINEAR_CLAMP, R, roughness * maxLod).rgb * frame.sky.y;
+    GiLight     bounced;
+    bounced.weight = 0.0;
+    if (frame.aoInfo.w != 0u) {
+        GiVolume probes = frame.gi;
+        bounced = GiGather(probes, s.worldPos, s.geomNormal, V);
+        if (bounced.weight > 0.0) { // where little of the sky's light arrives, its reflection is dimmer too
+            const vec3  luma = vec3(0.2126, 0.7152, 0.0722);
+            const float open = dot(SampleCube(frame.ibl.x, SAMPLER_LINEAR_CLAMP, R, 0.0).rgb, luma) * frame.sky.y;
+            radiance *= mix(1.0, clamp(dot(GiEvaluate(bounced, R), luma) / max(open, 1e-4), 0.0, 1.0), bounced.weight);
+        }
+    }
     if (opaque && frame.ssrInfo.y != 0u) { // screen-space reflections; the IBL fills where rays miss
         const vec4 ssr = SampleTextureLod(frame.ssrInfo.x, SAMPLER_LINEAR_CLAMP, gl_FragCoord.xy * frame.ssrParams.zw, 0.0);
-        radiance = mix(radiance, ssr.rgb, clamp(ssr.a * frame.ssrParams.x, 0.0, 1.0));
+        radiance = mix(radiance, ssr.rgb * frame.sky.y, clamp(ssr.a * frame.ssrParams.x, 0.0, 1.0));
     }
-    const vec3 irradiance = SampleCube(frame.ibl.x, SAMPLER_LINEAR_CLAMP, N, 0.0).rgb;
+    vec3 irradiance = SampleCube(frame.ibl.x, SAMPLER_LINEAR_CLAMP, N, 0.0).rgb * frame.sky.y;
+    if (bounced.weight > 0.0)
+        irradiance = mix(irradiance, GiEvaluate(bounced, N), bounced.weight);
 
     // Ambient occlusion (indirect light only): material AO and screen-space GTAO combined by min.
     float ao = s.occlusion;
@@ -114,7 +129,9 @@ vec3 ShadeSurface(FrameData frame, SurfaceSample s, bool opaque)
                                 ivec2(gl_FragCoord.xy), 0).r);
     // Specular occlusion from AO (Lagarde & de Rousiers 2014).
     const float specAO   = clamp(pow(NdotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
-    const vec3  indirect = (FssEss * radiance * specAO + (FmsEms + kD) * irradiance * ao) * frame.sky.y;
+    const vec3  indirect = FssEss * radiance * specAO + (FmsEms + kD) * irradiance * ao;
+    if (frame.aoInfo.z == 4u) // view "Only bounced light"
+        return irradiance * ao;
 
     vec3 color = direct + indirect + emissive;
     color      = ApplyFog(frame, color, gl_FragCoord.xy * frame.ssrParams.zw, s.worldPos);

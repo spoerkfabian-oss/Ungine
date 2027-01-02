@@ -5,6 +5,7 @@
 #include "Engine/ECS/Entity.h"
 #include "Engine/Material/MaterialAsset.h"
 #include "Engine/Renderer/Environment.h"
+#include "Engine/Renderer/Gi.h"
 #include "Engine/Renderer/Renderer.h"
 #include "Engine/Renderer/ShadowAtlas.h"
 #include "Engine/Renderer/RenderQuality.h"
@@ -38,6 +39,7 @@ class ParticleRenderer;
 class SpriteBatch;
 struct SpriteQuad;
 class TerrainRenderer;
+class GiRenderer;
 class ParticleWorld;
 class Scene;
 
@@ -50,6 +52,7 @@ enum class DebugView : std::uint32_t { None, AmbientOcclusion, Normals, LightClu
                                        Velocity, Reflections,
                                        Unlit,     // colors without light, shadow, fog and exposure
                                        LightOnly, // every surface gray: only what the light does
+                                       BouncedLight, // only light that came around a corner (GiSettings)
                                        Count };
 
 [[nodiscard]] const char* ToString(Tonemapper tonemapper);
@@ -202,6 +205,7 @@ struct SceneFeatures {
     FogSettings         fog;
     TaaSettings         taa;
     CullingSettings     culling;
+    GiSettings          gi;
 };
 void LimitQuality(SceneFeatures& features, GraphicsQuality quality, const GraphicsDetails& details = {}); // never raises anything
 
@@ -275,6 +279,7 @@ struct SelectionOverlay {
 };
 
 struct SceneRenderStats {
+    GiStats       gi{};              // bounced light
     std::uint32_t renderWidth  = 0; // scene resolution (TaaSettings::renderScale of the output)
     std::uint32_t renderHeight = 0;
     std::uint32_t drawCalls   = 0; // CPU: draw commands recorded; GPU: indirect multi-draws recorded
@@ -383,6 +388,7 @@ public:
     bool                                  spriteParallax = false; // Sprite::parallax counts (games; the editor while editing: no)
     SsrSettings                           ssr;
     FogSettings                           fog;
+    GiSettings                            gi; // bounced light (Gi.h); the baked data: SetBakedGi
     // The user's choices: applied on top of the settings above while rendering (these stay as they
     // are), not stored in scenes.
     GraphicsQuality                       quality = GraphicsQuality::High;
@@ -398,6 +404,19 @@ public:
     // Engaged once per request: the entity (NullEntity = background / destroyed meanwhile).
     [[nodiscard]] std::optional<Entity> TakePickResult() { return std::exchange(m_PickResult, std::nullopt); }
     [[nodiscard]] const SceneRenderStats& Stats() const { return m_Stats; }
+
+    // Bounced light computed beforehand (GiMethod::Baked): the file's data of the scene that is shown.
+    void               SetBakedGi(std::shared_ptr<const BakedGi> baked);
+    [[nodiscard]] bool HasBakedGi() const;
+    // Computes it from everything that stands still in the scene, over the next frames (the picture shows
+    // it growing); then TakeGiBake returns it once. Without a result after the end: GiBakeError.
+    void                                 StartGiBake();
+    void                                 CancelGiBake();
+    [[nodiscard]] bool                   GiBaking() const;
+    [[nodiscard]] float                  GiBakeProgress() const; // 0..1
+    [[nodiscard]] std::optional<BakedGi> TakeGiBake();
+    [[nodiscard]] const std::string&     GiBakeError() const;
+    [[nodiscard]] bool                   SupportsRayTracing() const { return m_Renderer.GetContext().SupportsRayQuery(); }
     // Camera cut (teleport, level change, play / stop): temporal history (TAA, reflections) restarts.
     void ResetHistory()
     {
@@ -417,7 +436,7 @@ private:
         VkDeviceAddress            address = 0;
     };
 
-    [[nodiscard]] SceneFeatures Features() const { return {shadows, localShadows, ao, ssr, fog, taa, culling}; }
+    [[nodiscard]] SceneFeatures Features() const { return {shadows, localShadows, ao, ssr, fog, taa, culling, gi}; }
     void SetFeatures(const SceneFeatures& f);
     void RenderScene(const FrameContext& frame, Scene& scene, const CameraData& camera, const RenderOutput& output);
     void EnsureTargets(VkExtent2D extent, VkExtent2D outputExtent); // scene targets, output-sized history + bloom
@@ -462,6 +481,7 @@ private:
                  std::uint32_t cascadeCount, VkExtent2D extent);
     [[nodiscard]] bool GpuPath() const;
     void CollectLights(Scene& scene, const Frustum& frustum);
+    [[nodiscard]] std::span<const GpuLight> CollectBouncedLights(const Scene& scene, const glm::vec3& camera);
     void CollectDecals(Scene& scene, const Frustum& frustum);
     [[nodiscard]] std::uint32_t DecalTexture(const std::string& path, TextureKind kind); // table entry, ~0u: none
     void CullLights(VkCommandBuffer cmd, VkDeviceAddress frameAddress);
@@ -596,6 +616,7 @@ private:
     std::unique_ptr<ParticleRenderer> m_Particles;
     std::unique_ptr<SpriteBatch>      m_Sprites;
     std::unique_ptr<TerrainRenderer>  m_Terrain;
+    std::unique_ptr<GiRenderer>       m_Gi;
     bool                        m_ShadowOcclusion = false; // this frame: cascades culled against the Hi-Z
     bool                        m_CascadeHiZ      = false; // this frame: cascades in two passes, Hi-Z in between
     glm::vec4                   m_LodCamera{0.0f}; // this frame's LOD selection (see SelectLod)
@@ -621,6 +642,7 @@ private:
     std::vector<MaterialPipelines*>                      m_SlotPipelines;     // per GpuScene material slot, this frame
     std::unordered_map<std::string, MaterialHandle>      m_MaterialRefs;      // MaterialOverrides paths held
     std::vector<GpuLight> m_Lights; // this frame's visible lights
+    std::vector<GpuLight> m_BouncedLights;
     std::vector<bool>     m_LightCastsShadows; // parallel to m_Lights
     std::vector<Entity>   m_LightEntities;     // parallel to m_Lights
     std::vector<float>    m_LightSourceRadius; // parallel to m_Lights (PCSS)

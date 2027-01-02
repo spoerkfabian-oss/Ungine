@@ -48,8 +48,8 @@ public:
             const float x = (i + 1) % 2 == 0 ? 0.0f : 310.0f, y = 144.0f + 48.0f * static_cast<float>((i + 1) / 2);
             m_Details[i]  = Button(scene, m_Pages[0], kDetails[i].second, {x, y}, {x + 290.0f, y + 42.0f});
         }
-        m_Ao    = Check(scene, m_Pages[0], "Ambient occlusion", {310.0f, 240.0f});
-        m_Bloom = Check(scene, m_Pages[0], "Bloom", {0.0f, 288.0f});
+        m_Ao    = Check(scene, m_Pages[0], "Ambient occlusion", {0.0f, 288.0f});
+        m_Bloom = Check(scene, m_Pages[0], "Bloom", {310.0f, 288.0f});
         // Audio: one slider per mixer bus.
         for (std::size_t i = 0; i < kAudioBusCount; ++i) {
             const float y = 60.0f * static_cast<float>(i);
@@ -356,10 +356,11 @@ private:
     }
 
     // Topics of their own next to Shadows and Ambient occlusion.
-    static constexpr std::array<std::pair<GraphicsTopic, const char*>, 4> kDetails{{{GraphicsTopic::Reflections, "Reflections"},
+    static constexpr std::array<std::pair<GraphicsTopic, const char*>, 5> kDetails{{{GraphicsTopic::Reflections, "Reflections"},
                                                                                     {GraphicsTopic::Fog, "Light fog"},
                                                                                     {GraphicsTopic::AntiAliasing, "Smooth edges"},
-                                                                                    {GraphicsTopic::MeshDetail, "Distant detail"}}};
+                                                                                    {GraphicsTopic::MeshDetail, "Distant detail"},
+                                                                                    {GraphicsTopic::BouncedLight, "Bounced light"}}};
     std::array<Entity, kDetails.size()>    m_Details{};
     Entity                                 m_Panel = NullEntity;
     std::array<Entity, 3>                  m_Tabs{}, m_Pages{};

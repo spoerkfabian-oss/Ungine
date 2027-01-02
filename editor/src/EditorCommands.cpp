@@ -734,6 +734,7 @@ void Editor::NewScene()
     if (m_Ctx.physics)
         ApplyPhysicsSettingsText(m_Ctx.physics->settings, m_FreshPhysics);
     LoadNavigation({});
+    LoadBouncedLight({});
     ResetSettingsBaselines();
     m_Status = "New scene";
 }
@@ -771,6 +772,7 @@ bool Editor::OpenScene(const std::filesystem::path& file)
         return false;
     m_ScenePath = file;
     LoadNavigation(file); // its baked navmesh (tiles of later changes are rebuilt)
+    LoadBouncedLight(file);
     ResetSettingsBaselines(); // the scene's renderer / physics settings and camera: no undo step
     m_Status    = "Opened " + PathToUtf8(file.filename());
     m_Ctx.scene.UpdateTransforms();
@@ -804,6 +806,7 @@ bool Editor::SaveScene(const std::filesystem::path& file)
     if (!SaveTerrains())
         m_Status = "Terrain save failed (see log)";
     SaveNavigation(file); // baked next to the scene (with what the construction scripts built)
+    SaveBouncedLight(file);
     m_History->MarkSaved();
     m_Status = "Saved " + PathToUtf8(file.filename());
     ENGINE_INFO("Saved scene '{}'", PathToUtf8(file));
@@ -1268,6 +1271,7 @@ bool Editor::PlayLevel(const std::filesystem::path& scene)
         m_PlayStart = PlayStart::Scene;
         BeginFigure(levelCamera);
     }
+    m_Ctx.sceneRenderer.SetBakedGi(LoadBakedGi(GiFileFor(file))); // until Stop
     if (m_Ctx.navigation) { // the level's navmesh until Stop
         LoadNavigation(file);
         m_NavOtherLevel = true;
@@ -1334,6 +1338,7 @@ void Editor::Stop()
         m_Ctx.animation->Reset(); // the restored bones show the edit pose
     if (m_Ctx.ai)
         m_Ctx.ai->Reset();
+    m_Ctx.sceneRenderer.SetBakedGi(m_BakedGi);
     if (std::exchange(m_NavOtherLevel, false))
         LoadNavigation(m_ScenePath); // back to the edit scene's navmesh
     for (ModelHandle h : std::exchange(m_PlayModels, {}))

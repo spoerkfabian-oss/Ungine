@@ -33,6 +33,9 @@ add_library(Engine STATIC
     src/Game/PlayerControl.cpp
     src/Renderer/Environment.cpp
     src/Renderer/GeometryPool.cpp
+    src/Renderer/GiBvh.cpp
+    src/Renderer/GiData.cpp
+    src/Renderer/GiRenderer.cpp
     src/Renderer/GpuCulling.cpp
     src/Renderer/GpuProfiler.cpp
     src/Renderer/GpuScene.cpp
@@ -182,6 +185,8 @@ set(ENGINE_SHADER_INCLUDES
     shaders/include/pbr.glsl
     shaders/include/scene_common.glsl
     shaders/include/shadow.glsl
+    shaders/include/gi_common.glsl
+    shaders/include/gi_trace.glsl
     shaders/include/sky.glsl
     shaders/include/ssr.glsl
     shaders/include/fog.glsl
@@ -196,6 +201,10 @@ target_sources(Engine PRIVATE ${ENGINE_SHADER_INCLUDES})
 set_source_files_properties(${ENGINE_SHADER_INCLUDES} PROPERTIES HEADER_FILE_ONLY TRUE)
 
 engine_add_shaders(Engine SOURCES
+    shaders/gi_blend.comp
+    shaders/gi_card.vert
+    shaders/gi_trace.comp
+    shaders/gi_trace_rt.comp
     shaders/bloom_downsample.comp
     shaders/bloom_upsample.comp
     shaders/depth_normal.frag

@@ -5,6 +5,7 @@
 // Mirrors Engine::FrameUniforms (SceneRenderer.cpp).
 #include "lights.glsl"
 #include "scene_common.glsl"
+#include "gi_common.glsl"
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer FrameData {
     mat4  viewProj;
@@ -29,7 +30,8 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Fr
     vec4  softShadow;     // x: sun penumbra per unit of depth (0 = fixed PCF), y: sun max radius, z: local max radius (texels)
     vec4  cascadeDepth;   // world units of each cascade's depth range
 
-    uvec4 aoInfo;         // x: AO texture slot (full resolution), y: enabled, z: view (1: without light, 2: only light)
+    uvec4 aoInfo;         // x: AO texture slot (full resolution), y: enabled, z: view (1: without light, 2: only light, 3: only glow,
+                          // 4: only bounced light), w: bounced light probes on
 
     // Clustered lights
     vec4          clusterParams; // x: slice scale, y: slice bias, zw: clusters per pixel (x, y)
@@ -77,6 +79,7 @@ layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Fr
     MorphDeltaBuffer   morphDeltas;      // geometry pool: (position, normal) delta pairs
     MorphWeightBuffer  morphWeights;     // per instance (GpuInstance.morphWeightOffset)
     MorphWeightBuffer  prevMorphWeights; // last frame's (GpuInstance.prevMorphWeightOffset)
+    GiVolume           gi;               // bounced light, if aoInfo.w != 0
 };
 
 // --- Camera (perspective or parallel, see Engine::CameraData) ---

@@ -148,6 +148,11 @@ protected:
             if (!Navigation().LoadBaked(baked, &error))
                 ENGINE_WARN("Navigation: {} (rebuilding)", error);
         }
+        // Bounced light computed in the editor (Main.ugi), if the level uses it.
+        std::string giError;
+        m_SceneRenderer->SetBakedGi(LoadBakedGi(GiFileFor(scene), &giError));
+        if (!giError.empty())
+            ENGINE_WARN("Bounced light: {}", giError);
         Audio().Begin(m_Scene);
         Scripts().SetCurrentLevel(m_Project.Relative(scene));
         Scripts().Begin(m_Scene);

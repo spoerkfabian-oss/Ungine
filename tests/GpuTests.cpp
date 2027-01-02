@@ -3637,6 +3637,193 @@ std::size_t DifferentPixels(const std::vector<std::uint8_t>& a, const std::vecto
 }
 } // namespace
 
+namespace {
+// An open yard of white boxes: the sun meets only the red wall on the left, the floor lies in its
+// light alone. Everything else is dark: no sky light.
+struct GiYard {
+    Scene              scene;
+    ModelHandle        white, red;
+    Entity             wall = NullEntity;
+    CameraData         camera;
+
+    GiYard()
+    {
+        white = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f, .baseColor = {0.8f, 0.8f, 0.8f, 1.0f}, .roughness = 1.0f});
+        red   = F().assets->CreatePrimitive({.shape = PrimitiveShape::Box, .size = 1.0f, .baseColor = {0.9f, 0.05f, 0.05f, 1.0f}, .roughness = 1.0f});
+        CHECK(F().Pump([&] { return Settled(white) && Settled(red); }));
+        Add(white, {0.0f, -0.5f, 0.0f}, {12.0f, 1.0f, 12.0f});
+        wall = Add(red, {-3.0f, 2.0f, 0.0f}, {1.0f, 4.0f, 12.0f});
+        scene.UpdateTransforms();
+        const glm::vec3 eye{1.5f, 5.0f, 5.0f};
+        camera = {.view       = glm::lookAt(eye, glm::vec3(-1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)),
+                  .projection = PerspectiveReverseZ(glm::radians(50.0f), 160.0f / 120.0f, 0.05f),
+                  .position   = eye};
+    }
+    ~GiYard()
+    {
+        F().assets->Release(white);
+        F().assets->Release(red);
+    }
+    Entity Add(ModelHandle model, glm::vec3 position, glm::vec3 scale)
+    {
+        const Entity e = scene.CreateEntity("Box");
+        scene.GetRegistry().Emplace<MeshRenderer>(e, MeshRenderer{.model = model, .meshIndex = 0});
+        scene.EditTransform(e).position = position;
+        scene.EditTransform(e).scale    = scale;
+        return e;
+    }
+    static void Setup(SceneRenderer& renderer, GiMethod method)
+    {
+        renderer.taa.enabled               = false;
+        renderer.ao.enabled                = false;
+        renderer.ssr.enabled               = false;
+        renderer.post.autoExposure         = false;
+        renderer.post.bloom                = false;
+        renderer.post.tonemapper           = Tonemapper::None;
+        renderer.shadows.resolution        = 512;
+        renderer.lighting.iblIntensity     = 0.0f;
+        renderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(-1.0f, -0.02f, 0.0f)); // nearly level: meets the wall
+        renderer.lighting.sky.sunColor     = glm::vec3(1.0f);
+        renderer.lighting.sky.sunIntensity = 6.0f;
+        renderer.gi = {.method = method, .intensity = 1.0f, .spacing = 1.0f, .distance = 6.0f, .probesPerFrame = 1024};
+    }
+};
+
+// Mean color of the floor in front of the wall.
+glm::vec3 Floor(const std::vector<std::uint8_t>& image)
+{
+    glm::vec3 sum{0.0f};
+    for (std::size_t y = 55; y < 75; ++y)
+        for (std::size_t x = 70; x < 90; ++x) {
+            const std::size_t i = (y * 160 + x) * 4;
+            sum += glm::vec3(image[i], image[i + 1], image[i + 2]);
+        }
+    return sum / 400.0f;
+}
+void KeepPicture(const char* name, const std::vector<std::uint8_t>& image)
+{
+    if (const char* out = std::getenv("UNGINE_TEST_IMAGES")) {
+        const std::vector<std::byte> png = EncodePng(image, 160, 120);
+        std::ofstream(fs::path(out) / name, std::ios::binary).write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    }
+}
+} // namespace
+
+TEST_CASE(Render_BouncedLight)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    GiYard              yard;
+    SceneRenderer       renderer(*F().renderer, *F().context, *F().assets);
+    GiYard::Setup(renderer, GiMethod::Off);
+    const auto      image = [&](const char* name, int frames) {
+        const auto pixels = RenderImage(renderer, yard.scene, yard.camera, frames);
+        KeepPicture(name, pixels);
+        return pixels;
+    };
+    const auto      offImage = image("gi_off.png", 4);
+    const glm::vec3 off      = Floor(offImage);
+
+    renderer.gi.method      = GiMethod::Live;
+    const glm::vec3 live    = Floor(image("gi_live.png", 60));
+    CHECK(live.r > off.r + 15.0f);                   // the wall lights the floor
+    CHECK(live.r - off.r > 3.0f * (live.b - off.b)); // in its own color
+    CHECK(renderer.Stats().gi.probes > 0 && renderer.Stats().gi.instances == 2);
+
+    // The same through the graphics card's ray tracing.
+    if (renderer.SupportsRayTracing()) {
+        renderer.gi.method   = GiMethod::RayTracing;
+        const glm::vec3 rays = Floor(image("gi_rays.png", 60));
+        CHECK(renderer.Stats().gi.method == GiMethod::RayTracing);
+        CHECK(glm::distance(rays, live) < 8.0f);
+    } else {
+        std::printf("    (no ray tracing here)\n");
+    }
+
+    // Computed beforehand: the same light without any ray in the game.
+    renderer.gi.method = GiMethod::Baked;
+    CHECK(Floor(RenderImage(renderer, yard.scene, yard.camera, 2)) == off && renderer.Stats().gi.method == GiMethod::Off); // nothing computed yet
+    renderer.StartGiBake();
+    std::optional<BakedGi> baked;
+    for (int i = 0; i < 400 && !baked; ++i) {
+        (void)RenderImage(renderer, yard.scene, yard.camera, 1);
+        baked = renderer.TakeGiBake();
+    }
+    CHECK(baked && !renderer.GiBaking() && renderer.GiBakeError().empty());
+    if (baked) {
+        baked = DecodeBakedGi(EncodeBakedGi(*baked));
+        renderer.SetBakedGi(std::make_shared<const BakedGi>(std::move(*baked)));
+        const glm::vec3 stored = Floor(image("gi_baked.png", 3));
+        CHECK(renderer.Stats().gi.method == GiMethod::Baked && renderer.Stats().gi.updated == 0);
+        CHECK(glm::distance(stored, live) < 8.0f);
+    }
+
+    // Live follows: without the wall nothing bounces.
+    renderer.gi.method = GiMethod::Live;
+    (void)RenderImage(renderer, yard.scene, yard.camera, 40);
+    yard.scene.EditTransform(yard.wall).position.y = -50.0f;
+    yard.scene.UpdateTransforms();
+    const glm::vec3 gone = Floor(image("gi_gone.png", 120));
+    CHECK(gone.r < off.r + 4.0f);
+
+    // Off is exactly the picture from before.
+    yard.scene.EditTransform(yard.wall).position.y = 2.0f;
+    yard.scene.UpdateTransforms();
+    renderer.gi.method = GiMethod::Off;
+    CHECK(DifferentPixels(RenderImage(renderer, yard.scene, yard.camera, 4), offImage) == 0);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
+TEST_CASE(Render_BouncedLightIndoors)
+{
+    // A closed room under a bright sky: without bounced light the sky shines through the walls.
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    const fs::path      dir          = fs::temp_directory_path() / std::format("ungine_gpu_gi_{}", std::random_device{}());
+    std::error_code     ec;
+    fs::create_directories(dir, ec);
+    MaterialGraph       glow = MakeDefaultMaterialGraph();
+    for (const MaterialNode& node : glow.nodes)
+        if (node.type == kMaterialOutputNode) {
+            glow.SetInputValue(node.id, "Emissive", glm::vec4(0.0f, 8.0f, 0.0f, 0.0f));
+            break;
+        }
+    CHECK(SaveMaterialGraph(dir / "Glow.umat", glow));
+    for (const GiMethod method : {GiMethod::Live, GiMethod::RayTracing}) {
+        GiYard        yard;
+        SceneRenderer renderer(*F().renderer, *F().context, *F().assets);
+        GiYard::Setup(renderer, GiMethod::Off);
+        renderer.lighting.iblIntensity     = 1.0f;
+        renderer.lighting.sky.sunIntensity = 0.0f;
+        yard.scene.EditTransform(yard.wall).position.y = -50.0f;
+        for (const float side : {-1.0f, 1.0f}) {
+            yard.Add(yard.white, {side * 6.0f, 3.0f, 0.0f}, {1.0f, 8.0f, 13.0f});
+            yard.Add(yard.white, {0.0f, 3.0f, side * 6.0f}, {13.0f, 8.0f, 1.0f});
+        }
+        yard.Add(yard.white, {0.0f, 6.5f, 0.0f}, {13.0f, 1.0f, 13.0f});
+        yard.scene.UpdateTransforms();
+        const glm::vec3 through = Floor(RenderImage(renderer, yard.scene, yard.camera, 3));
+        renderer.gi.method      = method;
+        const auto      room    = RenderImage(renderer, yard.scene, yard.camera, 60);
+        KeepPicture("gi_room.png", room);
+        const glm::vec3 dark = Floor(room);
+        CHECK(through.g > 60.0f && dark.g < 0.1f * through.g);
+
+        // A glowing custom material is a lamp.
+        const Entity lamp = yard.Add(yard.white, {-2.0f, 1.5f, 0.0f}, {0.5f, 2.0f, 2.0f});
+        yard.scene.GetRegistry().Emplace<MaterialOverrides>(lamp).materials = {PathToUtf8(dir / "Glow.umat")};
+        yard.scene.UpdateTransforms();
+        const MaterialHandle material = F().assets->LoadMaterial(dir / "Glow.umat");
+        CHECK(F().Pump([&] { return Settled(material); }));
+        const auto lit = RenderImage(renderer, yard.scene, yard.camera, 120);
+        KeepPicture("gi_glow.png", lit);
+        CHECK(Floor(lit).g > dark.g + 15.0f && Floor(lit).r < 0.3f * Floor(lit).g);
+        F().assets->Release(material);
+        if (!renderer.SupportsRayTracing())
+            break;
+    }
+    fs::remove_all(dir, ec);
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Render_SkinnedAnimationInstancesAndPrefabs)
 {
     // The banner's mesh node is not animated - only its pivot joint (0° at t = 0, 30° about Z at
