@@ -119,9 +119,9 @@ project state materially changes.
   reachable ones are repaired, each with a test that fails without the repair): undo that fails, *Apply to prefab* (U-29 to U-31), restore and
   load (U-07, U-16, U-24), End Play on destroy (U-41), leftovers of ended scripts (U-37, U-38, U-40, U-73), audio input (U-78 to U-80),
   numbers in files (U-13 to U-15, U-32, U-34, U-47), model paths and shader includes (U-01, U-02, U-04 to U-06), pictures (U-84),
-  timelines (U-60). Not reachable: U-22, U-23, U-28. Engine-internal contracts that only an `assert` guards and that no caller breaks are left
-  as they are (U-12, U-86, U-87, U-89, U-91, U-93), as are missing upper limits for the owner's own files (U-10, U-11, U-18, U-19, U-27, U-33,
-  U-35, U-36, U-39, U-42, U-61, U-70 to U-72, U-81 to U-83, U-90, U-96, U-99). Very rare: U-53, U-63, U-65, U-88, U-92, U-95.
+  timelines (U-60). Not reachable: U-22, U-23, U-28, U-44, U-46. Engine-internal contracts that only an `assert` guards and that no caller breaks are left
+  as they are (U-12, U-86, U-87, U-89, U-91, U-93), as are missing upper limits for the owner's own files (U-03, U-09 to U-11, U-18, U-19, U-26, U-27, U-33,
+  U-35, U-36, U-39, U-42, U-61, U-70 to U-72, U-81 to U-83, U-90, U-96, U-99). Very rare: U-17 and U-21 (need a component that throws while it is read, the reader does not), U-20, U-48, U-49, U-51 to U-53, U-55, U-63, U-65, U-88, U-92, U-95.
   Lesson: refusing in a redo must return false, a test expected `Redo()` to report success for it.
 - **Wishes relayed by the Creative Hub session 2027-01-01** (to be settled with the owner): README in the suite's layout: **done** (owner said yes; `README.md` + `README.de.md` change together, the manual is
   `docs/GUIDE.md`, pictures and how to take them: `docs/images/README.md`);
