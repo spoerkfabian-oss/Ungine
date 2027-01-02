@@ -1304,3 +1304,24 @@ TEST_CASE(Blueprint2_NothingOfAnEndedScriptStays)
     CHECK(r.Printed("step"));
     r.scripts.End(r.scene);
 }
+
+// A looping timeline shorter than a frame: every event key fires once per update, wherever the loop happens to stop.
+TEST_CASE(Blueprint2_ShortTimelineLoopsKeepTheirEvents)
+{
+    ScriptRegistry::Clear();
+    Graph g;
+    g.g.variables.push_back({"pings", PinType::Int, std::int32_t{0}, false});
+    g.g.timelines.push_back({"Fast", 1.0f, true, true, {{"Ping", ScriptTrackKind::Event, {{0.5f, glm::vec3(0.0f)}}}}});
+    const std::uint32_t tl = g.Node("Timeline.Play", "Fast"), add = g.Node("Math.AddInt");
+    g.Set(add, "B", std::int32_t{1});
+    g.Link(g.Node("Variable.Get", "pings"), "Value", add, "A");
+    SetVar(g, tl, "Ping", "pings", add, "Result");
+    CHECK(g.Valid());
+    Runner       r;
+    const Entity e = r.Add("Fast", "fast.ugraph", g.g);
+    r.scripts.Begin(r.scene);
+    for (int i = 0; i < 4; ++i)
+        r.scripts.Update(r.scene, 1.8f); // at 0.8, 0.6, 0.4, 0.2: from 0.6 on to 2.4 passes the key at 1.5
+    CHECK(IntOf(r.Var("fast.ugraph", e, "pings")) == 4);
+    r.scripts.End(r.scene);
+}
