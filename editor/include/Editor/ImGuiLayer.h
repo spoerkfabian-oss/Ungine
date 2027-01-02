@@ -3,6 +3,7 @@
 
 #include <imgui.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,9 @@ public:
     static void               SetWindowsLeave(bool leave);
     [[nodiscard]] static bool WindowsLeave();
     [[nodiscard]] static bool CanWindowsLeave();
+
+    // UI automation (tests): from now on the mouse is over the window at this place, wherever the real pointer is.
+    void SetSimulatedMouse(ImVec2 position) { m_SimulatedMouse = position; }
 
     // Sampled image for ImGui::Image (must be in `layout` whenever the UI is drawn).
     [[nodiscard]] ImTextureID AddTexture(VkImageView view, VkImageLayout layout);
@@ -59,6 +63,7 @@ private:
     std::vector<PendingRemoval> m_PendingRemovals; // kept here: must not outlive the backend
     bool                        m_FrameOpen = false;
     std::vector<Stray>          m_Strays;
+    std::optional<ImVec2>       m_SimulatedMouse;
     void (*m_CreateWindow)(ImGuiViewport*)  = nullptr; // the backend's
     void (*m_DestroyWindow)(ImGuiViewport*) = nullptr;
 };

@@ -574,12 +574,12 @@ void Editor::DrawTerrainTools()
         ResetTerrainEdit();
     }
     ImGui::EndDisabled();
-    ImGui::SameLine();
+    Ui::SameLineIfFits("Import heightmap...");
     if (ImGui::Button("Import heightmap...")) {
         m_DialogPurpose = DialogPurpose::ImportHeightmap;
         m_FileDialog->Open("Import heightmap (16-bit PNG / RAW)", FileDialog::Mode::Open, ContentRoot(), {".png", ".raw", ".r16"});
     }
-    ImGui::SameLine();
+    Ui::SameLineIfFits("Export...");
     if (ImGui::Button("Export..."))
         ImGui::OpenPopup("export terrain");
     if (ImGui::BeginPopup("export terrain")) {
@@ -615,7 +615,7 @@ void Editor::DrawTerrainTools()
         m_TerrainToolOn = false;
     for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(TerrainTool::Count); ++i) {
         const auto tool = static_cast<TerrainTool>(i);
-        ImGui::SameLine();
+        Ui::SameLineIfFits(ToString(tool), true);
         if (Ui::RadioButton(ToString(tool), m_TerrainToolOn && m_TerrainBrush.tool == tool)) {
             m_TerrainToolOn     = true;
             m_TerrainBrush.tool = tool;
@@ -625,17 +625,17 @@ void Editor::DrawTerrainTools()
     }
     ImGui::EndDisabled();
     if (!editing)
-        ImGui::TextDisabled("Brushes work in edit mode (stop playing).");
+        Ui::Hint("Brushes work in edit mode (stop playing).");
     ImGui::SliderFloat("Radius", &m_TerrainBrush.radius, 0.25f, 64.0f, "%.2f m", ImGuiSliderFlags_Logarithmic);
     ImGui::SliderFloat("Strength", &m_TerrainBrush.strength, 0.01f, 1.0f, "%.2f");
     ImGui::SliderFloat("Falloff", &m_TerrainBrush.falloff, 0.0f, 1.0f, "%.2f");
     if (m_TerrainBrush.tool == TerrainTool::Flatten) {
         ImGui::DragFloat("Target height", &m_TerrainBrush.target, 0.05f, 0.0f, t.heightScale, "%.2f m");
-        ImGui::TextDisabled("Shift+click in the viewport picks the height.");
+        Ui::Hint("Shift+click in the viewport picks the height.");
     }
     if (m_TerrainBrush.tool == TerrainTool::Holes || m_TerrainBrush.tool == TerrainTool::Foliage)
         ImGui::Checkbox("Erase", &m_TerrainBrush.erase);
-    ImGui::TextDisabled("Left drag in the viewport; Ctrl inverts (lower / erase). Undo per stroke.");
+    Ui::Hint("Left drag in the viewport; Ctrl inverts (lower / erase). Undo per stroke.");
 
     // Layers (paint target = the selected one).
     ImGui::SeparatorText("Layers");
@@ -668,7 +668,7 @@ void Editor::DrawTerrainTools()
     static constexpr const char* kMaterialExtensions[] = {".umat", ".uminst"};
     assetField("Material (empty: the layers)", t.material, kSlotMaterial, 0, kMaterialExtensions, std::size(kMaterialExtensions));
     if (!t.material.empty())
-        ImGui::TextDisabled("The Terrain Layers node reads the layers below");
+        Ui::Hint("The Terrain Layers node reads the layers below");
     for (std::size_t i = 0; i < t.layers.size(); ++i) {
         TerrainLayer& layer = t.layers[i];
         ImGui::PushID(static_cast<int>(i));
@@ -847,18 +847,18 @@ void Editor::DrawTerrainInspector(Entity e)
         ImGui::SetWindowFocus("Terrain");
     }
     ImGui::Checkbox("Cast shadows", &terrain->castShadows);
-    ImGui::SameLine();
+    Ui::SameLineIfFits("Collision", true);
     ImGui::Checkbox("Collision", &terrain->collision);
-    ImGui::SameLine();
+    Ui::SameLineIfFits("Navigation", true);
     ImGui::Checkbox("Navigation", &terrain->navigation);
     ImGui::DragFloat("LOD distance", &terrain->lodDistance, 0.5f, 1.0f, 10000.0f, "%.1f m");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Range of the finest level; every coarser one doubles it");
     ImGui::SliderFloat("Foliage density", &terrain->foliageDensity, 0.0f, 2.0f, "%.2fx");
-    ImGui::SliderFloat("Foliage distance", &terrain->foliageDistance, 0.0f, 4.0f, "%.2fx");
+    ImGui::SliderFloat("Foliage range", &terrain->foliageDistance, 0.0f, 4.0f, "%.2fx");
     if (const auto data = TerrainStore::Instance().Get(terrain->data))
-        ImGui::TextDisabled("%.0f m, %u samples, %zu layer(s), %zu foliage layer(s)", data->size, data->resolution, data->layers.size(),
-                            data->foliage.size());
+        Ui::Hint(std::format("{:.0f} m, {} samples, {} layer(s), {} foliage layer(s)", data->size, data->resolution, data->layers.size(),
+                             data->foliage.size()).c_str());
     else
         ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.6f, 0.4f, 1.0f)), "No terrain data");
     if (ImGui::Button("Remove terrain"))

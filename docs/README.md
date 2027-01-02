@@ -1,6 +1,6 @@
 # Ungine technical documentation
 
-Reference documentation for engine developers. The user guide is the [root README](../README.md);
+Reference documentation for engine developers. The user guide is [GUIDE.md](GUIDE.md);
 the working rules for contributors and AI agents are in [CLAUDE.md](../CLAUDE.md); the current
 project state and lessons learned are in [MEMORY.md](../MEMORY.md); planned work is in
 [ROADMAP.md](../ROADMAP.md).

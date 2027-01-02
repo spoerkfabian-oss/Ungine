@@ -767,7 +767,7 @@ void ParticleEditor::DrawRender(ParticleEmitter& emitter)
     if (r.type != ParticleRenderType::None) {
         PathField("Material", r.material, {".umat", ".uminst"}, 3);
         if (!r.material.empty())
-            ImGui::TextDisabled("Color, opacity, blending and shading come from the material");
+            Ui::Hint("Color, opacity, blending and shading come from the material");
     }
     const bool custom = r.type != ParticleRenderType::None && !r.material.empty();
     constexpr std::array blends{ParticleBlend::Alpha, ParticleBlend::Additive};
@@ -812,7 +812,7 @@ void ParticleEditor::DrawRender(ParticleEmitter& emitter)
         EnumCombo("Texture along", r.ribbonUv, uvs);
         if (r.ribbonUv == RibbonUv::Tile)
             ImGui::DragFloat("Tile length (m)", &r.ribbonTile, 0.01f, 0.01f, 100.0f);
-        ImGui::TextDisabled("Width = particle size; trails: a Sub Emitter (Trail) feeds it");
+        Ui::Hint("Width = particle size; trails: a Sub Emitter (Trail) feeds it");
     }
     ImGui::DragFloat("Camera fade (m)", &r.cameraFade, 0.01f, 0.0f, 100.0f);
 }

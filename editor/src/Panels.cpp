@@ -530,7 +530,7 @@ void Editor::DrawInspector()
         ImGui::TextUnformatted(registry.Get<Name>(e).value.c_str());
         ImGui::TextDisabled("Part of the streamed level");
         ImGui::TextWrapped("%s", LevelStreamer::DisplayPath(PathFromUtf8(level)).c_str());
-        ImGui::TextDisabled("Streamed levels are read-only here and not saved with this scene.");
+        Ui::Hint("Streamed levels are read-only here and not saved with this scene.");
         if (ImGui::Button("Open level"))
             RequestSceneChange([this, file = PathFromUtf8(level)] { OpenScene(file); });
         ImGui::End();
@@ -1171,7 +1171,7 @@ void Editor::DrawInspector()
         ImGui::TextDisabled("%zu", RagdollBones(m_Ctx.scene, e).size());
         ImGui::PopID();
         ImGui::EndTable();
-        ImGui::TextDisabled("Simulating: the bones fall, the animation pauses.");
+        Ui::Hint("Simulating: the bones fall, the animation pauses.");
         if (const auto* instance = registry.TryGet<ModelInstance>(e))
             if (const Model* model = m_Ctx.assets.Get(instance->model); model && ImGui::Button("Rebuild"))
                 CreateRagdoll(m_Ctx.scene, e, *model, {.mass = ragdoll->mass});
@@ -1194,7 +1194,7 @@ void Editor::DrawInspector()
         if (Ui::MoreRow("Camera"))
             DragFloatRow("Near plane", &cam->nearPlane, 0.001f, 0.001f, 10.0f);
         ImGui::EndTable();
-        ImGui::TextDisabled("The player renders through the first primary camera.");
+        Ui::Hint("The player renders through the first primary camera.");
         if (ImGui::Button("Remove camera"))
             registry.Remove<CameraComponent>(e);
     }
@@ -1437,7 +1437,7 @@ void Editor::DrawInspector()
             }
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("Projects along -Z of the entity onto opaque surfaces inside the box.");
+        Ui::Hint("Projects along -Z of the entity onto opaque surfaces inside the box.");
         if (ImGui::Button("Remove decal"))
             registry.Remove<Decal>(e);
     }
@@ -1527,14 +1527,14 @@ void Editor::DrawInspector()
                     }
                 }
             } else
-                ImGui::TextDisabled("Not running (model loading, graph missing or broken)");
+                Ui::Hint("Not running (model loading, graph missing or broken)");
         }
         if (ImGui::Button("Remove animation controller"))
             registry.Remove<AnimationController>(e);
     }
 
     if (registry.Has<AudioListener>(e) && Ui::Section("Audio Listener")) {
-        ImGui::TextDisabled("The scene is heard from here (else from the primary camera).");
+        Ui::Hint("The scene is heard from here (else from the primary camera).");
         if (ImGui::Button("Remove listener"))
             registry.Remove<AudioListener>(e);
     }
@@ -1546,7 +1546,7 @@ void Editor::DrawInspector()
         DragFloatRow("Blend distance", &zone->blendDistance, 0.01f, 0.0f, 100.0f);
         ReverbRows(&zone->reverb);
         ImGui::EndTable();
-        ImGui::TextDisabled("World-bus sounds get this room while the listener is inside.");
+        Ui::Hint("World-bus sounds get this room while the listener is inside.");
         if (ImGui::Button("Remove reverb zone"))
             registry.Remove<ReverbZone>(e);
     }
@@ -1585,13 +1585,13 @@ void Editor::DrawInspector()
             }
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("Loads the level while a streaming source (else the camera) is inside.");
+        Ui::Hint("Loads the level while a streaming source (else the camera) is inside.");
         if (ImGui::Button("Remove streaming volume"))
             registry.Remove<LevelStreamingVolume>(e);
     }
 
     if (registry.Has<StreamingSource>(e) && Ui::Section("Streaming Source")) {
-        ImGui::TextDisabled("Streaming volumes load around this entity (else around the camera).");
+        Ui::Hint("Streaming volumes load around this entity (else around the camera).");
         if (ImGui::Button("Remove streaming source"))
             registry.Remove<StreamingSource>(e);
     }
@@ -1947,7 +1947,7 @@ void Editor::DrawScriptVariables(ScriptComponent& script)
     for (const ScriptVariable& v : variables)
         any |= v.exposed;
     if (!any) {
-        ImGui::TextDisabled("No instance editable variables (tick the box next to a variable in the Blueprint)");
+        Ui::Hint("No instance editable variables (tick the box next to a variable in the Blueprint)");
         return;
     }
     if (!BeginProperties("scriptvars"))
@@ -2046,7 +2046,7 @@ void Editor::DrawRendererSettings()
             ImGui::PopID();
         }
         ImGui::EndTable();
-        ImGui::TextDisabled("Sun/sky changes regenerate the IBL maps.");
+        Ui::Hint("Sun/sky changes regenerate the IBL maps.");
     }
 
     // Not part of the scene: how this editor draws it (kept in the layout file, see Editor::Editor).
@@ -2214,7 +2214,7 @@ void Editor::DrawRendererSettings()
                     sr.Stats().localShadowDraws);
         ImGui::PopID();
         ImGui::EndTable();
-        ImGui::TextDisabled("Point light = 6 tiles. Debug view: Shadow atlas.");
+        Ui::Hint("Point light = 6 tiles. Debug view: Shadow atlas.");
     }
 
     if (Ui::Header("Sun shadows") && BeginProperties("shadows")) {
@@ -2300,7 +2300,7 @@ void Editor::DrawRendererSettings()
         SliderFloatRow("History weight", &r.feedback, 0.0f, 0.98f, "%.2f");
         ImGui::EndDisabled();
         ImGui::EndTable();
-        ImGui::TextDisabled("Rays use last frame's image; the IBL stays the fallback. Debug view: Reflections.");
+        Ui::Hint("Rays use last frame's image; the IBL stays the fallback. Debug view: Reflections.");
     }
 
     openRendering();
@@ -2340,7 +2340,7 @@ void Editor::DrawRendererSettings()
         ImGui::EndDisabled();
         ImGui::EndDisabled();
         ImGui::EndTable();
-        ImGui::TextDisabled("Height fog everywhere; the volumetric grid adds shadowed light shafts and Fog Volumes.");
+        Ui::Hint("Height fog everywhere; the volumetric grid adds shadowed light shafts and Fog Volumes.");
     }
 
     DrawAudioSettings();
@@ -2703,7 +2703,7 @@ void Editor::DrawSoundAssets()
 {
     const std::vector<SoundInfo> sounds = m_Ctx.assets.Sounds();
     if (sounds.empty()) {
-        ImGui::TextDisabled("No sounds loaded (audio sources load theirs when play starts, previews at once).");
+        Ui::Hint("No sounds loaded (audio sources load theirs when play starts, previews at once).");
         return;
     }
     constexpr ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable |
@@ -2795,7 +2795,7 @@ void Editor::DrawAudioSettings()
             ImGui::PopID();
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("0 = only the engine limit. Steal: equal or lower priority makes room.");
+        Ui::Hint("0 = only the engine limit. Steal: equal or lower priority makes room.");
         ImGui::TreePop();
     }
     open();
@@ -2834,7 +2834,7 @@ void Editor::DrawAudioSettings()
             settings.snapshots.push_back({.name = "Snapshot" + std::to_string(settings.snapshots.size() + 1)});
             changed = true;
         }
-        ImGui::TextDisabled("Blueprints: Activate / Deactivate Audio Snapshot");
+        Ui::Hint("Blueprints: Activate / Deactivate Audio Snapshot");
         ImGui::TreePop();
     }
     open();
@@ -3331,7 +3331,7 @@ void Editor::DrawAiInspector(Entity e)
             DragFloatRow("Step noise", &target->stepNoise, 0.01f, 0.0f, 100.0f, "%.2f");
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("What enemies notice. The player character is a target without it.");
+        Ui::Hint("What enemies notice. The player character is a target without it.");
         if (ImGui::Button("Remove AI target"))
             registry.Remove<AiTarget>(e);
     }
@@ -3347,7 +3347,7 @@ void Editor::DrawAiInspector(Entity e)
                 CheckboxRow("Falls over", &health->fallOver);
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("Attacks and Apply Damage take from it. At 0: On Death in its Blueprint.");
+        Ui::Hint("Attacks and Apply Damage take from it. At 0: On Death in its Blueprint.");
         if (ImGui::Button("Remove health"))
             registry.Remove<Health>(e);
     }
@@ -3489,7 +3489,7 @@ void Editor::DrawNavigationInspector(Entity e)
             }
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("Moved by AI Move To; with a Character Controller through the physics.");
+        Ui::Hint("Moved by AI Move To; with a Character Controller through the physics.");
         if (ImGui::Button("Remove nav agent"))
             registry.Remove<NavAgent>(e);
     }
@@ -3500,7 +3500,7 @@ void Editor::DrawNavigationInspector(Entity e)
             bounds->halfExtents = glm::max(bounds->halfExtents, glm::vec3(0.0f));
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("The navmesh is built from static colliders inside these boxes.");
+        Ui::Hint("The navmesh is built from static colliders inside these boxes.");
         if (m_Ctx.navigation && ImGui::Button("Bake navigation"))
             BakeNavigation();
         if (ImGui::Button("Remove nav mesh bounds"))
@@ -3515,7 +3515,7 @@ void Editor::DrawNavigationInspector(Entity e)
             area->halfExtents = glm::max(area->halfExtents, glm::vec3(0.0f));
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("Marks the walkable surface inside the box (costs: Project Settings).");
+        Ui::Hint("Marks the walkable surface inside the box (costs: Project Settings).");
         if (ImGui::Button("Remove nav area"))
             registry.Remove<NavArea>(e);
     }
@@ -3529,7 +3529,7 @@ void Editor::DrawNavigationInspector(Entity e)
             maskRow("Profiles", &link->profiles, profileNames);
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("Jump / ladder between two navmesh points (entity space, within one tile apart).");
+        Ui::Hint("Jump / ladder between two navmesh points (entity space, within one tile apart).");
         if (ImGui::Button("Remove nav link"))
             registry.Remove<NavLink>(e);
     }
@@ -3548,7 +3548,7 @@ void Editor::DrawNavigationInspector(Entity e)
             CheckboxRow("Enabled", &obstacle->enabled);
             ImGui::EndTable();
         }
-        ImGui::TextDisabled("Cut out of the navmesh while enabled; follows the entity (box: yaw only).");
+        Ui::Hint("Cut out of the navmesh while enabled; follows the entity (box: yaw only).");
         if (ImGui::Button("Remove nav obstacle"))
             registry.Remove<NavObstacle>(e);
     }

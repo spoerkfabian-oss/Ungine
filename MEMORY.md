@@ -21,8 +21,8 @@ project state materially changes.
 
 ## 2. Current state
 
-- Phases 1–51c, the debug pass and the one-click release are merged
-  (last: phases 51b/51c, PR #46; phases 51d and 51e are in review; see [docs/history.md](docs/history.md)).
+- Phases 1–51e, the debug pass and the one-click release are merged
+  (last: phases 51d/51e, PR #47; see [docs/history.md](docs/history.md)).
 - Phase 41 Rendering: PCSS (`ShadowSettings::sunAngle`, `Light::sourceRadius`), TAA upscaling
   (`taa.renderScale`), temporal AO (`ao.temporal`). Shadow-view Hi-Z deferred (owner decision).
 - **Phase 43** (owner request 2026-12-21, merged): fixes of the second team review of
@@ -108,9 +108,15 @@ project state materially changes.
   dark colors), and it is never told when the window manager moves a window.
   It also used swapchain images before acquiring them: only the newer validation layer of the Windows CI reports that, so the backend
   is patched in `Dependencies.cmake`. On the small screen of that CI menus became windows of their own: off in tests.
+  Flaky `Editor_LearningBook*` on both CIs: a smoke's window took the desktop focus between press and release, ImGui then releases
+  everything. Since then simulated input ignores the desktop focus (`Editor::SimulateMouse` / `SimulateKey`).
 - **Phase 51e small editor wishes** (owner "Ja" 2027-01-01): play from here, changes since saving, fast preview, without light / only light,
   Inspector with *More* and remembered folds. `m_SavedText` is the scene's text after opening, not the file (older files lack fields).
-- **Wishes relayed by the Creative Hub session 2027-01-01** (to be settled with the owner): README in the suite's layout (+ `docs/GUIDE.md`, `README.de.md`, pictures);
+- **Narrow windows** (found while taking the README's pictures): at a normal width the brushes *Flatten, Paint, Holes, Foliage* and
+  *Export...* of the Terrain window lay beyond its edge, like the hints of 13 components. `Ui::SameLineIfFits` and `Ui::Hint` (grey,
+  wrapping) are the way to write such rows; `Editor_NarrowWindowsShowEverything` measures every component, `Renderer` with all sections open.
+- **Wishes relayed by the Creative Hub session 2027-01-01** (to be settled with the owner): README in the suite's layout: **done** (owner said yes; `README.md` + `README.de.md` change together, the manual is
+  `docs/GUIDE.md`, pictures and how to take them: `docs/images/README.md`);
   clearer selection, stronger picture with the default light (look first; existing scenes must not change unasked); repository
   description and topics (show them to the owner, enter only after a yes). An audit by another AI (unchecked) names allocations per frame in
   `GpuScene::Update`, `AnimGraphPlayer::Update`, `GatherDraws`, `TextOverlay::Render`: change only what shows in a measurement.
@@ -133,6 +139,9 @@ project state materially changes.
 
 ## 4. Pitfalls and lessons
 
+- The CI runs the GPU suite and the program smokes on **one** display: another program may have the focus, then
+  `glfwSetCursorPos` does nothing and the real pointer rests on any window. The test window does not lie in the corner of the
+  screen (as on Windows), so a mix-up of places on the screen and in the window shows on Linux, too.
 - Dear ImGui: choose the visible tab of a new dock layout with the node's `SelectedTabId` (`BuildLayout`), not with
   `SetWindowFocus`: focus reaches one window per frame, and closes popups and takes keys from whoever has them (found by the full
   GPU suite, not by the new test alone).

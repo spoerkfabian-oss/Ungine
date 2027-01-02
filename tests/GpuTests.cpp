@@ -111,6 +111,7 @@ struct Fixture {
     Fixture()
     {
         window   = std::make_unique<Window>(WindowDesc{.title = "EngineGpuTests", .width = 320, .height = 240}, events);
+        glfwSetWindowPos(window->Native(), 60, 40); // as on a desktop: places on the screen are not places in the window
         context  = std::make_unique<VulkanContext>(*window, VulkanContextDesc{.appName = "EngineGpuTests",
                                                                               .enableValidation = true});
         renderer = std::make_unique<Renderer>(*context, *window, events, RendererDesc{.vsync = false});
@@ -1307,6 +1308,22 @@ TEST_CASE(Editor_UndoRedoDuplicateAndSceneFiles)
     { std::ofstream(broken) << "{ not json"; }
     CHECK(!editor.OpenScene(broken) && r.AliveCount() == initial);
     fs::remove(broken);
+
+    // An older file without renderer settings, and a new scene: the sun they start with, not the one of the scene before.
+    const glm::vec3 sun = sceneRenderer.lighting.sky.sunDirection;
+    const fs::path  old = fs::path(ENGINE_ASSET_DIR) / "test_editor_old.scene.json";
+    { std::ofstream(old) << R"({"version": 1, "entities": []})"; }
+    for (const bool open : {true, false}) {
+        sceneRenderer.lighting.sky.sunDirection = glm::normalize(glm::vec3(0.9f, 0.1f, 0.2f));
+        sceneRenderer.fog.enabled               = true;
+        if (open)
+            CHECK(editor.OpenScene(old));
+        else
+            editor.NewScene();
+        CHECK(glm::distance(sceneRenderer.lighting.sky.sunDirection, sun) < 1e-4f && !sceneRenderer.fog.enabled);
+        CHECK(sceneRenderer.shadows.resolution == 512 && !editor.HasUnsavedChanges());
+    }
+    fs::remove(old);
 
     for (ModelHandle ref : modelRefs)
         F().assets->Release(ref);
@@ -4203,9 +4220,15 @@ static void WalkThroughBook(const char* name, std::size_t first, std::size_t las
                        .remoteControl = root / "config",
                        .backup        = true});
         CHECK(editor.OpenScene(project->StartScene()));
+        int        drawn = 0;
         const auto run = [&](int frames) {
             for (int i = 0; i < frames; ++i) {
                 F().window->PollEvents();
+                if (GLFWwindow* native = F().window->Native(); ++drawn % 3 == 0) // other programs take the focus meanwhile (CI)
+                    if (const auto focus = glfwSetWindowFocusCallback(native, nullptr)) {
+                        glfwSetWindowFocusCallback(native, focus);
+                        focus(native, GLFW_FALSE);
+                    }
                 F().events.Flush();
                 editor.FixedUpdate(1.0f / 60.0f);
                 F().assets->Update();
@@ -8707,6 +8730,106 @@ TEST_CASE(Render_TerrainAndFoliageMaterials)
     CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
 }
 
+// The Inspector and the windows beside it at the width they have in a normal editor: nothing may lie beyond the right
+// edge, where nobody can click it.
+TEST_CASE(Editor_NarrowWindowsShowEverything)
+{
+    const std::uint32_t errorsBefore = VulkanContext::ValidationErrorCount();
+    {
+        Scene                    scene;
+        PhysicsWorld             physics(*F().jobs, F().events, F().assets.get());
+        SceneRenderer            sceneRenderer(*F().renderer, *F().context, *F().assets);
+        FlyCamera                camera;
+        std::vector<ModelHandle> modelRefs;
+        Editor editor({.window        = *F().window,
+                       .renderer      = *F().renderer,
+                       .scene         = scene,
+                       .assets        = *F().assets,
+                       .sceneRenderer = sceneRenderer,
+                       .camera        = camera,
+                       .modelRefs     = modelRefs,
+                       .physics       = &physics,
+                       .layoutFile    = {}});
+        const auto runFrames = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                F().window->PollEvents();
+                F().events.Flush();
+                F().assets->Update();
+                editor.Update(1.0f / 30.0f);
+                if (auto frame = F().renderer->BeginFrame()) {
+                    editor.Render(*frame, 0.5f);
+                    F().renderer->EndFrame(*frame);
+                }
+            }
+        };
+        const auto fits = [&](const char* name, const char* what) {
+            ImGui::SetWindowFocus(name);
+            runFrames(3);
+            ImGuiWindow* window = ImGui::FindWindowByName(name);
+            CHECK(window != nullptr && window->Active);
+            if (!window)
+                return;
+            if (window->DockIsActive) {
+                ImGui::DockContextProcessUndockWindow(ImGui::GetCurrentContext(), window);
+                runFrames(2);
+                ImGui::SetWindowSize(name, ImVec2(340.0f, 400.0f));
+                runFrames(3);
+            }
+            for (int depth = 0; depth < 3; ++depth) { // every section and the ones in it
+                window->StateStorage.SetAllInt(1);
+                runFrames(1);
+            }
+            const float width = window->WorkRect.GetWidth();
+            CHECK(width > 280.0f);
+            if (window->ContentSize.x > width + 1.0f)
+                std::printf("    %s, %s: contents %.0f of %.0f pixels\n", name, what, window->ContentSize.x, width);
+            CHECK(window->ContentSize.x <= width + 1.0f);
+        };
+        auto& registry = scene.GetRegistry();
+        const auto with = [&]<typename T>(const char* what, T component) {
+            const Entity e = scene.CreateEntity(what);
+            registry.Emplace<T>(e, std::move(component));
+            editor.Select(e);
+            fits("Inspector", what);
+            scene.DestroyEntity(e);
+        };
+        runFrames(3);
+        with("Point light", Light{.type = LightType::Point});
+        with("Spot light", Light{.type = LightType::Spot});
+        with("Rigid body", RigidBody{});
+        for (const ColliderShape shape : {ColliderShape::Box, ColliderShape::Sphere, ColliderShape::Capsule, ColliderShape::Mesh})
+            with("Collider", Collider{.shape = shape});
+        with("Character controller", CharacterController{});
+        with("Player controller", PlayerController{});
+        with("Joint", Joint{});
+        with("Script", ScriptComponent{});
+        with("Camera", CameraComponent{});
+        with("UI canvas", UiCanvas{});
+        with("Tags", Tags{});
+        with("Audio source", AudioSource{});
+        with("Audio listener", AudioListener{});
+        with("Reverb zone", ReverbZone{});
+        with("Particle system", ParticleSystem{});
+        with("Sprite", Sprite{});
+        with("Tile map", TileMap{});
+        with("Decal", Decal{});
+        with("Fog volume", FogVolume{});
+        with("Terrain", Terrain{});
+        with("Level streaming volume", LevelStreamingVolume{});
+        with("Streaming source", StreamingSource{});
+        with("AI controller", AiController{});
+        with("AI target", AiTarget{});
+        with("Health", Health{});
+        with("Nav agent", NavAgent{});
+        with("Nav mesh bounds", NavMeshBounds{});
+        with("Nav area", NavArea{});
+        with("Nav link", NavLink{});
+        with("Nav obstacle", NavObstacle{});
+        fits("Renderer", "everything open");
+    }
+    CHECK(VulkanContext::ValidationErrorCount() == errorsBefore);
+}
+
 TEST_CASE(Editor_TerrainToolsAndUndo)
 {
     // Terrain creation (file in Content/Terrains + entity), brush strokes (raise, paint, holes,
@@ -8757,6 +8880,20 @@ TEST_CASE(Editor_TerrainToolsAndUndo)
         CHECK(fs::exists(PathFromUtf8(path)) && PathFromUtf8(path).parent_path().filename() == "Terrains");
         runFrames(4);
         CHECK(sceneRenderer.Stats().terrains == 1u && physics.HasBody(terrain));
+        // A narrow window: no button may lie beyond the right edge (the last brushes were out of reach).
+        ImGui::SetWindowFocus("Terrain");
+        runFrames(2);
+        ImGuiWindow* tools = ImGui::FindWindowByName("Terrain");
+        CHECK(tools != nullptr && tools->Active);
+        if (tools)
+            ImGui::DockContextProcessUndockWindow(ImGui::GetCurrentContext(), tools); // the test's own window is tiny
+        runFrames(2);
+        ImGui::SetWindowSize("Terrain", ImVec2(340.0f, 400.0f));
+        runFrames(3);
+        if (tools) {
+            std::printf("    terrain window: contents %.0f of %.0f pixels\n", tools->ContentSize.x, tools->WorkRect.GetWidth());
+            CHECK(tools->WorkRect.GetWidth() > 280.0f && tools->ContentSize.x <= tools->WorkRect.GetWidth() + 1.0f);
+        }
         std::shared_ptr<TerrainData> data = TerrainStore::Instance().Get(path);
         CHECK(data != nullptr);
         if (!data) {

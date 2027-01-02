@@ -588,7 +588,7 @@ void MaterialEditor::DrawSettings()
         ImGui::Checkbox("Cast shadows", &s.castShadows);
     if (s.blendMode == MaterialBlendMode::Masked)
         ImGui::SliderFloat("Alpha cutoff", &s.alphaCutoff, 0.0f, 1.0f);
-    ImGui::DragFloat("Max displacement (m)", &s.maxDisplacement, 0.01f, 0.0f, 100.0f);
+    ImGui::DragFloat("Max offset", &s.maxDisplacement, 0.01f, 0.0f, 100.0f, "%.3f m");
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Bound of the world position offset: culling boxes grow by it");
 }
@@ -803,7 +803,7 @@ void MaterialEditor::DrawInstance()
         ImGui::TextDisabled(m_Instance.parent.empty() ? "Choose a parent (.umat / .uminst)" : "The parent cannot be loaded");
         return;
     }
-    ImGui::TextDisabled("Overrides (unchecked: the parent's value)");
+    Ui::Hint("Overrides (unchecked: the parent's value)");
     for (const MaterialParameter& p : graph->parameters) {
         ImGui::PushID(p.name.c_str());
         auto it = std::find_if(m_Instance.overrides.begin(), m_Instance.overrides.end(),

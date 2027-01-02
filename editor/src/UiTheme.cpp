@@ -383,6 +383,22 @@ bool RadioButton(const char* label, int* value, int button)
     return pressed;
 }
 
+void SameLineIfFits(const char* label, bool withMark)
+{
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float       extra = withMark ? ImGui::GetFrameHeight() + style.ItemInnerSpacing.x : style.FramePadding.x * 2.0f;
+    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(label, nullptr, true).x + extra)
+        ImGui::NewLine();
+}
+
+void Hint(const char* text)
+{
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
+}
+
 bool Header(const char* label, ImGuiTreeNodeFlags flags)
 {
     const Palette& p = Colors(g_Shown);

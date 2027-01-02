@@ -153,6 +153,8 @@ Editor::Editor(const EditorContext& context)
       m_BehaviorEditor(std::make_unique<BehaviorEditor>(BehaviorEditor::Context{&context.scene, context.ai})),
       m_MaterialEditor(std::make_unique<MaterialEditor>(MaterialEditor::Context{context.renderer, context.assets, *m_ImGui}))
 {
+    m_FreshRenderer = RendererSettingsText(m_Ctx.sceneRenderer);
+    m_FreshPhysics  = m_Ctx.physics ? PhysicsSettingsText(m_Ctx.physics->settings) : std::string();
     m_Ctx.sceneRenderer.overlay.picking = true;
     // Graphics built into the processor are often just fast enough: one late frame halves the rate (vsync).
     m_Ctx.sceneRenderer.dynamicResolution.enabled =
@@ -202,22 +204,40 @@ void Editor::RegisterWindowSettings()
     ImGui::AddSettingsHandler(&handler);
 }
 
+namespace {
+// Another program that takes the focus must not release the simulated buttons and keys.
+void IgnoreDesktopFocus(GLFWwindow* window)
+{
+    if (glfwSetWindowFocusCallback(window, nullptr)) // (ImGui puts the callback before its own back when it shuts down)
+        ImGui::GetIO().AddFocusEvent(true);
+}
+} // namespace
+
 void Editor::SimulateMouse(glm::vec2 position, int button, bool down)
 {
+    IgnoreDesktopFocus(m_Ctx.window.Native());
     ImGuiIO& io             = ImGui::GetIO();
     if (io.MouseDoubleClickTime < 2.0f) { // simulated clicks are frames apart
         io.MouseDoubleClickTime  = 2.0f;
         io.MouseSingleClickDelay = std::max(io.MouseSingleClickDelay, 2.5f); // must stay longer (ImGui check)
     }
-    glfwSetCursorPos(m_Ctx.window.Native(), position.x, position.y);   // the backend may poll the cursor
     const ImVec2 window = ImGui::GetMainViewport()->Pos;
-    io.AddMousePosEvent(window.x + position.x, window.y + position.y);
+    glfwSetCursorPos(m_Ctx.window.Native(), position.x - window.x, position.y - window.y); // the backend may poll the cursor
+    io.AddMousePosEvent(position.x, position.y);
+    m_ImGui->SetSimulatedMouse({position.x, position.y});
     if (button >= 0)
         io.AddMouseButtonEvent(button, down);
 }
 
+glm::vec4 Editor::ViewportRect() const
+{
+    const ImVec2 window = ImGui::GetMainViewport()->Pos;
+    return {window.x + m_ViewportRect.x, window.y + m_ViewportRect.y, m_ViewportRect.z, m_ViewportRect.w};
+}
+
 void Editor::SimulateKey(std::string_view key, bool down)
 {
+    IgnoreDesktopFocus(m_Ctx.window.Native());
     for (const auto& [name, mod, left] : {std::tuple{"Ctrl", ImGuiMod_Ctrl, ImGuiKey_LeftCtrl}, std::tuple{"Shift", ImGuiMod_Shift, ImGuiKey_LeftShift},
                                           std::tuple{"Alt", ImGuiMod_Alt, ImGuiKey_LeftAlt}})
         if (key == name) { // the modifier as the platform backend reports it

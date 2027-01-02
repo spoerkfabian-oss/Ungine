@@ -128,7 +128,7 @@ void Editor::DrawNavigation()
     if (stats.pendingTiles > 0)
         ImGui::TextColored(Ui::Readable(ImVec4(1.0f, 0.8f, 0.3f, 1.0f)), "Building... %u tile(s) left", stats.pendingTiles);
     else if (stats.tiles == 0)
-        ImGui::TextDisabled("No navmesh: add a Nav Mesh Bounds volume around static colliders");
+        Ui::Hint("No navmesh: add a Nav Mesh Bounds volume around static colliders");
     else
         ImGui::TextDisabled("Up to date");
 
@@ -171,7 +171,7 @@ void Editor::DrawNavigation()
         ImGui::SameLine();
         ImGui::Text("%s (cost %.1f)", area.name.c_str(), area.cost);
     }
-    ImGui::TextDisabled("Profiles, areas and voxel settings: Project Settings > Navigation");
+    Ui::Hint("Profiles, areas and voxel settings: Project Settings > Navigation");
 
     ImGui::SeparatorText("Statistics");
     ImGui::Text("Tiles %u, polygons %u", stats.tiles, stats.polygons);

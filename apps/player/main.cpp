@@ -95,6 +95,8 @@ protected:
                                                                        .input         = &GetInput(),
                                                                        .sceneRenderer = m_SceneRenderer.get(),
                                                                        .settings      = &m_Project.settings});
+        m_FreshRenderer = RendererSettingsText(*m_SceneRenderer);
+        m_FreshPhysics  = PhysicsSettingsText(Physics().settings);
         Scripts().SetInputMap(m_Project.settings.input);
         Scripts().SetSaveDirectory(m_SaveDirectory);
         Scripts().SetSaveVersion(m_Project.settings.saveVersion);
@@ -195,6 +197,8 @@ protected:
         Animation().Reset();
         m_Systems->Ai().Reset();
         m_SceneRenderer->ResetHistory(); // camera cut
+        ApplyRendererSettingsText(*m_SceneRenderer, m_FreshRenderer); // what the new level does not set is not the old one's
+        ApplyPhysicsSettingsText(Physics().settings, m_FreshPhysics);
         const std::vector<ModelHandle> previous = std::exchange(m_Models, {}); // released after the new level holds its models
         try {
             (void)InstantiatePreparedScene(*result->scene, m_Scene, &GetAssets(), result->models,
@@ -575,6 +579,7 @@ private:
     OptionsMenu                   m_OptionsMenu;
     GameOptions                   m_Options;
     InputMap                      m_Input; // of the options
+    std::string                   m_FreshRenderer, m_FreshPhysics; // before any level was loaded
     ShadowSettings                m_LevelShadows;      // the level's renderer settings (before the
     LocalShadowSettings           m_LevelLocalShadows; // options cap them)
     AoSettings                    m_LevelAo;
