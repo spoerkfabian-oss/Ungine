@@ -270,6 +270,9 @@ TextureImage Pack(std::vector<Rgba8> levels, VkFormat format, TextureKind kind, 
 }
 
 // KTX2 input kept as it is, or decompressed when compression is off.
+constexpr std::uint32_t kMaxTextureSize = 16384; // what every desktop graphics card takes
+constexpr std::int64_t  kMaxPixels      = std::int64_t{kMaxTextureSize} * kMaxTextureSize;
+
 TextureImage FromKtx2(std::span<const std::byte> source, TextureKind kind, bool compress)
 {
     TextureImage image = ReadKtx2(source);
@@ -392,7 +395,10 @@ CookResult CookTexture(std::span<const std::byte> source, TextureKind kind, cons
         }
     }
 
-    int      w = 0, h = 0, comp = 0;
+    int w = 0, h = 0, comp = 0;
+    if (stbi_info_from_memory(reinterpret_cast<const stbi_uc*>(source.data()), static_cast<int>(source.size()), &w, &h, &comp) &&
+        std::int64_t{w} * h > kMaxPixels) // before the memory is asked for
+        throw std::runtime_error(std::format("the picture has {}x{} pixels, more than can be used", w, h));
     stbi_uc* pixels = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(source.data()),
                                             static_cast<int>(source.size()), &w, &h, &comp, STBI_rgb_alpha);
     if (!pixels)
@@ -402,6 +408,11 @@ CookResult CookTexture(std::span<const std::byte> source, TextureKind kind, cons
     levels[0].height = static_cast<std::uint32_t>(h);
     levels[0].pixels.assign(pixels, pixels + std::size_t{levels[0].width} * levels[0].height * 4);
     stbi_image_free(pixels);
+    if (std::max(w, h) > static_cast<int>(kMaxTextureSize)) {
+        while (std::max(levels[0].width, levels[0].height) > kMaxTextureSize)
+            levels[0] = Downsample(levels[0], kind);
+        ENGINE_WARN("Texture: {}x{} is more than graphics cards take, used as {}x{}", w, h, levels[0].width, levels[0].height);
+    }
     while (levels.back().width > 1 || levels.back().height > 1)
         levels.push_back(Downsample(levels.back(), kind));
 
@@ -505,7 +516,6 @@ std::vector<std::byte> WriteKtx2(const TextureImage& image)
 
 TextureImage ReadKtx2(std::span<const std::byte> bytes)
 {
-    constexpr std::uint32_t kMaxKtx2Extent = 65536; // keeps the level size math far from overflow
     if (!IsKtx2(bytes))
         throw std::runtime_error("not a KTX2 file");
     const auto format      = static_cast<VkFormat>(Get<std::uint32_t>(bytes, 12));
@@ -526,7 +536,7 @@ TextureImage ReadKtx2(std::span<const std::byte> bytes)
         throw std::runtime_error("KTX2: only single 2D images are supported");
     if (levelCount > 16)
         throw std::runtime_error("KTX2: too many levels");
-    if (width > kMaxKtx2Extent || height > kMaxKtx2Extent)
+    if (width > kMaxTextureSize || height > kMaxTextureSize)
         throw std::runtime_error(std::format("KTX2: {}x{} exceeds the supported size", width, height));
 
     TextureImage image;

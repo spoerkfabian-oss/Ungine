@@ -65,6 +65,10 @@ std::vector<fs::path> GltfFiles(const fs::path& source)
             std::error_code ec;
             if (file.empty() || file.has_root_path() || *file.begin() == ".." || !fs::is_regular_file(source.parent_path() / file, ec))
                 throw Failure("the model needs '" + uri->get<std::string>() + "', which is missing or outside its folder");
+            const fs::path real  = fs::canonical(source.parent_path() / file, ec); // a link may lead elsewhere
+            const fs::path below = ec ? fs::path() : real.lexically_relative(fs::canonical(source.parent_path(), ec));
+            if (ec || below.empty() || *below.begin() == "..")
+                throw Failure("the model needs '" + uri->get<std::string>() + "', which leads outside its folder");
             if (std::ranges::find(files, file) == files.end())
                 files.push_back(file);
         }

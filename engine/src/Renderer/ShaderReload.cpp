@@ -28,7 +28,14 @@ std::string ReadText(const fs::path& path)
 
 std::string Quote(const fs::path& path)
 {
-    return "\"" + path.string() + "\"";
+#ifdef _WIN32
+    return "\"" + path.string() + "\""; // (no quotes in Windows paths)
+#else
+    std::string quoted = "'"; // the shell takes everything inside as it is
+    for (const char c : path.string())
+        quoted += c == '\'' ? std::string("'\\''") : std::string(1, c);
+    return quoted + "'";
+#endif
 }
 
 // Make syntax: "target: dep dep \<newline> dep", spaces in paths escaped as "\ ".

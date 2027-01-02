@@ -87,7 +87,11 @@ template <class T>
 std::optional<T> As(const json& j)
 {
     try {
-        return j.get<T>();
+        T value = j.get<T>();
+        if constexpr (std::is_floating_point_v<T>)
+            if (!std::isfinite(value)) // 1e39 in a file is no float
+                return std::nullopt;
+        return value;
     } catch (const json::exception&) {
         return std::nullopt;
     }
@@ -110,7 +114,7 @@ std::optional<glm::vec<N, float, glm::defaultp>> ReadVector(const json& j, const
     glm::vec<N, float, glm::defaultp> v;
     for (glm::length_t i = 0; i < N; ++i) {
         const auto c = As<float>((*it)[static_cast<std::size_t>(i)]);
-        if (!c || !std::isfinite(*c)) // 1e39 in a file
+        if (!c)
             return std::nullopt;
         v[i] = *c;
     }
@@ -125,7 +129,15 @@ void Read(const json& j, const char* key, glm::vec<N, float, glm::defaultp>& v)
 void Read(const json& j, const char* key, glm::quat& q)
 {
     if (const auto v = ReadVector<4>(j, key))
-        q = glm::normalize(glm::quat(v->w, v->x, v->y, v->z));
+    {
+        glm::quat   read(v->w, v->x, v->y, v->z);
+        const float length2 = glm::dot(read, read);
+        if (!std::isfinite(length2) || length2 < 1e-30f) { // the squares leave the range, or there is nothing to normalize
+            const float largest = std::max({std::abs(v->x), std::abs(v->y), std::abs(v->z), std::abs(v->w)});
+            read                = largest > 0.0f ? glm::quat(v->w / largest, v->x / largest, v->y / largest, v->z / largest) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+        q = glm::normalize(read);
+    }
 }
 template <class E>
 void ReadEnum(const json& j, const char* key, E& value)

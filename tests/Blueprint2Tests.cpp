@@ -636,6 +636,13 @@ TEST_CASE(Blueprint2_TimelinesAndTweens)
     const ScriptGraph back = ScriptGraphFromJson(ScriptGraphToJson(g.g));
     CHECK(back.timelines.size() == 1 && back.timelines[0].tracks.size() == 3 && back.timelines[0].tracks[2].keys[1].value.y == 4.0f &&
           back.timelines[0].tracks[1].kind == ScriptTrackKind::Event);
+    {
+        const ScriptGraph wild = ScriptGraphFromJson(
+            R"({"version":1,"nodes":[],"timelines":[{"name":"T","length":1e39,"tracks":[{"name":"A","keys":[{"t":1e39,"v":1e39},{"t":1,"v":[1,-1e39,2]}]}]}]})");
+        CHECK(wild.timelines.size() == 1 && wild.timelines[0].length == 1.0f);
+        for (const ScriptTimelineKey& key : wild.timelines[0].tracks[0].keys)
+            CHECK(std::isfinite(key.time) && std::isfinite(key.value.x) && std::isfinite(key.value.y));
+    }
 
     const auto increment = [&](std::uint32_t after, const char* afterPin, const char* var) {
         const std::uint32_t add = g.Node("Math.AddInt");

@@ -5836,7 +5836,7 @@ TEST_CASE(Editor_ContentMovesKeepDocumentsModelsAndNames)
         particles.Open(smoke);
         particles.Effect().warmup = 3.0f;
         particles.Commit();
-        CHECK(editor.Redo()); // refused: the edits stay, the file stays
+        CHECK(!editor.Redo()); // refused: the edits stay, the file stays, the step stays undone
         CHECK(particles.IsOpen() && fs::exists(smoke) && editor.Status().find("unsaved changes") != std::string::npos);
         particles.Close();
 

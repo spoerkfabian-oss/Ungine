@@ -512,6 +512,14 @@ TEST_CASE(Automation_PrefabsAndModels)
     gltf["images"][0]["uri"] = "../../outside.png";
     std::ofstream(source / "Evil.gltf") << gltf.dump();
     CHECK(Has(w.Refused("asset_import", {{"source", PathToUtf8(source / "Evil.gltf")}}), "outside"));
+    std::ofstream(w.folder / "private.txt") << "x"; // a link beside the model that leads out of its folder
+    std::error_code ec;
+    fs::create_symlink(w.folder / "private.txt", source / "link.png", ec);
+    if (!ec) { // (Windows: only with the developer mode)
+        gltf["images"][0]["uri"] = "link.png";
+        std::ofstream(source / "Link.gltf") << gltf.dump();
+        CHECK(Has(w.Refused("asset_import", {{"source", PathToUtf8(source / "Link.gltf")}}), "outside"));
+    }
 }
 
 // An editor stand-in: the server of this process, polled by the test's main thread.

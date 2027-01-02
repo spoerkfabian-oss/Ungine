@@ -695,6 +695,29 @@ TEST_CASE(Gltf_LightsPunctual)
     CHECK(EffectiveRange(*lamp->light) == 5.0f);
 }
 
+// A model takes its files from beside it; absolute paths, also of another computer, are refused.
+TEST_CASE(Gltf_AbsolutePathsAreRefused)
+{
+    const fs::path dir = fs::temp_directory_path() / "ungine_gltf_absolute";
+    fs::create_directories(dir);
+    std::ofstream(dir / "secret.bin", std::ios::binary) << std::string(64, 'x');
+    const auto load = [&](const std::string& uri) -> std::string {
+        std::ofstream(dir / "m.gltf", std::ios::trunc) << R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":16,"uri":")" + uri + "\"}]}";
+        try {
+            (void)LoadGltf(dir / "m.gltf");
+            return {};
+        } catch (const std::exception& e) {
+            return e.what();
+        }
+    };
+    CHECK(load("secret.bin").empty());
+    const std::u8string absolute = (dir / "secret.bin").generic_u8string();
+    CHECK(load(std::string(absolute.begin(), absolute.end())).find("absolute path") != std::string::npos);
+    CHECK(load("//server/share/x.bin").find("absolute path") != std::string::npos);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST_CASE(ShadowAtlas_PackingIsTightAndDisjoint)
 {
     std::vector<std::uint32_t> sizes{1024};
@@ -1940,6 +1963,27 @@ TEST_CASE(TextureCooker_Bc7Bc5MipsKtx2AndCache)
     CHECK(nrm.image->format == VK_FORMAT_BC5_UNORM_BLOCK && nrm.image->levels.size() == 7);
     CHECK(MeanError(DecodeLevel(*nrm.image, 0), normal, 2) < 2.0);
 
+    // Wider than graphics cards take: used smaller. Damaged headers that promise too much are refused before the memory is asked for.
+    {
+        const CookResult wide = CookTexture(EncodePng(std::vector<std::uint8_t>(40000 * 4, 200), 40000, 1), TextureKind::Color,
+                                            {.compress = false, .cacheDirectory = {}, .quality = 0});
+        CHECK(wide.image && wide.image->width == 10000 && wide.image->height == 1);
+        std::string bmp("BM", 2); // 30000 x 30000 pixels, none of them there
+        const auto  put = [&](std::uint32_t value, int bytes) {
+            for (int i = 0; i < bytes; ++i)
+                bmp += static_cast<char>((value >> (8 * i)) & 255u);
+        };
+        put(54, 4), put(0, 4), put(54, 4), put(40, 4), put(30000, 4), put(30000, 4), put(1, 2), put(24, 2), put(0, 4);
+        put(0, 4), put(0, 4), put(0, 4), put(0, 4), put(0, 4);
+        std::string why;
+        try {
+            (void)CookTexture(std::as_bytes(std::span(bmp.data(), bmp.size())), TextureKind::Color, settings);
+        } catch (const std::exception& e) {
+            why = e.what();
+        }
+        CHECK(why.find("30000x30000") != std::string::npos);
+    }
+
     // KTX2 round trip, and KTX2 as a source is taken as it is.
     const std::vector<std::byte> ktx = WriteKtx2(img);
     CHECK(IsKtx2(ktx) && !IsKtx2(colorPng));
@@ -2150,7 +2194,7 @@ TEST_CASE(ShaderHotReload_CompileDebounceAndErrors)
     }
     CHECK(reload.WatchedShaders() > 10); // the engine's shaders, from their depfiles
 
-    const fs::path dir = fs::temp_directory_path() / "ungine_shader_reload_test";
+    const fs::path dir = fs::temp_directory_path() / "ungine_shader`s_reload_test"; // nothing for the shell to read into it
     fs::remove_all(dir);
     fs::create_directories(dir);
     const fs::path source = dir / "probe.comp", spv = dir / "probe.comp.spv";

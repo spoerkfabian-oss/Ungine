@@ -603,3 +603,54 @@ TEST_CASE(Lifecycle_DestroyRunsEndPlayOnce)
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
+
+// Numbers a float cannot hold and rotations without length leave the field as it is; a UUID a prefab member had that another
+// entity has now gives the member a new one, and references inside the instance follow it.
+TEST_CASE(Lifecycle_DamagedNumbersAndTakenUuids)
+{
+    const fs::path dir = fs::temp_directory_path() / "ungine_damaged_numbers";
+    fs::create_directories(dir);
+    Scene     scene;
+    Registry& r = scene.GetRegistry();
+    {
+        std::ofstream(dir / "A.scene.json") << R"({"version":1,"camera":{"fovY":1e39,"yaw":1e39},"entities":[
+            {"uuid":1,"name":"Lamp","transform":{"position":[1,2,3],"rotation":[0,0,0,0],"scale":[1,1,1]},"light":{"type":"point","intensity":1e39,"range":7}},
+            {"uuid":2,"name":"Turned","transform":{"position":[0,0,0],"rotation":[0,3e30,0,3e30],"scale":[1,1,1]}}]})";
+        (void)LoadSceneFile(dir / "A.scene.json", scene, nullptr);
+        const Entity lamp = scene.FindByUuid(1), turned = scene.FindByUuid(2);
+        CHECK(lamp != NullEntity && turned != NullEntity);
+        if (lamp != NullEntity && turned != NullEntity) {
+            const Light* light = r.TryGet<Light>(lamp);
+            CHECK(light && std::isfinite(light->intensity) && light->range == 7.0f);
+            CHECK(r.Get<Transform>(lamp).rotation == glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            CHECK(std::abs(glm::length(r.Get<Transform>(turned).rotation) - 1.0f) < 1e-5f);
+        }
+    }
+    scene.Clear();
+    {
+        const Entity root = scene.CreateEntity("Root"), target = scene.CreateEntity("Target", root, 777);
+        ScriptComponent script{PathToUtf8(dir / "None.ugraph")};
+        script.variables["Target"] = {NullEntity, 777};
+        r.Emplace<ScriptComponent>(root, script);
+        (void)target;
+        CreatePrefab(dir / "P.uprefab", scene, nullptr, root);
+        SaveSceneFile(dir / "B.scene.json", scene, nullptr);
+        std::string       text = Vfs::ReadText(dir / "B.scene.json").value_or("");
+        const std::size_t at   = text.find('[', text.find("\"entities\""));
+        CHECK(at != std::string::npos);
+        text.insert(at + 1, R"({"uuid":777,"name":"Stranger"},)");
+        std::ofstream(dir / "B.scene.json", std::ios::trunc | std::ios::binary) << text;
+        scene.Clear();
+        (void)LoadSceneFile(dir / "B.scene.json", scene, nullptr);
+        Entity instance = NullEntity;
+        r.ViewOf<PrefabInstance>().Each([&](Entity e, const PrefabInstance&) { instance = e; });
+        CHECK(instance != NullEntity && r.Get<Name>(scene.FindByUuid(777)).value == "Stranger");
+        if (instance != NullEntity) {
+            const std::uint64_t reference = r.Get<ScriptComponent>(instance).variables.at("Target").entityUuid;
+            const Entity        member    = scene.FindByUuid(reference);
+            CHECK(reference != 777 && member != NullEntity && r.Get<Hierarchy>(member).parent == instance);
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
