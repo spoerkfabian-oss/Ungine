@@ -128,6 +128,9 @@ project state materially changes.
   clearer selection, stronger picture with the default light (look first; existing scenes must not change unasked); repository
   description and topics (show them to the owner, enter only after a yes). An audit by another AI (unchecked) names allocations per frame in
   `GpuScene::Update`, `AnimGraphPlayer::Update`, `GatherDraws`, `TextOverlay::Render`: change only what shows in a measurement.
+  **Measured 2027-01-02** (Basic template in the player, Debug, 300 frames): Ungine makes about 540 allocations of together 52 KB per frame, most in
+  `GpuCulling::RecordDraw` and the physics step; the named functions are not among the largest. Nothing to repair. The other 12 MB per frame come from
+  lavapipe and the libraries. A scene with many animated figures was not measured.
 - **Creative Hub** (owner's launcher, built in another session, repository Creative-Hub) wants a `build.txt`
   with only the build number next to the program in every package: `bin/build.txt` since phase 45b.
 - Every push to `main` publishes the release `build-<n>`; named versions with the one-click workflow. The
